@@ -71,7 +71,8 @@ fn dashboard_reopens_the_saved_version_offline_with_page_and_scroll_position() {
         Some(ReadingPosition {
             page: 1,
             line: 2,
-            wrapped_line: 0
+            wrapped_line: 0,
+            pdf_scroll_row: 0,
         })
     );
 
@@ -89,7 +90,8 @@ fn dashboard_reopens_the_saved_version_offline_with_page_and_scroll_position() {
         ReadingPosition {
             page: 1,
             line: 2,
-            wrapped_line: 0
+            wrapped_line: 0,
+            pdf_scroll_row: 0,
         }
     );
     assert!(!render(&restarted).contains("Reading-order body line 01."));

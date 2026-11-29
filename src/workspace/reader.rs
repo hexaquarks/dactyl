@@ -1,5 +1,6 @@
 use std::cell::Cell;
 use std::io;
+use std::num::NonZeroUsize;
 
 use crossterm::event::KeyCode;
 use ratatui::{
@@ -11,6 +12,7 @@ use ratatui::{
 };
 
 use crate::library::ReadingPosition;
+use crate::page_graphics::{GraphicsStatus, PageGraphics};
 use crate::paper::Paper;
 use crate::pdf::PdfDocument;
 
@@ -66,6 +68,7 @@ impl Reader {
                 let last_line = last_line(&document, self.position.page);
                 self.position.line = resume.line.min(last_line);
                 self.position.wrapped_line = resume.wrapped_line;
+                self.position.pdf_scroll_row = resume.pdf_scroll_row;
 
                 LoadState::Ready(document)
             }
@@ -84,7 +87,11 @@ impl Reader {
         matches!(self.state, LoadState::Failed(_))
     }
 
-    pub(super) fn handle_key(&mut self, key: KeyCode) -> Option<Action> {
+    pub(super) fn handle_key(
+        &mut self,
+        key: KeyCode,
+        graphics: &mut PageGraphics,
+    ) -> Option<Action> {
         if key == KeyCode::Char('r') && self.can_retry() {
             return Some(Action::Retry);
         }
@@ -96,6 +103,8 @@ impl Reader {
         match key {
             KeyCode::Char('s') => return Some(Action::Save),
             KeyCode::Char('p') => self.show_path = !self.show_path,
+            KeyCode::Char('r') => graphics.retry(),
+            KeyCode::Char('v') if graphics.toggle() => self.show_path = false,
             KeyCode::Left | KeyCode::PageUp if previous.page > 1 => {
                 self.position = ReadingPosition {
                     page: previous.page - 1,
@@ -109,9 +118,16 @@ impl Reader {
                 };
             }
             KeyCode::Down | KeyCode::Up => {
-                let page = &document.pages()[previous.page - 1];
-                let width = self.wrap_width.get();
-                self.position = scroll(page, previous, width, key == KeyCode::Down);
+                let forward = key == KeyCode::Down;
+                let rows = if forward { 1 } else { -1 };
+
+                if let Some(row) = graphics.scroll(previous.page, previous.pdf_scroll_row, rows) {
+                    self.position.pdf_scroll_row = row;
+                } else {
+                    let page = &document.pages()[previous.page - 1];
+                    let width = self.wrap_width.get();
+                    self.position = scroll(page, previous, width, forward);
+                }
             }
             _ => {}
         }
@@ -124,7 +140,13 @@ impl Reader {
         }
     }
 
-    pub(super) fn draw(&self, frame: &mut Frame, area: Rect, dashboard: &Dashboard) {
+    pub(super) fn draw(
+        &self,
+        frame: &mut Frame,
+        area: Rect,
+        dashboard: &Dashboard,
+        graphics: &mut PageGraphics,
+    ) {
         // Scroll keys use the width of the most recently displayed reader.
         self.wrap_width.set(usize::from(area.width.max(1)));
 
@@ -149,12 +171,14 @@ impl Reader {
 
         match &self.state {
             LoadState::Loading => {
+                graphics.clear();
                 draw_empty_state(frame, body, "Opening PDF…");
             }
             LoadState::Ready(document) => {
-                self.draw_page(frame, body, document, dashboard);
+                self.draw_page(frame, body, document, dashboard, graphics);
             }
             LoadState::Failed(error) => {
+                graphics.clear();
                 draw_empty_state(frame, body, error);
             }
         }
@@ -182,6 +206,7 @@ impl Reader {
         area: Rect,
         document: &PdfDocument,
         dashboard: &Dashboard,
+        graphics: &mut PageGraphics,
     ) {
         let text_area = if let Some(error) = dashboard.write_error(&self.paper.id) {
             let [notice, text] =
@@ -193,11 +218,38 @@ impl Reader {
         };
 
         if self.show_path {
+            graphics.clear();
             let path = format!("Cached PDF\n{}", document.path().display());
             draw_empty_state(frame, text_area, &path);
             return;
         }
 
+        let source = NonZeroUsize::new(self.position.page).map(|page| (document.path(), page));
+        let message = match graphics.draw(frame, text_area, source, self.position.pdf_scroll_row) {
+            GraphicsStatus::Pdf => return,
+            GraphicsStatus::Text => None,
+            GraphicsStatus::Loading => Some("Rendering PDF page…".to_owned()),
+            GraphicsStatus::Failed(error) => Some(format!("PDF view unavailable. {error}")),
+        };
+
+        let text_area = if let Some(message) = message {
+            let width = usize::from(text_area.width.max(1));
+            let lines = textwrap::wrap(&message, width);
+            let rows = lines.len().min(usize::from(text_area.height)) as u16;
+            let [notice, text] =
+                Layout::vertical([Constraint::Length(rows), Constraint::Fill(1)]).areas(text_area);
+
+            let lines = lines.into_iter().map(Line::from).collect::<Vec<_>>();
+            frame.render_widget(Paragraph::new(lines).fg(MUTED), notice);
+            text
+        } else {
+            text_area
+        };
+
+        self.draw_page_text(frame, text_area, document);
+    }
+
+    fn draw_page_text(&self, frame: &mut Frame, text_area: Rect, document: &PdfDocument) {
         let page = &document.pages()[self.position.page - 1];
         if page.is_empty() {
             draw_empty_state(

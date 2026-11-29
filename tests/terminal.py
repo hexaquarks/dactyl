@@ -49,7 +49,13 @@ def test_sigterm_restores_terminal(binary=BINARY):
         termios.tcsetwinsize(slave, (12, 96))
         original_settings = terminal_settings(slave)
 
-        with subprocess.Popen([binary], stdin=slave, stdout=slave, stderr=slave) as child:
+        # Test a text terminal that never replies to the graphics probe.
+        environment = os.environ.copy()
+        for variable in ("HERDR_PANE_ID", "NO_COLOR", "TMUX", "TMUX_PANE"):
+            environment.pop(variable, None)
+        environment.update(TERM="xterm-256color", TERM_PROGRAM="dactyl-test")
+
+        with subprocess.Popen([binary], stdin=slave, stdout=slave, stderr=slave, env=environment) as child:
             try:
                 output = read_until(master, b"No saved papers")
                 assert b"No saved papers" in output, "Dactyl did not draw its initial workspace"

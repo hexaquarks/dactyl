@@ -1,5 +1,6 @@
 pub mod arxiv;
 pub mod library;
+mod page_graphics;
 pub mod paper;
 mod paper_files;
 pub mod pdf;

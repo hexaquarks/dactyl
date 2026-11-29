@@ -5,7 +5,10 @@ use std::sync::{
 };
 use std::time::Duration;
 
-use crossterm::event::{self, Event};
+use crossterm::{
+    SynchronizedUpdate,
+    event::{self, Event},
+};
 use dactyl::{
     arxiv::{Client, Completion},
     workspace::Workspace,
@@ -13,6 +16,7 @@ use dactyl::{
 use ratatui::DefaultTerminal;
 
 const EVENT_POLL_INTERVAL: Duration = Duration::from_millis(50);
+const GRAPHICS_POLL_INTERVAL: Duration = Duration::from_millis(8);
 
 fn main() -> io::Result<()> {
     let shutdown_requested = Arc::new(AtomicBool::new(false));
@@ -23,8 +27,11 @@ fn main() -> io::Result<()> {
     )?;
 
     let mut workspace = Workspace::local()?;
-    let session =
-        ratatui::try_init().and_then(|terminal| run(terminal, &mut workspace, &shutdown_requested));
+    let session = ratatui::try_init().and_then(|terminal| {
+        // Preserve the original terminal mode before a graphics probe can time out.
+        workspace.detect_pdf_graphics();
+        run(terminal, &mut workspace, &shutdown_requested)
+    });
     let restored = ratatui::try_restore();
 
     session.and(restored)
@@ -35,17 +42,36 @@ fn run(
     workspace: &mut Workspace,
     shutdown_requested: &AtomicBool,
 ) -> io::Result<()> {
+    let session = run_events(&mut terminal, workspace, shutdown_requested);
+    let cleanup = workspace.stop_pdf_graphics(terminal.backend_mut());
+
+    session.and(cleanup)
+}
+
+fn run_events(
+    terminal: &mut DefaultTerminal,
+    workspace: &mut Workspace,
+    shutdown_requested: &AtomicBool,
+) -> io::Result<()> {
     let arxiv = Client::start()?;
     let mut redraw = true;
 
     while !shutdown_requested.load(Ordering::Relaxed) {
         let discovery_changed = update_discovery(workspace, &arxiv);
         if workspace.poll() || discovery_changed || redraw {
-            terminal.draw(|frame| workspace.draw(frame))?;
+            io::stdout().sync_update(|_| -> io::Result<()> {
+                terminal.draw(|frame| workspace.draw(frame))?;
+                workspace.flush_pdf_graphics(terminal.backend_mut())
+            })??;
         }
         redraw = false;
 
-        if !event::poll(EVENT_POLL_INTERVAL)? {
+        let poll_interval = if workspace.pdf_graphics_pending() {
+            GRAPHICS_POLL_INTERVAL
+        } else {
+            EVENT_POLL_INTERVAL
+        };
+        if !event::poll(poll_interval)? {
             continue;
         }
 
