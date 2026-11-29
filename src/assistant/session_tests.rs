@@ -96,7 +96,7 @@ fn lifecycle_reports_only_validated_turns_and_identifies_the_dispatch_provider()
     assert_eq!(turn.question, "q");
     assert_eq!(turn.answer, "**The threshold**\n[PDF p. 1]");
     assert_eq!(turn.cited_pages, [1]);
-    assert_eq!(assistant.turns(), [turn.clone()]);
+    assert_eq!(assistant.turns(), std::slice::from_ref(turn));
 }
 
 #[test]
