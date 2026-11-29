@@ -1,19 +1,31 @@
+// Adapted from Texo 0.4.0 chat_view.rs and chat_transcript.rs. See LICENSE.
+
+mod markdown;
+
 use ratatui::{
     Frame,
-    layout::{Constraint, Layout, Position, Rect},
-    style::{Color, Style, Stylize},
+    layout::{Constraint, Layout, Margin, Position, Rect},
+    style::{Color, Style},
     text::{Line, Span},
-    widgets::{Paragraph, Wrap},
+    widgets::{Block, Padding, Paragraph, Wrap},
 };
+
+use crate::theme;
 
 use super::Assistant;
 use super::prompt::Turn;
-use super::session::Conversation;
+use super::session::{Conversation, Notice};
 
-const COMPOSER_HEIGHT: u16 = 1;
-const MIN_HINTS_HEIGHT: u16 = 7;
-const HINT_ROWS: u16 = 2;
-const FULL_HINTS_WIDTH: u16 = 22;
+const MODEL_LABEL: &str = "GPT-6.2 Sol";
+const CHAT_TITLE: &str = "dactyl / chat";
+const PROMPT: &str = "› ";
+const CONTINUATION: &str = "   ";
+const PROMPT_WIDTH: u16 = 2;
+const COMPOSER_ROWS: u16 = 1;
+const INPUT_VERTICAL_PADDING: u16 = 1;
+const MIN_PADDED_COMPOSER_WIDTH: u16 = 38;
+const MIN_PADDED_CHAT_HEIGHT: u16 = 15;
+const MIN_HISTORY_ROWS: u16 = 6;
 
 impl Assistant {
     pub fn draw(
@@ -22,90 +34,169 @@ impl Assistant {
         area: Rect,
         current_page: Option<usize>,
         focused: bool,
-        accent: Color,
-        muted: Color,
+        _accent: Color,
+        _muted: Color,
     ) {
         if area.is_empty() {
             return;
         }
 
+        frame.render_widget(Block::default().style(theme::text()), area);
+        let inner = chat_content(area);
         let (Some(conversation), Some(page)) = (self.conversation(), current_page) else {
-            frame.render_widget(wrapped("Open a paper to ask about it.").fg(muted), area);
+            draw_heading(frame, first_row(inner), focused, None);
+            let message_area = Rect::new(
+                inner.x,
+                inner.y + 1,
+                inner.width,
+                inner.height.saturating_sub(1),
+            );
+            frame.render_widget(
+                wrapped("Open a paper to ask about it.").style(theme::muted()),
+                message_area,
+            );
             return;
         };
 
-        let feedback = self.feedback().fg(accent);
-        let heading_height = u16::from(area.height > COMPOSER_HEIGHT);
-        let feedback_capacity = feedback_capacity(area);
-        let feedback_height = line_count(&feedback, area.width).min(feedback_capacity);
-        let hints_height = if area.height >= MIN_HINTS_HEIGHT
-            && feedback_capacity.saturating_sub(feedback_height) >= HINT_ROWS
-        {
-            HINT_ROWS
+        let feedback = self.feedback();
+        let feedback_height = line_count(&feedback, inner.width).min(feedback_capacity(inner));
+        let remaining = inner.height.saturating_sub(feedback_height + COMPOSER_ROWS);
+        let heading_height = u16::from(remaining >= 1);
+        let model_height = u16::from(remaining >= 2);
+        let spare_rows = remaining.saturating_sub(heading_height + model_height);
+        let padded = inner.width >= MIN_PADDED_COMPOSER_WIDTH && spare_rows > MIN_HISTORY_ROWS;
+
+        let hints = chat_hints(
+            conversation.level.label(),
+            inner.width,
+            focused,
+            self.is_pending(),
+        );
+        let hints_height = hints.len().min(usize::from(spare_rows.saturating_sub(1))) as u16;
+        let padding = if padded && spare_rows > MIN_HISTORY_ROWS + hints_height {
+            INPUT_VERTICAL_PADDING
         } else {
             0
         };
+        let header_gap =
+            u16::from(padded && spare_rows > MIN_HISTORY_ROWS + hints_height + padding * 2);
 
-        let [heading, transcript, feedback_area, composer, hints] = Layout::vertical([
+        let [heading, _, history, feedback_area, controls, input, model] = Layout::vertical([
             Constraint::Length(heading_height),
+            Constraint::Length(header_gap),
             Constraint::Fill(1),
             Constraint::Length(feedback_height),
-            Constraint::Length(COMPOSER_HEIGHT),
             Constraint::Length(hints_height),
+            Constraint::Length(COMPOSER_ROWS + padding * 2),
+            Constraint::Length(model_height),
         ])
-        .areas(area);
+        .areas(inner);
 
-        draw_heading(frame, heading, conversation, page, accent, muted);
-        draw_transcript(frame, transcript, conversation, self.turns(), accent, muted);
+        draw_heading(frame, heading, focused, Some(page));
+        draw_transcript(frame, history, conversation, self.turns(), !padded);
         frame.render_widget(feedback, feedback_area);
+        frame.render_widget(Paragraph::new(hints), controls);
         draw_composer(
             frame,
-            composer,
+            input,
             &conversation.draft,
             focused && !self.is_pending(),
-            accent,
-            muted,
+            padding,
         );
-        draw_hints(frame, hints, muted);
+        frame.render_widget(
+            Paragraph::new(format!(" {MODEL_LABEL}")).style(theme::muted()),
+            model,
+        );
     }
 
     pub(crate) fn feedback_fits(&self, area: Rect) -> bool {
-        line_count(&self.feedback(), area.width) <= feedback_capacity(area)
+        let inner = chat_content(area);
+        line_count(&self.feedback(), inner.width) <= feedback_capacity(inner)
     }
 
     fn feedback(&self) -> Paragraph<'static> {
-        let status = if self.is_pending() {
-            "Waiting for Codex. Esc cancels.".to_owned()
-        } else {
-            self.notice()
-                .map(|notice| notice.to_string())
-                .unwrap_or_default()
+        if self.is_pending() {
+            let mut label = Line::from(vec![
+                Span::styled(" ◦ ", theme::muted()),
+                Span::styled("Waiting for reply  ", theme::muted()),
+            ]);
+            label.extend(theme::shortcuts(&[("Esc", "cancel")]).spans);
+            return wrapped(label);
+        }
+
+        let Some(notice) = self.notice() else {
+            return Paragraph::default();
+        };
+        let (marker, style) = match notice {
+            Notice::Failed(_) => ("! ", Style::new().fg(theme::ERROR)),
+            Notice::Cancelled => ("– ", theme::muted()),
+            Notice::NoEvidence => ("", theme::muted()),
         };
 
-        wrapped(status)
+        wrapped(format!("{marker}{notice}")).style(style)
     }
 }
 
-fn feedback_capacity(area: Rect) -> u16 {
-    let heading_height = u16::from(area.height > COMPOSER_HEIGHT);
-
-    area.height.saturating_sub(heading_height + COMPOSER_HEIGHT)
+fn chat_content(area: Rect) -> Rect {
+    if area.height >= MIN_PADDED_CHAT_HEIGHT && area.width >= MIN_PADDED_COMPOSER_WIDTH {
+        area.inner(Margin::new(theme::PANEL_PADDING, INPUT_VERTICAL_PADDING))
+    } else {
+        area
+    }
 }
 
-fn draw_heading(
-    frame: &mut Frame,
-    area: Rect,
-    conversation: &Conversation,
-    page: usize,
-    accent: Color,
-    muted: Color,
-) {
-    let heading = Line::from(vec![
-        Span::styled(conversation.level.label(), Style::new().fg(accent).bold()),
-        Span::styled(format!("  PDF {page}"), Style::new().fg(muted)),
-    ]);
+fn first_row(area: Rect) -> Rect {
+    Rect::new(area.x, area.y, area.width, area.height.min(1))
+}
 
-    frame.render_widget(heading, area);
+fn feedback_capacity(area: Rect) -> u16 {
+    area.height.saturating_sub(COMPOSER_ROWS)
+}
+
+fn draw_heading(frame: &mut Frame, area: Rect, focused: bool, page: Option<usize>) {
+    frame.render_widget(
+        Paragraph::new(CHAT_TITLE).style(theme::pane_title(focused)),
+        area,
+    );
+
+    if let Some(page) = page {
+        let context = Line::styled(format!("PDF {page}"), theme::muted()).right_aligned();
+        if CHAT_TITLE.len() + 2 + context.width() <= usize::from(area.width) {
+            frame.render_widget(context, area);
+        }
+    }
+}
+
+fn chat_hints(level: &str, width: u16, focused: bool, pending: bool) -> Vec<Line<'static>> {
+    let level_and_name = format!("Level: {level}");
+    let full_level = theme::shortcuts(&[("←→", &level_and_name)]);
+    let level = if full_level.width() <= usize::from(width) {
+        full_level
+    } else {
+        theme::shortcuts(&[("←→", level)])
+    };
+    if !focused || pending {
+        return vec![level];
+    }
+
+    let mut explain = level.clone();
+    explain.push_span("  ");
+    explain.extend(theme::shortcuts(&[("Ctrl+E", "Explain")]).spans);
+    let full_ask_and_read = theme::shortcuts(&[("Enter", "Ask"), ("↑↓", "Read")]);
+    let ask_and_read = if full_ask_and_read.width() <= usize::from(width) {
+        full_ask_and_read
+    } else {
+        Line::styled("Enter Ask  ↑↓ Read", theme::muted())
+    };
+    if explain.width() <= usize::from(width) {
+        vec![explain, ask_and_read]
+    } else {
+        vec![
+            level,
+            theme::shortcuts(&[("Ctrl+E", "Explain")]),
+            ask_and_read,
+        ]
+    }
 }
 
 fn draw_transcript(
@@ -113,94 +204,222 @@ fn draw_transcript(
     area: Rect,
     conversation: &Conversation,
     turns: &[Turn],
-    accent: Color,
-    muted: Color,
+    compact: bool,
 ) {
     if area.is_empty() {
         return;
     }
+
     if turns.is_empty() {
-        frame.render_widget(
-            wrapped("Ask about a result, method, or passage.").fg(muted),
-            area,
-        );
+        let introduction =
+            "Ask Dactyl about the open paper.\nExplain the current PDF page at your reading level.";
+        frame.render_widget(wrapped(introduction).style(theme::muted()), area);
         return;
     }
 
-    let mut lines = Vec::new();
+    let mut rows = Vec::new();
     let mut latest_turn = 0;
 
     for turn in turns {
-        latest_turn = lines.len();
-        lines.push(Line::styled(&turn.question, Style::new().fg(accent).bold()));
-        lines.extend(turn.answer.lines().map(Line::raw));
-        lines.push(Line::default());
+        latest_turn = rows.len();
+        rows.extend(transcript_rows(turn, area.width, compact));
+        rows.push(Line::default());
     }
-    lines.pop();
+    rows.pop();
 
-    let offset = conversation.scroll.get().unwrap_or_else(|| {
-        // A new reply starts at its first line so long answers do not open at the end.
-        let earlier_turns = Paragraph::new(lines[..latest_turn].to_vec()).wrap(Wrap { trim: true });
+    // Open each new turn at its beginning so long replies can be read in order.
+    let last_offset = rows.len().saturating_sub(usize::from(area.height));
+    let offset = conversation
+        .scroll
+        .get()
+        .map(usize::from)
+        .unwrap_or(latest_turn);
+    let offset = offset.min(last_offset).min(usize::from(u16::MAX));
 
-        line_count(&earlier_turns, area.width)
-    });
-    let transcript = Paragraph::new(lines).wrap(Wrap { trim: true });
-    let last_offset = line_count(&transcript, area.width).saturating_sub(area.height);
-    let offset = offset.min(last_offset);
-
-    conversation.scroll.set(Some(offset));
-    frame.render_widget(transcript.scroll((offset, 0)), area);
+    conversation.scroll.set(Some(offset as u16));
+    frame.render_widget(Paragraph::new(rows).scroll((offset as u16, 0)), area);
 }
 
-fn draw_composer(
-    frame: &mut Frame,
-    area: Rect,
-    draft: &str,
-    focused: bool,
-    accent: Color,
-    muted: Color,
-) {
-    if area.is_empty() {
+fn transcript_rows(turn: &Turn, width: u16, compact: bool) -> Vec<Line<'static>> {
+    let width = usize::from(width)
+        .saturating_sub(CONTINUATION.len() + 1)
+        .max(1);
+    let prompt_style = theme::text().fg(theme::ACCENT).bg(theme::ELEVATED);
+    let mut rows = Vec::new();
+
+    if !compact {
+        rows.push(Line::styled("", prompt_style));
+    }
+
+    let question = wrap_text(&turn.question, width, &[]);
+    rows.extend(with_marker(question, Span::raw(" > "), prompt_style));
+
+    if !compact {
+        rows.push(Line::styled("", prompt_style));
+    }
+
+    rows.push(Line::default());
+
+    let answer = answer_rows(&turn.answer, width);
+    let reply_marker = Span::styled(" • ", Style::new().fg(theme::GREEN));
+    rows.extend(with_marker(answer, reply_marker, theme::text()));
+
+    rows
+}
+
+fn with_marker<'a>(
+    rows: Vec<Line<'a>>,
+    first_marker: Span<'a>,
+    style: Style,
+) -> impl Iterator<Item = Line<'a>> {
+    rows.into_iter().enumerate().map(move |(index, mut line)| {
+        let marker = if index == 0 {
+            first_marker.clone()
+        } else {
+            Span::raw(CONTINUATION)
+        };
+        line.spans.insert(0, marker);
+        line.style(style)
+    })
+}
+
+fn answer_rows(answer: &str, width: usize) -> Vec<Line<'static>> {
+    let mut rows = Vec::new();
+    let mut provider_text = Vec::new();
+
+    // Dactyl appends physical page citations after validation. Keep these rows outside
+    // Markdown, including when a provider leaves a fence open or supplies link references.
+    for line in answer.lines() {
+        if line.starts_with("[PDF p. ") {
+            append_markdown_rows(&mut rows, &provider_text.join("\n"), width);
+            provider_text.clear();
+            rows.extend(wrap_text(line, width, &[]));
+        } else if line == "Evidence limit" {
+            append_markdown_rows(&mut rows, &provider_text.join("\n"), width);
+            provider_text.clear();
+            rows.push(Line::styled("Evidence limit", theme::muted()));
+        } else {
+            provider_text.push(line);
+        }
+    }
+    append_markdown_rows(&mut rows, &provider_text.join("\n"), width);
+
+    rows
+}
+
+fn append_markdown_rows(rows: &mut Vec<Line<'static>>, source: &str, width: usize) {
+    let leading_gap = !rows.is_empty() && source.starts_with('\n');
+    let markdown = markdown::Markdown::parse(source);
+    if markdown.text.is_empty() {
+        return;
+    }
+
+    if leading_gap {
+        rows.push(Line::default());
+    }
+
+    rows.extend(wrap_text(&markdown.text, width, &markdown.styles));
+}
+
+fn wrap_text(text: &str, width: usize, styles: &[markdown::StyledText]) -> Vec<Line<'static>> {
+    let mut rows = Vec::new();
+    let mut line_start = 0;
+    let options =
+        textwrap::Options::new(width).word_splitter(textwrap::WordSplitter::NoHyphenation);
+
+    for physical_line in text.split_inclusive('\n') {
+        let paragraph = physical_line.trim_end_matches('\n');
+        let mut next_byte = 0;
+
+        for wrapped in textwrap::wrap(paragraph, &options) {
+            // With no inserted hyphens or indentation, each wrapped row is a source slice.
+            let skipped = paragraph[next_byte..]
+                .find(wrapped.as_ref())
+                .expect("wrapped source row");
+            let start = next_byte + skipped;
+            let end = start + wrapped.len();
+
+            rows.push(styled_row(
+                text,
+                styles,
+                line_start + start,
+                line_start + end,
+            ));
+            next_byte = end;
+        }
+
+        line_start += physical_line.len();
+    }
+
+    rows
+}
+
+fn styled_row(
+    text: &str,
+    styles: &[markdown::StyledText],
+    start: usize,
+    end: usize,
+) -> Line<'static> {
+    if styles.is_empty() {
+        return Line::raw(text[start..end].to_owned());
+    }
+
+    let first = styles.partition_point(|span| span.bytes.end <= start);
+    let spans = styles[first..]
+        .iter()
+        .take_while(|span| span.bytes.start < end)
+        .map(|span| {
+            let start = span.bytes.start.max(start);
+            let end = span.bytes.end.min(end);
+
+            Span::styled(text[start..end].to_owned(), span.style)
+        })
+        .collect::<Vec<_>>();
+    Line::from(spans)
+}
+
+fn input_block(padding: u16, inset: u16) -> Block<'static> {
+    Block::default()
+        .style(Style::new().bg(theme::BUTTON))
+        .padding(Padding::new(PROMPT_WIDTH + inset, inset, padding, padding))
+}
+
+fn draw_composer(frame: &mut Frame, area: Rect, draft: &str, focused: bool, padding: u16) {
+    let inset = u16::from(padding > 0);
+    let block = input_block(padding, inset);
+    let content = block.inner(area);
+    frame.render_widget(block, area);
+
+    let prompt = Rect::new(
+        area.x + inset,
+        area.y + padding,
+        area.width.min(PROMPT_WIDTH),
+        1,
+    );
+    frame.render_widget(
+        Span::styled(PROMPT, Style::new().fg(theme::TEAL).bg(theme::BUTTON)),
+        prompt,
+    );
+    if content.is_empty() {
         return;
     }
 
     let text = if draft.is_empty() {
-        Span::styled("Type a question", Style::new().fg(muted))
+        Line::styled("Type a question", theme::muted())
     } else {
-        Span::raw(draft)
+        Line::styled(draft, Style::new().fg(theme::TEXT))
     };
-    let composer = Line::from(vec![Span::styled("> ", Style::new().fg(accent)), text]);
-    let draft_width = Line::raw(draft).width();
-    let cursor_column = "> ".len() + draft_width;
-    let last_column = area.width.saturating_sub(1);
-    let cursor_column = u16::try_from(cursor_column).unwrap_or(u16::MAX);
-    let horizontal_offset = cursor_column.saturating_sub(last_column);
-
-    frame.render_widget(
-        Paragraph::new(composer).scroll((0, horizontal_offset)),
-        area,
-    );
+    let draft_width = u16::try_from(Line::raw(draft).width()).unwrap_or(u16::MAX);
+    let last_column = content.width - 1;
+    let offset = draft_width.saturating_sub(last_column);
+    frame.render_widget(Paragraph::new(text).scroll((0, offset)), content);
 
     if focused {
         frame.set_cursor_position(Position::new(
-            area.x + cursor_column.min(last_column),
-            area.y,
+            content.x + draft_width.min(last_column),
+            content.y,
         ));
     }
-}
-
-fn draw_hints(frame: &mut Frame, area: Rect, muted: Color) {
-    if area.is_empty() {
-        return;
-    }
-
-    let hints = if area.width >= FULL_HINTS_WIDTH {
-        "Enter Ask   ←→ Level\nCtrl+E Explain ↑↓ Read"
-    } else {
-        "Enter Ask\nCtrl+E Explain"
-    };
-
-    frame.render_widget(Paragraph::new(hints).fg(muted), area);
 }
 
 fn wrapped(text: impl Into<ratatui::text::Text<'static>>) -> Paragraph<'static> {

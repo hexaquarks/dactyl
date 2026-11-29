@@ -330,7 +330,7 @@ fn compact_pane_shows_the_level_question_and_physical_page_citation() {
     let request = requests.recv_timeout(FIXTURE_TIMEOUT).unwrap();
     request
         .reply
-        .send(Ok(supported("Ten photons.", 1)))
+        .send(Ok(supported("**Ten photons.**", 1)))
         .unwrap();
     finish(&mut assistant);
     key(
@@ -347,8 +347,12 @@ fn compact_pane_shows_the_level_question_and_physical_page_citation() {
         .unwrap();
 
     let screen = terminal.backend().to_string();
+    assert!(screen.contains("dactyl / chat"));
     assert!(screen.contains("Intermediate"));
     assert!(screen.contains("[PDF p. 1]"));
-    assert!(screen.contains("> q"));
-    assert!(screen.contains("Ctrl+E Explain"));
+    assert!(screen.contains("• Ten photons."));
+    assert!(!screen.contains("**Ten photons.**"));
+    assert!(screen.contains("› q"));
+    assert!(screen.contains("GPT-6.2 Sol"));
+    assert!(screen.contains("Ctrl+E") && screen.contains("Explain"));
 }

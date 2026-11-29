@@ -25,6 +25,10 @@ fn reader_keys_turn_pages_scroll_and_return_to_the_dashboard() {
     workspace.open(profile.paper("Galaxy paper", 1));
 
     wait_for_screen(&mut workspace, PAGE_ONE);
+    let ready = render(&workspace);
+    assert!(ready.contains("PDF current"));
+    assert!(ready.contains(" Save  s "));
+    assert!(ready.contains(" PDF path  p "));
 
     press(&mut workspace, KeyCode::Down);
     assert_eq!(workspace.active_document().unwrap().2.line, 1);
@@ -125,6 +129,7 @@ fn compact_reader_keeps_page_controls_and_can_return_to_dashboard() {
     let compact = render_at(&workspace, 40, 12);
     assert!(compact.contains("Page 2 / 3"));
     assert!(compact.contains("no extractable text"));
+    assert!(compact.contains("Save"));
 
     press(&mut workspace, KeyCode::Esc);
     let dashboard = render_at(&workspace, 40, 12);
