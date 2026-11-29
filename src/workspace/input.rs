@@ -186,13 +186,7 @@ impl Workspace {
                 return true;
             }
             if let Some((focus, area)) = pane {
-                self.focus_pane(focus);
-                if focus == Focus::Navigation
-                    && self.sidebar.select_at(area, mouse.row, &self.dashboard)
-                    && let Some(action) = self.sidebar.activate(&self.dashboard)
-                {
-                    self.apply_sidebar_action(action);
-                }
+                self.handle_pane_click(focus, area, point);
                 return true;
             }
         }
@@ -200,6 +194,30 @@ impl Workspace {
             return self.scroll_pane(focus, mouse.kind);
         }
         false
+    }
+
+    fn handle_pane_click(&mut self, focus: Focus, area: Rect, point: Position) {
+        self.focus_pane(focus);
+
+        match focus {
+            Focus::Navigation => {
+                if self.sidebar.select_at(area, point.y, &self.dashboard)
+                    && let Some(action) = self.sidebar.activate(&self.dashboard)
+                {
+                    self.apply_sidebar_action(action);
+                }
+            }
+            Focus::Content => {
+                let key = self.reader.as_ref().and_then(|reader| {
+                    let content = view::pane_content(area);
+                    reader.toolbar_key(content, point.x, point.y, &self.graphics.borrow())
+                });
+                if let Some(key) = key {
+                    self.handle_content_key(key);
+                }
+            }
+            Focus::Assistant => {}
+        }
     }
 
     fn scroll_pane(&mut self, focus: Focus, mouse: MouseEventKind) -> bool {

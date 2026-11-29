@@ -20,7 +20,6 @@ import zlib
 ROOT = Path(__file__).resolve().parents[1]
 PAPER_ID = "2501.01234v1"
 TIMEOUT = 10
-WIDE_LAYOUT_COLUMNS = 88
 SCROLL_STEPS = 8
 PROBE = b"\x1b[5n"
 KITTY_REPLY = b"\x1b_Gi=31;OK\x1b\\\x1b_Gi=32;OK\x1b\\\x1b[6;24;14t\x1b[0n"
@@ -30,6 +29,7 @@ KITTY_PLACEHOLDER = "\U0010EEEE".encode()
 FRAME_END = b"\x1b[?2026l"
 LEAVE_SCREEN = b"\x1b[?1049l"
 DOWN = b"\x1b[B"
+FOCUS_PDF = b"\x18p"
 
 
 def build_fixture_runner(directory):
@@ -160,15 +160,10 @@ def launch(binary, profile, rows=17, columns=108, herdr=False, shim=None):
             terminal.wait(PROBE)
             terminal.send(KITTY_REPLY)
 
-        wide = columns >= WIDE_LAYOUT_COLUMNS
-        initial = b"PDF terminal fixture" if wide else b"Dashboard"
-        start = terminal.wait(lambda data: initial in data and FRAME_END in data)
+        start = terminal.wait(lambda data: b"PDF terminal fixture" in data and FRAME_END in data)
         assert PROBE not in start
 
-        terminal.send(b"\t")
-        if not wide:
-            terminal.wait(b"PDF terminal fixture")
-        terminal.send(b"\r")
+        terminal.send(FOCUS_PDF + b"\r")
 
         yield terminal
         assert process.wait(timeout=TIMEOUT) == 0
@@ -207,9 +202,11 @@ def test_retry(binary, profile):
     wrapper.chmod(0o755)
 
     with launch(binary, profile, rows=8, columns=50, shim=shim) as terminal:
-        failure = terminal.wait(lambda data: b"PDF view unavailable" in data and FRAME_END in data)
+        # Ratatui paints the keycap and the Retry label with separate ANSI styles.
+        failure = terminal.wait(
+            lambda data: b"PDF view unavailable" in data and b"Retry" in data and FRAME_END in data
+        )
         assert b"29" in failure, failure
-        assert b"r Retry" in failure, failure
 
         terminal.send(b"r")
         retried = terminal.wait(graphic)
@@ -291,7 +288,7 @@ def test_tmux_passthrough(binary, profile):
                 assert PROBE not in start
                 assert_tmux_passthrough(base, setting, inherited)
 
-                terminal.send(b"\t\r")
+                terminal.send(FOCUS_PDF + b"\r")
                 if inherited:
                     terminal.wait(lambda data: graphic(data, frame_end=KITTY_PLACEHOLDER))
                 else:
@@ -347,7 +344,7 @@ def test_tmux_background_preserves_sibling_options(binary, profile):
         assert_tmux_passthrough(base, "off", inherited=False, pane=foreground)
         assert_tmux_passthrough(base, "all", inherited=True, pane=background)
 
-        tmux("send-keys", "-t", background, "Tab", "Enter")
+        tmux("send-keys", "-t", background, "C-x", "p", "Enter")
         wait_for_pane(background, "Portrait page")
         tmux("send-keys", "-t", background, "q")
         wait_for_pane(background, "DACTYL_EXIT=0")

@@ -1,12 +1,16 @@
 use std::num::NonZeroU32;
 use std::ops::ControlFlow;
+use std::path::Path;
+use std::thread;
+use std::time::{Duration, Instant};
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use dactyl::{
+    library::Library,
     paper::{Paper, PaperId},
     workspace::Workspace,
 };
-use ratatui::{Terminal, backend::TestBackend, buffer::Buffer};
+use ratatui::{Terminal, backend::TestBackend, buffer::Buffer, layout::Rect};
 use time::OffsetDateTime;
 
 const COLUMNS: u16 = 120;
@@ -14,6 +18,8 @@ const ROWS: u16 = 28;
 const COMPACT_COLUMNS: u16 = 58;
 const SIDEBAR_WIDTH: u16 = 24;
 const CHAT_LEFT: u16 = 75;
+const WAIT_FOR_WORKER: Duration = Duration::from_secs(5);
+const WORKER_POLL_INTERVAL: Duration = Duration::from_millis(5);
 
 #[test]
 fn prefix_selects_adjacent_panes_and_zooms_only_the_work_area() {
@@ -108,32 +114,40 @@ fn prefix_feedback_and_searchable_help_keep_the_workspace_underneath() {
 }
 
 #[test]
+fn mouse_activates_the_pdf_toolbar_in_the_same_interior_as_rendering() {
+    let profile = tempfile::tempdir().unwrap();
+    let mut workspace = offline_workspace(profile.path());
+    let screen = Rect::new(0, 0, COLUMNS, ROWS);
+    let initial = text(&draw(&workspace, COLUMNS, ROWS));
+    let (row, column) = initial
+        .lines()
+        .enumerate()
+        .find_map(|(row, line)| {
+            let index = line.find("Save")?;
+            Some((row, line[..index].chars().count()))
+        })
+        .expect("PDF toolbar includes a Save button");
+
+    let click = MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: column as u16,
+        row: row as u16,
+        modifiers: KeyModifiers::NONE,
+    };
+    assert!(workspace.handle_mouse(click, screen));
+
+    wait_for_worker(&mut workspace, |workspace| {
+        text(&draw(workspace, COLUMNS, ROWS)).contains("Saved")
+    });
+
+    let saved = Library::new(profile.path().join("library")).load().unwrap();
+    assert_eq!(saved.entries().len(), 1);
+}
+
+#[test]
 fn quit_warns_before_discarding_a_chat_draft() {
     let profile = tempfile::tempdir().unwrap();
-    let pdf = profile.path().join("pdf");
-    std::fs::create_dir(&pdf).unwrap();
-    let id = PaperId::new("2501.01234", NonZeroU32::MIN);
-    std::fs::write(
-        pdf.join(format!("{id}.pdf")),
-        include_bytes!("fixtures/graphics-pages.pdf"),
-    )
-    .unwrap();
-    let mut workspace = Workspace::with_profile(profile.path().join("library"), pdf).unwrap();
-    workspace.open(Paper {
-        id,
-        title: "Parity fixture".to_owned(),
-        authors: vec![],
-        summary: String::new(),
-        categories: vec!["astro-ph.GA".to_owned()],
-        pdf_url: "offline".to_owned(),
-        published_at: OffsetDateTime::UNIX_EPOCH,
-    });
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    while workspace.active_document().is_none() {
-        workspace.poll();
-        assert!(std::time::Instant::now() < deadline);
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
+    let mut workspace = offline_workspace(profile.path());
 
     draw(&workspace, COLUMNS, ROWS);
     prefix(&mut workspace, 'c');
@@ -152,6 +166,46 @@ fn quit_warns_before_discarding_a_chat_draft() {
         workspace.handle_key(KeyEvent::from(KeyCode::Enter)),
         ControlFlow::Break(())
     );
+}
+
+fn offline_workspace(profile: &Path) -> Workspace {
+    let pdf = profile.join("pdf");
+    std::fs::create_dir(&pdf).unwrap();
+    let id = PaperId::new("2501.01234", NonZeroU32::MIN);
+    std::fs::write(
+        pdf.join(format!("{id}.pdf")),
+        include_bytes!("fixtures/graphics-pages.pdf"),
+    )
+    .unwrap();
+
+    let paper = Paper {
+        id,
+        title: "Parity fixture".to_owned(),
+        authors: vec![],
+        summary: String::new(),
+        categories: vec!["astro-ph.GA".to_owned()],
+        pdf_url: "offline".to_owned(),
+        published_at: OffsetDateTime::UNIX_EPOCH,
+    };
+    let mut workspace = Workspace::with_profile(profile.join("library"), pdf).unwrap();
+    workspace.open(paper);
+    wait_for_worker(&mut workspace, |workspace| {
+        workspace.active_document().is_some()
+    });
+
+    workspace
+}
+
+fn wait_for_worker(workspace: &mut Workspace, ready: impl Fn(&Workspace) -> bool) {
+    let deadline = Instant::now() + WAIT_FOR_WORKER;
+    while !ready(workspace) {
+        workspace.poll();
+        assert!(
+            Instant::now() < deadline,
+            "Offline paper work did not finish"
+        );
+        thread::sleep(WORKER_POLL_INTERVAL);
+    }
 }
 
 fn prefix(workspace: &mut Workspace, action: char) {
@@ -186,9 +240,6 @@ fn text(buffer: &Buffer) -> String {
 
 #[test]
 fn mouse_focus_divider_and_picker_routing_follow_the_rendered_workspace() {
-    use crossterm::event::{MouseButton::Left, MouseEvent, MouseEventKind};
-    use ratatui::layout::Rect;
-
     let mut workspace = Workspace::default();
     let screen = Rect::new(0, 0, COLUMNS, ROWS);
     let click = |kind, column, row| MouseEvent {
@@ -199,13 +250,25 @@ fn mouse_focus_divider_and_picker_routing_follow_the_rendered_workspace() {
     };
     draw(&workspace, COLUMNS, ROWS);
 
-    workspace.handle_mouse(click(MouseEventKind::Down(Left), 80, 5), screen);
+    workspace.handle_mouse(
+        click(MouseEventKind::Down(MouseButton::Left), 80, 5),
+        screen,
+    );
     let chat = draw(&workspace, COLUMNS, ROWS);
     assert_eq!(chat[(CHAT_LEFT, 0)].fg, dactyl::theme::ACCENT);
 
-    workspace.handle_mouse(click(MouseEventKind::Down(Left), CHAT_LEFT, 8), screen);
-    workspace.handle_mouse(click(MouseEventKind::Drag(Left), CHAT_LEFT + 6, 8), screen);
-    workspace.handle_mouse(click(MouseEventKind::Up(Left), CHAT_LEFT + 6, 8), screen);
+    workspace.handle_mouse(
+        click(MouseEventKind::Down(MouseButton::Left), CHAT_LEFT, 8),
+        screen,
+    );
+    workspace.handle_mouse(
+        click(MouseEventKind::Drag(MouseButton::Left), CHAT_LEFT + 6, 8),
+        screen,
+    );
+    workspace.handle_mouse(
+        click(MouseEventKind::Up(MouseButton::Left), CHAT_LEFT + 6, 8),
+        screen,
+    );
     let resized = draw(&workspace, COLUMNS, ROWS);
     assert_eq!(resized[(CHAT_LEFT + 6, 0)].symbol(), "┌");
 
@@ -213,7 +276,7 @@ fn mouse_focus_divider_and_picker_routing_follow_the_rendered_workspace() {
     press(&mut workspace, KeyCode::Enter);
     let picker = text(&draw(&workspace, COLUMNS, ROWS));
     assert!(picker.contains("Categories"));
-    workspace.handle_mouse(click(MouseEventKind::Down(Left), 1, 6), screen);
+    workspace.handle_mouse(click(MouseEventKind::Down(MouseButton::Left), 1, 6), screen);
     assert!(text(&draw(&workspace, COLUMNS, ROWS)).contains("Categories"));
     press(&mut workspace, KeyCode::Esc);
     assert_eq!(

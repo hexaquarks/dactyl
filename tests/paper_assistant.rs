@@ -143,7 +143,7 @@ fn dismissing_discover_returns_to_the_existing_assistant_draft() {
     press(&mut workspace, KeyCode::Esc);
 
     let assistant = render(&workspace, 55);
-    assert!(assistant.contains("Assistant"), "{assistant}");
+    assert!(assistant.contains("dactyl / chat"), "{assistant}");
     assert!(assistant.contains("Existing question"), "{assistant}");
     assert!(requests.try_recv().is_err());
 }

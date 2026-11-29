@@ -20,7 +20,7 @@ fn launch_displays_dashboard_with_all_three_panes() {
     assert!(screen.contains("Discover"));
     assert!(screen.contains("Saved papers"));
     assert!(screen.contains("No saved papers"));
-    assert!(screen.contains("Assistant"));
+    assert!(screen.contains("dactyl / chat"));
     assert!(!screen.contains("No results"));
 }
 
@@ -54,17 +54,17 @@ fn compact_layout_shows_each_focused_workspace_pane_in_order() {
     let navigation = render(&workspace, COMPACT_COLUMNS, ROWS);
     assert!(navigation.contains("Dashboard"));
     assert!(navigation.contains("Discover"));
-    assert!(!navigation.contains("Assistant"));
+    assert!(!navigation.contains("dactyl / chat"));
 
     press(&mut workspace, KeyCode::Tab);
     let dashboard = render(&workspace, COMPACT_COLUMNS, ROWS);
     assert!(dashboard.contains("No saved papers"));
     assert!(!dashboard.contains("Discover"));
-    assert!(!dashboard.contains("Assistant"));
+    assert!(!dashboard.contains("dactyl / chat"));
 
     press(&mut workspace, KeyCode::Tab);
     let assistant = render(&workspace, COMPACT_COLUMNS, ROWS);
-    assert!(assistant.contains("Assistant"));
+    assert!(assistant.contains("dactyl / chat"));
 
     press(&mut workspace, KeyCode::Tab);
     let navigation = render(&workspace, COMPACT_COLUMNS, ROWS);
@@ -76,7 +76,7 @@ fn shift_tab_reverses_workspace_focus() {
     let mut workspace = Workspace::default();
     let back_tab = KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT);
     assert_eq!(workspace.handle_key(back_tab), ControlFlow::Continue(()));
-    assert!(render(&workspace, COMPACT_COLUMNS, ROWS).contains("Assistant"));
+    assert!(render(&workspace, COMPACT_COLUMNS, ROWS).contains("dactyl / chat"));
 
     assert_eq!(workspace.handle_key(back_tab), ControlFlow::Continue(()));
     assert!(render(&workspace, COMPACT_COLUMNS, ROWS).contains("No saved papers"));
@@ -150,7 +150,7 @@ fn tiny_terminal_still_shows_the_focused_pane() {
 
     let screen = render(&workspace, 12, 1);
 
-    assert!(screen.contains("Assistant"));
+    assert!(screen.contains("dactyl"));
     let _ = render(&workspace, 1, 1);
 }
 

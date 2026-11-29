@@ -22,7 +22,6 @@ use crate::theme;
 use super::library::Dashboard;
 use super::view::draw_empty_state;
 
-pub(super) const TITLE: &str = "Paper";
 const MAX_TITLE_ROWS: u16 = 2;
 const TOOLBAR_HEIGHT: u16 = 2;
 const BUTTON_GAP: u16 = 1;
@@ -335,10 +334,6 @@ impl Reader {
         layout
     }
 
-    #[allow(
-        dead_code,
-        reason = "Workspace mouse routing is integrated with the outer pane layout"
-    )]
     pub(super) fn toolbar_key(
         &self,
         area: Rect,

@@ -14,6 +14,9 @@ READ_SIZE = 65536
 LOCAL_FLAGS_INDEX = 3
 ENTER_ALTERNATE_SCREEN = b"\x1b[?1049h"
 LEAVE_ALTERNATE_SCREEN = b"\x1b[?1049l"
+# Crossterm enables SGR mouse reports and must disable them at teardown.
+ENABLE_SGR_MOUSE = b"\x1b[?1006h"
+DISABLE_SGR_MOUSE = b"\x1b[?1006l"
 
 
 def read_until(terminal, marker):
@@ -57,9 +60,10 @@ def test_sigterm_restores_terminal(binary=BINARY):
 
         with subprocess.Popen([binary], stdin=slave, stdout=slave, stderr=slave, env=environment) as child:
             try:
-                output = read_until(master, b"No saved papers")
-                assert b"No saved papers" in output, "Dactyl did not draw its initial workspace"
+                output = read_until(master, b"Dashboard")
+                assert b"Dashboard" in output, "Dactyl did not draw its initial workspace"
                 assert ENTER_ALTERNATE_SCREEN in output
+                assert ENABLE_SGR_MOUSE in output
                 assert terminal_settings(slave) != original_settings, "Dactyl did not enter raw mode"
 
                 # Deliver the signal while Dactyl is waiting for input.
@@ -68,6 +72,7 @@ def test_sigterm_restores_terminal(binary=BINARY):
                 output = read_until(master, LEAVE_ALTERNATE_SCREEN)
                 status = child.wait(timeout=TIMEOUT_SECONDS)
 
+                assert DISABLE_SGR_MOUSE in output
                 restored = terminal_settings(slave) == original_settings
                 left_alternate_screen = LEAVE_ALTERNATE_SCREEN in output
                 assert (status, restored, left_alternate_screen) == (0, True, True), (

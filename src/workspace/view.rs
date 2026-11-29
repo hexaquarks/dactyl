@@ -6,18 +6,14 @@ use ratatui::{
     widgets::{Block, Borders, Paragraph, Wrap},
 };
 
-use crate::theme;
+use crate::theme::{self, ACCENT, MUTED};
 
 use super::{
     Focus, Workspace, discovery,
     keybindings::Prefix,
     library,
     pane_navigation::{MIN_CHAT_HEIGHT, MIN_PANE_WIDTH, MIN_UPPER_HEIGHT, PaneSizes},
-    reader,
 };
-
-// The reader uses these colors until its view is ported.
-pub(super) use crate::theme::{ACCENT, MUTED};
 
 const MULTIPANE_WIDTH: u16 = 100;
 const MULTIPANE_HEIGHT: u16 = 20;
@@ -232,10 +228,9 @@ fn draw_paper(frame: &mut Frame, area: Rect, workspace: &Workspace) {
     let focused = workspace.focus == Focus::Content;
     let inner = draw_pane_border(frame, area, focused);
     if let Some(reader) = &workspace.reader {
-        let content = draw_title(frame, inner, reader::TITLE, focused);
         reader.draw(
             frame,
-            content,
+            inner,
             &workspace.dashboard,
             &mut workspace.graphics.borrow_mut(),
         );
@@ -251,33 +246,23 @@ fn draw_chat(frame: &mut Frame, area: Rect, workspace: &Workspace) {
     }
 
     let focused = workspace.focus == Focus::Assistant;
-    let active_document = workspace.active_document();
-    let inner = pane_content(area);
-    let content = if active_document.is_some() && !workspace.assistant.feedback_fits(inner) {
-        area
+    let current_page = workspace
+        .active_document()
+        .map(|(_, _, position)| position.page);
+    let inner = if workspace.assistant.feedback_fits(pane_content(area)) {
+        draw_pane_border(frame, area, focused)
     } else {
-        let inner = draw_pane_border(frame, area, focused);
-        if active_document.is_some() && !workspace.assistant.feedback_fits(below_header(inner, 1)) {
-            inner
-        } else {
-            draw_title(frame, inner, "Assistant", focused)
-        }
+        area
     };
 
-    if let Some((_, _, position)) = active_document {
-        workspace.assistant.draw(
-            frame,
-            content,
-            Some(position.page),
-            focused && !workspace.overlay_open(),
-            ACCENT,
-            MUTED,
-        );
-    } else if workspace.reader.is_some() {
-        draw_empty_state(frame, content, "Paper text is unavailable.");
-    } else {
-        draw_empty_state(frame, content, "No paper open");
-    }
+    workspace.assistant.draw(
+        frame,
+        inner,
+        current_page,
+        focused && !workspace.overlay_open(),
+        ACCENT,
+        MUTED,
+    );
 }
 
 fn draw_title(frame: &mut Frame, area: Rect, title: &str, focused: bool) -> Rect {
@@ -406,12 +391,6 @@ fn status_message(workspace: &Workspace) -> Line<'static> {
     };
     if retry {
         return theme::shortcuts(&[("r", "Retry")]);
-    }
-    if workspace.focus == Focus::Content
-        && workspace.active_document().is_some()
-        && workspace.graphics.borrow().can_toggle()
-    {
-        return theme::shortcuts(&[("v", "PDF/Text")]);
     }
     Line::default()
 }
