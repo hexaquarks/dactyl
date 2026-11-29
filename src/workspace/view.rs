@@ -1,0 +1,184 @@
+use ratatui::{
+    Frame,
+    layout::{Constraint, Layout, Rect},
+    style::{Color, Style, Stylize},
+    text::{Line, Span},
+    widgets::{Block, BorderType, Padding, Paragraph, Wrap},
+};
+
+use super::{Destination, Focus, Workspace, discovery, library};
+
+const NAVIGATION_WIDTH: u16 = 22;
+const MIN_CONTENT_WIDTH: u16 = 38;
+const ASSISTANT_WIDTH: u16 = 26;
+const PANE_GAP: u16 = 1;
+const WIDE_LAYOUT_WIDTH: u16 =
+    NAVIGATION_WIDTH + MIN_CONTENT_WIDTH + ASSISTANT_WIDTH + 2 * PANE_GAP;
+const MIN_BORDERED_WIDTH: u16 = 16;
+const MIN_BORDERED_HEIGHT: u16 = 4;
+const NAVIGATION_ROWS: u16 = 2;
+const STATUS_HEIGHT: u16 = 1;
+
+const BACKGROUND: Color = Color::Rgb(17, 19, 24);
+const SELECTION: Color = Color::Rgb(31, 42, 61);
+const DIVIDER: Color = Color::Rgb(77, 87, 108);
+const TEXT: Color = Color::Rgb(220, 225, 239);
+const MUTED: Color = Color::Rgb(165, 175, 196);
+const ACCENT: Color = Color::Rgb(146, 188, 255);
+const KEYCAP: Color = Color::Rgb(39, 45, 58);
+
+pub(super) fn draw(frame: &mut Frame, workspace: &Workspace) {
+    let area = frame.area();
+    if area.is_empty() {
+        return;
+    }
+
+    frame.render_widget(Block::new().bg(BACKGROUND).fg(TEXT), area);
+
+    let (body, status) = if area.height >= NAVIGATION_ROWS + STATUS_HEIGHT {
+        let [body, status] =
+            Layout::vertical([Constraint::Fill(1), Constraint::Length(STATUS_HEIGHT)]).areas(area);
+        (body, status)
+    } else {
+        (area, Rect::default())
+    };
+
+    if body.width >= WIDE_LAYOUT_WIDTH && body.height >= MIN_BORDERED_HEIGHT {
+        draw_wide(frame, body, workspace);
+    } else {
+        draw_pane(frame, body, workspace, workspace.focus);
+    }
+
+    if !status.is_empty() {
+        draw_status(frame, status, workspace.focus);
+    }
+}
+
+fn draw_wide(frame: &mut Frame, area: Rect, workspace: &Workspace) {
+    let [navigation, content, assistant] = Layout::horizontal([
+        Constraint::Length(NAVIGATION_WIDTH),
+        Constraint::Fill(1),
+        Constraint::Length(ASSISTANT_WIDTH),
+    ])
+    .spacing(PANE_GAP)
+    .areas(area);
+
+    draw_pane(frame, navigation, workspace, Focus::Navigation);
+    draw_pane(frame, content, workspace, Focus::Content);
+    draw_pane(frame, assistant, workspace, Focus::Assistant);
+}
+
+fn draw_pane(frame: &mut Frame, area: Rect, workspace: &Workspace, pane: Focus) {
+    let title = match pane {
+        Focus::Navigation => "Dactyl",
+        Focus::Content => match workspace.destination {
+            Destination::Dashboard => library::TITLE,
+            Destination::Discover => discovery::TITLE,
+        },
+        Focus::Assistant => "Assistant",
+    };
+
+    if area.width < MIN_BORDERED_WIDTH || area.height < MIN_BORDERED_HEIGHT {
+        if pane == Focus::Navigation
+            && area.height >= NAVIGATION_ROWS
+            && area.width >= MIN_BORDERED_WIDTH
+        {
+            draw_navigation(frame, area, workspace.destination);
+            return;
+        }
+
+        let label = if pane == Focus::Navigation {
+            workspace.destination.label()
+        } else {
+            title
+        };
+
+        frame.render_widget(Paragraph::new(label).fg(ACCENT), area);
+        return;
+    }
+
+    let focused = pane == workspace.focus;
+    let title_color = if focused { ACCENT } else { TEXT };
+    let border_color = if focused { ACCENT } else { DIVIDER };
+    let border = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(Style::new().fg(border_color))
+        .title(Span::styled(
+            format!(" {title} "),
+            Style::new().fg(title_color).bold(),
+        ))
+        .padding(Padding::horizontal(1));
+
+    let inner = border.inner(area);
+    frame.render_widget(border, area);
+
+    match pane {
+        Focus::Navigation => draw_navigation(frame, inner, workspace.destination),
+        Focus::Content => match workspace.destination {
+            Destination::Dashboard => library::draw(frame, inner),
+            Destination::Discover => discovery::draw(frame, inner),
+        },
+        Focus::Assistant => draw_empty_state(frame, inner, "No paper open"),
+    }
+}
+
+fn draw_navigation(frame: &mut Frame, area: Rect, selected: Destination) {
+    let destinations = [Destination::Dashboard, Destination::Discover];
+    let lines = destinations.map(|destination| {
+        if destination == selected {
+            Line::styled(
+                format!(" ▸ {} ", destination.label()),
+                Style::new().fg(ACCENT).bg(SELECTION).bold(),
+            )
+        } else {
+            Line::styled(format!("   {}", destination.label()), Style::new().fg(TEXT))
+        }
+    });
+
+    frame.render_widget(Paragraph::new(lines.to_vec()), area);
+}
+
+pub(super) fn draw_empty_state(frame: &mut Frame, area: Rect, message: &str) {
+    frame.render_widget(
+        Paragraph::new(message).fg(MUTED).wrap(Wrap { trim: true }),
+        area,
+    );
+}
+
+fn draw_status(frame: &mut Frame, area: Rect, focus: Focus) {
+    let mut hints = vec![("Tab", "Focus")];
+    if focus == Focus::Navigation {
+        hints.push(("↑↓", "Navigate"));
+    }
+    hints.push(("q", "Quit"));
+
+    let compact = shortcut_line(&hints);
+    let keys = hints.iter().map(|(key, _)| *key).collect::<Vec<_>>();
+    hints.insert(1, ("Shift+Tab", "Back"));
+    let full = shortcut_line(&hints);
+
+    let width = usize::from(area.width);
+    let line = if full.width() <= width {
+        full
+    } else if compact.width() <= width {
+        compact
+    } else {
+        Line::from(keys.join("  "))
+    };
+
+    frame.render_widget(Paragraph::new(line), area);
+}
+
+fn shortcut_line(bindings: &[(&str, &str)]) -> Line<'static> {
+    let mut spans = Vec::new();
+
+    for (key, action) in bindings {
+        spans.push(Span::styled(
+            format!(" {key} "),
+            Style::new().fg(TEXT).bg(KEYCAP),
+        ));
+        spans.push(Span::styled(format!(" {action}  "), Style::new().fg(MUTED)));
+    }
+
+    Line::from(spans)
+}
