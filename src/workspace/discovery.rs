@@ -1,3 +1,4 @@
+mod form;
 mod tree;
 pub(super) mod view;
 
@@ -146,8 +147,12 @@ impl Discovery {
 
         match (key.code, key.modifiers) {
             (KeyCode::Esc, KeyModifiers::NONE) => *scroll = None,
-            (KeyCode::Up, KeyModifiers::NONE) => *offset = offset.saturating_sub(1),
-            (KeyCode::Down, KeyModifiers::NONE) => *offset = offset.saturating_add(1),
+            (KeyCode::Up | KeyCode::Char('k'), KeyModifiers::NONE) => {
+                *offset = offset.saturating_sub(1)
+            }
+            (KeyCode::Down | KeyCode::Char('j'), KeyModifiers::NONE) => {
+                *offset = offset.saturating_add(1)
+            }
             _ => {}
         }
 
@@ -191,8 +196,14 @@ impl Discovery {
         };
 
         match key {
-            KeyCode::Up => self.result_cursor = self.result_cursor.saturating_sub(1),
-            KeyCode::Down if self.result_cursor + 1 < papers.len() => self.result_cursor += 1,
+            KeyCode::Up | KeyCode::Char('k') => {
+                self.result_cursor = self.result_cursor.saturating_sub(1)
+            }
+            KeyCode::Down | KeyCode::Char('j') => {
+                self.result_cursor = (self.result_cursor + 1).min(papers.len().saturating_sub(1));
+            }
+            KeyCode::Home => self.result_cursor = 0,
+            KeyCode::End => self.result_cursor = papers.len().saturating_sub(1),
             KeyCode::Char('a') if self.selected_paper().is_some() => {
                 self.abstract_scroll.set(Some(0));
             }

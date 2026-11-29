@@ -539,10 +539,8 @@ fn press(workspace: &mut Workspace, key: KeyCode) {
 fn retry_is_first_in_footer(screen: &str) -> bool {
     screen.lines().any(|line| {
         line.trim_matches('"')
-            .trim_matches(|character: char| character.is_whitespace() || character == '│')
-            .split_whitespace()
-            .take(2)
-            .eq(["r", "Retry"])
+            .split('│')
+            .any(|section| section.split_whitespace().take(2).eq(["r", "Retry"]))
     })
 }
 
@@ -551,4 +549,60 @@ fn render(workspace: &Workspace, width: u16, height: u16) -> String {
     terminal.draw(|frame| workspace.draw(frame)).unwrap();
 
     terminal.backend().to_string()
+}
+
+#[test]
+fn picker_matches_texo_form_bounds_and_keeps_workspace_cells_outside() {
+    let mut workspace = Workspace::default();
+    let mut terminal = Terminal::new(TestBackend::new(132, 42)).unwrap();
+    terminal.draw(|frame| workspace.draw(frame)).unwrap();
+    let background = terminal.backend().buffer().clone();
+
+    open_shortcut(&mut workspace);
+    terminal.draw(|frame| workspace.draw(frame)).unwrap();
+    let picker = terminal.backend().buffer();
+
+    // Texo centers a 76-column, 34-row gallery on an ordinary terminal.
+    let bounds = ratatui::layout::Rect::new(28, 4, 76, 34);
+    let corner = &picker[(bounds.x, bounds.y)];
+    assert_eq!(corner.symbol(), "╭");
+    assert_eq!(corner.bg, ratatui::style::Color::Rgb(24, 24, 37));
+    assert_eq!(corner.fg, ratatui::style::Color::Rgb(137, 180, 250));
+    assert_eq!(
+        picker[(bounds.right() - 1, bounds.bottom() - 1)].symbol(),
+        "╯"
+    );
+    assert_eq!(picker[(30, 7)].bg, ratatui::style::Color::Rgb(30, 30, 46));
+    assert_eq!(picker[(30, 35)].symbol(), "─");
+    assert_eq!(picker[(30, 36)].bg, ratatui::style::Color::Rgb(40, 42, 48));
+
+    for position in background.area.positions() {
+        if !bounds.contains(position) {
+            assert_eq!(picker[position], background[position], "{position:?}");
+        }
+    }
+}
+
+#[test]
+fn picker_vim_movement_matches_arrows_and_restores_paper_focus() {
+    let mut workspace = Workspace::default();
+    let request = browse_galaxies(&mut workspace);
+    complete(&mut workspace, request, PAPERS);
+
+    let first = workspace.selected_paper().unwrap().id.clone();
+    press(&mut workspace, KeyCode::Char('j'));
+    let second = workspace.selected_paper().unwrap().id.clone();
+    assert_ne!(first, second);
+
+    press(&mut workspace, KeyCode::Char('k'));
+    assert_eq!(workspace.selected_paper().unwrap().id, first);
+
+    press(&mut workspace, KeyCode::Tab);
+    press(&mut workspace, KeyCode::Char('k'));
+    let categories = render(&workspace, 55, 15);
+    assert!(categories.contains("astro-ph.EP"), "{categories}");
+
+    press(&mut workspace, KeyCode::BackTab);
+    let papers = render(&workspace, 55, 15);
+    assert!(papers.contains("Papers  1 of 2"), "{papers}");
 }

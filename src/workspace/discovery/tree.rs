@@ -61,8 +61,10 @@ impl SubjectTree {
 
     pub(super) fn handle_key(&mut self, key: KeyCode) -> Option<usize> {
         match key {
-            KeyCode::Up => self.move_cursor(false),
-            KeyCode::Down => self.move_cursor(true),
+            KeyCode::Up | KeyCode::Char('k') => self.move_cursor(false),
+            KeyCode::Down | KeyCode::Char('j') => self.move_cursor(true),
+            KeyCode::Home => self.cursor = self.visible(&self.filter).first().copied(),
+            KeyCode::End => self.cursor = self.visible(&self.filter).last().copied(),
             KeyCode::Left => self.collapse_or_go_to_parent(),
             KeyCode::Right => {
                 if let Some(index) = self.cursor
