@@ -5,8 +5,7 @@ use std::thread;
 use crate::paper::{Paper, PaperId};
 use crate::pdf::{PdfCache, PdfDocument};
 
-// A newer selection can open while one slow PDF is still downloading.
-const MAX_ACTIVE_LOADS: usize = 2;
+const MAX_DOWNLOAD_JOBS: usize = 2;
 
 pub(super) struct PdfLoads {
     cache: PdfCache,
@@ -20,15 +19,25 @@ pub(super) enum LoadMode {
     Retry,
 }
 
+#[derive(Clone)]
 struct LoadRequest {
     id: PaperId,
     url: String,
     mode: LoadMode,
+    cache_checked: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LoadScope {
+    DownloadAllowed,
+    CacheOnly,
 }
 
 struct LoadJob {
-    id: PaperId,
-    results: Receiver<io::Result<PdfDocument>>,
+    request: LoadRequest,
+    scope: LoadScope,
+    // A cache-only job returns None when opening the PDF needs a download.
+    results: Receiver<io::Result<Option<PdfDocument>>>,
 }
 
 impl PdfLoads {
@@ -42,21 +51,17 @@ impl PdfLoads {
 
     pub(super) fn request(&mut self, paper: &Paper, mode: LoadMode) {
         self.queued = None;
-        if self.active.iter().any(|job| job.id == paper.id) {
+        if self.active.iter().any(|job| job.request.id == paper.id) {
             return;
         }
 
-        let request = LoadRequest {
+        self.queued = Some(LoadRequest {
             id: paper.id.clone(),
             url: paper.pdf_url.clone(),
             mode,
-        };
-        if self.active.len() < MAX_ACTIVE_LOADS {
-            self.start(request);
-        } else {
-            // Only the most recent selection waits for an available slot.
-            self.queued = Some(request);
-        }
+            cache_checked: false,
+        });
+        self.start_queued();
     }
 
     pub(super) fn cancel_queued(&mut self) {
@@ -65,6 +70,8 @@ impl PdfLoads {
 
     pub(super) fn poll(&mut self, selected: Option<&PaperId>) -> Option<io::Result<PdfDocument>> {
         let mut selected_result = None;
+        let mut needs_download = None;
+
         self.active.retain(|job| {
             let outcome = match job.results.try_recv() {
                 Ok(outcome) => outcome,
@@ -74,33 +81,75 @@ impl PdfLoads {
                 )),
             };
 
-            if selected == Some(&job.id) {
-                selected_result = Some(outcome);
+            if selected == Some(&job.request.id) {
+                match outcome {
+                    Ok(Some(document)) => selected_result = Some(Ok(document)),
+                    Ok(None) => {
+                        let mut request = job.request.clone();
+                        request.cache_checked = true;
+                        needs_download = Some(request);
+                    }
+                    Err(error) => selected_result = Some(Err(error)),
+                }
             }
             false
         });
 
-        if self.active.len() < MAX_ACTIVE_LOADS
-            && let Some(request) = self.queued.take()
-        {
-            self.start(request);
+        if let Some(request) = needs_download {
+            self.queued = Some(request);
         }
+        self.start_queued();
 
         selected_result
     }
 
-    fn start(&mut self, request: LoadRequest) {
+    fn start_queued(&mut self) {
+        let Some(request) = &self.queued else {
+            return;
+        };
+        let download_jobs = self
+            .active
+            .iter()
+            .filter(|job| job.scope == LoadScope::DownloadAllowed)
+            .count();
+        let cache_job_running = self
+            .active
+            .iter()
+            .any(|job| job.scope == LoadScope::CacheOnly);
+
+        let scope = if download_jobs < MAX_DOWNLOAD_JOBS {
+            LoadScope::DownloadAllowed
+        } else if !request.cache_checked && !cache_job_running {
+            // Reserve one local worker when downloads have filled the other slots.
+            LoadScope::CacheOnly
+        } else {
+            return;
+        };
+
+        if let Some(request) = self.queued.take() {
+            self.start(request, scope);
+        }
+    }
+
+    fn start(&mut self, request: LoadRequest, scope: LoadScope) {
         let (finished, results) = mpsc::channel();
         let worker = finished.clone();
         let cache = self.cache.clone();
-        let id = request.id.clone();
+        let job_request = request.clone();
 
         let spawn = thread::Builder::new()
             .name("paper-pdf".into())
             .spawn(move || {
-                let outcome = match request.mode {
-                    LoadMode::Open => cache.open(&request.id, &request.url),
-                    LoadMode::Retry => cache.retry(&request.id, &request.url),
+                let outcome = match (scope, request.mode) {
+                    (LoadScope::CacheOnly, mode) => {
+                        cache.open_cached(&request.id, matches!(mode, LoadMode::Retry))
+                    }
+                    (LoadScope::DownloadAllowed, LoadMode::Open) => {
+                        cache.open(&request.id, &request.url).map(Some)
+                    }
+                    (LoadScope::DownloadAllowed, LoadMode::Retry) => {
+                        cache.retry(&request.id, &request.url).map(Some)
+                    }
                 };
                 let _ = worker.send(outcome);
             });
@@ -109,6 +158,10 @@ impl PdfLoads {
             let _ = finished.send(Err(io::Error::other(message)));
         }
 
-        self.active.push(LoadJob { id, results });
+        self.active.push(LoadJob {
+            request: job_request,
+            scope,
+            results,
+        });
     }
 }

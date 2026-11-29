@@ -356,6 +356,28 @@ fn repeated_dashboard_opens_share_one_in_flight_pdf_request() {
 }
 
 #[test]
+fn a_cached_paper_opens_while_both_download_responses_are_held() {
+    let profile = TestProfile::new();
+    let server = PdfServer::new();
+    let mut workspace = profile.workspace();
+
+    workspace.open(seed_uncached_paper(&profile, &server, 1));
+    let (_, first) = server.accept();
+    press(&mut workspace, KeyCode::Esc);
+    workspace.open(seed_uncached_paper(&profile, &server, 2));
+    let (_, second) = server.accept();
+    press(&mut workspace, KeyCode::Esc);
+
+    let cached = profile.paper("Cached paper", 3);
+    workspace.open(cached.clone());
+    wait_for_screen(&mut workspace, PAGE_ONE);
+    assert_eq!(workspace.active_document().unwrap().0.id, cached.id);
+    server.assert_no_request();
+
+    drop((first, second));
+}
+
+#[test]
 fn distinct_opens_queue_only_the_latest_paper_when_workers_are_busy() {
     let profile = TestProfile::new();
     let server = PdfServer::new();
@@ -374,7 +396,9 @@ fn distinct_opens_queue_only_the_latest_paper_when_workers_are_busy() {
         workspace.poll();
     }
 
-    server.assert_no_request();
+    server.assert_no_request_while(|| {
+        workspace.poll();
+    });
     respond_pdf(first, PDF);
     let (request, latest) = server.accept_while(|| {
         workspace.poll();
@@ -475,10 +499,15 @@ impl PdfServer {
     }
 
     fn assert_no_request(&self) {
+        self.assert_no_request_while(|| {});
+    }
+
+    fn assert_no_request_while(&self, mut poll: impl FnMut()) {
         const NO_REQUEST_WINDOW: Duration = Duration::from_millis(100);
         let deadline = Instant::now() + NO_REQUEST_WINDOW;
 
         while Instant::now() < deadline {
+            poll();
             assert!(self.try_accept().is_none(), "Unexpected PDF request");
             thread::sleep(POLL_INTERVAL);
         }

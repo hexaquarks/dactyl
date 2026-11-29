@@ -33,18 +33,25 @@ impl PdfCache {
         self.load(id, url, true)
     }
 
-    fn load(&self, id: &PaperId, url: &str, repair: bool) -> io::Result<PdfDocument> {
-        let filename = format!("{}.pdf", paper_files::file_stem(id)?);
-        let path = self.directory.join(filename);
+    /// Read the local PDF, or report that opening it would require a download.
+    pub(crate) fn open_cached(
+        &self,
+        id: &PaperId,
+        repair: bool,
+    ) -> io::Result<Option<PdfDocument>> {
+        match self.plan_open(id, repair)? {
+            OpenPlan::Cached(document) => Ok(Some(document)),
+            OpenPlan::Download { .. } => Ok(None),
+        }
+    }
 
-        let corrupt_digest = if path.try_exists()? {
-            match read_cached_pdf(path.clone())? {
-                CachedPdf::Ready(document) => return Ok(document),
-                CachedPdf::Corrupt { digest, .. } if repair => Some(digest),
-                CachedPdf::Corrupt { error, .. } => return Err(error),
-            }
-        } else {
-            None
+    fn load(&self, id: &PaperId, url: &str, repair: bool) -> io::Result<PdfDocument> {
+        let (path, corrupt_digest) = match self.plan_open(id, repair)? {
+            OpenPlan::Cached(document) => return Ok(document),
+            OpenPlan::Download {
+                path,
+                corrupt_digest,
+            } => (path, corrupt_digest),
         };
 
         let (staged, text) = self.stage_download(id, url)?;
@@ -53,6 +60,25 @@ impl PdfCache {
         }
 
         publish_new_pdf(path, staged, text)
+    }
+
+    fn plan_open(&self, id: &PaperId, repair: bool) -> io::Result<OpenPlan> {
+        let filename = format!("{}.pdf", paper_files::file_stem(id)?);
+        let path = self.directory.join(filename);
+        let corrupt_digest = if path.try_exists()? {
+            match read_cached_pdf(path.clone())? {
+                CachedPdf::Ready(document) => return Ok(OpenPlan::Cached(document)),
+                CachedPdf::Corrupt { digest, .. } if repair => Some(digest),
+                CachedPdf::Corrupt { error, .. } => return Err(error),
+            }
+        } else {
+            None
+        };
+
+        Ok(OpenPlan::Download {
+            path,
+            corrupt_digest,
+        })
     }
 
     fn stage_download(
@@ -74,6 +100,14 @@ impl PdfCache {
 
         Ok((staged, text))
     }
+}
+
+enum OpenPlan {
+    Cached(PdfDocument),
+    Download {
+        path: PathBuf,
+        corrupt_digest: Option<String>,
+    },
 }
 
 #[derive(Debug, Eq, PartialEq)]
