@@ -22,4 +22,5 @@ textwrap = "0.16"
 time = { version = "0.3", features = ["parsing", "serde"] }
 
 [target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["event"] }
 signal-hook = { version = "0.3", default-features = false }

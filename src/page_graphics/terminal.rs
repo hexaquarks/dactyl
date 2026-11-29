@@ -1,15 +1,21 @@
 use std::{
     env,
-    ffi::OsString,
     io::{self, IsTerminal, Write},
     num::NonZeroU32,
+};
+
+#[cfg(unix)]
+use std::{
     process::{Command, Stdio},
+    time::{Duration, Instant},
 };
 
 use image::DynamicImage;
 use kitty_graphics_protocol::{Action, Command as GraphicsCommand, DeleteTarget, ESC};
 use ratatui::crossterm::style::Colored;
 use ratatui::layout::Size;
+#[cfg(unix)]
+use ratatui_image::picker::cap_parser::Response;
 use ratatui_image::{
     FontSize,
     picker::{
@@ -24,8 +30,8 @@ use super::raster::{MAX_IMAGE_EDGE_PIXELS, PageSlice};
 const CAPABILITY_QUERY_TIMEOUT_MS: i32 = 500;
 // Kitty's quiet mode suppresses replies so cleanup cannot inject terminal input.
 const NO_PROTOCOL_REPLIES: u8 = 2;
-const TMUX_PASSTHROUGH_OPTION: &str = "allow-passthrough";
-const TMUX_RELIABLE_PASSTHROUGH: &str = "all";
+#[cfg(unix)]
+const PROBE_READ_BYTES: usize = 256;
 
 #[derive(Clone, Copy)]
 pub(super) struct KittyTerminal {
@@ -50,13 +56,8 @@ impl KittyTerminal {
             kitty_compression: true,
             ..QueryStdioOptions::default()
         };
-        let picker = query_terminal(options)?;
-
-        if picker.protocol_type() != ProtocolType::Kitty {
-            return None;
-        }
-
-        let cell = picker.font_size();
+        let terminal = query_terminal(options)?;
+        let cell = terminal.cell;
         if cell.width == 0
             || cell.height == 0
             || u32::from(cell.width.max(cell.height)) > MAX_IMAGE_EDGE_PIXELS
@@ -64,13 +65,7 @@ impl KittyTerminal {
             return None;
         }
 
-        Some(Self {
-            cell,
-            tmux: picker.tmux_detected(),
-            compress: picker
-                .capabilities()
-                .contains(&Capability::KittyCompression),
-        })
+        Some(terminal)
     }
 
     pub(super) fn encode(
@@ -124,77 +119,111 @@ impl KittyTerminal {
     }
 }
 
-fn query_terminal(options: QueryStdioOptions) -> Option<Picker> {
-    // Match the library's tmux detection so an unsupported pane skips its probe entirely.
+fn query_terminal(options: QueryStdioOptions) -> Option<KittyTerminal> {
+    // The picker changes the active pane's options when either tmux hint is present.
     let in_tmux = env::var("TERM").is_ok_and(|term| term.starts_with("tmux"))
         || env::var("TERM_PROGRAM").is_ok_and(|program| program == "tmux");
-    if !in_tmux {
-        return Picker::from_query_stdio_with_options(options).ok();
+    if in_tmux {
+        return query_tmux(options);
     }
 
-    let pane = TmuxPane::with_passthrough()?;
-    let picker = Picker::from_query_stdio_with_options(options);
-
-    // ratatui-image sets a pane-local "on" during the probe. Restore the original
-    // setting before drawing, even if the outer terminal failed to answer.
-    if !pane.restore_passthrough() {
+    let picker = Picker::from_query_stdio_with_options(options).ok()?;
+    if picker.protocol_type() != ProtocolType::Kitty {
         return None;
     }
 
-    picker.ok()
+    Some(KittyTerminal {
+        cell: picker.font_size(),
+        tmux: false,
+        compress: picker
+            .capabilities()
+            .contains(&Capability::KittyCompression),
+    })
 }
 
-struct TmuxPane {
-    id: OsString,
-    local_passthrough: bool,
+#[cfg(not(unix))]
+fn query_tmux(_: QueryStdioOptions) -> Option<KittyTerminal> {
+    None
 }
 
-impl TmuxPane {
-    fn with_passthrough() -> Option<Self> {
-        let id = env::var_os("TMUX_PANE")?;
-        let mut effective = Command::new("tmux");
-        effective
-            .args(["show-options", "-A", "-p", "-v", "-t"])
-            .arg(&id);
+#[cfg(unix)]
+fn query_tmux(options: QueryStdioOptions) -> Option<KittyTerminal> {
+    use rustix::event::{PollFd, PollFlags, Timespec, poll};
 
-        // "on" can drop uploads during redraw. Use text unless the user already allows "all".
-        let effective = read_tmux_passthrough(effective)?;
-        if effective != TMUX_RELIABLE_PASSTHROUGH {
+    // Like the picker, require working Kitty placeholders as well as image uploads.
+    let incomplete_kitty_support = ["WEZTERM_EXECUTABLE", "KONSOLE_VERSION"]
+        .iter()
+        .any(|name| env::var_os(name).is_some_and(|value| !value.is_empty()));
+    if incomplete_kitty_support || tmux_passthrough_setting()? != "all" {
+        return None;
+    }
+
+    let timeout = Duration::from_millis(options.timeout_ms.try_into().ok()?);
+    let query = Parser::query(true, options);
+    {
+        let mut output = io::stdout().lock();
+        output.write_all(query.as_bytes()).ok()?;
+        output.flush().ok()?;
+    }
+
+    // Ratatui has already entered raw mode. Read replies before returning to key events.
+    let input = io::stdin();
+    let mut descriptors = [PollFd::new(&input, PollFlags::IN)];
+    let mut parser = Parser::new();
+    let mut buffer = [0; PROBE_READ_BYTES];
+    let mut supports_kitty = false;
+    let mut cell_size = None;
+    let mut compress = false;
+    let deadline = Instant::now() + timeout;
+
+    while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
+        let wait = Timespec::try_from(remaining).ok()?;
+        if poll(&mut descriptors, Some(&wait)).ok()? == 0 {
             return None;
         }
 
-        let mut local = Command::new("tmux");
-        local.args(["show-options", "-p", "-v", "-t"]).arg(&id);
-
-        let local_passthrough = !read_tmux_passthrough(local)?.is_empty();
-        Some(Self {
-            id,
-            local_passthrough,
-        })
-    }
-
-    fn restore_passthrough(&self) -> bool {
-        let mut command = Command::new("tmux");
-        command.args(["set-option", "-p", "-t"]).arg(&self.id);
-
-        if self.local_passthrough {
-            command.args([TMUX_PASSTHROUGH_OPTION, TMUX_RELIABLE_PASSTHROUGH]);
-        } else {
-            command.args(["-u", TMUX_PASSTHROUGH_OPTION]);
+        if !descriptors[0].revents().contains(PollFlags::IN) {
+            return None;
         }
 
-        command
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|status| status.success())
+        let count = rustix::io::read(&input, &mut buffer[..]).ok()?;
+        if count == 0 {
+            return None;
+        }
+
+        for byte in &buffer[..count] {
+            for response in parser.push(char::from(*byte)) {
+                match response {
+                    Response::Kitty => supports_kitty = true,
+                    Response::KittyCompression => compress = true,
+                    Response::CellSize(Some((width, height))) => {
+                        cell_size = Some(FontSize::new(width, height));
+                    }
+                    Response::Status if supports_kitty => {
+                        return Some(KittyTerminal {
+                            cell: cell_size?,
+                            tmux: true,
+                            compress,
+                        });
+                    }
+                    Response::Status => return None,
+                    _ => {}
+                }
+            }
+        }
     }
+
+    None
 }
 
-fn read_tmux_passthrough(mut command: Command) -> Option<String> {
-    let output = command
-        .arg(TMUX_PASSTHROUGH_OPTION)
+#[cfg(unix)]
+fn tmux_passthrough_setting() -> Option<String> {
+    let pane = env::var_os("TMUX_PANE")?;
+    // "on" can drop uploads during redraw. Check the invoking pane's effective option.
+    let output = Command::new("tmux")
+        .args(["show-options", "-A", "-p", "-v", "-t"])
+        .arg(pane)
+        .arg("allow-passthrough")
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output()

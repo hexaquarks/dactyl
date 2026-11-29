@@ -137,12 +137,19 @@ class Terminal:
         self.wait(LEAVE_SCREEN)
 
 
+def terminal_environment(term):
+    environment = os.environ.copy()
+    for name in (
+        "HERDR_PANE_ID", "KONSOLE_VERSION", "NO_COLOR", "TMUX", "TMUX_PANE", "WEZTERM_EXECUTABLE",
+    ):
+        environment.pop(name, None)
+    environment.update(TERM=term, TERM_PROGRAM="dactyl-pty")
+    return environment
+
+
 @contextmanager
 def launch(binary, profile, rows=17, columns=108, herdr=False, shim=None):
-    environment = os.environ.copy()
-    for name in ("HERDR_PANE_ID", "NO_COLOR", "TMUX", "TMUX_PANE"):
-        environment.pop(name, None)
-    environment.update(TERM="xterm-kitty", TERM_PROGRAM="dactyl-pty")
+    environment = terminal_environment("xterm-kitty")
     if herdr:
         environment.update(HERDR_PANE_ID="test:p1", TERM="xterm-256color", TERM_PROGRAM="herdr")
     if shim:
@@ -264,10 +271,7 @@ def test_tmux_passthrough(binary, profile):
     config.write_text(
         'set-option -g allow-passthrough all\nset-option -g terminal-features "xterm*:RGB"\n'
     )
-    environment = os.environ.copy()
-    for name in ("HERDR_PANE_ID", "NO_COLOR", "TMUX", "TMUX_PANE"):
-        environment.pop(name, None)
-    environment.update(TERM="xterm-256color", TERM_PROGRAM="dactyl-pty")
+    environment = terminal_environment("xterm-256color")
 
     for inherited, setting in ((True, "all"), (False, "off")):
         base = ["tmux", "-L", f"dactyl-pdf-pty-{os.getpid()}-{setting}", "-f", str(config)]
@@ -305,10 +309,59 @@ def test_tmux_passthrough(binary, profile):
             subprocess.run([*base, "kill-server"], capture_output=True)
 
 
-def assert_tmux_passthrough(base, setting, inherited):
-    option = ["-p", "-v", "-t", "graphics:0.0", "allow-passthrough"]
+def test_tmux_background_preserves_sibling_options(binary, profile):
+    create_profile(profile)
+    base = ["tmux", "-L", f"dactyl-pdf-pty-{os.getpid()}-background", "-f", "/dev/null"]
+    environment = terminal_environment("xterm-256color")
+    command = shlex.join([str(binary), str(profile)])
+    command += '; printf "\\nDACTYL_EXIT=%s\\n" "$?"; IFS= read -r unused'
+
+    def tmux(*arguments):
+        output = subprocess.check_output(
+            [*base, *arguments], env=environment, text=True, timeout=TIMEOUT,
+        )
+        return output.strip()
+
+    def wait_for_pane(pane, marker):
+        deadline = time.monotonic() + TIMEOUT
+        screen = ""
+        while time.monotonic() < deadline:
+            screen = tmux("capture-pane", "-p", "-t", pane)
+            if marker in screen:
+                return
+            time.sleep(0.02)
+
+        raise AssertionError(f"Expected {marker!r} in pane {pane}. Last screen:\n{screen}")
+
+    try:
+        foreground = tmux(
+            "new-session", "-d", "-P", "-F", "#{pane_id}",
+            "-s", "graphics", "-x", "108", "-y", "40", "/bin/cat",
+        )
+        tmux("set-option", "-g", "allow-passthrough", "all")
+        tmux("set-option", "-p", "-t", foreground, "allow-passthrough", "off")
+        background = tmux("split-window", "-d", "-P", "-F", "#{pane_id}", "-t", foreground, command)
+
+        wait_for_pane(background, "PDF terminal fixture")
+        assert tmux("display-message", "-p", "-t", "graphics", "#{pane_id}") == foreground
+        assert_tmux_passthrough(base, "off", inherited=False, pane=foreground)
+        assert_tmux_passthrough(base, "all", inherited=True, pane=background)
+
+        tmux("send-keys", "-t", background, "Tab", "Enter")
+        wait_for_pane(background, "Portrait page")
+        tmux("send-keys", "-t", background, "q")
+        wait_for_pane(background, "DACTYL_EXIT=0")
+        assert_tmux_passthrough(base, "off", inherited=False, pane=foreground)
+        assert_tmux_passthrough(base, "all", inherited=True, pane=background)
+    finally:
+        subprocess.run([*base, "kill-server"], capture_output=True)
+
+
+def assert_tmux_passthrough(base, setting, inherited, pane="graphics:0.0"):
+    option = ["-p", "-v", "-t", pane, "allow-passthrough"]
     local_setting = subprocess.check_output([*base, "show-options", *option], text=True).strip()
-    assert local_setting == ("" if inherited else "off")
+    expected_local = "" if inherited else setting
+    assert local_setting == expected_local, (pane, expected_local, local_setting)
 
     effective_setting = subprocess.check_output(
         [*base, "show-options", "-A", *option], text=True,
@@ -320,12 +373,13 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="dactyl-pdf-pty-") as temporary:
         directory = Path(temporary)
         runner = build_fixture_runner(directory)
-        for test in (test_retry, test_resume, test_herdr_opt_in, test_tmux_passthrough):
+        tmux_tests = (test_tmux_passthrough, test_tmux_background_preserves_sibling_options)
+        for test in (test_retry, test_resume, test_herdr_opt_in, *tmux_tests):
             if sys.argv[1:] and test.__name__ not in sys.argv[1:]:
                 continue
 
-            if test == test_tmux_passthrough and not shutil.which("tmux"):
-                print("test_tmux_passthrough skipped. tmux is unavailable.")
+            if test in tmux_tests and not shutil.which("tmux"):
+                print(f"{test.__name__} skipped. tmux is unavailable.")
                 continue
 
             test(runner, directory / test.__name__)
