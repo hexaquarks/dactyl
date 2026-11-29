@@ -17,11 +17,17 @@ pub struct ReadingPosition {
     pub page: usize,
     /// Number of extracted text lines above the visible text.
     pub line: usize,
+    /// Display rows skipped within the current extracted line at the reading width.
+    pub wrapped_line: usize,
 }
 
 impl Default for ReadingPosition {
     fn default() -> Self {
-        Self { page: 1, line: 0 }
+        Self {
+            page: 1,
+            line: 0,
+            wrapped_line: 0,
+        }
     }
 }
 
@@ -68,6 +74,31 @@ impl SavedPapers {
             .find(|entry| entry.paper.id == *id)
             .map(|entry| entry.position)
     }
+
+    pub(crate) fn insert(&mut self, record: SavedPaper) {
+        if let Some(entry) = self
+            .entries
+            .iter_mut()
+            .find(|entry| entry.paper.id == record.paper.id)
+        {
+            *entry = record;
+        } else {
+            self.entries.push(record);
+        }
+
+        self.sort_by_title();
+    }
+
+    fn sort_by_title(&mut self) {
+        self.entries.sort_by(|first, second| {
+            first
+                .paper
+                .title
+                .cmp(&second.paper.title)
+                .then_with(|| first.paper.id.arxiv_id().cmp(second.paper.id.arxiv_id()))
+                .then_with(|| first.paper.id.version().cmp(&second.paper.id.version()))
+        });
+    }
 }
 
 pub struct Library {
@@ -100,14 +131,13 @@ impl Library {
             }
         }
 
-        saved
-            .entries
-            .sort_by(|first, second| first.paper.title.cmp(&second.paper.title));
+        saved.sort_by_title();
         Ok(saved)
     }
 
     pub fn save(&self, mut paper: Paper, position: ReadingPosition) -> io::Result<SavedPaper> {
         let path = self.path(&paper.id)?;
+        let _lock = self.lock_writes()?;
 
         if let Some(existing) = read_optional_record(&path)? {
             paper.categories.extend(existing.paper.categories);
@@ -126,6 +156,7 @@ impl Library {
 
     pub fn update_position(&self, id: &PaperId, position: ReadingPosition) -> io::Result<()> {
         let path = self.path(id)?;
+        let _lock = self.lock_writes()?;
 
         if let Some(mut record) = read_optional_record(&path)? {
             record.position = position;
@@ -141,8 +172,21 @@ impl Library {
         Ok(self.directory.join(filename))
     }
 
-    fn write_record(&self, path: &Path, record: &SavedPaper) -> io::Result<()> {
+    fn lock_writes(&self) -> io::Result<fs::File> {
         fs::create_dir_all(&self.directory)?;
+        let lock = fs::File::options()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(self.directory.join(".lock"))?;
+
+        // Atomic replacements keep readers safe. This lock also protects a writer's read and merge.
+        lock.lock()?;
+
+        Ok(lock)
+    }
+
+    fn write_record(&self, path: &Path, record: &SavedPaper) -> io::Result<()> {
         let data = serde_json::to_vec(record)?;
         let mut staged = NamedTempFile::new_in(&self.directory)?;
 

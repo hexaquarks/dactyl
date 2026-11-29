@@ -6,7 +6,7 @@ use ratatui::{
     widgets::{Block, BorderType, Padding, Paragraph, Wrap},
 };
 
-use super::{Destination, Focus, Workspace, discovery, library};
+use super::{Destination, Focus, Workspace, discovery, library, reader};
 
 const NAVIGATION_WIDTH: u16 = 22;
 const MIN_CONTENT_WIDTH: u16 = 38;
@@ -20,11 +20,11 @@ const NAVIGATION_ROWS: u16 = 2;
 const STATUS_HEIGHT: u16 = 1;
 
 const BACKGROUND: Color = Color::Rgb(17, 19, 24);
-const SELECTION: Color = Color::Rgb(31, 42, 61);
+pub(super) const SELECTION: Color = Color::Rgb(31, 42, 61);
 const DIVIDER: Color = Color::Rgb(77, 87, 108);
 const TEXT: Color = Color::Rgb(220, 225, 239);
-const MUTED: Color = Color::Rgb(165, 175, 196);
-const ACCENT: Color = Color::Rgb(146, 188, 255);
+pub(super) const MUTED: Color = Color::Rgb(165, 175, 196);
+pub(super) const ACCENT: Color = Color::Rgb(146, 188, 255);
 const KEYCAP: Color = Color::Rgb(39, 45, 58);
 
 pub(super) fn draw(frame: &mut Frame, workspace: &Workspace) {
@@ -50,7 +50,7 @@ pub(super) fn draw(frame: &mut Frame, workspace: &Workspace) {
     }
 
     if !status.is_empty() {
-        draw_status(frame, status, workspace.focus);
+        draw_status(frame, status, workspace);
     }
 }
 
@@ -71,6 +71,7 @@ fn draw_wide(frame: &mut Frame, area: Rect, workspace: &Workspace) {
 fn draw_pane(frame: &mut Frame, area: Rect, workspace: &Workspace, pane: Focus) {
     let title = match pane {
         Focus::Navigation => "Dactyl",
+        Focus::Content if workspace.reader.is_some() => reader::TITLE,
         Focus::Content => match workspace.destination {
             Destination::Dashboard => library::TITLE,
             Destination::Discover => discovery::TITLE,
@@ -114,11 +115,21 @@ fn draw_pane(frame: &mut Frame, area: Rect, workspace: &Workspace, pane: Focus) 
 
     match pane {
         Focus::Navigation => draw_navigation(frame, inner, workspace.destination),
+        Focus::Content if let Some(reader) = &workspace.reader => {
+            reader.draw(frame, inner, &workspace.dashboard);
+        }
         Focus::Content => match workspace.destination {
-            Destination::Dashboard => library::draw(frame, inner),
+            Destination::Dashboard => workspace.dashboard.draw(frame, inner),
             Destination::Discover => discovery::draw(frame, inner),
         },
-        Focus::Assistant => draw_empty_state(frame, inner, "No paper open"),
+        Focus::Assistant => {
+            let message = if workspace.reader.is_some() {
+                "No conversation"
+            } else {
+                "No paper open"
+            };
+            draw_empty_state(frame, inner, message);
+        }
     }
 }
 
@@ -145,11 +156,14 @@ pub(super) fn draw_empty_state(frame: &mut Frame, area: Rect, message: &str) {
     );
 }
 
-fn draw_status(frame: &mut Frame, area: Rect, focus: Focus) {
+fn draw_status(frame: &mut Frame, area: Rect, workspace: &Workspace) {
     let mut hints = vec![("Tab", "Focus")];
-    if focus == Focus::Navigation {
-        hints.push(("↑↓", "Navigate"));
+    match workspace.focus {
+        Focus::Navigation => hints.push(("↑↓", "Navigate")),
+        Focus::Content => append_content_shortcuts(&mut hints, workspace),
+        Focus::Assistant => {}
     }
+
     hints.push(("q", "Quit"));
 
     let compact = shortcut_line(&hints);
@@ -167,6 +181,28 @@ fn draw_status(frame: &mut Frame, area: Rect, focus: Focus) {
     };
 
     frame.render_widget(Paragraph::new(line), area);
+}
+
+fn append_content_shortcuts(hints: &mut Vec<(&'static str, &'static str)>, workspace: &Workspace) {
+    if let Some(reader) = &workspace.reader {
+        hints.push(("Esc", "Return"));
+        if reader.document().is_some() {
+            hints.extend([
+                ("←→", "Page"),
+                ("↑↓", "Scroll"),
+                ("s", "Save"),
+                ("p", "PDF path"),
+            ]);
+        } else if reader.can_retry() {
+            hints.push(("r", "Retry"));
+        }
+    } else if workspace.destination == Destination::Dashboard {
+        if workspace.dashboard.can_retry() {
+            hints.push(("r", "Retry"));
+        } else if workspace.dashboard.has_papers() {
+            hints.extend([("↑↓", "Select"), ("Enter", "Open")]);
+        }
+    }
 }
 
 fn shortcut_line(bindings: &[(&str, &str)]) -> Line<'static> {

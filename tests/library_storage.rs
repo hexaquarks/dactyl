@@ -1,5 +1,7 @@
 use std::fs;
 use std::num::NonZeroU32;
+use std::sync::Barrier;
+use std::thread;
 
 use dactyl::library::{Library, ReadingPosition};
 use dactyl::paper::{Paper, PaperId};
@@ -15,7 +17,7 @@ fn a_cross_listed_version_has_one_record_and_appears_under_both_subjects() {
         &["astro-ph.GA", "astro-ph.CO", "astro-ph.GA"],
     );
     let overlapping = paper(NonZeroU32::MIN, &["astro-ph.GA"]);
-    let position = ReadingPosition { page: 1, line: 0 };
+    let position = ReadingPosition::default();
 
     library.save(original, position).unwrap();
     library.save(overlapping, position).unwrap();
@@ -26,7 +28,18 @@ fn a_cross_listed_version_has_one_record_and_appears_under_both_subjects() {
         saved.entries()[0].paper.categories,
         ["astro-ph.GA", "astro-ph.CO"]
     );
-    assert_eq!(fs::read_dir(profile.path()).unwrap().count(), 1);
+    let json_records = fs::read_dir(profile.path())
+        .unwrap()
+        .filter(|entry| {
+            entry
+                .as_ref()
+                .unwrap()
+                .path()
+                .extension()
+                .is_some_and(|ext| ext == "json")
+        })
+        .count();
+    assert_eq!(json_records, 1);
 
     let subjects = saved.by_subject();
     assert_eq!(subjects["astro-ph.GA"], [&saved.entries()[0]]);
@@ -38,8 +51,12 @@ fn positions_survive_restart_and_are_isolated_by_version() {
     let profile = tempdir().unwrap();
     let first = paper(NonZeroU32::MIN, &["astro-ph.GA"]);
     let second = paper(NonZeroU32::new(2).unwrap(), &["astro-ph.GA"]);
-    let starting_position = ReadingPosition { page: 1, line: 0 };
-    let resumed_position = ReadingPosition { page: 19, line: 14 };
+    let starting_position = ReadingPosition::default();
+    let resumed_position = ReadingPosition {
+        page: 19,
+        line: 14,
+        wrapped_line: 0,
+    };
 
     let library = Library::new(profile.path().to_path_buf());
     library.save(first.clone(), starting_position).unwrap();
@@ -62,7 +79,14 @@ fn recording_position_does_not_save_an_unsaved_version() {
     let unsaved = paper(NonZeroU32::MIN, &[]);
 
     library
-        .update_position(&unsaved.id, ReadingPosition { page: 2, line: 0 })
+        .update_position(
+            &unsaved.id,
+            ReadingPosition {
+                page: 2,
+                line: 0,
+                wrapped_line: 0,
+            },
+        )
         .unwrap();
 
     assert!(library.load().unwrap().entries().is_empty());
@@ -74,9 +98,7 @@ fn a_record_without_subject_metadata_can_still_be_found() {
     let library = Library::new(profile.path().to_path_buf());
     let unsorted = paper(NonZeroU32::MIN, &[]);
 
-    library
-        .save(unsorted, ReadingPosition { page: 1, line: 0 })
-        .unwrap();
+    library.save(unsorted, ReadingPosition::default()).unwrap();
 
     let saved = library.load().unwrap();
     assert_eq!(saved.by_subject()["Uncategorized"], [&saved.entries()[0]]);
@@ -89,7 +111,7 @@ fn a_damaged_record_does_not_hide_other_saved_papers() {
     let readable = paper(NonZeroU32::MIN, &["astro-ph.GA"]);
 
     library
-        .save(readable.clone(), ReadingPosition { page: 1, line: 0 })
+        .save(readable.clone(), ReadingPosition::default())
         .unwrap();
     fs::write(profile.path().join("2501.01234v2.json"), b"{incomplete").unwrap();
 
@@ -97,6 +119,32 @@ fn a_damaged_record_does_not_hide_other_saved_papers() {
 
     assert_eq!(saved.entries()[0].paper, readable);
     assert_eq!(saved.unreadable_records(), 1);
+}
+
+#[test]
+fn concurrent_saves_preserve_all_cross_listed_subjects() {
+    const WRITERS: usize = 12;
+    let profile = tempdir().unwrap();
+    let ready = Barrier::new(WRITERS);
+
+    thread::scope(|scope| {
+        for number in 0..WRITERS {
+            let directory = profile.path().to_path_buf();
+            let ready = &ready;
+            scope.spawn(move || {
+                let library = Library::new(directory);
+                let category = format!("subject.{number}");
+                let paper = paper(NonZeroU32::MIN, &[&category]);
+
+                ready.wait();
+                library.save(paper, ReadingPosition::default()).unwrap();
+            });
+        }
+    });
+
+    let saved = Library::new(profile.path().to_path_buf()).load().unwrap();
+    assert_eq!(saved.entries().len(), 1);
+    assert_eq!(saved.by_subject().len(), WRITERS);
 }
 
 fn paper(version: NonZeroU32, categories: &[&str]) -> Paper {
