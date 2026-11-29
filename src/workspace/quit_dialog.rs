@@ -15,7 +15,7 @@ const BUTTON_GAP: u16 = 2;
 const CANCEL_WIDTH: u16 = 12;
 const CANCEL_LABEL: &str = "Cancel";
 const QUIT_LABEL: &str = "Quit & discard";
-const MESSAGE: &str = "Quitting will discard paper chats, drafts, and any pending AI work.\n\nCancel to return to the workspace.";
+const MESSAGE: &str = "Paper chats, drafts, and pending AI work will be discarded.";
 
 #[derive(Default)]
 pub(super) struct QuitDialog {
