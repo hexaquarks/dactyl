@@ -92,11 +92,7 @@ pub struct AssistantPrompt {
     pub(super) supplied_pages: Vec<usize>,
 }
 
-pub(super) struct Turn {
-    pub question: String,
-    pub answer: String,
-    pub cited_pages: Vec<usize>,
-}
+pub(super) use crate::conversation_storage::CompletedTurn as Turn;
 
 #[derive(Serialize)]
 struct PromptInput<'a> {

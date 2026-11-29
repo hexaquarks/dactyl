@@ -10,7 +10,7 @@ use crate::paper::PaperId;
 
 use super::{
     Answer, AnswerFuture, Assistant, AssistantError, AssistantPrompt, AssistantTransport,
-    PaperEvidence, Passage,
+    PaperEvidence, Passage, Provider, ReplyUpdate,
 };
 
 const FIXTURE_TIMEOUT: Duration = Duration::from_secs(3);
@@ -36,6 +36,102 @@ impl AssistantTransport for FakeTransport {
 
             response.await.unwrap()
         })
+    }
+}
+
+#[test]
+fn lifecycle_reports_only_validated_turns_and_identifies_the_dispatch_provider() {
+    let (mut assistant, requests) = fake_assistant();
+    let id = version(1);
+    let pages = ["The paper sets a photon threshold.".to_owned()];
+    let paper = evidence(&id, &pages, 1);
+    let mut updates = Vec::new();
+
+    key(
+        &mut assistant,
+        paper,
+        KeyCode::Char('q'),
+        KeyModifiers::NONE,
+    );
+    key(&mut assistant, paper, KeyCode::Enter, KeyModifiers::NONE);
+    requests
+        .recv_timeout(FIXTURE_TIMEOUT)
+        .unwrap()
+        .reply
+        .send(Ok(supported("Fabricated reference.", 2)))
+        .unwrap();
+
+    finish_with_updates(&mut assistant, &mut updates);
+    assert_eq!(
+        updates.pop(),
+        Some(ReplyUpdate::Failed {
+            paper_id: id.clone(),
+            error: AssistantError::InvalidReply,
+        })
+    );
+    assert!(updates.is_empty());
+    assert!(assistant.turns().is_empty());
+
+    key(&mut assistant, paper, KeyCode::Enter, KeyModifiers::NONE);
+    requests
+        .recv_timeout(FIXTURE_TIMEOUT)
+        .unwrap()
+        .reply
+        .send(Ok(supported("**The threshold**", 1)))
+        .unwrap();
+
+    finish_with_updates(&mut assistant, &mut updates);
+    let [
+        ReplyUpdate::Finalized {
+            paper_id,
+            provider,
+            turn,
+        },
+    ] = updates.as_slice()
+    else {
+        panic!("expected one validated turn, got {updates:?}");
+    };
+    assert_eq!(paper_id, &id);
+    assert_eq!(*provider, Provider::Codex);
+    assert_eq!(turn.question, "q");
+    assert_eq!(turn.answer, "**The threshold**\n[PDF p. 1]");
+    assert_eq!(turn.cited_pages, [1]);
+    assert_eq!(assistant.turns(), [turn.clone()]);
+}
+
+#[test]
+fn a_switch_reports_cancellation_for_the_paper_that_owned_the_request() {
+    let (mut assistant, requests) = fake_assistant();
+    let old_id = version(1);
+    let new_id = version(2);
+    let pages = ["The paper sets a photon threshold.".to_owned()];
+    let paper = evidence(&old_id, &pages, 1);
+
+    key(
+        &mut assistant,
+        paper,
+        KeyCode::Char('q'),
+        KeyModifiers::NONE,
+    );
+    key(&mut assistant, paper, KeyCode::Enter, KeyModifiers::NONE);
+    let held = requests.recv_timeout(FIXTURE_TIMEOUT).unwrap();
+
+    assistant.select_paper(Some(&new_id));
+    let _ = held.reply.send(Ok(supported("Stale text.", 1)));
+    let mut updates = Vec::new();
+    assistant.poll_with_reply_updates(|update| updates.push(update));
+
+    assert_eq!(updates, [ReplyUpdate::Cancelled { paper_id: old_id }]);
+    assert!(assistant.turns().is_empty());
+    assert!(!assistant.is_pending());
+}
+
+fn finish_with_updates(assistant: &mut Assistant, updates: &mut Vec<ReplyUpdate>) {
+    let started = Instant::now();
+    while assistant.is_pending() {
+        assert!(started.elapsed() < FIXTURE_TIMEOUT);
+        assistant.poll_with_reply_updates(|update| updates.push(update));
+        thread::sleep(Duration::from_millis(5));
     }
 }
 
