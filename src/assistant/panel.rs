@@ -99,13 +99,27 @@ impl Assistant {
         .areas(inner);
 
         draw_heading(frame, heading, focused, Some(page));
-        draw_transcript(frame, history, conversation, self.turns(), !padded);
+        draw_transcript(
+            frame,
+            history,
+            conversation,
+            self.turns(),
+            self.pending_question(),
+            !padded,
+        );
         frame.render_widget(feedback, feedback_area);
         frame.render_widget(Paragraph::new(hints), controls);
+
+        let (draft, caret) = if self.is_question_pending() && !history.is_empty() {
+            ("", 0)
+        } else {
+            (conversation.draft.as_str(), conversation.caret)
+        };
         draw_composer(
             frame,
             input,
-            conversation,
+            draft,
+            caret,
             focused && !self.is_pending(),
             padding,
         );
@@ -166,9 +180,11 @@ fn draw_heading(frame: &mut Frame, area: Rect, focused: bool, page: Option<usize
     );
 
     if let Some(page) = page {
-        let context = Line::styled(format!("PDF {page}"), theme::muted()).right_aligned();
+        let context = Line::styled(format!("PDF {page}"), theme::muted());
         if CHAT_TITLE.len() + 2 + context.width() <= usize::from(area.width) {
-            frame.render_widget(context, area);
+            let width = context.width() as u16;
+            let context_area = Rect::new(area.right() - width, area.y, width, area.height);
+            frame.render_widget(context, context_area);
         }
     }
 }
@@ -218,21 +234,31 @@ fn draw_transcript(
     area: Rect,
     conversation: &Conversation,
     turns: &[Turn],
+    pending_question: Option<&str>,
     compact: bool,
 ) {
-    if area.is_empty() || turns.is_empty() {
+    if area.is_empty() || (turns.is_empty() && pending_question.is_none()) {
         return;
     }
 
+    let width = usize::from(area.width)
+        .saturating_sub(CONTINUATION.len() + 1)
+        .max(1);
     let mut rows = Vec::new();
     let mut latest_turn = 0;
 
     for turn in turns {
         latest_turn = rows.len();
-        rows.extend(transcript_rows(turn, area.width, compact));
+        rows.extend(transcript_rows(turn, width, compact));
         rows.push(Line::default());
     }
-    rows.pop();
+
+    if let Some(question) = pending_question {
+        latest_turn = rows.len();
+        rows.extend(prompt_rows(question, width, compact));
+    } else {
+        rows.pop();
+    }
 
     // Open each new turn at its beginning so long replies can be read in order.
     let last_offset = rows.len().saturating_sub(usize::from(area.height));
@@ -251,10 +277,18 @@ fn draw_transcript(
     }
 }
 
-fn transcript_rows(turn: &Turn, width: u16, compact: bool) -> Vec<Line<'static>> {
-    let width = usize::from(width)
-        .saturating_sub(CONTINUATION.len() + 1)
-        .max(1);
+fn transcript_rows(turn: &Turn, width: usize, compact: bool) -> Vec<Line<'static>> {
+    let mut rows = prompt_rows(&turn.question, width, compact);
+    rows.push(Line::default());
+
+    let answer = answer_rows(&turn.answer, width);
+    let reply_marker = Span::styled(" • ", Style::new().fg(theme::GREEN));
+    rows.extend(with_marker(answer, reply_marker, theme::text()));
+
+    rows
+}
+
+fn prompt_rows(question: &str, width: usize, compact: bool) -> Vec<Line<'static>> {
     let prompt_style = theme::text().fg(theme::ACCENT).bg(theme::ELEVATED);
     let mut rows = Vec::new();
 
@@ -262,18 +296,12 @@ fn transcript_rows(turn: &Turn, width: u16, compact: bool) -> Vec<Line<'static>>
         rows.push(Line::styled("", prompt_style));
     }
 
-    let question = wrap_text(&turn.question, width, &[]);
-    rows.extend(with_marker(question, Span::raw(" > "), prompt_style));
+    let wrapped = wrap_text(question, width, &[]);
+    rows.extend(with_marker(wrapped, Span::raw(" > "), prompt_style));
 
     if !compact {
         rows.push(Line::styled("", prompt_style));
     }
-
-    rows.push(Line::default());
-
-    let answer = answer_rows(&turn.answer, width);
-    let reply_marker = Span::styled(" • ", Style::new().fg(theme::GREEN));
-    rows.extend(with_marker(answer, reply_marker, theme::text()));
 
     rows
 }
@@ -454,7 +482,8 @@ fn input_block(padding: u16, inset: u16) -> Block<'static> {
 fn draw_composer(
     frame: &mut Frame,
     area: Rect,
-    conversation: &Conversation,
+    draft: &str,
+    caret: usize,
     focused: bool,
     padding: u16,
 ) {
@@ -477,13 +506,12 @@ fn draw_composer(
         return;
     }
 
-    let draft = &conversation.draft;
     let text = if draft.is_empty() {
         Line::styled("Type a question", theme::muted())
     } else {
         Line::styled(draft, Style::new().fg(theme::TEXT))
     };
-    let before_caret = &draft[..conversation.caret];
+    let before_caret = &draft[..caret];
     let caret_column = before_caret.cell_width();
     let last_column = content.width - 1;
     let offset = caret_column.saturating_sub(last_column);

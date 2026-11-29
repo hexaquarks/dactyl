@@ -114,6 +114,18 @@ impl Assistant {
         self.pending.is_some()
     }
 
+    pub(super) fn pending_question(&self) -> Option<&str> {
+        self.pending
+            .as_ref()
+            .map(|pending| pending.question.as_str())
+    }
+
+    pub(super) fn is_question_pending(&self) -> bool {
+        self.pending
+            .as_ref()
+            .is_some_and(|pending| pending.kind == RequestKind::Question)
+    }
+
     pub(crate) fn has_unsaved_conversations(&self) -> bool {
         self.is_pending()
             || self.conversations.values().any(|conversation| {
@@ -235,12 +247,12 @@ impl Assistant {
             Action::Explain => format!("Explain PDF p. {} ({})", paper.current_page, level.label()),
         };
 
-        if let Err(error) = self.start(paper.id, kind, question, prompt) {
-            let conversation = self
-                .conversations
-                .get_mut(paper.id)
-                .expect("request has a conversation");
-            conversation.notice = Some(Notice::Failed(error));
+        let result = self.start(paper.id, kind, question, prompt);
+        let conversation = self.conversation_mut().expect("request has a conversation");
+
+        match result {
+            Ok(()) => conversation.scroll.set(None),
+            Err(error) => conversation.notice = Some(Notice::Failed(error)),
         }
     }
 

@@ -348,6 +348,7 @@ fn compact_pane_shows_the_level_question_and_physical_page_citation() {
 
     let screen = terminal.backend().to_string();
     assert!(screen.contains("dactyl / chat"));
+    assert_eq!(terminal.backend().buffer()[(0, 0)].fg, crate::theme::ACCENT);
     assert!(screen.contains("Intermediate"));
     assert!(screen.contains("[PDF p. 1]"));
     assert!(screen.contains("• Ten photons."));
@@ -480,4 +481,46 @@ fn the_chat_edits_in_place_and_can_change_levels_with_a_draft() {
     let request = requests.recv_timeout(FIXTURE_TIMEOUT).unwrap();
     assert_eq!(request.input["question"], "Photons?");
     assert!(request.instructions.contains("design choices"));
+}
+
+#[test]
+fn a_submitted_question_appears_in_history_and_cancel_restores_the_draft() {
+    use ratatui::{Terminal, backend::TestBackend, style::Color};
+
+    let (mut assistant, requests) = fake_assistant();
+    let id = version(1);
+    let pages = ["The paper sets a photon threshold.".to_owned()];
+    let paper = evidence(&id, &pages, 1);
+    let mut terminal = Terminal::new(TestBackend::new(68, 24)).unwrap();
+
+    key(
+        &mut assistant,
+        paper,
+        KeyCode::Char('q'),
+        KeyModifiers::NONE,
+    );
+    key(&mut assistant, paper, KeyCode::Enter, KeyModifiers::NONE);
+    let _held_request = requests.recv_timeout(FIXTURE_TIMEOUT).unwrap();
+
+    terminal
+        .draw(|frame| {
+            assistant.draw(frame, frame.area(), Some(1), true, Color::Blue, Color::Gray);
+        })
+        .unwrap();
+
+    let pending = terminal.backend().to_string();
+    assert!(pending.contains("> q"));
+    assert!(!pending.contains("› q"));
+    assert!(pending.contains("Waiting for reply"));
+
+    key(&mut assistant, paper, KeyCode::Esc, KeyModifiers::NONE);
+    terminal
+        .draw(|frame| {
+            assistant.draw(frame, frame.area(), Some(1), true, Color::Blue, Color::Gray);
+        })
+        .unwrap();
+
+    let cancelled = terminal.backend().to_string();
+    assert!(cancelled.contains("› q"));
+    assert!(cancelled.contains("Request cancelled."));
 }
