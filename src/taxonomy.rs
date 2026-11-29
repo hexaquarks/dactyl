@@ -1,0 +1,111 @@
+use std::{collections::HashSet, iter};
+
+const OFFICIAL_TAXONOMY: &str = include_str!("../data/arxiv-taxonomy.tsv");
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Group,
+    Archive,
+    Subject,
+}
+
+#[derive(Debug)]
+pub struct Node {
+    pub kind: Kind,
+    pub name: &'static str,
+    pub code: &'static str,
+    pub parent: Option<usize>,
+}
+
+pub struct Taxonomy {
+    nodes: Vec<Node>,
+}
+
+impl Taxonomy {
+    pub fn official() -> Self {
+        let mut nodes = Vec::new();
+        let mut group = None;
+        let mut archive = None;
+
+        for line in OFFICIAL_TAXONOMY
+            .lines()
+            .filter(|line| !line.starts_with('#'))
+        {
+            let mut fields = line.splitn(3, '\t');
+            let (kind, parent) = match fields.next() {
+                Some("group") => {
+                    group = Some(nodes.len());
+                    archive = None;
+                    (Kind::Group, None)
+                }
+                Some("archive") => {
+                    archive = Some(nodes.len());
+                    (Kind::Archive, group)
+                }
+                Some("subject") => (Kind::Subject, archive.or(group)),
+                _ => unreachable!("unknown node kind in bundled arXiv taxonomy"),
+            };
+
+            let code = fields.next().expect("taxonomy node has a code");
+            let name = fields.next().expect("taxonomy node has a name");
+            nodes.push(Node {
+                kind,
+                code,
+                name,
+                parent,
+            });
+        }
+
+        Self { nodes }
+    }
+
+    pub fn nodes(&self) -> &[Node] {
+        &self.nodes
+    }
+
+    pub fn visible(&self, expanded: &HashSet<usize>, filter: &str) -> Vec<usize> {
+        let words: Vec<_> = filter.split_whitespace().map(str::to_lowercase).collect();
+
+        if words.is_empty() {
+            return (0..self.nodes.len())
+                .filter(|&index| {
+                    self.ancestors(index)
+                        .all(|parent| expanded.contains(&parent))
+                })
+                .collect();
+        }
+
+        let mut matches = HashSet::new();
+        for (index, node) in self.nodes.iter().enumerate() {
+            if node.kind == Kind::Subject && self.matches_path(index, &words) {
+                matches.insert(index);
+                matches.extend(self.ancestors(index));
+            }
+        }
+
+        (0..self.nodes.len())
+            .filter(|index| matches.contains(index))
+            .collect()
+    }
+
+    fn matches_path(&self, index: usize, words: &[String]) -> bool {
+        let path: Vec<_> = iter::once(index)
+            .chain(self.ancestors(index))
+            .map(|index| {
+                let node = &self.nodes[index];
+                (node.name.to_lowercase(), node.code.to_lowercase())
+            })
+            .collect();
+
+        words.iter().all(|word| {
+            path.iter()
+                .any(|(name, code)| name.contains(word) || code.contains(word))
+        })
+    }
+
+    pub fn ancestors(&self, index: usize) -> impl Iterator<Item = usize> {
+        iter::successors(self.nodes[index].parent, |&parent| {
+            self.nodes[parent].parent
+        })
+    }
+}

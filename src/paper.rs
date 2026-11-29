@@ -1,5 +1,6 @@
 use std::{fmt, num::NonZeroU32};
 
+use reqwest::Url;
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 
@@ -24,6 +25,27 @@ impl PaperId {
 
     pub fn version(&self) -> NonZeroU32 {
         self.version
+    }
+
+    pub(crate) fn pdf_path(&self) -> String {
+        format!("/pdf/{self}")
+    }
+
+    pub(crate) fn pin_arxiv_pdf_url(&self, mut url: Url) -> Url {
+        let official_host = matches!(
+            url.host_str(),
+            Some("arxiv.org" | "www.arxiv.org" | "export.arxiv.org")
+        );
+
+        if official_host {
+            // Atom can advertise a bare link or a different version.
+            let _ = url.set_scheme("https");
+            url.set_path(&self.pdf_path());
+            url.set_query(None);
+            url.set_fragment(None);
+        }
+
+        url
     }
 }
 

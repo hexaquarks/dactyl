@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <entry>
+    <id>https://arxiv.org/api/errors#invalid_query</id>
+    <title>Error</title>
+    <summary>Invalid search query</summary>
+    <link rel="alternate" href="https://arxiv.org/api/errors#invalid_query"/>
+  </entry>
+</feed>

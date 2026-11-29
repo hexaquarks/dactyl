@@ -1,0 +1,177 @@
+# Official arXiv category taxonomy: https://arxiv.org/category_taxonomy
+group	cs	Computer Science
+subject	cs.AI	Artificial Intelligence
+subject	cs.AR	Hardware Architecture
+subject	cs.CC	Computational Complexity
+subject	cs.CE	Computational Engineering, Finance, and Science
+subject	cs.CG	Computational Geometry
+subject	cs.CL	Computation and Language
+subject	cs.CR	Cryptography and Security
+subject	cs.CV	Computer Vision and Pattern Recognition
+subject	cs.CY	Computers and Society
+subject	cs.DB	Databases
+subject	cs.DC	Distributed, Parallel, and Cluster Computing
+subject	cs.DL	Digital Libraries
+subject	cs.DM	Discrete Mathematics
+subject	cs.DS	Data Structures and Algorithms
+subject	cs.ET	Emerging Technologies
+subject	cs.FL	Formal Languages and Automata Theory
+subject	cs.GL	General Literature
+subject	cs.GR	Graphics
+subject	cs.GT	Computer Science and Game Theory
+subject	cs.HC	Human-Computer Interaction
+subject	cs.IR	Information Retrieval
+subject	cs.IT	Information Theory
+subject	cs.LG	Machine Learning
+subject	cs.LO	Logic in Computer Science
+subject	cs.MA	Multiagent Systems
+subject	cs.MM	Multimedia
+subject	cs.MS	Mathematical Software
+subject	cs.NA	Numerical Analysis
+subject	cs.NE	Neural and Evolutionary Computing
+subject	cs.NI	Networking and Internet Architecture
+subject	cs.OH	Other Computer Science
+subject	cs.OS	Operating Systems
+subject	cs.PF	Performance
+subject	cs.PL	Programming Languages
+subject	cs.RO	Robotics
+subject	cs.SC	Symbolic Computation
+subject	cs.SD	Sound
+subject	cs.SE	Software Engineering
+subject	cs.SI	Social and Information Networks
+subject	cs.SY	Systems and Control
+group	econ	Economics
+subject	econ.EM	Econometrics
+subject	econ.GN	General Economics
+subject	econ.TH	Theoretical Economics
+group	eess	Electrical Engineering and Systems Science
+subject	eess.AS	Audio and Speech Processing
+subject	eess.IV	Image and Video Processing
+subject	eess.SP	Signal Processing
+subject	eess.SY	Systems and Control
+group	math	Mathematics
+subject	math.AC	Commutative Algebra
+subject	math.AG	Algebraic Geometry
+subject	math.AP	Analysis of PDEs
+subject	math.AT	Algebraic Topology
+subject	math.CA	Classical Analysis and ODEs
+subject	math.CO	Combinatorics
+subject	math.CT	Category Theory
+subject	math.CV	Complex Variables
+subject	math.DG	Differential Geometry
+subject	math.DS	Dynamical Systems
+subject	math.FA	Functional Analysis
+subject	math.GM	General Mathematics
+subject	math.GN	General Topology
+subject	math.GR	Group Theory
+subject	math.GT	Geometric Topology
+subject	math.HO	History and Overview
+subject	math.IT	Information Theory
+subject	math.KT	K-Theory and Homology
+subject	math.LO	Logic
+subject	math.MG	Metric Geometry
+subject	math.MP	Mathematical Physics
+subject	math.NA	Numerical Analysis
+subject	math.NT	Number Theory
+subject	math.OA	Operator Algebras
+subject	math.OC	Optimization and Control
+subject	math.PR	Probability
+subject	math.QA	Quantum Algebra
+subject	math.RA	Rings and Algebras
+subject	math.RT	Representation Theory
+subject	math.SG	Symplectic Geometry
+subject	math.SP	Spectral Theory
+subject	math.ST	Statistics Theory
+group	physics	Physics
+archive	astro-ph	Astrophysics
+subject	astro-ph.CO	Cosmology and Nongalactic Astrophysics
+subject	astro-ph.EP	Earth and Planetary Astrophysics
+subject	astro-ph.GA	Astrophysics of Galaxies
+subject	astro-ph.HE	High Energy Astrophysical Phenomena
+subject	astro-ph.IM	Instrumentation and Methods for Astrophysics
+subject	astro-ph.SR	Solar and Stellar Astrophysics
+archive	cond-mat	Condensed Matter
+subject	cond-mat.dis-nn	Disordered Systems and Neural Networks
+subject	cond-mat.mes-hall	Mesoscale and Nanoscale Physics
+subject	cond-mat.mtrl-sci	Materials Science
+subject	cond-mat.other	Other Condensed Matter
+subject	cond-mat.quant-gas	Quantum Gases
+subject	cond-mat.soft	Soft Condensed Matter
+subject	cond-mat.stat-mech	Statistical Mechanics
+subject	cond-mat.str-el	Strongly Correlated Electrons
+subject	cond-mat.supr-con	Superconductivity
+archive	gr-qc	General Relativity and Quantum Cosmology
+subject	gr-qc	General Relativity and Quantum Cosmology
+archive	hep-ex	High Energy Physics - Experiment
+subject	hep-ex	High Energy Physics - Experiment
+archive	hep-lat	High Energy Physics - Lattice
+subject	hep-lat	High Energy Physics - Lattice
+archive	hep-ph	High Energy Physics - Phenomenology
+subject	hep-ph	High Energy Physics - Phenomenology
+archive	hep-th	High Energy Physics - Theory
+subject	hep-th	High Energy Physics - Theory
+archive	math-ph	Mathematical Physics
+subject	math-ph	Mathematical Physics
+archive	nlin	Nonlinear Sciences
+subject	nlin.AO	Adaptation and Self-Organizing Systems
+subject	nlin.CD	Chaotic Dynamics
+subject	nlin.CG	Cellular Automata and Lattice Gases
+subject	nlin.PS	Pattern Formation and Solitons
+subject	nlin.SI	Exactly Solvable and Integrable Systems
+archive	nucl-ex	Nuclear Experiment
+subject	nucl-ex	Nuclear Experiment
+archive	nucl-th	Nuclear Theory
+subject	nucl-th	Nuclear Theory
+archive	physics	Physics
+subject	physics.acc-ph	Accelerator Physics
+subject	physics.ao-ph	Atmospheric and Oceanic Physics
+subject	physics.app-ph	Applied Physics
+subject	physics.atm-clus	Atomic and Molecular Clusters
+subject	physics.atom-ph	Atomic Physics
+subject	physics.bio-ph	Biological Physics
+subject	physics.chem-ph	Chemical Physics
+subject	physics.class-ph	Classical Physics
+subject	physics.comp-ph	Computational Physics
+subject	physics.data-an	Data Analysis, Statistics and Probability
+subject	physics.ed-ph	Physics Education
+subject	physics.flu-dyn	Fluid Dynamics
+subject	physics.gen-ph	General Physics
+subject	physics.geo-ph	Geophysics
+subject	physics.hist-ph	History and Philosophy of Physics
+subject	physics.ins-det	Instrumentation and Detectors
+subject	physics.med-ph	Medical Physics
+subject	physics.optics	Optics
+subject	physics.plasm-ph	Plasma Physics
+subject	physics.pop-ph	Popular Physics
+subject	physics.soc-ph	Physics and Society
+subject	physics.space-ph	Space Physics
+archive	quant-ph	Quantum Physics
+subject	quant-ph	Quantum Physics
+group	q-bio	Quantitative Biology
+subject	q-bio.BM	Biomolecules
+subject	q-bio.CB	Cell Behavior
+subject	q-bio.GN	Genomics
+subject	q-bio.MN	Molecular Networks
+subject	q-bio.NC	Neurons and Cognition
+subject	q-bio.OT	Other Quantitative Biology
+subject	q-bio.PE	Populations and Evolution
+subject	q-bio.QM	Quantitative Methods
+subject	q-bio.SC	Subcellular Processes
+subject	q-bio.TO	Tissues and Organs
+group	q-fin	Quantitative Finance
+subject	q-fin.CP	Computational Finance
+subject	q-fin.EC	Economics
+subject	q-fin.GN	General Finance
+subject	q-fin.MF	Mathematical Finance
+subject	q-fin.PM	Portfolio Management
+subject	q-fin.PR	Pricing of Securities
+subject	q-fin.RM	Risk Management
+subject	q-fin.ST	Statistical Finance
+subject	q-fin.TR	Trading and Market Microstructure
+group	stat	Statistics
+subject	stat.AP	Applications
+subject	stat.CO	Computation
+subject	stat.ME	Methodology
+subject	stat.ML	Machine Learning
+subject	stat.OT	Other Statistics
+subject	stat.TH	Statistics Theory

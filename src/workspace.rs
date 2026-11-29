@@ -13,6 +13,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use directories::ProjectDirs;
 use ratatui::Frame;
 
+use crate::arxiv::{Completion, Request};
 use crate::library::{Library, ReadingPosition};
 use crate::paper::Paper;
 use crate::pdf::{PdfCache, PdfDocument};
@@ -23,6 +24,7 @@ pub struct Workspace {
     destination: Destination,
     focus: Focus,
     dashboard: library::Dashboard,
+    discovery: discovery::Discovery,
     reader: Option<reader::Reader>,
     pdf_loads: Option<PdfLoads>,
 }
@@ -91,14 +93,38 @@ impl Workspace {
         dashboard_changed
     }
 
+    pub fn take_discovery_update(&mut self) -> Option<Request> {
+        self.discovery.take_update()
+    }
+
+    pub fn finish_discovery(&mut self, completion: Completion) -> bool {
+        self.discovery.finish(completion)
+    }
+
+    pub fn selected_paper(&self) -> Option<&Paper> {
+        if self.destination == Destination::Discover {
+            return self.discovery.selected_paper();
+        }
+
+        None
+    }
+
     pub fn handle_key(&mut self, key: KeyEvent) -> ControlFlow<()> {
         if key.kind == KeyEventKind::Release {
             return ControlFlow::Continue(());
         }
 
+        if (key.code, key.modifiers) == (KeyCode::Char('c'), KeyModifiers::CONTROL) {
+            return ControlFlow::Break(());
+        }
+
+        let discovering = self.destination == Destination::Discover && self.reader.is_none();
+        if discovering && self.discovery.handle_input(key) {
+            return ControlFlow::Continue(());
+        }
+
         match (key.code, key.modifiers) {
-            (KeyCode::Char('q'), KeyModifiers::NONE)
-            | (KeyCode::Char('c'), KeyModifiers::CONTROL) => return ControlFlow::Break(()),
+            (KeyCode::Char('q'), KeyModifiers::NONE) => return ControlFlow::Break(()),
             (KeyCode::Tab, KeyModifiers::NONE) => self.focus = self.focus.next(),
             (KeyCode::BackTab, _) | (KeyCode::Tab, KeyModifiers::SHIFT) => {
                 self.focus = self.focus.previous();
@@ -106,6 +132,9 @@ impl Workspace {
             (KeyCode::Esc, KeyModifiers::NONE) if self.reader.is_some() => {
                 self.close_reader();
                 self.focus = Focus::Content;
+            }
+            (code, KeyModifiers::NONE | KeyModifiers::SHIFT) if discovering => {
+                self.handle_discovery_key(code);
             }
             (KeyCode::Up, KeyModifiers::NONE) if self.focus == Focus::Navigation => {
                 self.navigate(Destination::Dashboard);
@@ -137,6 +166,14 @@ impl Workspace {
         self.reader = None;
         if let Some(loads) = &mut self.pdf_loads {
             loads.cancel_queued();
+        }
+    }
+
+    fn handle_discovery_key(&mut self, key: KeyCode) {
+        match self.discovery.handle_key(key, &mut self.focus) {
+            Some(discovery::Action::ShowDashboard) => self.navigate(Destination::Dashboard),
+            Some(discovery::Action::OpenPaper(paper)) => self.open(paper),
+            None => {}
         }
     }
 

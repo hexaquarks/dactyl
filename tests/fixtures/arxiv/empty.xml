@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom" xmlns:os="http://a9.com/-/spec/opensearch/1.1/">
+  <title>arXiv fixture with no matches</title>
+  <os:totalResults>0</os:totalResults>
+</feed>

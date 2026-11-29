@@ -264,20 +264,10 @@ fn pdf_digest(path: &Path) -> io::Result<String> {
 }
 
 fn versioned_url(id: &PaperId, source: &str) -> io::Result<Url> {
-    let mut url = Url::parse(source)
+    let url = Url::parse(source)
         .map_err(|error| io::Error::other(format!("Download failed: invalid PDF URL: {error}")))?;
 
-    if matches!(
-        url.host_str(),
-        Some("arxiv.org" | "www.arxiv.org" | "export.arxiv.org")
-    ) {
-        let _ = url.set_scheme("https");
-        url.set_path(&format!("/pdf/{id}"));
-        url.set_query(None);
-        url.set_fragment(None);
-    }
-
-    Ok(url)
+    Ok(id.pin_arxiv_pdf_url(url))
 }
 
 fn download(url: Url, staged: &mut NamedTempFile) -> io::Result<()> {

@@ -1,0 +1,320 @@
+use std::{
+    io::{BufRead, BufReader, Write},
+    net::TcpListener,
+    ops::ControlFlow,
+    thread,
+    time::{Duration, Instant},
+};
+
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use dactyl::{
+    arxiv::{Completion, Request, parse_feed},
+    workspace::Workspace,
+};
+use ratatui::{Terminal, backend::TestBackend};
+
+const PAPERS: &str = include_str!("fixtures/arxiv/papers.xml");
+const EMPTY: &str = include_str!("fixtures/arxiv/empty.xml");
+const PDF: &[u8] = include_bytes!("fixtures/physical-pages.pdf");
+const PDF_FIXTURE_TIMEOUT: Duration = Duration::from_secs(5);
+const WORKER_POLL_INTERVAL: Duration = Duration::from_millis(5);
+const API_ERROR: &str = include_str!("fixtures/arxiv/error.xml");
+
+#[test]
+fn s1_navigating_the_tree_loads_recent_galaxy_papers() {
+    let mut workspace = Workspace::default();
+    let request = browse_galaxies(&mut workspace);
+    let loading = render(&workspace, 120, 26);
+    assert!(loading.contains("Astrophysics of Galaxies"));
+    assert!(loading.contains("astro-ph.GA"));
+    assert!(loading.contains("Loading"));
+    assert_eq!(parameter(&request, "sortBy"), "submittedDate");
+
+    complete(&mut workspace, request, PAPERS);
+    let results = render(&workspace, 120, 26);
+    assert!(results.contains("Recent"));
+    assert!(results.contains("Dactyl"));
+    assert!(results.contains("Assistant"));
+    assert!(results.contains("Galaxies & their neighbors"));
+
+    press(&mut workspace, KeyCode::Tab);
+    press(&mut workspace, KeyCode::Down);
+    let selected = workspace.selected_paper().unwrap();
+    assert_eq!(selected.id.to_string(), "astro-ph/9901234v2");
+    assert_eq!(selected.pdf_url, "https://arxiv.org/pdf/astro-ph/9901234v2");
+}
+
+#[test]
+fn enter_downloads_the_versioned_pdf_from_atom_and_escape_restores_selection() {
+    let profile = tempfile::tempdir().unwrap();
+    let library = profile.path().join("library");
+    let cache = profile.path().join("pdf");
+    let mut workspace = Workspace::with_profile(library, cache).unwrap();
+
+    let versioned_path = "/pdf/astro-ph/9901234v2";
+    let (pdf_url, download) = serve_pdf(versioned_path);
+    let feed = PAPERS.replace("https://arxiv.org/pdf/astro-ph/9901234v2", &pdf_url);
+    let request = browse_galaxies(&mut workspace);
+    complete(&mut workspace, request, &feed);
+    press(&mut workspace, KeyCode::Tab);
+    press(&mut workspace, KeyCode::Down);
+    press(&mut workspace, KeyCode::Enter);
+
+    assert_eq!(workspace.selected_paper().unwrap().pdf_url, pdf_url);
+    let deadline = Instant::now() + PDF_FIXTURE_TIMEOUT;
+    let (opened, document, position) = loop {
+        workspace.poll();
+        if let Some(document) = workspace.active_document() {
+            break document;
+        }
+
+        assert!(Instant::now() < deadline, "{}", render(&workspace, 120, 26));
+        thread::sleep(WORKER_POLL_INTERVAL);
+    };
+    assert_eq!(opened.id.to_string(), "astro-ph/9901234v2");
+    assert_eq!(opened.pdf_url, pdf_url);
+    assert_eq!(position.page, 1);
+    assert!(document.pages()[0].contains("An original fixture for the Dactyl PDF reader."));
+    let request_line = download.join().unwrap();
+    assert_eq!(request_line.split_whitespace().nth(1), Some(versioned_path));
+
+    press(&mut workspace, KeyCode::Esc);
+    assert!(workspace.active_document().is_none());
+    assert_eq!(
+        workspace.selected_paper().unwrap().id.to_string(),
+        "astro-ph/9901234v2"
+    );
+    assert!(render(&workspace, 120, 26).contains("Historical survey of galaxies"));
+}
+
+fn serve_pdf(path: &str) -> (String, thread::JoinHandle<String>) {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let url = format!("http://{}{path}", listener.local_addr().unwrap());
+
+    let worker = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        stream.set_read_timeout(Some(PDF_FIXTURE_TIMEOUT)).unwrap();
+
+        let mut headers = BufReader::new(&stream).lines();
+        let request_line = headers.next().unwrap().unwrap();
+        for header in headers {
+            if header.unwrap().is_empty() {
+                break;
+            }
+        }
+
+        write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Type: application/pdf\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            PDF.len()
+        )
+        .unwrap();
+        stream.write_all(PDF).unwrap();
+
+        request_line
+    });
+
+    (url, worker)
+}
+
+#[test]
+fn s2_global_and_scoped_search_keep_the_scope_and_ignore_a_stale_response() {
+    let mut workspace = Workspace::default();
+    press(&mut workspace, KeyCode::Down);
+    press(&mut workspace, KeyCode::Char('/'));
+    type_text(&mut workspace, "galaxy formation");
+    press(&mut workspace, KeyCode::Enter);
+    let global = workspace.take_discovery_update().unwrap();
+    assert_eq!(
+        parameter(&global, "search_query"),
+        r#"all:"galaxy" AND all:"formation""#
+    );
+    assert!(render(&workspace, 120, 26).contains("All arXiv"));
+
+    press(&mut workspace, KeyCode::Char('f'));
+    type_text(&mut workspace, "ASTRO-PH.ga");
+    let filtering = render(&workspace, 120, 26);
+    assert!(filtering.contains("Astrophysics"));
+    assert!(!filtering.contains("Computer Science"));
+    press(&mut workspace, KeyCode::Enter);
+    press(&mut workspace, KeyCode::Enter);
+    let scoped = workspace.take_discovery_update().unwrap();
+    assert_eq!(
+        parameter(&scoped, "search_query"),
+        r#"cat:astro-ph.GA AND (all:"galaxy" AND all:"formation")"#
+    );
+    complete(&mut workspace, scoped, EMPTY);
+    complete(&mut workspace, global, PAPERS);
+
+    let empty = render(&workspace, 120, 26);
+    assert!(empty.contains("No papers found"));
+    assert!(empty.contains("astro-ph.GA"));
+    assert!(empty.contains("galaxy formation"));
+    assert!(workspace.selected_paper().is_none());
+
+    press(&mut workspace, KeyCode::Char('x'));
+    let recent = workspace.take_discovery_update().unwrap();
+    assert_eq!(parameter(&recent, "search_query"), "cat:astro-ph.GA");
+    assert_eq!(parameter(&recent, "sortBy"), "submittedDate");
+}
+
+#[test]
+fn s6_atom_errors_can_be_retried_after_changing_panes_in_a_small_terminal() {
+    let mut workspace = Workspace::default();
+    let request = browse_galaxies(&mut workspace);
+    let previous_generation = request.generation;
+    complete(&mut workspace, request, API_ERROR);
+
+    press(&mut workspace, KeyCode::Tab);
+    let error = render(&workspace, 50, 14);
+    assert!(error.contains("Invalid search query"));
+    assert!(error.contains("Retry"));
+
+    press(&mut workspace, KeyCode::Tab);
+    assert!(render(&workspace, 50, 14).contains("Assistant"));
+    press(&mut workspace, KeyCode::Char('r'));
+
+    let retry = workspace.take_discovery_update().unwrap();
+    assert_ne!(retry.generation, previous_generation);
+    assert_eq!(parameter(&retry, "search_query"), "cat:astro-ph.GA");
+    complete(&mut workspace, retry, EMPTY);
+    press(&mut workspace, KeyCode::BackTab);
+    assert!(render(&workspace, 50, 14).contains("No papers found"));
+}
+
+#[test]
+fn short_results_keep_retry_visible_when_the_error_wraps() {
+    let mut workspace = Workspace::default();
+    let request = browse_galaxies(&mut workspace);
+    let long_error = API_ERROR.replace(
+        "Invalid search query",
+        "The discovery service could not connect to arXiv while waiting for the current query.",
+    );
+    complete(&mut workspace, request, &long_error);
+    press(&mut workspace, KeyCode::Tab);
+
+    let screen = render(&workspace, 50, 8);
+    assert!(screen.contains("Could not load papers"), "{screen}");
+    assert!(retry_is_first_in_footer(&screen), "{screen}");
+
+    press(&mut workspace, KeyCode::Char('r'));
+    let retry = workspace.take_discovery_update().unwrap();
+    assert_eq!(parameter(&retry, "search_query"), "cat:astro-ph.GA");
+}
+
+#[test]
+fn long_query_failure_keeps_retry_and_error_at_96_by_8() {
+    assert_long_query_failure(96, 8);
+}
+
+#[test]
+fn long_query_failure_keeps_retry_and_error_at_36_by_7() {
+    assert_long_query_failure(36, 7);
+}
+
+fn assert_long_query_failure(width: u16, height: u16) {
+    let mut workspace = Workspace::default();
+    browse_galaxies(&mut workspace);
+    press(&mut workspace, KeyCode::Char('/'));
+    type_text(
+        &mut workspace,
+        "galaxy formation and mergers in the early universe",
+    );
+    press(&mut workspace, KeyCode::Enter);
+
+    let request = workspace.take_discovery_update().unwrap();
+    let previous_generation = request.generation;
+    complete(&mut workspace, request, API_ERROR);
+
+    let screen = render(&workspace, width, height);
+    assert!(retry_is_first_in_footer(&screen), "{screen}");
+    assert!(screen.contains("arXiv rejected the query"), "{screen}");
+    assert!(screen.contains("Could not load papers"), "{screen}");
+
+    press(&mut workspace, KeyCode::Char('r'));
+    let retry = workspace.take_discovery_update().unwrap();
+    assert_ne!(retry.generation, previous_generation);
+    assert_eq!(parameter(&retry, "sortBy"), "relevance");
+}
+
+#[test]
+fn clearing_subject_scope_without_text_cancels_pending_discovery() {
+    let mut workspace = Workspace::default();
+    let request = browse_galaxies(&mut workspace);
+
+    press(&mut workspace, KeyCode::Char('g'));
+    let cancellation = workspace.take_discovery_update().unwrap();
+    assert!(cancellation.query.is_none());
+
+    complete(&mut workspace, request, PAPERS);
+    let idle = render(&workspace, 120, 26);
+    assert!(idle.contains("All arXiv"));
+    assert!(!idle.contains("Galaxies & their neighbors"));
+}
+
+fn browse_galaxies(workspace: &mut Workspace) -> Request {
+    press(workspace, KeyCode::Down);
+    for _ in 0..5 {
+        press(workspace, KeyCode::Down);
+    }
+
+    press(workspace, KeyCode::Enter);
+    press(workspace, KeyCode::Down);
+    press(workspace, KeyCode::Enter);
+    for _ in 0..3 {
+        press(workspace, KeyCode::Down);
+    }
+
+    press(workspace, KeyCode::Enter);
+    workspace.take_discovery_update().unwrap()
+}
+
+fn parameter(request: &Request, name: &str) -> String {
+    request
+        .query
+        .as_ref()
+        .unwrap()
+        .parameters()
+        .into_iter()
+        .find(|(key, _)| *key == name)
+        .unwrap()
+        .1
+}
+
+fn complete(workspace: &mut Workspace, request: Request, fixture: &str) {
+    workspace.finish_discovery(Completion {
+        generation: request.generation,
+        result: parse_feed(fixture).map_err(|error| error.to_string()),
+    });
+}
+
+fn type_text(workspace: &mut Workspace, text: &str) {
+    for character in text.chars() {
+        press(workspace, KeyCode::Char(character));
+    }
+}
+
+fn press(workspace: &mut Workspace, key: KeyCode) {
+    let flow = workspace.handle_key(KeyEvent::new(key, KeyModifiers::NONE));
+    assert_eq!(flow, ControlFlow::Continue(()));
+}
+
+fn retry_is_first_in_footer(screen: &str) -> bool {
+    let footer = screen
+        .lines()
+        .rfind(|line| !line.trim().is_empty())
+        .unwrap();
+
+    footer
+        .trim_matches('"')
+        .split_whitespace()
+        .take(2)
+        .eq(["r", "Retry"])
+}
+
+fn render(workspace: &Workspace, width: u16, height: u16) -> String {
+    let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+    terminal.draw(|frame| workspace.draw(frame)).unwrap();
+
+    terminal.backend().to_string()
+}

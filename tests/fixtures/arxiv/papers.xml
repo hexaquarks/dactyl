@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom" xmlns:ax="http://arxiv.org/schemas/atom">
+  <title>arXiv fixture</title>
+  <entry>
+    <id>http://arxiv.org/abs/2501.01234v3</id>
+    <updated>2025-02-12T09:00:00Z</updated>
+    <published>2025-01-03T12:30:00Z</published>
+    <title>Galaxies &amp;
+      their neighbors</title>
+    <summary>A study of the nearby
+      galaxy population.</summary>
+    <author>
+      <name>Ana Example</name>
+    </author>
+    <author>
+      <name>Ren Ito</name>
+    </author>
+    <link rel="alternate" type="text/html" href="https://arxiv.org/abs/2501.01234v3"/>
+    <link rel="related" title="doi" href="https://doi.org/10.0000/example"/>
+    <link rel="related" type="application/pdf" title="pdf" href="http://arxiv.org/pdf/2501.01234v3"/>
+    <ax:primary_category term="astro-ph.GA"/>
+    <category term="astro-ph.GA"/>
+    <category term="astro-ph.CO"/>
+    <category term="astro-ph"/>
+    <category term="astro-ph.CO"/>
+  </entry>
+  <entry>
+    <id>https://arxiv.org/abs/astro-ph/9901234v2</id>
+    <updated>1999-02-01T00:00:00Z</updated>
+    <published>1999-01-05T00:00:00Z</published>
+    <title>Historical survey of galaxies</title>
+    <summary>An earlier study of galaxy populations.</summary>
+    <author>
+      <name>Chris Example</name>
+    </author>
+    <link rel="related" title="pdf" type="application/pdf" href="https://arxiv.org/pdf/astro-ph/9901234v2"/>
+    <ax:primary_category term="astro-ph"/>
+    <category term="astro-ph"/>
+  </entry>
+</feed>
