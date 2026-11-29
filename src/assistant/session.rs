@@ -7,6 +7,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use tokio::runtime::{Builder, Runtime};
 use tokio::sync::oneshot::{self, Receiver, error::TryRecvError};
 use tokio::task::JoinHandle;
+use unicode_segmentation::GraphemeCursor;
 
 use crate::paper::PaperId;
 
@@ -78,15 +79,27 @@ impl Assistant {
                 }
             }
             (KeyCode::Left, KeyModifiers::NONE) => {
-                self.edit(|conversation| conversation.cycle_level(false))
+                self.edit(|conversation| conversation.edit_or_cycle_level(false))
             }
             (KeyCode::Right, KeyModifiers::NONE) => {
-                self.edit(|conversation| conversation.cycle_level(true))
+                self.edit(|conversation| conversation.edit_or_cycle_level(true))
+            }
+            (KeyCode::Left | KeyCode::Right, KeyModifiers::ALT) => {
+                self.edit(|conversation| conversation.cycle_level(key.code == KeyCode::Right))
             }
             (KeyCode::Up, KeyModifiers::NONE) => self.scroll(false),
             (KeyCode::Down, KeyModifiers::NONE) => self.scroll(true),
             (KeyCode::Backspace, KeyModifiers::NONE) => self.edit(|conversation| {
-                conversation.draft.pop();
+                conversation.delete_grapheme(false);
+            }),
+            (KeyCode::Delete, KeyModifiers::NONE) => self.edit(|conversation| {
+                conversation.delete_grapheme(true);
+            }),
+            (KeyCode::Home, KeyModifiers::NONE) => self.edit(|conversation| {
+                conversation.caret = 0;
+            }),
+            (KeyCode::End, KeyModifiers::NONE) => self.edit(|conversation| {
+                conversation.caret = conversation.draft.len();
             }),
             (KeyCode::Char(character), KeyModifiers::NONE | KeyModifiers::SHIFT) => {
                 self.edit(|conversation| conversation.push_character(character));
@@ -138,6 +151,7 @@ impl Assistant {
 
                 if pending.kind == RequestKind::Question {
                     conversation.draft.clear();
+                    conversation.caret = 0;
                 }
             }
             Err(error) => conversation.notice = Some(Notice::Failed(error)),
@@ -283,6 +297,7 @@ impl Assistant {
 pub(super) struct Conversation {
     pub level: ExplanationLevel,
     pub draft: String,
+    pub caret: usize,
     pub scroll: Cell<Option<u16>>,
     turns: Vec<Turn>,
     notice: Option<Notice>,
@@ -292,8 +307,39 @@ impl Conversation {
     fn push_character(&mut self, character: char) {
         if self.draft.len() + character.len_utf8() <= MAX_QUESTION_BYTES && !character.is_control()
         {
-            self.draft.push(character);
+            self.draft.insert(self.caret, character);
+            self.caret += character.len_utf8();
         }
+    }
+
+    fn edit_or_cycle_level(&mut self, forward: bool) {
+        if self.draft.is_empty() {
+            self.cycle_level(forward);
+        } else {
+            self.caret = self.adjacent_grapheme(forward);
+        }
+    }
+
+    fn delete_grapheme(&mut self, forward: bool) {
+        let adjacent = self.adjacent_grapheme(forward);
+        let start = self.caret.min(adjacent);
+        let end = self.caret.max(adjacent);
+
+        self.draft.replace_range(start..end, "");
+        self.caret = start;
+    }
+
+    fn adjacent_grapheme(&self, forward: bool) -> usize {
+        let mut cursor = GraphemeCursor::new(self.caret, self.draft.len(), true);
+        let adjacent = if forward {
+            cursor.next_boundary(&self.draft, 0)
+        } else {
+            cursor.prev_boundary(&self.draft, 0)
+        };
+
+        adjacent
+            .expect("the full draft is available")
+            .unwrap_or(self.caret)
     }
 
     fn cycle_level(&mut self, next: bool) {

@@ -57,7 +57,7 @@ impl Assistant {
                 inner.height.saturating_sub(1),
             );
             frame.render_widget(
-                wrapped("Open a paper to ask about it.").style(theme::muted()),
+                Paragraph::new("No paper open").style(theme::muted()),
                 message_area,
             );
             return;
@@ -76,6 +76,7 @@ impl Assistant {
             inner.width,
             focused,
             self.is_pending(),
+            !conversation.draft.is_empty(),
         );
         let hints_height = hints.len().min(usize::from(spare_rows.saturating_sub(1))) as u16;
         let padding = if padded && spare_rows > MIN_HISTORY_ROWS + hints_height {
@@ -104,7 +105,7 @@ impl Assistant {
         draw_composer(
             frame,
             input,
-            &conversation.draft,
+            conversation,
             focused && !self.is_pending(),
             padding,
         );
@@ -172,17 +173,25 @@ fn draw_heading(frame: &mut Frame, area: Rect, focused: bool, page: Option<usize
     }
 }
 
-fn chat_hints(level: &str, width: u16, focused: bool, pending: bool) -> Vec<Line<'static>> {
+fn chat_hints(
+    level: &str,
+    width: u16,
+    focused: bool,
+    pending: bool,
+    typing: bool,
+) -> Vec<Line<'static>> {
     let level_and_name = format!("Level: {level}");
-    let full_level = theme::shortcuts(&[("←→", &level_and_name)]);
+    if !focused || pending {
+        return vec![Line::styled(level_and_name, theme::muted())];
+    }
+
+    let level_key = if typing { "Alt+←→" } else { "←→" };
+    let full_level = theme::shortcuts(&[(level_key, &level_and_name)]);
     let level = if full_level.width() <= usize::from(width) {
         full_level
     } else {
-        theme::shortcuts(&[("←→", level)])
+        theme::shortcuts(&[(level_key, level)])
     };
-    if !focused || pending {
-        return vec![level];
-    }
 
     let mut explain = level.clone();
     explain.push_span("  ");
@@ -211,14 +220,7 @@ fn draw_transcript(
     turns: &[Turn],
     compact: bool,
 ) {
-    if area.is_empty() {
-        return;
-    }
-
-    if turns.is_empty() {
-        let introduction =
-            "Ask Dactyl about the open paper.\nExplain the current PDF page at your reading level.";
-        frame.render_widget(wrapped(introduction).style(theme::muted()), area);
+    if area.is_empty() || turns.is_empty() {
         return;
     }
 
@@ -449,7 +451,13 @@ fn input_block(padding: u16, inset: u16) -> Block<'static> {
         .padding(Padding::new(PROMPT_WIDTH + inset, inset, padding, padding))
 }
 
-fn draw_composer(frame: &mut Frame, area: Rect, draft: &str, focused: bool, padding: u16) {
+fn draw_composer(
+    frame: &mut Frame,
+    area: Rect,
+    conversation: &Conversation,
+    focused: bool,
+    padding: u16,
+) {
     let inset = u16::from(padding > 0);
     let block = input_block(padding, inset);
     let content = block.inner(area);
@@ -469,19 +477,21 @@ fn draw_composer(frame: &mut Frame, area: Rect, draft: &str, focused: bool, padd
         return;
     }
 
+    let draft = &conversation.draft;
     let text = if draft.is_empty() {
         Line::styled("Type a question", theme::muted())
     } else {
         Line::styled(draft, Style::new().fg(theme::TEXT))
     };
-    let draft_width = u16::try_from(Line::raw(draft).width()).unwrap_or(u16::MAX);
+    let before_caret = &draft[..conversation.caret];
+    let caret_column = before_caret.cell_width();
     let last_column = content.width - 1;
-    let offset = draft_width.saturating_sub(last_column);
+    let offset = caret_column.saturating_sub(last_column);
     frame.render_widget(Paragraph::new(text).scroll((0, offset)), content);
 
     if focused {
         frame.set_cursor_position(Position::new(
-            content.x + draft_width.min(last_column),
+            content.x + caret_column.min(last_column),
             content.y,
         ));
     }

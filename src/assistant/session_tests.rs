@@ -441,3 +441,43 @@ fn markdown_rendering_cannot_turn_model_text_into_a_physical_citation() {
     assert!(screen.contains("[PDF p. 1]"));
     assert!(!screen.contains("[PDF p. 99]"));
 }
+
+#[test]
+fn the_chat_edits_in_place_and_can_change_levels_with_a_draft() {
+    let (mut assistant, requests) = fake_assistant();
+    let id = version(1);
+    let pages = ["The paper sets a photon threshold.".to_owned()];
+    let paper = evidence(&id, &pages, 1);
+
+    for character in "hotonss\u{0301}".chars() {
+        key(
+            &mut assistant,
+            paper,
+            KeyCode::Char(character),
+            KeyModifiers::NONE,
+        );
+    }
+
+    key(&mut assistant, paper, KeyCode::Left, KeyModifiers::NONE);
+    key(&mut assistant, paper, KeyCode::Delete, KeyModifiers::NONE);
+    key(&mut assistant, paper, KeyCode::Home, KeyModifiers::NONE);
+    key(
+        &mut assistant,
+        paper,
+        KeyCode::Char('P'),
+        KeyModifiers::SHIFT,
+    );
+    key(&mut assistant, paper, KeyCode::End, KeyModifiers::NONE);
+    key(
+        &mut assistant,
+        paper,
+        KeyCode::Char('?'),
+        KeyModifiers::SHIFT,
+    );
+    key(&mut assistant, paper, KeyCode::Right, KeyModifiers::ALT);
+    key(&mut assistant, paper, KeyCode::Enter, KeyModifiers::NONE);
+
+    let request = requests.recv_timeout(FIXTURE_TIMEOUT).unwrap();
+    assert_eq!(request.input["question"], "Photons?");
+    assert!(request.instructions.contains("design choices"));
+}
