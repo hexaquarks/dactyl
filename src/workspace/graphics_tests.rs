@@ -78,23 +78,14 @@ fn discovery_opens_pdf_graphics_and_restores_the_selected_result() {
     press(&mut workspace, KeyCode::Esc);
     assert!(wait_for_pdf(&mut workspace).contains("Page 2 / 2"));
 
-    press(&mut workspace, KeyCode::Char('v'));
-    let text = render(&workspace);
-    assert!(text.contains("Landscape page"));
-    assert!(!text.contains(IMAGE_CELL));
-
-    press(&mut workspace, KeyCode::Char('v'));
-    assert!(wait_for_pdf(&mut workspace).contains("Page 2 / 2"));
-
-    press(&mut workspace, KeyCode::Char('v'));
-    fs::remove_file(cached_pdf).unwrap();
-    press(&mut workspace, KeyCode::Char('v'));
-
-    let fallback = wait_for_frame(&mut workspace, |frame| {
-        frame.contains("PDF view unavailable")
-    });
-    assert!(fallback.contains("Landscape page"));
-    assert!(!fallback.contains(IMAGE_CELL));
+    for key in ['v', 'p'] {
+        press(&mut workspace, KeyCode::Char(key));
+        let frame = render(&workspace);
+        assert!(frame.contains(IMAGE_CELL));
+        assert!(!frame.contains("Landscape page"));
+        assert!(!frame.contains("PDF/Text"));
+        assert!(!frame.contains("Cached PDF"));
+    }
 
     press(&mut workspace, KeyCode::Esc);
     let results = render(&workspace);

@@ -18,7 +18,7 @@ use std::cell::{Cell, RefCell};
 use std::io::{self, Write};
 use std::path::PathBuf;
 
-use crossterm::event::{KeyCode, KeyEvent};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use directories::ProjectDirs;
 use ratatui::{Frame, layout::Rect};
 
@@ -144,7 +144,7 @@ impl Workspace {
         self.focus_pane(Focus::Content);
     }
 
-    /// The active paper, its cached PDF and text, and the current physical reading position.
+    /// The active paper, its cached PDF, and the current physical reading position.
     pub fn active_document(&self) -> Option<(&Paper, &PdfDocument, ReadingPosition)> {
         self.reader.as_ref().and_then(ready_document)
     }
@@ -226,11 +226,19 @@ impl Workspace {
 
     fn handle_assistant_key(&mut self, key: KeyEvent) -> bool {
         let document = self.reader.as_ref().and_then(ready_document);
+        let requests_evidence = matches!(
+            (key.code, key.modifiers),
+            (KeyCode::Enter, KeyModifiers::NONE) | (KeyCode::Char('e'), KeyModifiers::CONTROL)
+        );
         let evidence = document.map(|(paper, document, position)| PaperEvidence {
             id: &paper.id,
             title: &paper.title,
             current_page: position.page,
-            pages: document.pages(),
+            pages: if requests_evidence {
+                document.pages()
+            } else {
+                &[]
+            },
         });
 
         self.assistant.handle_key(key, evidence)

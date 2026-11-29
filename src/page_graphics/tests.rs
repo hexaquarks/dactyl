@@ -19,8 +19,8 @@ use ratatui::{
 use ratatui_image::FontSize;
 
 use super::{
-    GraphicsStatus, PageGraphics, PageSource, PageViewport, RenderJob, RenderOutput, raster,
-    render_view, terminal::KittyTerminal,
+    GraphicsBackend, GraphicsStatus, PageGraphics, PageSource, PageViewport, RenderJob,
+    RenderOutput, raster, render_view, terminal::KittyTerminal,
 };
 
 const FIXTURE: &[u8] = include_bytes!("../../tests/fixtures/graphics-pages.pdf");
@@ -97,7 +97,7 @@ fn stale_images_and_failures_cannot_replace_a_new_page_or_size() {
     let resized = test_viewport("a.pdf", 1, Size::new(10, 16));
 
     for replacement in [other_paper, next_page, resized] {
-        let mut graphics = PageGraphics::with_terminal(Some(test_terminal()));
+        let mut graphics = PageGraphics::with_backend(GraphicsBackend::Kitty(test_terminal()));
         graphics.set_viewport(Some(first.clone()));
         let send = pending_job(&mut graphics, &first);
 
@@ -124,7 +124,7 @@ fn stale_images_and_failures_cannot_replace_a_new_page_or_size() {
 #[test]
 fn a_job_cancelled_when_leaving_the_reader_cannot_appear_after_reopening() {
     let page = test_viewport("a.pdf", 1, Size::new(30, 12));
-    let mut graphics = PageGraphics::with_terminal(Some(test_terminal()));
+    let mut graphics = PageGraphics::with_backend(GraphicsBackend::Kitty(test_terminal()));
     graphics.set_viewport(Some(page.clone()));
     let send = pending_job(&mut graphics, &page);
 
@@ -154,7 +154,7 @@ fn revisiting_a_page_reuses_the_raster_after_page_turns_and_resize() {
     let first = test_viewport("paper.pdf", 1, wide);
     let second = test_viewport("paper.pdf", 2, wide);
     let revisit = test_viewport("paper.pdf", 1, narrow);
-    let mut graphics = PageGraphics::with_terminal(Some(test_terminal()));
+    let mut graphics = PageGraphics::with_backend(GraphicsBackend::Kitty(test_terminal()));
 
     let first_raster = complete_page(&mut graphics, &first);
     complete_page(&mut graphics, &second);
@@ -177,7 +177,7 @@ fn revisiting_a_page_reuses_the_raster_after_page_turns_and_resize() {
 fn resizing_a_pending_page_keeps_one_raster_job() {
     let original = test_viewport("paper.pdf", 1, Size::new(30, 12));
     let resized = test_viewport("paper.pdf", 1, Size::new(16, 15));
-    let mut graphics = PageGraphics::with_terminal(Some(test_terminal()));
+    let mut graphics = PageGraphics::with_backend(GraphicsBackend::Kitty(test_terminal()));
     graphics.set_viewport(Some(original.clone()));
     let send = pending_job(&mut graphics, &original);
 
@@ -205,7 +205,7 @@ fn resizing_a_pending_page_keeps_one_raster_job() {
 #[test]
 fn raster_cache_evicts_the_oldest_page_and_clears_for_a_new_pdf() {
     let area = Size::new(20, 10);
-    let mut graphics = PageGraphics::with_terminal(Some(test_terminal()));
+    let mut graphics = PageGraphics::with_backend(GraphicsBackend::Kitty(test_terminal()));
 
     for page in 1..=4 {
         complete_page(&mut graphics, &test_viewport("first.pdf", page, area));
@@ -220,39 +220,7 @@ fn raster_cache_evicts_the_oldest_page_and_clears_for_a_new_pdf() {
 }
 
 #[test]
-fn toggle_returns_to_text_and_can_request_pdf_again() {
-    let area = Rect::new(0, 0, 24, 8);
-    let mut graphics = PageGraphics::with_terminal(Some(test_terminal()));
-    let mut terminal = Terminal::new(TestBackend::new(area.width, area.height)).unwrap();
-    let viewport = test_viewport("paper.pdf", 1, area.as_size());
-    let page = Some((viewport.source.pdf_path.as_path(), viewport.source.page));
-
-    graphics.set_viewport(Some(viewport.clone()));
-    let send = pending_job(&mut graphics, &viewport);
-    send.send(Ok(test_render(&viewport))).unwrap();
-    terminal
-        .draw(|frame| {
-            assert_eq!(graphics.draw(frame, area, page, 0), GraphicsStatus::Pdf);
-        })
-        .unwrap();
-
-    assert!(graphics.toggle());
-    terminal
-        .draw(|frame| {
-            assert_eq!(graphics.draw(frame, area, page, 0), GraphicsStatus::Text);
-        })
-        .unwrap();
-
-    assert!(graphics.toggle());
-    terminal
-        .draw(|frame| {
-            assert_eq!(graphics.draw(frame, area, page, 0), GraphicsStatus::Loading);
-        })
-        .unwrap();
-}
-
-#[test]
-fn unsupported_terminal_draws_text_without_starting_poppler() {
+fn unsupported_terminal_starts_rasterization_for_halfblocks() {
     let mut graphics = PageGraphics::default();
     let mut terminal = Terminal::new(TestBackend::new(24, 8)).unwrap();
     let pdf_path = Path::new("missing.pdf");
@@ -262,21 +230,21 @@ fn unsupported_terminal_draws_text_without_starting_poppler() {
             let status = graphics.draw(
                 frame,
                 Rect::new(0, 0, 24, 8),
-                Some((pdf_path, NonZeroUsize::new(1).unwrap())),
+                Some((pdf_path, NonZeroUsize::MIN)),
                 0,
             );
-            assert_eq!(status, GraphicsStatus::Text);
+            assert_eq!(status, GraphicsStatus::Loading);
         })
         .unwrap();
 
-    assert!(!graphics.is_pending());
+    assert!(graphics.is_pending());
 }
 
 #[test]
 fn retiring_kitty_images_frees_only_dactyl_image_data() {
     let id = NonZeroU32::new(41).unwrap();
     let mut output = Vec::new();
-    let mut graphics = PageGraphics::with_terminal(Some(test_terminal()));
+    let mut graphics = PageGraphics::with_backend(GraphicsBackend::Kitty(test_terminal()));
     graphics.presented = Some(id);
 
     graphics.clear();
@@ -331,7 +299,7 @@ fn pending_job(
 fn test_render(viewport: &PageViewport) -> RenderOutput {
     let image = Arc::new(DynamicImage::new_rgb8(40, 40));
     render_view(
-        test_terminal(),
+        GraphicsBackend::Kitty(test_terminal()),
         viewport.clone(),
         Some(image),
         &AtomicBool::new(false),

@@ -1,5 +1,4 @@
 use std::{
-    env,
     io::{self, Write},
     num::{NonZeroU32, NonZeroUsize},
     path::{Path, PathBuf},
@@ -17,29 +16,30 @@ use ratatui::{
     Frame,
     layout::{Rect, Size},
 };
-use ratatui_image::{Image, protocol::Protocol};
+use ratatui_image::{Image, picker::Picker, protocol::Protocol};
 
 #[path = "page_graphics/raster.rs"]
 mod raster;
 #[path = "page_graphics/terminal.rs"]
 mod terminal;
 
+use terminal::GraphicsBackend;
+
+#[cfg(test)]
 use terminal::KittyTerminal;
 
 // Keep the active page and two neighbors without caching viewport-specific uploads.
 const RASTER_CACHE_PAGES: NonZeroUsize = NonZeroUsize::new(3).unwrap();
 
 #[derive(Debug, PartialEq, Eq)]
-pub enum GraphicsStatus<'a> {
-    Text,
+pub enum GraphicsStatus {
     Loading,
-    Failed(&'a str),
+    Failed,
     Pdf,
 }
 
 pub struct PageGraphics {
     backend: GraphicsBackend,
-    show_text: bool,
     occluded: bool,
     viewport: Option<PageViewport>,
     rasters: LruCache<NonZeroUsize, Arc<DynamicImage>>,
@@ -50,38 +50,21 @@ pub struct PageGraphics {
     retired: Vec<NonZeroU32>,
 }
 
-#[derive(Clone, Copy)]
-enum GraphicsBackend {
-    Unavailable,
-    DeferredHerdr,
-    HerdrProbeFailed,
-    Kitty(KittyTerminal),
-}
-
 impl Default for PageGraphics {
     fn default() -> Self {
-        Self::with_terminal(None)
+        Self::with_backend(GraphicsBackend::Fixed(Picker::halfblocks()))
     }
 }
 
 impl PageGraphics {
     /// Probe before the event loop starts reading terminal input.
     pub fn detect() -> Self {
-        // Herdr can answer a Kitty probe even when its outer client cannot display images.
-        if env::var_os("HERDR_PANE_ID").is_some() {
-            return Self {
-                backend: GraphicsBackend::DeferredHerdr,
-                ..Self::default()
-            };
-        }
-
-        Self::with_terminal(KittyTerminal::detect())
+        Self::with_backend(GraphicsBackend::detect())
     }
 
-    fn with_terminal(terminal: Option<KittyTerminal>) -> Self {
+    fn with_backend(backend: GraphicsBackend) -> Self {
         Self {
-            backend: terminal.map_or(GraphicsBackend::Unavailable, GraphicsBackend::Kitty),
-            show_text: false,
+            backend,
             occluded: false,
             viewport: None,
             rasters: LruCache::new(RASTER_CACHE_PAGES),
@@ -95,27 +78,11 @@ impl PageGraphics {
 
     #[cfg(test)]
     pub(crate) fn for_test() -> Self {
-        Self::with_terminal(Some(KittyTerminal {
+        Self::with_backend(GraphicsBackend::Kitty(KittyTerminal {
             cell: ratatui_image::FontSize::new(10, 20),
             tmux: false,
             compress: false,
         }))
-    }
-
-    pub fn toggle(&mut self) -> bool {
-        match self.backend {
-            GraphicsBackend::Unavailable => return false,
-            GraphicsBackend::Kitty(_) => self.show_text = !self.show_text,
-            GraphicsBackend::DeferredHerdr | GraphicsBackend::HerdrProbeFailed => {
-                // The key event has been read. Probe before the event loop reads input again.
-                self.backend = KittyTerminal::detect()
-                    .map_or(GraphicsBackend::HerdrProbeFailed, GraphicsBackend::Kitty);
-            }
-        }
-
-        self.clear();
-
-        true
     }
 
     pub fn can_retry(&self) -> bool {
@@ -126,7 +93,7 @@ impl PageGraphics {
         self.failure = None;
     }
 
-    /// Return the next graphic offset, or let the reader scroll its text.
+    /// Return the next raster offset for the current page.
     pub fn scroll(&self, page: usize, scroll_row: u32, rows: i32) -> Option<u32> {
         if self.failure.is_some() {
             return None;
@@ -152,28 +119,25 @@ impl PageGraphics {
         self.job.is_some()
     }
 
-    pub fn can_toggle(&self) -> bool {
-        !matches!(self.backend, GraphicsBackend::Unavailable)
-    }
-
     pub fn clear(&mut self) {
         self.set_viewport(None);
         self.set_presented(None);
     }
 
-    pub(crate) fn set_occluded(&mut self, occluded: bool) {
-        self.occluded = occluded;
-        if occluded {
-            self.suspend();
-        }
-    }
-
-    fn suspend(&mut self) {
+    pub(crate) fn suspend(&mut self) {
         // The terminal deletes the upload while a modal is visible. Keep the
         // viewport and raster cache so revealing the reader only needs a new upload.
         if self.presented.is_some() {
             self.prepared = None;
             self.set_presented(None);
+        }
+    }
+
+    pub(crate) fn set_occluded(&mut self, occluded: bool) {
+        self.occluded = occluded;
+
+        if occluded {
+            self.suspend();
         }
     }
 
@@ -184,9 +148,9 @@ impl PageGraphics {
         area: Rect,
         page: Option<(&Path, NonZeroUsize)>,
         scroll_row: u32,
-    ) -> GraphicsStatus<'_> {
+    ) -> GraphicsStatus {
         if self.occluded {
-            return GraphicsStatus::Text;
+            return GraphicsStatus::Pdf;
         }
 
         let viewport = self.viewport_for(area, page, scroll_row);
@@ -195,11 +159,7 @@ impl PageGraphics {
 
         if self.viewport.is_none() {
             self.set_presented(None);
-            if matches!(self.backend, GraphicsBackend::HerdrProbeFailed) {
-                return GraphicsStatus::Failed("Kitty graphics are unavailable in this pane.");
-            }
-
-            return GraphicsStatus::Text;
+            return GraphicsStatus::Pdf;
         }
 
         self.start_job();
@@ -213,15 +173,17 @@ impl PageGraphics {
             let image_id = prepared.id;
 
             frame.render_widget(Image::new(&prepared.protocol), target);
-            self.set_presented(Some(image_id));
+            if matches!(self.backend, GraphicsBackend::Kitty(_)) {
+                self.set_presented(Some(image_id));
+            }
 
             return GraphicsStatus::Pdf;
         }
 
         self.set_presented(None);
 
-        if let Some(error) = self.failure.as_deref() {
-            return GraphicsStatus::Failed(error);
+        if self.failure.is_some() {
+            return GraphicsStatus::Failed;
         }
 
         GraphicsStatus::Loading
@@ -256,7 +218,7 @@ impl PageGraphics {
         page: Option<(&Path, NonZeroUsize)>,
         scroll_row: u32,
     ) -> Option<PageViewport> {
-        if !matches!(self.backend, GraphicsBackend::Kitty(_)) || self.show_text || area.is_empty() {
+        if area.is_empty() {
             return None;
         }
 
@@ -352,9 +314,7 @@ impl PageGraphics {
     }
 
     fn start_job(&mut self) {
-        let (GraphicsBackend::Kitty(terminal), Some(viewport)) =
-            (self.backend, self.viewport.as_ref())
-        else {
+        let Some(viewport) = self.viewport.as_ref() else {
             return;
         };
 
@@ -371,7 +331,7 @@ impl PageGraphics {
         }
 
         let cached_raster = self.rasters.get(&viewport.source.page).cloned();
-        match RenderJob::start(terminal, viewport.clone(), cached_raster) {
+        match RenderJob::start(self.backend.clone(), viewport.clone(), cached_raster) {
             Ok(job) => self.job = Some(job),
             Err(error) => {
                 self.prepared = None;
@@ -429,7 +389,7 @@ struct RenderJob {
 
 impl RenderJob {
     fn start(
-        terminal: KittyTerminal,
+        backend: GraphicsBackend,
         viewport: PageViewport,
         raster: Option<Arc<DynamicImage>>,
     ) -> io::Result<Self> {
@@ -441,7 +401,7 @@ impl RenderJob {
         let worker = thread::Builder::new()
             .name("pdf-graphics".into())
             .spawn(move || {
-                let result = render_view(terminal, worker_view, raster, &worker_cancelled);
+                let result = render_view(backend, worker_view, raster, &worker_cancelled);
                 let _ = send.send(result.map_err(|error| error.to_string()));
             })?;
 
@@ -469,7 +429,7 @@ impl Drop for RenderJob {
 }
 
 fn render_view(
-    terminal: KittyTerminal,
+    backend: GraphicsBackend,
     viewport: PageViewport,
     cached_raster: Option<Arc<DynamicImage>>,
     cancelled: &AtomicBool,
@@ -481,9 +441,9 @@ fn render_view(
 
     raster::check_cancelled(cancelled)?;
 
-    let slice = terminal.slice(&raster, viewport.area, viewport.scroll_row)?;
+    let slice = backend.slice(&raster, viewport.area, viewport.scroll_row)?;
     let id = rand::random::<NonZeroU32>();
-    let protocol = terminal.encode(&raster, &slice, id)?;
+    let protocol = backend.encode(&raster, &slice, id)?;
 
     let prepared = PreparedPage {
         id,

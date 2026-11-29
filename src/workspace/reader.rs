@@ -1,6 +1,5 @@
 // Preview controls adapted from Texo 0.4.0 workspace_view.rs and pdf_toolbar.rs. See LICENSE.
 
-use std::cell::Cell;
 use std::io;
 use std::num::NonZeroUsize;
 
@@ -33,8 +32,6 @@ pub(super) struct Reader {
     pub paper: Paper,
     pub position: ReadingPosition,
     state: LoadState,
-    show_path: bool,
-    wrap_width: Cell<usize>,
 }
 
 enum LoadState {
@@ -55,8 +52,6 @@ impl Reader {
             paper,
             state: LoadState::Loading,
             position: ReadingPosition::default(),
-            show_path: false,
-            wrap_width: Cell::new(1),
         }
     }
 
@@ -71,10 +66,7 @@ impl Reader {
     pub(super) fn finish_open(&mut self, result: io::Result<PdfDocument>, resume: ReadingPosition) {
         self.state = match result {
             Ok(document) => {
-                self.position.page = resume.page.clamp(1, document.pages().len());
-                let last_line = last_line(&document, self.position.page);
-                self.position.line = resume.line.min(last_line);
-                self.position.wrapped_line = resume.wrapped_line;
+                self.position.page = resume.page.clamp(1, document.page_count());
                 self.position.pdf_scroll_row = resume.pdf_scroll_row;
 
                 LoadState::Ready(document)
@@ -105,13 +97,11 @@ impl Reader {
 
         let document = self.document()?;
         let previous = self.position;
-        let page_count = document.pages().len();
+        let page_count = document.page_count();
 
         match key {
             KeyCode::Char('s') => return Some(Action::Save),
-            KeyCode::Char('p') => self.show_path = !self.show_path,
             KeyCode::Char('r') => graphics.retry(),
-            KeyCode::Char('v') if graphics.toggle() => self.show_path = false,
             KeyCode::Left | KeyCode::PageUp if previous.page > 1 => {
                 self.position = ReadingPosition {
                     page: previous.page - 1,
@@ -130,17 +120,12 @@ impl Reader {
 
                 if let Some(row) = graphics.scroll(previous.page, previous.pdf_scroll_row, rows) {
                     self.position.pdf_scroll_row = row;
-                } else {
-                    let page = &document.pages()[previous.page - 1];
-                    let width = self.wrap_width.get();
-                    self.position = scroll(page, previous, width, forward);
                 }
             }
             _ => {}
         }
 
         if self.position != previous {
-            self.show_path = false;
             Some(Action::PositionChanged)
         } else {
             None
@@ -179,12 +164,8 @@ impl Reader {
         ])
         .areas(area);
 
-        self.draw_toolbar(frame, toolbar, graphics);
         self.draw_preview_title(frame, details, dashboard);
         frame.render_widget(title, heading);
-
-        // Scroll keys use the width of the most recently displayed reader.
-        self.wrap_width.set(usize::from(body.width.max(1)));
 
         match &self.state {
             LoadState::Loading => {
@@ -199,6 +180,8 @@ impl Reader {
                 draw_empty_state(frame, body, error);
             }
         }
+
+        self.draw_toolbar(frame, toolbar, graphics);
     }
 
     fn draw_preview_title(&self, frame: &mut Frame, area: Rect, dashboard: &Dashboard) {
@@ -207,7 +190,7 @@ impl Reader {
             LoadState::Failed(_) => ("PDF failed".to_owned(), "PDF failed".to_owned()),
             LoadState::Ready(document) => {
                 let page = self.position.page;
-                let count = document.pages().len();
+                let count = document.page_count();
                 let mut compact = format!("Page {page} / {count}");
                 if let Some(status) = dashboard.save_status(&self.paper.id) {
                     compact.push_str("  ");
@@ -287,27 +270,13 @@ impl Reader {
             buttons.push(ToolbarButton {
                 title: "Retry",
                 key: 'r',
-                primary: true,
             });
         }
         if self.document().is_some() {
             buttons.push(ToolbarButton {
                 title: "Save",
                 key: 's',
-                primary: true,
             });
-            buttons.push(ToolbarButton {
-                title: "PDF path",
-                key: 'p',
-                primary: false,
-            });
-            if graphics.can_toggle() {
-                buttons.push(ToolbarButton {
-                    title: "PDF/Text",
-                    key: 'v',
-                    primary: false,
-                });
-            }
         }
 
         let width = area.width.saturating_sub(TOOLBAR_LEFT_PADDING);
@@ -352,12 +321,9 @@ impl Reader {
     }
 
     fn draw_toolbar(&self, frame: &mut Frame, area: Rect, graphics: &PageGraphics) {
-        for (rect, button, label) in self.toolbar_layout(area, graphics) {
-            let style = if button.primary {
-                Style::new().fg(theme::BACKGROUND).bg(theme::GREEN).bold()
-            } else {
-                theme::text().bg(theme::KEYCAP).bold()
-            };
+        let style = Style::new().fg(theme::BACKGROUND).bg(theme::GREEN).bold();
+
+        for (rect, _, label) in self.toolbar_layout(area, graphics) {
             frame.render_widget(Paragraph::new(label).style(style), rect);
         }
     }
@@ -370,7 +336,7 @@ impl Reader {
         dashboard: &Dashboard,
         graphics: &mut PageGraphics,
     ) {
-        let text_area = if let Some(error) = dashboard.write_error(&self.paper.id) {
+        let page_area = if let Some(error) = dashboard.write_error(&self.paper.id) {
             let [notice, text] =
                 Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(area);
             frame.render_widget(Paragraph::new(error).fg(theme::ERROR), notice);
@@ -379,75 +345,21 @@ impl Reader {
             area
         };
 
-        if self.show_path {
-            graphics.clear();
-            let path = format!("Cached PDF\n{}", document.path().display());
-            draw_empty_state(frame, text_area, &path);
-            return;
-        }
-
         let source = NonZeroUsize::new(self.position.page).map(|page| (document.path(), page));
-        let message = match graphics.draw(frame, text_area, source, self.position.pdf_scroll_row) {
-            GraphicsStatus::Pdf => return,
-            GraphicsStatus::Text => None,
-            GraphicsStatus::Loading => Some("Rendering PDF page…".to_owned()),
-            GraphicsStatus::Failed(error) => Some(format!("PDF view unavailable. {error}")),
-        };
 
-        let text_area = if let Some(message) = message {
-            let width = usize::from(text_area.width.max(1));
-            let lines = textwrap::wrap(&message, width);
-            let rows = lines.len().min(usize::from(text_area.height)) as u16;
-            let [notice, text] =
-                Layout::vertical([Constraint::Length(rows), Constraint::Fill(1)]).areas(text_area);
-
-            let lines = lines.into_iter().map(Line::from).collect::<Vec<_>>();
-            frame.render_widget(Paragraph::new(lines).style(theme::muted()), notice);
-            text
-        } else {
-            text_area
-        };
-
-        self.draw_page_text(frame, text_area, document);
-    }
-
-    fn draw_page_text(&self, frame: &mut Frame, text_area: Rect, document: &PdfDocument) {
-        let page = &document.pages()[self.position.page - 1];
-        if page.is_empty() {
-            draw_empty_state(
-                frame,
-                text_area,
-                "This page has no extractable text. It may be blank or image-only.",
-            );
-            return;
+        match graphics.draw(frame, page_area, source, self.position.pdf_scroll_row) {
+            GraphicsStatus::Pdf => {}
+            GraphicsStatus::Loading => draw_empty_state(frame, page_area, "Rendering PDF…"),
+            GraphicsStatus::Failed => {
+                draw_empty_state(frame, page_area, "Could not render PDF.");
+            }
         }
-
-        let width = self.wrap_width.get();
-        let mut lines = page.lines().skip(self.position.line);
-        let Some(current) = lines.next() else {
-            return;
-        };
-        let wrapped = textwrap::wrap(current, width);
-        let offset = self
-            .position
-            .wrapped_line
-            .min(wrapped.len().saturating_sub(1));
-
-        let visible: Vec<_> = wrapped
-            .into_iter()
-            .skip(offset)
-            .chain(lines.flat_map(|line| textwrap::wrap(line, width)))
-            .take(usize::from(text_area.height))
-            .map(Line::from)
-            .collect();
-        frame.render_widget(Paragraph::new(visible), text_area);
     }
 }
 
 struct ToolbarButton {
     title: &'static str,
     key: char,
-    primary: bool,
 }
 
 impl ToolbarButton {
@@ -458,39 +370,4 @@ impl ToolbarButton {
             format!(" {} ", self.title)
         }
     }
-}
-
-fn scroll(
-    page: &str,
-    mut position: ReadingPosition,
-    width: usize,
-    forward: bool,
-) -> ReadingPosition {
-    let mut lines = page.lines();
-    let Some(current) = lines.nth(position.line) else {
-        return position;
-    };
-    let last_row = textwrap::wrap(current, width).len().saturating_sub(1);
-    position.wrapped_line = position.wrapped_line.min(last_row);
-
-    if forward {
-        if position.wrapped_line < last_row {
-            position.wrapped_line += 1;
-        } else if lines.next().is_some() {
-            position.line += 1;
-            position.wrapped_line = 0;
-        }
-    } else if position.wrapped_line > 0 {
-        position.wrapped_line -= 1;
-    } else if position.line > 0 {
-        position.line -= 1;
-        let previous = page.lines().nth(position.line).unwrap_or_default();
-        position.wrapped_line = textwrap::wrap(previous, width).len().saturating_sub(1);
-    }
-
-    position
-}
-
-fn last_line(document: &PdfDocument, page: usize) -> usize {
-    document.pages()[page - 1].lines().count().saturating_sub(1)
 }

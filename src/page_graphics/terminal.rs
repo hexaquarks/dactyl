@@ -17,7 +17,7 @@ use ratatui::layout::Size;
 #[cfg(unix)]
 use ratatui_image::picker::cap_parser::Response;
 use ratatui_image::{
-    FontSize,
+    FontSize, Resize,
     picker::{
         Capability, Picker, ProtocolType,
         cap_parser::{Parser, QueryStdioOptions},
@@ -40,15 +40,16 @@ pub(super) struct KittyTerminal {
     pub(super) compress: bool,
 }
 
-impl KittyTerminal {
-    pub(super) fn detect() -> Option<Self> {
-        if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
-            return None;
-        }
+#[derive(Clone)]
+pub(super) enum GraphicsBackend {
+    Kitty(KittyTerminal),
+    Fixed(Picker),
+}
 
-        // Kitty placeholders need ANSI foreground colors to address the uploaded image.
-        if Colored::ansi_color_disabled_memoized() {
-            return None;
+impl GraphicsBackend {
+    pub(super) fn detect() -> Self {
+        if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
+            return Self::Fixed(Picker::halfblocks());
         }
 
         let options = QueryStdioOptions {
@@ -56,34 +57,57 @@ impl KittyTerminal {
             kitty_compression: true,
             ..QueryStdioOptions::default()
         };
-        let terminal = query_terminal(options)?;
-        let cell = terminal.cell;
-        if cell.width == 0
-            || cell.height == 0
-            || u32::from(cell.width.max(cell.height)) > MAX_IMAGE_EDGE_PIXELS
-        {
-            return None;
-        }
 
-        Some(terminal)
+        query_terminal(options).unwrap_or_else(|| Self::Fixed(Picker::halfblocks()))
     }
 
     pub(super) fn encode(
-        self,
+        &self,
         raster: &DynamicImage,
         slice: &PageSlice,
         id: NonZeroU32,
     ) -> io::Result<Protocol> {
-        let image = slice.image(raster, self.cell);
-        let protocol = Kitty::new(
-            image,
-            slice.cells,
-            id.get(),
-            self.tmux,
-            self.compress,
-            false,
-        )
-        .map_err(|error| io::Error::other(format!("Could not encode terminal image: {error}")))?;
+        let image = slice.image(raster, self.cell());
+        match self {
+            Self::Kitty(terminal) => terminal.encode(image, slice.cells, id),
+            Self::Fixed(picker) => picker
+                .new_protocol(image, slice.cells, Resize::Fit(None))
+                .map_err(io::Error::other),
+        }
+    }
+
+    fn cell(&self) -> FontSize {
+        match self {
+            Self::Kitty(terminal) => terminal.cell,
+            Self::Fixed(picker) => picker.font_size(),
+        }
+    }
+
+    pub(super) fn slice(
+        &self,
+        raster: &DynamicImage,
+        area: Size,
+        scroll_row: u32,
+    ) -> io::Result<PageSlice> {
+        // The PNG decoder bounds both dimensions before the viewport is prepared.
+        let source = Size::new(raster.width() as u16, raster.height() as u16);
+
+        PageSlice::new(source, area, self.cell(), scroll_row)
+            .ok_or_else(|| io::Error::other("The center pane is too small for PDF graphics"))
+    }
+}
+
+impl KittyTerminal {
+    pub(super) fn encode(
+        self,
+        image: DynamicImage,
+        cells: Size,
+        id: NonZeroU32,
+    ) -> io::Result<Protocol> {
+        let protocol = Kitty::new(image, cells, id.get(), self.tmux, self.compress, false)
+            .map_err(|error| {
+                io::Error::other(format!("Could not encode terminal image: {error}"))
+            })?;
 
         Ok(Protocol::Kitty(protocol))
     }
@@ -104,41 +128,50 @@ impl KittyTerminal {
             sequence.replace(char::from(ESC), escape)
         )
     }
-
-    pub(super) fn slice(
-        self,
-        raster: &DynamicImage,
-        area: Size,
-        scroll_row: u32,
-    ) -> io::Result<PageSlice> {
-        // The PNG decoder bounds both dimensions before the viewport is prepared.
-        let source = Size::new(raster.width() as u16, raster.height() as u16);
-
-        PageSlice::new(source, area, self.cell, scroll_row)
-            .ok_or_else(|| io::Error::other("The center pane is too small for PDF graphics"))
-    }
 }
 
-fn query_terminal(options: QueryStdioOptions) -> Option<KittyTerminal> {
+fn query_terminal(options: QueryStdioOptions) -> Option<GraphicsBackend> {
     // The picker changes the active pane's options when either tmux hint is present.
     let in_tmux = env::var("TERM").is_ok_and(|term| term.starts_with("tmux"))
         || env::var("TERM_PROGRAM").is_ok_and(|program| program == "tmux");
     if in_tmux {
-        return query_tmux(options);
+        if Colored::ansi_color_disabled_memoized() {
+            return None;
+        }
+
+        return query_tmux(options)
+            .filter(|terminal| valid_cell_size(terminal.cell))
+            .map(GraphicsBackend::Kitty);
     }
 
     let picker = Picker::from_query_stdio_with_options(options).ok()?;
-    if picker.protocol_type() != ProtocolType::Kitty {
+    let cell = picker.font_size();
+    if !valid_cell_size(cell) {
         return None;
     }
 
-    Some(KittyTerminal {
-        cell: picker.font_size(),
-        tmux: false,
-        compress: picker
-            .capabilities()
-            .contains(&Capability::KittyCompression),
-    })
+    if picker.protocol_type() == ProtocolType::Kitty {
+        // The foreground color is part of the Kitty image identity.
+        if Colored::ansi_color_disabled_memoized() {
+            return None;
+        }
+
+        return Some(GraphicsBackend::Kitty(KittyTerminal {
+            cell,
+            tmux: false,
+            compress: picker
+                .capabilities()
+                .contains(&Capability::KittyCompression),
+        }));
+    }
+
+    Some(GraphicsBackend::Fixed(picker))
+}
+
+fn valid_cell_size(cell: FontSize) -> bool {
+    cell.width > 0
+        && cell.height > 0
+        && u32::from(cell.width.max(cell.height)) <= MAX_IMAGE_EDGE_PIXELS
 }
 
 #[cfg(not(unix))]

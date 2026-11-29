@@ -151,7 +151,12 @@ impl PdfLoads {
                         cache.retry(&request.id, &request.url).map(Some)
                     }
                 };
-                let _ = worker.send(outcome);
+                let evidence = outcome.as_ref().ok().and_then(|document| document.clone());
+                if worker.send(outcome).is_ok()
+                    && let Some(document) = evidence
+                {
+                    document.pages();
+                }
             });
         if let Err(error) = spawn {
             let message = format!("Could not start the PDF reader: {error}");
