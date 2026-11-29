@@ -5,6 +5,8 @@ use std::time::{Duration, Instant};
 use tempfile::TempDir;
 use tokio::runtime::{Builder, Runtime};
 
+use super::AnswerProgress;
+use super::answer_progress::preview_markdown;
 use super::prompt::AssistantPrompt;
 use super::provider::{Answer, AssistantError, AssistantTransport, Codex, Passage, render_answer};
 
@@ -12,28 +14,82 @@ const WAIT_FOR_FIXTURE: Duration = Duration::from_secs(3);
 
 #[test]
 fn codex_receives_structured_paper_evidence_and_runs_with_read_only_flags() {
-    let fixture = CliFixture::new(
-        r#"
-printf '%s\n' "$@" > "$fixture/arguments"
-pwd > "$fixture/cwd"
-/bin/cat > "$fixture/prompt"
-while [ "$1" != "--output-last-message" ]; do shift; done
-printf '%s' '{"passages":[{"text":"There were ten photons.","pages":[3]}],"evidence_limit":""}' > "$2"
-"#,
-    );
+    let fixture = CliFixture::app_server();
     let result = runtime()
         .block_on(fixture.codex().answer(&prompt()))
         .unwrap();
     let (answer, pages) = render_answer(result, &[3]).unwrap();
 
-    assert_eq!(answer, "There were ten photons.\n[PDF p. 3]");
+    assert_eq!(answer, "The fixture reports ten photons.\n[PDF p. 3]");
     assert_eq!(pages, [3]);
     assert_cli_restrictions(&fixture);
 
     let evidence = fixture.read("prompt");
-    assert!(evidence.contains("Answer with physical PDF citations."));
+    assert!(
+        fixture
+            .read("thread")
+            .contains("Answer with physical PDF citations.")
+    );
     assert!(evidence.contains("Synthetic excerpt for page 3"));
     assert!(!fixture.path.join("cached-paper.pdf").exists());
+}
+
+#[test]
+fn codex_app_server_publishes_a_delta_before_the_turn_completes() {
+    let fixture = CliFixture::app_server();
+    fs::write(fixture.path.join("gate"), "").unwrap();
+    let runtime = runtime();
+    let provider = fixture.codex();
+    let (progress, mut streamed) = AnswerProgress::channel();
+    let task = runtime.spawn(async move { provider.answer_streaming(&prompt(), progress).await });
+
+    let partial = runtime.block_on(async {
+        tokio::time::timeout(WAIT_FOR_FIXTURE, streamed.changed())
+            .await
+            .unwrap()
+            .unwrap();
+        preview_markdown(&streamed.borrow_and_update())
+    });
+    assert_eq!(partial, "The fixture reports ten photons");
+    assert!(!task.is_finished());
+
+    fs::write(fixture.path.join("release"), "").unwrap();
+    let answer = runtime.block_on(task).unwrap().unwrap();
+    assert_eq!(render_answer(answer, &[3]).unwrap().1, [3]);
+}
+
+#[test]
+fn codex_rechecks_request_admission_after_starting_the_app_server() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let fixture = CliFixture::app_server();
+    let provider = fixture.codex();
+    let checks = AtomicUsize::new(0);
+    let error = runtime()
+        .block_on(provider.request(&prompt(), None, || {
+            if checks.fetch_add(1, Ordering::Relaxed) == 0 {
+                return Ok(None);
+            }
+
+            Err(AssistantError::ProviderPreferencesChanged)
+        }))
+        .unwrap_err();
+
+    assert_eq!(error, AssistantError::ProviderPreferencesChanged);
+    assert!(fixture.path.join("thread").exists());
+    assert!(!fixture.path.join("prompt").exists());
+}
+
+#[test]
+fn codex_withholds_the_paper_if_the_thread_has_an_active_mcp_server() {
+    let fixture = CliFixture::app_server();
+    fs::write(fixture.path.join("mcp-enabled"), "").unwrap();
+    let error = runtime()
+        .block_on(fixture.codex().answer(&prompt()))
+        .unwrap_err();
+
+    assert_eq!(error, AssistantError::CodexFailed);
+    assert!(!fixture.path.join("prompt").exists());
 }
 
 #[test]
@@ -137,12 +193,8 @@ wait
 
 #[test]
 fn a_malformed_cli_reply_is_recoverable() {
-    let fixture = CliFixture::new(
-        r#"
-while [ "$1" != "--output-last-message" ]; do shift; done
-printf '%s' 'not a structured reply' > "$2"
-"#,
-    );
+    let fixture = CliFixture::app_server();
+    fs::write(fixture.path.join("malformed"), "").unwrap();
 
     let error = runtime()
         .block_on(fixture.codex().answer(&prompt()))
@@ -244,26 +296,36 @@ fn prompt() -> AssistantPrompt {
 fn assert_cli_restrictions(fixture: &CliFixture) {
     let args = fixture.read("arguments");
     let expected = [
-        "--ask-for-approval\nnever",
-        "--sandbox\nread-only",
-        "--model\ngpt-6.2-sol",
-        "model_reasoning_effort=\"medium\"",
+        "approval_policy=\"never\"",
+        "sandbox_mode=\"read-only\"",
         "web_search=\"disabled\"",
-        "mcp_servers={}",
+        "otel.log_user_prompt=false",
+        "otel.exporter=\"none\"",
+        "otel.trace_exporter=\"none\"",
+        "otel.metrics_exporter=\"none\"",
         "--disable\nshell_tool",
         "--disable\nunified_exec",
         "--disable\napps",
         "--disable\nplugins",
         "--disable\nview_image",
         "--disable\nbrowser_use",
-        "--ignore-user-config",
-        "--ignore-rules",
-        "--ephemeral",
-        "--output-schema",
+        "app-server\n--stdio",
     ];
     for option in expected {
         assert!(args.contains(option), "missing option {option:?}");
     }
+
+    let thread: serde_json::Value = serde_json::from_str(&fixture.read("thread")).unwrap();
+    assert_eq!(thread["approvalPolicy"], "never");
+    assert_eq!(thread["sandbox"], "read-only");
+    assert_eq!(thread["ephemeral"], true);
+    assert_eq!(thread["model"], "gpt-6.2-sol");
+    assert_eq!(
+        thread["config"]["mcp_servers"]["fixture-mcp"]["enabled"],
+        false
+    );
+    let turn: serde_json::Value = serde_json::from_str(&fixture.read("turn")).unwrap();
+    assert_eq!(turn["outputSchema"], super::provider::answer_schema());
 
     let cwd = PathBuf::from(fixture.read("cwd").trim());
     assert_ne!(cwd, std::env::current_dir().unwrap());
@@ -299,6 +361,23 @@ impl CliFixture {
             _directory: directory,
             path,
         }
+    }
+
+    fn app_server() -> Self {
+        let fixture = Self::new(
+            r#"
+printf '%s\n' "$@" > "$fixture/arguments"
+pwd > "$fixture/cwd"
+exec python3 "$fixture/codex_app_server.py"
+"#,
+        );
+        fs::write(
+            fixture.path.join("codex_app_server.py"),
+            include_str!("../../tests/fixtures/assistant/codex_app_server.py"),
+        )
+        .unwrap();
+
+        fixture
     }
 
     fn codex(&self) -> Codex {

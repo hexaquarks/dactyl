@@ -9,8 +9,8 @@ use tokio::sync::oneshot;
 use crate::paper::PaperId;
 
 use super::{
-    Answer, AnswerFuture, Assistant, AssistantError, AssistantPrompt, AssistantTransport,
-    PaperEvidence, Passage, Provider, ReplyUpdate,
+    Answer, AnswerFuture, AnswerProgress, Assistant, AssistantError, AssistantPrompt,
+    AssistantTransport, PaperEvidence, Passage, Provider, ReplyUpdate,
 };
 
 const FIXTURE_TIMEOUT: Duration = Duration::from_secs(3);
@@ -19,24 +19,139 @@ struct Request {
     input: Value,
     instructions: String,
     reply: oneshot::Sender<Result<Answer, AssistantError>>,
+    progress: Option<AnswerProgress>,
 }
 
 struct FakeTransport(mpsc::Sender<Request>);
 
 impl AssistantTransport for FakeTransport {
     fn answer<'a>(&'a self, prompt: &'a AssistantPrompt) -> AnswerFuture<'a> {
+        self.answer_request(prompt, None)
+    }
+
+    fn answer_streaming<'a>(
+        &'a self,
+        prompt: &'a AssistantPrompt,
+        progress: AnswerProgress,
+    ) -> AnswerFuture<'a> {
+        self.answer_request(prompt, Some(progress))
+    }
+}
+
+impl FakeTransport {
+    fn answer_request<'a>(
+        &'a self,
+        prompt: &'a AssistantPrompt,
+        progress: Option<AnswerProgress>,
+    ) -> AnswerFuture<'a> {
         Box::pin(async move {
             let (reply, response) = oneshot::channel();
             let request = Request {
                 input: serde_json::from_str(&prompt.input).unwrap(),
                 instructions: prompt.instructions.clone(),
                 reply,
+                progress,
             };
             self.0.send(request).unwrap();
 
             response.await.unwrap()
         })
     }
+}
+
+#[test]
+fn a_pending_delta_renders_before_completion_and_disappears_on_switch() {
+    use ratatui::{Terminal, backend::TestBackend, style::Color};
+
+    let (mut assistant, requests) = fake_assistant();
+    let first = version(1);
+    let second = version(2);
+    let pages = ["A telescope detected photons.".to_owned()];
+    let mut terminal = Terminal::new(TestBackend::new(68, 24)).unwrap();
+    let mut updates = Vec::new();
+
+    let paper = evidence(&first, &pages, 1);
+    key(
+        &mut assistant,
+        paper,
+        KeyCode::Char('?'),
+        KeyModifiers::NONE,
+    );
+    key(&mut assistant, paper, KeyCode::Enter, KeyModifiers::NONE);
+    let held = requests.recv_timeout(FIXTURE_TIMEOUT).unwrap();
+    let progress = held.progress.unwrap();
+    progress
+        .push(r#"{"passages":[{"text":"A telescope saw 10 photons"#)
+        .unwrap();
+
+    assert!(assistant.poll_with_reply_updates(|update| updates.push(update)));
+    assert_eq!(
+        updates,
+        [ReplyUpdate::Partial {
+            paper_id: first.clone(),
+            markdown: "A telescope saw 10 photons".into(),
+        }]
+    );
+    terminal
+        .draw(|frame| {
+            assistant.draw(frame, frame.area(), Some(1), true, Color::Blue, Color::Gray);
+        })
+        .unwrap();
+    let screen = terminal.backend().to_string();
+    assert!(screen.contains("A telescope saw 10 photons"), "{screen}");
+    assert!(screen.contains("Waiting for reply"), "{screen}");
+    assert!(assistant.turns().is_empty());
+
+    updates.clear();
+    assistant.select_paper(Some(&second));
+    progress.push(" and this stale text").unwrap();
+    let _ = held.reply.send(Ok(supported("Stale completion.", 1)));
+
+    assert!(assistant.poll_with_reply_updates(|update| updates.push(update)));
+    assert_eq!(updates, [ReplyUpdate::Cancelled { paper_id: first }]);
+    assert_eq!(assistant.pending_answer(), None);
+    assert!(assistant.turns().is_empty());
+}
+
+#[test]
+fn finalizing_a_stream_preserves_the_readers_scroll_position() {
+    use ratatui::{Terminal, backend::TestBackend, style::Color};
+
+    let (mut assistant, requests) = fake_assistant();
+    let id = version(1);
+    let pages = ["A telescope detected photons.".to_owned()];
+    let paper = evidence(&id, &pages, 1);
+    let mut terminal = Terminal::new(TestBackend::new(68, 20)).unwrap();
+    key(
+        &mut assistant,
+        paper,
+        KeyCode::Char('?'),
+        KeyModifiers::NONE,
+    );
+    key(&mut assistant, paper, KeyCode::Enter, KeyModifiers::NONE);
+    let held = requests.recv_timeout(FIXTURE_TIMEOUT).unwrap();
+
+    let answer = "The telescope detected photons.\n\n".repeat(24);
+    let raw =
+        serde_json::json!({"passages": [{"text": &answer, "pages": [1]}], "evidence_limit": ""});
+    held.progress.unwrap().push(&raw.to_string()).unwrap();
+    assert!(assistant.poll());
+    terminal
+        .draw(|frame| {
+            assistant.draw(frame, frame.area(), Some(1), true, Color::Blue, Color::Gray);
+        })
+        .unwrap();
+
+    for _ in 0..3 {
+        key(&mut assistant, paper, KeyCode::Down, KeyModifiers::NONE);
+    }
+    let offset = assistant.conversation().unwrap().scroll.get();
+    assert_eq!(offset, Some(3));
+
+    held.reply.send(Ok(supported(&answer, 1))).unwrap();
+    finish(&mut assistant);
+
+    assert_eq!(assistant.conversation().unwrap().scroll.get(), offset);
 }
 
 #[test]

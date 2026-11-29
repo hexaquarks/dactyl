@@ -1,8 +1,8 @@
 use std::env;
 use std::fmt;
-use std::fs::{self, File};
+use std::fs::File;
 use std::future::Future;
-use std::io::{self, Read, Seek, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::process::Stdio;
@@ -14,7 +14,10 @@ use tokio::io::AsyncReadExt;
 use tokio::process::{Child, ChildStderr, Command};
 use tokio::time::timeout;
 
+use super::AnswerProgress;
 use super::prompt::AssistantPrompt;
+
+mod codex_stream;
 
 pub(super) const DEFAULT_CODEX_MODEL: &str = "gpt-6.2-sol";
 const LOGIN_STATUS_PREFIX: &[u8] = b"Logged in using ";
@@ -24,7 +27,7 @@ const LOGIN_STATUS_TIMEOUT: Duration = Duration::from_secs(5);
 const BROWSER_LOGIN_TIMEOUT: Duration = Duration::from_secs(300);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(75);
 const MAX_PROMPT_BYTES: usize = 64 * 1024;
-const MAX_REPLY_BYTES: u64 = 64 * 1024;
+const MAX_REPLY_BYTES: usize = 64 * 1024;
 const PDF_CITATION_LABEL: &str = "PDF";
 const PDF_CITATION_PAGE_MARKER: &str = "p.";
 
@@ -67,6 +70,10 @@ const DISABLED_FEATURES: &[&str] = &[
     "skill_mcp_dependency_install",
     "skill_search",
     "goals",
+    "code_mode",
+    "memories",
+    "remote_plugin",
+    "standalone_web_search",
 ];
 
 pub type AnswerFuture<'a> =
@@ -74,6 +81,14 @@ pub type AnswerFuture<'a> =
 
 pub trait AssistantTransport: Send + Sync + 'static {
     fn answer<'a>(&'a self, prompt: &'a AssistantPrompt) -> AnswerFuture<'a>;
+
+    fn answer_streaming<'a>(
+        &'a self,
+        prompt: &'a AssistantPrompt,
+        _progress: AnswerProgress,
+    ) -> AnswerFuture<'a> {
+        self.answer(prompt)
+    }
 
     fn allows_history(&self) -> bool {
         true
@@ -192,11 +207,19 @@ impl Default for Codex {
 
 impl AssistantTransport for Codex {
     fn answer<'a>(&'a self, prompt: &'a AssistantPrompt) -> AnswerFuture<'a> {
-        Box::pin(self.request(prompt, || Ok(None)))
+        Box::pin(self.request(prompt, None, || Ok(None)))
+    }
+
+    fn answer_streaming<'a>(
+        &'a self,
+        prompt: &'a AssistantPrompt,
+        progress: AnswerProgress,
+    ) -> AnswerFuture<'a> {
+        Box::pin(async move { self.request(prompt, Some(&progress), || Ok(None)).await })
     }
 
     fn allows_history(&self) -> bool {
-        // CLI login status reports the method. Exec can see a different account at startup.
+        // Managed Codex login is shared across apps. An earlier turn can belong to a different account.
         false
     }
 }
@@ -238,20 +261,27 @@ impl Codex {
     pub(super) async fn request(
         &self,
         prompt: &AssistantPrompt,
-        admit_request: impl FnOnce() -> Result<Option<File>, AssistantError>,
+        progress: Option<&AnswerProgress>,
+        admit: impl Fn() -> Result<Option<File>, AssistantError> + Send,
     ) -> Result<Answer, AssistantError> {
+        if prompt.instructions.len() + prompt.input.len() > MAX_PROMPT_BYTES {
+            return Err(AssistantError::ContextTooLarge);
+        }
+
         let workspace = tempfile::tempdir().map_err(|_| AssistantError::Unavailable)?;
-        let input = prompt_input(prompt)?;
-        let schema = workspace.path().join("answer-schema.json");
-        let reply = workspace.path().join("answer.json");
-
         self.check_login(workspace.path()).await?;
-        fs::write(&schema, answer_schema().to_string()).map_err(|_| AssistantError::Unavailable)?;
+        let command = self.app_server_command(workspace.path());
+        let server = {
+            let _profile_guard = admit()?;
+            codex_stream::AppServer::spawn(command)?
+        };
 
-        self.run(workspace.path(), input, &schema, &reply, admit_request)
-            .await?;
-
-        read_reply(&reply)
+        timeout(
+            self.request_timeout,
+            server.answer(&self.model, prompt, progress, admit),
+        )
+        .await
+        .map_err(|_| AssistantError::TimedOut)?
     }
 
     async fn check_login(&self, workspace: &Path) -> Result<(), AssistantError> {
@@ -285,46 +315,38 @@ impl Codex {
             .map_err(|_| AssistantError::LoginRequired)?
     }
 
-    async fn run(
-        &self,
-        workspace: &Path,
-        input: File,
-        schema: &Path,
-        reply: &Path,
-        admit_request: impl FnOnce() -> Result<Option<File>, AssistantError>,
-    ) -> Result<(), AssistantError> {
+    fn app_server_command(&self, workspace: &Path) -> Command {
         let mut command = self.command(workspace);
         command.args([
-            "--ask-for-approval",
-            "never",
-            "--no-daemon",
-            "exec",
-            "--ignore-user-config",
-            "--ignore-rules",
-            "--sandbox",
-            "read-only",
-            "--skip-git-repo-check",
-            "--ephemeral",
-            "--color",
-            "never",
-            "--model",
-            &self.model,
-        ]);
-
-        let log_dir = json!(workspace.join("logs"));
-        command.args([
             "-c",
-            "model_reasoning_effort=\"medium\"",
+            r#"approval_policy="never""#,
             "-c",
-            "web_search=\"disabled\"",
+            r#"sandbox_mode="read-only""#,
             "-c",
-            "mcp_servers={}",
+            r#"model_provider="openai""#,
+            "-c",
+            r#"chatgpt_base_url="https://chatgpt.com/backend-api/""#,
+            "-c",
+            r#"openai_base_url="https://api.openai.com/v1""#,
+            "-c",
+            r#"web_search="disabled""#,
             "-c",
             "project_doc_max_bytes=0",
             "-c",
             "analytics.enabled=false",
+            // Analytics and OpenTelemetry use separate settings in the inherited Codex config.
             "-c",
-            &format!("log_dir={log_dir}"),
+            "otel.log_user_prompt=false",
+            "-c",
+            r#"otel.exporter="none""#,
+            "-c",
+            r#"otel.trace_exporter="none""#,
+            "-c",
+            r#"otel.metrics_exporter="none""#,
+            "-c",
+            &format!("log_dir={}", json!(workspace.join("logs"))),
+            "-c",
+            &format!("sqlite_home={}", json!(workspace.join("state"))),
             "--enable",
             "skip_host_skill_discovery",
         ]);
@@ -334,28 +356,11 @@ impl Codex {
         }
 
         command
-            .arg("--output-schema")
-            .arg(schema)
-            .arg("--output-last-message")
-            .arg(reply)
-            .arg("-")
-            .stdin(input);
+            .args(["app-server", "--stdio"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped());
 
-        let mut process = {
-            // The login check can outlast the profile. Keep it current through spawn.
-            let _profile_lock = admit_request()?;
-            RunningCodex::spawn(command)?
-        };
-        let status = timeout(self.request_timeout, process.child.wait())
-            .await
-            .map_err(|_| AssistantError::TimedOut)?
-            .map_err(|_| AssistantError::CodexFailed)?;
-
-        if status.success() {
-            Ok(())
-        } else {
-            Err(AssistantError::CodexFailed)
-        }
+        command
     }
 
     fn command(&self, workspace: &Path) -> Command {
@@ -404,38 +409,6 @@ async fn reports_chatgpt_login(output: ChildStderr) -> bool {
     }
 
     false
-}
-
-fn prompt_input(prompt: &AssistantPrompt) -> Result<File, AssistantError> {
-    if prompt.instructions.len() + prompt.input.len() > MAX_PROMPT_BYTES {
-        return Err(AssistantError::ContextTooLarge);
-    }
-
-    let mut input = tempfile::tempfile().map_err(|_| AssistantError::Unavailable)?;
-    let content = format!(
-        "{}\n\nPaper request JSON\n{}",
-        prompt.instructions, prompt.input
-    );
-
-    input
-        .write_all(content.as_bytes())
-        .map_err(|_| AssistantError::Unavailable)?;
-    input.rewind().map_err(|_| AssistantError::Unavailable)?;
-
-    Ok(input)
-}
-
-fn read_reply(path: &Path) -> Result<Answer, AssistantError> {
-    let mut bytes = Vec::new();
-    File::open(path)
-        .and_then(|file| file.take(MAX_REPLY_BYTES + 1).read_to_end(&mut bytes))
-        .map_err(|_| AssistantError::InvalidReply)?;
-
-    if bytes.len() as u64 > MAX_REPLY_BYTES {
-        return Err(AssistantError::InvalidReply);
-    }
-
-    parse_answer(&bytes)
 }
 
 pub(super) fn parse_answer(bytes: &[u8]) -> Result<Answer, AssistantError> {
@@ -565,7 +538,7 @@ pub(super) fn has_inline_pdf_citation(text: &str) -> bool {
     })
 }
 
-fn terminal_text(mut text: String) -> String {
+pub(super) fn terminal_text(mut text: String) -> String {
     // Model output is untrusted. Keep line breaks but remove terminal escape and control codes.
     text.retain(|character| character == '\n' || !character.is_control());
 

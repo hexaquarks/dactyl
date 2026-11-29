@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 
 use crate::assistant::provider_api::ApiProviders;
 use crate::assistant::provider_profile::{KeySource, Profile, Provider, SecretStore};
-use crate::assistant::{AssistantError, PaperEvidence};
+use crate::assistant::{AssistantError, PaperEvidence, ReplyUpdate};
 use crate::paper::PaperId;
 
 use super::Assistant;
@@ -30,10 +30,10 @@ fn openai_new_key_login_sends_grounded_questions_and_can_be_reused_after_restart
     let store = Arc::new(MemoryStore::default());
     let catalog = json!({"data": [{"id": "unlisted"}, {"id": OPENAI_MODEL}]});
     let (endpoint, requests) = http_fixture(vec![
-        (200, catalog.clone()),
-        (200, reply(Provider::OpenAi)),
-        (200, catalog.clone()),
-        (200, catalog),
+        json_response(200, catalog.clone()),
+        reply(Provider::OpenAi),
+        json_response(200, catalog.clone()),
+        json_response(200, catalog),
     ]);
     let mut assistant = local(&path, &endpoint, &store);
 
@@ -109,15 +109,15 @@ fn anthropic_environment_login_paginates_without_using_the_saved_key() {
         .set(Provider::Anthropic, &"different-saved-key".into())
         .unwrap();
     let (endpoint, requests) = http_fixture(vec![
-        (
+        json_response(
             200,
             json!({"data": [{"id": "unlisted"}], "has_more": true, "last_id": "unlisted"}),
         ),
-        (
+        json_response(
             200,
             json!({"data": [{"id": ANTHROPIC_MODEL}], "has_more": false}),
         ),
-        (200, reply(Provider::Anthropic)),
+        reply(Provider::Anthropic),
     ]);
     let mut assistant = local(&path, &endpoint, &store);
 
@@ -169,7 +169,10 @@ fn failed_catalog_login_is_redacted_and_preserves_the_active_profile() {
     let profile = tempfile::tempdir().unwrap();
     let path = profile.path().join("provider.json");
     let store = Arc::new(MemoryStore::default());
-    let (endpoint, _) = http_fixture(vec![(401, json!({"error": "secret-from-provider"}))]);
+    let (endpoint, _) = http_fixture(vec![json_response(
+        401,
+        json!({"error": "secret-from-provider"}),
+    )]);
     let mut assistant = local(&path, &endpoint, &store);
 
     submit(&mut assistant, "/login", None);
@@ -194,10 +197,10 @@ fn reconnecting_to_the_same_provider_keeps_the_transcript_and_starts_fresh_conte
     let store = Arc::new(MemoryStore::default());
     let catalog = json!({"data": [{"id": OPENAI_MODEL}]});
     let (endpoint, requests) = http_fixture(vec![
-        (200, catalog.clone()),
-        (200, reply(Provider::OpenAi)),
-        (200, catalog),
-        (200, reply(Provider::OpenAi)),
+        json_response(200, catalog.clone()),
+        reply(Provider::OpenAi),
+        json_response(200, catalog),
+        reply(Provider::OpenAi),
     ]);
     let mut assistant = local(&path, &endpoint, &store);
 
@@ -227,7 +230,10 @@ fn a_replaced_saved_key_cannot_be_used_by_a_stale_window() {
     let path = profile.path().join("provider.json");
     let store = Arc::new(MemoryStore::default());
     let catalog = json!({"data": [{"id": OPENAI_MODEL}]});
-    let (endpoint, _) = http_fixture(vec![(200, catalog.clone()), (200, catalog)]);
+    let (endpoint, _) = http_fixture(vec![
+        json_response(200, catalog.clone()),
+        json_response(200, catalog),
+    ]);
 
     let mut first = local(&path, &endpoint, &store);
     connect_new_openai_key(&mut first, OPENAI_KEY);
@@ -256,10 +262,7 @@ fn a_stale_environment_key_window_cannot_send_after_a_profile_disconnect() {
     profile.stage(&path).unwrap().persist(&path).unwrap();
 
     let store = Arc::new(MemoryStore::default());
-    let (endpoint, requests) = http_fixture(vec![
-        (200, reply(Provider::OpenAi)),
-        (200, reply(Provider::OpenAi)),
-    ]);
+    let (endpoint, requests) = http_fixture(vec![reply(Provider::OpenAi), reply(Provider::OpenAi)]);
     let mut first = local(&path, &endpoint, &store);
     ask_about_paper(&mut first);
     ask_about_paper(&mut first);
@@ -318,13 +321,16 @@ if [ "$1" = login ]; then
     fi
     exit 0
 fi
-/bin/cat > "$fixture/prompt-$(/bin/cat "$fixture/account")"
-while [ "$1" != "--output-last-message" ]; do shift; done
-printf '%s' '{"passages":[{"text":"The peak is 500 nanometers.","pages":[1]}],"evidence_limit":""}' > "$2"
+exec python3 "$fixture/codex_app_server.py"
 "#,
     )
     .unwrap();
     fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::write(
+        directory.path().join("codex_app_server.py"),
+        include_str!("../../tests/fixtures/assistant/codex_app_server.py"),
+    )
+    .unwrap();
     let codex = Codex::for_test(executable, DEADLINE);
 
     let path_a = directory.path().join("profile-a").join("provider.json");
@@ -340,9 +346,8 @@ printf '%s' '{"passages":[{"text":"The peak is 500 nanometers.","pages":[1]}],"e
 
     ask_about_paper(&mut first);
     let input = fs::read_to_string(directory.path().join("prompt-B")).unwrap();
-    let (_, payload) = input.split_once("Paper request JSON\n").unwrap();
-    let evidence: Value = serde_json::from_str(payload).unwrap();
-    assert_grounded(payload);
+    let evidence: Value = serde_json::from_str(&input).unwrap();
+    assert_grounded(&input);
     assert!(evidence["earlier_dialogue"].as_array().unwrap().is_empty());
     assert_eq!(first.turns().len(), 2);
 
@@ -405,7 +410,10 @@ fn an_interrupted_saved_key_update_requires_reconnect_before_sending_a_question(
     let marker = path.with_file_name("provider-key-update");
     let store = Arc::new(MemoryStore::default());
     let catalog = json!({"data": [{"id": OPENAI_MODEL}]});
-    let (endpoint, _) = http_fixture(vec![(200, catalog.clone()), (200, catalog)]);
+    let (endpoint, _) = http_fixture(vec![
+        json_response(200, catalog.clone()),
+        json_response(200, catalog),
+    ]);
     let mut assistant = local(&path, &endpoint, &store);
     connect_new_openai_key(&mut assistant, OPENAI_KEY);
 
@@ -555,22 +563,299 @@ fn assert_grounded(input: &str) {
     assert_eq!(evidence["question"], "What peak did they measure?");
 }
 
-fn reply(provider: Provider) -> Value {
-    let answer = json!({
-        "passages": [{"text": "The peak is 500 nanometers.", "pages": [1]}],
-        "evidence_limit": ""
+#[test]
+fn native_http_streams_show_text_while_the_completion_is_held() {
+    for (provider, model) in [
+        (Provider::OpenAi, OPENAI_MODEL),
+        (Provider::Anthropic, ANTHROPIC_MODEL),
+    ] {
+        let profile = tempfile::tempdir().unwrap();
+        let path = stream_profile(profile.path(), provider, model);
+
+        let (initial, terminal) = reply_events(provider, 1);
+        let (release, response) = held_stream(initial, terminal);
+        let (endpoint, requests) = http_fixture(vec![response]);
+        let mut assistant = local(&path, &endpoint, &Arc::new(MemoryStore::default()));
+        submit_paper_question(&mut assistant);
+
+        let request = requests.recv_timeout(DEADLINE).unwrap();
+        assert_eq!(request.body["stream"], true, "{provider:?}");
+        assert_eq!(await_partial(&mut assistant), "The peak is 500");
+        assert!(assistant.is_pending());
+        assert!(assistant.turns().is_empty());
+
+        let mut terminal = Terminal::new(TestBackend::new(SCREEN.width, SCREEN.height)).unwrap();
+        terminal
+            .draw(|frame| {
+                assistant.draw(
+                    frame,
+                    SCREEN,
+                    Some(1),
+                    true,
+                    ratatui::style::Color::Blue,
+                    ratatui::style::Color::Gray,
+                );
+            })
+            .unwrap();
+        let screen = terminal.backend().to_string();
+        assert!(
+            screen.contains("The peak is 500") && screen.contains("Waiting for reply"),
+            "{screen}"
+        );
+        assert!(!screen.contains("[PDF p. 1]"), "{screen}");
+
+        release.send(()).unwrap();
+        wait_for(
+            &mut assistant,
+            |assistant| !assistant.is_pending(),
+            "native completion",
+        );
+        assert_eq!(
+            assistant.turns()[0].answer,
+            "The peak is 500 nanometers.\n[PDF p. 1]"
+        );
+    }
+}
+
+#[test]
+fn native_http_streams_require_the_providers_terminal_event() {
+    for (provider, model, completion) in [
+        (Provider::OpenAi, OPENAI_MODEL, "response.completed"),
+        (Provider::Anthropic, ANTHROPIC_MODEL, "message_stop"),
+    ] {
+        let profile = tempfile::tempdir().unwrap();
+        let path = stream_profile(profile.path(), provider, model);
+        let (initial, terminal) = reply_events(provider, 1);
+        let event = format!("event: {completion}");
+        let (answer, _) = terminal.split_once(&event).unwrap();
+        let visible = initial + answer;
+        let (release, response) = held_stream(visible, ": end of stream\r\n\r\n".to_owned());
+        let (endpoint, _requests) = http_fixture(vec![response]);
+        let mut assistant = local(&path, &endpoint, &Arc::new(MemoryStore::default()));
+        submit_paper_question(&mut assistant);
+
+        assert!(await_partial(&mut assistant).contains("The peak is 500"));
+        assert!(assistant.turns().is_empty());
+
+        release.send(()).unwrap();
+        wait_for(
+            &mut assistant,
+            |assistant| !assistant.is_pending(),
+            "stream EOF",
+        );
+        assert!(matches!(
+            assistant.notice(),
+            Some(super::Notice::Failed(AssistantError::InvalidReply))
+        ));
+        assert!(assistant.turns().is_empty());
+        assert!(assistant.pending_answer().is_none());
+        assert_eq!(
+            assistant.conversation().unwrap().draft,
+            "What peak did they measure?"
+        );
+    }
+}
+
+#[test]
+fn a_native_http_error_clears_partial_text_and_preserves_the_question() {
+    let openai = json!({
+        "type": "response.incomplete",
+        "response": {"status": "incomplete", "incomplete_details": {"reason": "max_output_tokens"}},
     });
-    let text = answer.to_string();
-    if provider == Provider::OpenAi {
-        json!({
-            "status": "completed",
-            "output": [{
-                "type": "message",
-                "content": [{"type": "output_text", "text": text}]
-            }]
-        })
+    let anthropic = json!({
+        "type": "error",
+        "error": {"type": "overloaded_error", "message": "private fixture diagnostic"},
+    });
+
+    for (provider, model, event, expected) in [
+        (
+            Provider::OpenAi,
+            OPENAI_MODEL,
+            openai,
+            AssistantError::InvalidReply,
+        ),
+        (
+            Provider::Anthropic,
+            ANTHROPIC_MODEL,
+            anthropic,
+            AssistantError::ProviderQuota,
+        ),
+    ] {
+        let profile = tempfile::tempdir().unwrap();
+        let path = stream_profile(profile.path(), provider, model);
+        let (initial, _) = reply_events(provider, 1);
+        let (release, response) = held_stream(initial, sse(vec![event]));
+        let (endpoint, _requests) = http_fixture(vec![response]);
+        let mut assistant = local(&path, &endpoint, &Arc::new(MemoryStore::default()));
+        submit_paper_question(&mut assistant);
+        assert_eq!(await_partial(&mut assistant), "The peak is 500");
+
+        release.send(()).unwrap();
+        wait_for(
+            &mut assistant,
+            |assistant| !assistant.is_pending(),
+            "native stream error",
+        );
+        assert!(
+            matches!(assistant.notice(), Some(super::Notice::Failed(error)) if error == expected)
+        );
+        assert!(assistant.turns().is_empty());
+        assert!(assistant.pending_answer().is_none());
+        assert_eq!(
+            assistant.conversation().unwrap().draft,
+            "What peak did they measure?"
+        );
+    }
+}
+
+#[test]
+fn a_late_http_completion_cannot_finalize_a_cancelled_request() {
+    let provider = Provider::OpenAi;
+    let profile = tempfile::tempdir().unwrap();
+    let path = stream_profile(profile.path(), provider, OPENAI_MODEL);
+    let (initial, terminal) = reply_events(provider, 99);
+    let (release, response) = held_stream(initial, terminal);
+    let (endpoint, _requests) = http_fixture(vec![response, reply(provider)]);
+    let mut assistant = local(&path, &endpoint, &Arc::new(MemoryStore::default()));
+    submit_paper_question(&mut assistant);
+    assert_eq!(await_partial(&mut assistant), "The peak is 500");
+
+    let id = PaperId::new("2611.01234", 2.try_into().unwrap());
+    let pages = vec!["The measured spectrum peaks at 500 nanometers.".into()];
+    let paper = PaperEvidence {
+        id: &id,
+        title: "Fixture spectrum",
+        current_page: 1,
+        pages: &pages,
+    };
+    press(&mut assistant, KeyCode::Esc, Some(paper));
+    let mut updates = Vec::new();
+    assistant.poll_with_reply_updates(|update| updates.push(update));
+    assert_eq!(
+        updates,
+        [ReplyUpdate::Cancelled {
+            paper_id: id.clone()
+        }]
+    );
+    assert!(assistant.pending_answer().is_none());
+
+    release.send(()).unwrap();
+    press(&mut assistant, KeyCode::Enter, Some(paper));
+    wait_for(
+        &mut assistant,
+        |assistant| !assistant.is_pending(),
+        "completed retry",
+    );
+    assert_eq!(assistant.turns().len(), 1);
+    assert_eq!(assistant.turns()[0].cited_pages, [1]);
+}
+
+fn stream_profile(
+    directory: &std::path::Path,
+    provider: Provider,
+    model: &str,
+) -> std::path::PathBuf {
+    let path = directory.join("provider.json");
+    let mut preferences = Profile::new(provider, model);
+    preferences.key_source = KeySource::Environment;
+    preferences.stage(&path).unwrap().persist(&path).unwrap();
+
+    path
+}
+
+fn held_stream(initial: String, terminal: String) -> (mpsc::Sender<()>, FixtureResponse) {
+    let (release, hold) = mpsc::channel();
+    let mut response = sse_response(initial, terminal);
+    response.hold = Some(hold);
+
+    (release, response)
+}
+
+fn await_partial(assistant: &mut Assistant) -> String {
+    let started = Instant::now();
+
+    loop {
+        let mut partial = None;
+        assistant.poll_with_reply_updates(|update| {
+            if let ReplyUpdate::Partial { markdown, .. } = update {
+                partial = Some(markdown);
+            }
+        });
+        if let Some(partial) = partial {
+            return partial;
+        }
+
+        assert!(
+            started.elapsed() < DEADLINE,
+            "No partial answer from provider"
+        );
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn reply_events(provider: Provider, page: usize) -> (String, String) {
+    let prefix = r#"{"passages":[{"text":"The peak is 500"#;
+    let suffix = format!(r#" nanometers.","pages":[{page}]}}],"evidence_limit":""}}"#);
+    let (initial, terminal) = if provider == Provider::OpenAi {
+        let text = format!("{prefix}{suffix}");
+        let initial = vec![
+            json!({"type": "response.created"}),
+            json!({"type": "response.output_text.delta", "delta": prefix}),
+        ];
+        let terminal = vec![
+            json!({"type": "response.output_text.delta", "delta": suffix}),
+            json!({
+                "type": "response.completed",
+                "response": {
+                    "status": "completed",
+                    "output": [{"type": "message", "content": [{"type": "output_text", "text": text}]}]
+                },
+            }),
+        ];
+        (initial, terminal)
     } else {
-        json!({"stop_reason": "end_turn", "content": [{"type": "text", "text": text}]})
+        let initial = vec![
+            json!({"type": "message_start"}),
+            json!({"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}}),
+            json!({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": prefix}}),
+        ];
+        let terminal = vec![
+            json!({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": suffix}}),
+            json!({"type": "content_block_stop", "index": 0}),
+            json!({"type": "message_delta", "delta": {"stop_reason": "end_turn"}}),
+            json!({"type": "message_stop"}),
+        ];
+        (initial, terminal)
+    };
+
+    (sse(initial), sse(terminal))
+}
+
+fn sse(events: Vec<Value>) -> String {
+    events
+        .into_iter()
+        .map(|event| {
+            format!(
+                "event: {}\r\ndata: {event}\r\n\r\n",
+                event["type"].as_str().unwrap()
+            )
+        })
+        .collect()
+}
+
+fn reply(provider: Provider) -> FixtureResponse {
+    let (initial, terminal) = reply_events(provider, 1);
+
+    sse_response(initial, terminal)
+}
+
+fn sse_response(initial: String, terminal: String) -> FixtureResponse {
+    FixtureResponse {
+        status: 200,
+        content_type: "text/event-stream",
+        initial,
+        terminal,
+        hold: None,
     }
 }
 
@@ -610,26 +895,53 @@ struct Request {
     body: Value,
 }
 
-fn http_fixture(responses: Vec<(u16, Value)>) -> (String, mpsc::Receiver<Request>) {
+struct FixtureResponse {
+    status: u16,
+    content_type: &'static str,
+    initial: String,
+    terminal: String,
+    hold: Option<mpsc::Receiver<()>>,
+}
+
+fn json_response(status: u16, response: Value) -> FixtureResponse {
+    FixtureResponse {
+        status,
+        content_type: "application/json",
+        initial: response.to_string(),
+        terminal: String::new(),
+        hold: None,
+    }
+}
+
+fn http_fixture(responses: Vec<FixtureResponse>) -> (String, mpsc::Receiver<Request>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
     let (sender, receiver) = mpsc::channel();
     thread::spawn(move || {
-        for (status, response) in responses {
+        for response in responses {
             let mut stream = accept(&listener);
             let request = read_request(&mut stream);
-            let response = response.to_string();
+            let length = response.initial.len() + response.terminal.len();
 
             write!(
                 stream,
-                "HTTP/1.1 {status} Fixture\r\n\
-                Content-Length: {}\r\n\
-                Connection: close\r\n\r\n{response}",
-                response.len()
+                "HTTP/1.1 {} Fixture\r\n\
+                Content-Type: {}\r\n\
+                Content-Length: {length}\r\n\
+                Connection: close\r\n\r\n{}",
+                response.status, response.content_type, response.initial
             )
             .unwrap();
             let _ = sender.send(request);
+
+            if let Some(hold) = response.hold
+                && hold.recv_timeout(DEADLINE).is_err()
+            {
+                continue;
+            }
+
+            let _ = stream.write_all(response.terminal.as_bytes());
         }
     });
 

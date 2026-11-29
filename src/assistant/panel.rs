@@ -98,7 +98,8 @@ impl Assistant {
             history,
             conversation,
             self.turns(),
-            self.pending_question().map(|question| (question, None)),
+            self.pending_question()
+                .map(|question| (question, self.pending_answer())),
             !padded,
         );
         frame.render_widget(feedback, feedback_area);

@@ -3,21 +3,23 @@ use std::future::poll_fn;
 use std::pin::pin;
 use std::time::Duration;
 
-use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderValue};
+use reqwest::header::{ACCEPT, AUTHORIZATION, HeaderMap, HeaderValue};
 use reqwest::{Client, RequestBuilder, Response, StatusCode};
 use secrecy::{ExposeSecret, SecretString};
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
+use super::AnswerProgress;
 use super::prompt::AssistantPrompt;
-use super::provider::{Answer, AssistantError, DEFAULT_CODEX_MODEL, answer_schema, parse_answer};
+use super::provider::{Answer, AssistantError, DEFAULT_CODEX_MODEL, answer_schema};
 use super::provider_profile::{Profile, Provider};
+
+mod stream;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(75);
 const CATALOG_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_CATALOG_BYTES: usize = 1024 * 1024;
-const MAX_ANSWER_BYTES: usize = 1024 * 1024;
 const MAX_CATALOG_PAGES: usize = 100;
 const ANTHROPIC_PAGE_SIZE: &str = "1000";
 const ANTHROPIC_VERSION: &str = "2023-06-01";
@@ -115,6 +117,7 @@ impl ApiProviders {
         profile: &Profile,
         key: &SecretString,
         prompt: &AssistantPrompt,
+        progress: AnswerProgress,
         admit_request: impl FnOnce() -> Result<Option<File>, AssistantError>,
     ) -> Result<Answer, AssistantError> {
         let base = self.base_url(profile.provider)?;
@@ -127,13 +130,11 @@ impl ApiProviders {
         let request = client(REQUEST_TIMEOUT)?
             .post(format!("{base}/{path}"))
             .headers(headers(profile.provider, key)?)
+            .header(ACCEPT, stream::CONTENT_TYPE)
             .json(&payload);
         let response = send_request(request, admit_request).await?;
 
-        let mut remaining = MAX_ANSWER_BYTES;
-        let response = read_json(response, &mut remaining).await?;
-
-        parse_response(profile.provider, &response)
+        stream::read_answer(response, profile.provider, &progress).await
     }
 }
 
@@ -202,6 +203,7 @@ fn openai_request(profile: &Profile, prompt: &AssistantPrompt) -> Value {
         "model": profile.model,
         "instructions": prompt.instructions,
         "input": prompt.input,
+        "stream": true,
         "store": false,
         "max_output_tokens": MAX_OUTPUT_TOKENS,
         "reasoning": {"effort": "low"},
@@ -226,45 +228,10 @@ fn anthropic_request(profile: &Profile, prompt: &AssistantPrompt) -> Value {
     json!({
         "model": profile.model,
         "system": instructions,
+        "stream": true,
         "max_tokens": MAX_OUTPUT_TOKENS,
         "messages": [{"role": "user", "content": prompt.input}],
     })
-}
-
-fn parse_response(provider: Provider, response: &Value) -> Result<Answer, AssistantError> {
-    let (blocks, text_type): (Vec<&Value>, &str) = match provider {
-        Provider::OpenAi if response["status"] == "completed" => {
-            let output = response["output"]
-                .as_array()
-                .ok_or(AssistantError::InvalidReply)?;
-            let blocks = output
-                .iter()
-                .filter(|item| item["type"] == "message")
-                .filter_map(|item| item["content"].as_array())
-                .flatten()
-                .collect();
-            (blocks, "output_text")
-        }
-        Provider::Anthropic if response["stop_reason"] == "end_turn" => {
-            let content = response["content"]
-                .as_array()
-                .ok_or(AssistantError::InvalidReply)?;
-            (content.iter().collect(), "text")
-        }
-        _ => return Err(AssistantError::InvalidReply),
-    };
-
-    let mut text = String::new();
-    for block in blocks {
-        if block["type"] == "refusal" {
-            return Err(AssistantError::InvalidReply);
-        }
-        if block["type"] == text_type {
-            text.push_str(block["text"].as_str().ok_or(AssistantError::InvalidReply)?);
-        }
-    }
-
-    parse_answer(text.as_bytes())
 }
 
 fn client(timeout: Duration) -> Result<Client, AssistantError> {
@@ -303,17 +270,7 @@ fn headers(provider: Provider, key: &SecretString) -> Result<HeaderMap, Assistan
 }
 
 async fn read_json(mut response: Response, remaining: &mut usize) -> Result<Value, AssistantError> {
-    match response.status() {
-        status if status.is_success() => {}
-        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
-            return Err(AssistantError::ProviderCredentials);
-        }
-        StatusCode::BAD_REQUEST | StatusCode::NOT_FOUND => {
-            return Err(AssistantError::ProviderModel);
-        }
-        StatusCode::TOO_MANY_REQUESTS => return Err(AssistantError::ProviderQuota),
-        _ => return Err(AssistantError::ProviderNetwork),
-    }
+    check_status(response.status())?;
 
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(network_error)? {
@@ -324,6 +281,18 @@ async fn read_json(mut response: Response, remaining: &mut usize) -> Result<Valu
     }
 
     serde_json::from_slice(&bytes).map_err(|_| AssistantError::InvalidReply)
+}
+
+fn check_status(status: StatusCode) -> Result<(), AssistantError> {
+    match status {
+        status if status.is_success() => Ok(()),
+        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
+            Err(AssistantError::ProviderCredentials)
+        }
+        StatusCode::BAD_REQUEST | StatusCode::NOT_FOUND => Err(AssistantError::ProviderModel),
+        StatusCode::TOO_MANY_REQUESTS => Err(AssistantError::ProviderQuota),
+        _ => Err(AssistantError::ProviderNetwork),
+    }
 }
 
 fn network_error(error: reqwest::Error) -> AssistantError {

@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use secrecy::SecretString;
 
+use super::AnswerProgress;
 use super::commands::Command;
 use super::prompt::AssistantPrompt;
 use super::provider::{Answer, AssistantError, Codex};
@@ -37,6 +38,7 @@ impl ProviderBackends {
         profile: Profile,
         prompt: &AssistantPrompt,
         path: Option<PathBuf>,
+        progress: AnswerProgress,
     ) -> Result<Answer, AssistantError> {
         let path = path.as_deref();
         check_profile(path, &profile)?;
@@ -47,13 +49,15 @@ impl ProviderBackends {
                 self.codex
                     .clone()
                     .with_model(profile.model.clone())
-                    .request(prompt, admit_request)
+                    .request(prompt, Some(&progress), admit_request)
                     .await
             }
             Provider::OpenAi | Provider::Anthropic => {
                 let key = self.request_key(&profile, path).await?;
 
-                self.api.answer(&profile, &key, prompt, admit_request).await
+                self.api
+                    .answer(&profile, &key, prompt, progress, admit_request)
+                    .await
             }
             Provider::Disconnected => Err(AssistantError::ProviderDisconnected),
         }

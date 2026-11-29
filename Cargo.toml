@@ -8,6 +8,8 @@ blake3 = "1"
 codex-mermaid = { git = "https://github.com/openai/codex.git", rev = "3d86e43b075adeba2193ec5c22ac92f55afd82e6" }
 crossterm = "0.29"
 directories = "6"
+eventsource-stream = "0.2"
+futures-util = { version = "0.3", default-features = false }
 image = { version = "0.25", default-features = false, features = ["pnm"] }
 keyring = { version = "3.6.3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
 kitty-graphics-protocol = "0.1.3"
@@ -20,7 +22,7 @@ ratatui = { version = "0.30.2", default-features = false, features = [
 ] }
 ratatui-image = { version = "=12.0.0-rc.3", default-features = false, features = ["crossterm"] }
 ratatui-textarea = "0.9.4"
-reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls", "stream"] }
 roxmltree = "0.21"
 secrecy = "0.10"
 serde = { version = "1", features = ["derive"] }
