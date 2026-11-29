@@ -6,7 +6,10 @@ use std::sync::{
 use std::time::Duration;
 
 use crossterm::event::{self, Event};
-use dactyl::workspace::Workspace;
+use dactyl::{
+    arxiv::{Client, Completion},
+    workspace::Workspace,
+};
 use ratatui::DefaultTerminal;
 
 const EVENT_POLL_INTERVAL: Duration = Duration::from_millis(50);
@@ -32,10 +35,12 @@ fn run(
     workspace: &mut Workspace,
     shutdown_requested: &AtomicBool,
 ) -> io::Result<()> {
+    let arxiv = Client::start()?;
     let mut redraw = true;
 
     while !shutdown_requested.load(Ordering::Relaxed) {
-        if workspace.poll() || redraw {
+        let discovery_changed = update_discovery(workspace, &arxiv);
+        if workspace.poll() || discovery_changed || redraw {
             terminal.draw(|frame| workspace.draw(frame))?;
         }
         redraw = false;
@@ -58,4 +63,22 @@ fn run(
     }
 
     Ok(())
+}
+
+fn update_discovery(workspace: &mut Workspace, arxiv: &Client) -> bool {
+    let mut changed = false;
+    if let Some(request) = workspace.take_discovery_update()
+        && let Err(error) = arxiv.submit(request)
+    {
+        changed = workspace.finish_discovery(Completion {
+            generation: error.0.generation,
+            result: Err("arXiv request worker stopped".into()),
+        });
+    }
+
+    while let Some(completion) = arxiv.try_completion() {
+        changed |= workspace.finish_discovery(completion);
+    }
+
+    changed
 }

@@ -9,6 +9,7 @@ use ratatui::{
 use super::{Destination, Focus, Workspace, discovery, library, reader};
 
 const NAVIGATION_WIDTH: u16 = 22;
+const MAX_NAVIGATION_WIDTH: u16 = 36;
 const MIN_CONTENT_WIDTH: u16 = 38;
 const ASSISTANT_WIDTH: u16 = 26;
 const PANE_GAP: u16 = 1;
@@ -22,7 +23,7 @@ const STATUS_HEIGHT: u16 = 1;
 const BACKGROUND: Color = Color::Rgb(17, 19, 24);
 pub(super) const SELECTION: Color = Color::Rgb(31, 42, 61);
 const DIVIDER: Color = Color::Rgb(77, 87, 108);
-const TEXT: Color = Color::Rgb(220, 225, 239);
+pub(super) const TEXT: Color = Color::Rgb(220, 225, 239);
 pub(super) const MUTED: Color = Color::Rgb(165, 175, 196);
 pub(super) const ACCENT: Color = Color::Rgb(146, 188, 255);
 const KEYCAP: Color = Color::Rgb(39, 45, 58);
@@ -55,8 +56,10 @@ pub(super) fn draw(frame: &mut Frame, workspace: &Workspace) {
 }
 
 fn draw_wide(frame: &mut Frame, area: Rect, workspace: &Workspace) {
+    let navigation_width = (area.width - MIN_CONTENT_WIDTH - ASSISTANT_WIDTH - 2 * PANE_GAP)
+        .clamp(NAVIGATION_WIDTH, MAX_NAVIGATION_WIDTH);
     let [navigation, content, assistant] = Layout::horizontal([
-        Constraint::Length(NAVIGATION_WIDTH),
+        Constraint::Length(navigation_width),
         Constraint::Fill(1),
         Constraint::Length(ASSISTANT_WIDTH),
     ])
@@ -74,7 +77,7 @@ fn draw_pane(frame: &mut Frame, area: Rect, workspace: &Workspace, pane: Focus) 
         Focus::Content if workspace.reader.is_some() => reader::TITLE,
         Focus::Content => match workspace.destination {
             Destination::Dashboard => library::TITLE,
-            Destination::Discover => discovery::TITLE,
+            Destination::Discover => discovery::view::TITLE,
         },
         Focus::Assistant => "Assistant",
     };
@@ -84,7 +87,7 @@ fn draw_pane(frame: &mut Frame, area: Rect, workspace: &Workspace, pane: Focus) 
             && area.height >= NAVIGATION_ROWS
             && area.width >= MIN_BORDERED_WIDTH
         {
-            draw_navigation(frame, area, workspace.destination);
+            draw_navigation(frame, area, workspace);
             return;
         }
 
@@ -114,13 +117,15 @@ fn draw_pane(frame: &mut Frame, area: Rect, workspace: &Workspace, pane: Focus) 
     frame.render_widget(border, area);
 
     match pane {
-        Focus::Navigation => draw_navigation(frame, inner, workspace.destination),
+        Focus::Navigation => draw_navigation(frame, inner, workspace),
         Focus::Content if let Some(reader) = &workspace.reader => {
             reader.draw(frame, inner, &workspace.dashboard);
         }
         Focus::Content => match workspace.destination {
             Destination::Dashboard => workspace.dashboard.draw(frame, inner),
-            Destination::Discover => discovery::draw(frame, inner),
+            Destination::Discover => {
+                discovery::view::draw_results(frame, inner, &workspace.discovery)
+            }
         },
         Focus::Assistant => {
             let message = if workspace.reader.is_some() {
@@ -133,10 +138,10 @@ fn draw_pane(frame: &mut Frame, area: Rect, workspace: &Workspace, pane: Focus) 
     }
 }
 
-fn draw_navigation(frame: &mut Frame, area: Rect, selected: Destination) {
+fn draw_navigation(frame: &mut Frame, area: Rect, workspace: &Workspace) {
     let destinations = [Destination::Dashboard, Destination::Discover];
     let lines = destinations.map(|destination| {
-        if destination == selected {
+        if destination == workspace.destination {
             Line::styled(
                 format!(" ▸ {} ", destination.label()),
                 Style::new().fg(ACCENT).bg(SELECTION).bold(),
@@ -146,7 +151,13 @@ fn draw_navigation(frame: &mut Frame, area: Rect, selected: Destination) {
         }
     });
 
-    frame.render_widget(Paragraph::new(lines.to_vec()), area);
+    let [destinations, subjects] =
+        Layout::vertical([Constraint::Length(NAVIGATION_ROWS), Constraint::Fill(1)]).areas(area);
+    frame.render_widget(Paragraph::new(lines.to_vec()), destinations);
+
+    if workspace.destination == Destination::Discover {
+        discovery::view::draw_tree(frame, subjects, &workspace.discovery);
+    }
 }
 
 pub(super) fn draw_empty_state(frame: &mut Frame, area: Rect, message: &str) {
@@ -157,20 +168,15 @@ pub(super) fn draw_empty_state(frame: &mut Frame, area: Rect, message: &str) {
 }
 
 fn draw_status(frame: &mut Frame, area: Rect, workspace: &Workspace) {
-    let mut hints = vec![("Tab", "Focus")];
-    match workspace.focus {
-        Focus::Navigation => hints.push(("↑↓", "Navigate")),
-        Focus::Content => append_content_shortcuts(&mut hints, workspace),
-        Focus::Assistant => {}
-    }
-
-    hints.push(("q", "Quit"));
+    let mut hints = bindings(workspace);
 
     let compact = shortcut_line(&hints);
     let plain_hints = hints.iter().map(|(key, action)| format!("{key} {action}"));
     let plain = Line::from(plain_hints.collect::<Vec<_>>().join("  "));
-    let keys = hints.iter().map(|(key, _)| *key).collect::<Vec<_>>();
-    hints.insert(1, ("Shift+Tab", "Back"));
+
+    if !workspace.discovery.is_editing() {
+        hints.insert(1, ("Shift+Tab", "Back"));
+    }
     let full = shortcut_line(&hints);
 
     let width = usize::from(area.width);
@@ -181,10 +187,41 @@ fn draw_status(frame: &mut Frame, area: Rect, workspace: &Workspace) {
     } else if plain.width() <= width {
         plain
     } else {
+        let keys: Vec<_> = hints.iter().map(|(key, _)| *key).collect();
         Line::from(keys.join("  "))
     };
 
     frame.render_widget(Paragraph::new(line), area);
+}
+
+fn bindings(workspace: &Workspace) -> Vec<(&'static str, &'static str)> {
+    if workspace.discovery.is_editing() {
+        return vec![("Enter", "Apply"), ("Esc", "Cancel"), ("Ctrl+U", "Clear")];
+    }
+
+    let discovering = workspace.destination == Destination::Discover && workspace.reader.is_none();
+    let mut hints = vec![("Tab", "Focus")];
+    match workspace.focus {
+        Focus::Navigation if discovering => hints.extend([
+            ("↑↓", "Navigate"),
+            ("Enter", "Choose"),
+            ("f", "Filter"),
+            ("/", "Search"),
+        ]),
+        Focus::Navigation => hints.push(("↑↓", "Navigate")),
+        Focus::Content if discovering => hints.extend([
+            ("↑↓", "Select"),
+            ("Enter", "Open"),
+            ("/", "Search"),
+            ("g", "All arXiv"),
+            ("x", "Clear query"),
+        ]),
+        Focus::Content => append_content_shortcuts(&mut hints, workspace),
+        Focus::Assistant => {}
+    }
+
+    hints.push(("q", "Quit"));
+    hints
 }
 
 fn append_content_shortcuts(hints: &mut Vec<(&'static str, &'static str)>, workspace: &Workspace) {
