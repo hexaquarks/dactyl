@@ -36,6 +36,7 @@ const CAPABILITY_QUERY_TIMEOUT_MS: i32 = 500;
 // Kitty's quiet mode suppresses replies so cleanup cannot inject terminal input.
 const NO_PROTOCOL_REPLIES: u8 = 2;
 const HALF_BLOCKS_PER_CELL: u16 = 2;
+const DEFAULT_CELL_SIZE: FontSize = FontSize::new(10, 20);
 const KITTY_PLACEHOLDER: char = '\u{10eeee}';
 
 // The coordinate marks and explicit Kitty placeholders follow Texo's retained_image.rs.
@@ -49,6 +50,7 @@ static KITTY_COORDINATES: LazyLock<Vec<char>> = LazyLock::new(|| {
 pub(super) fn coordinate_limit() -> u16 {
     KITTY_COORDINATES.len() as u16
 }
+
 #[cfg(unix)]
 const PROBE_READ_BYTES: usize = 256;
 
@@ -63,6 +65,7 @@ pub(super) struct KittyTerminal {
 pub(super) enum GraphicsBackend {
     Kitty(KittyTerminal),
     Fixed(Picker),
+    Halfblocks(FontSize),
 }
 
 impl GraphicsBackend {
@@ -81,13 +84,16 @@ impl GraphicsBackend {
     }
 
     pub(super) fn fallback() -> Self {
-        Self::Fixed(Picker::halfblocks())
+        // Picker::halfblocks also invokes tmux capability detection, which sets
+        // the pane's allow-passthrough option as a side effect.
+        Self::Halfblocks(DEFAULT_CELL_SIZE)
     }
 
     pub(super) fn cell(&self) -> FontSize {
         match self {
             Self::Kitty(terminal) => terminal.cell,
             Self::Fixed(picker) => picker.font_size(),
+            Self::Halfblocks(font) => *font,
         }
     }
 
@@ -113,7 +119,7 @@ impl GraphicsBackend {
                 .map_err(io::Error::other)?;
                 (SlicedProtocol::Kitty(kitty), Some(id))
             }
-            Self::Fixed(picker) if picker.protocol_type() == ProtocolType::Halfblocks => {
+            Self::Halfblocks(_) => {
                 let halfblocks = FontSize::new(1, HALF_BLOCKS_PER_CELL);
                 let image = fit_bitmap(raster, cells, font, halfblocks);
                 let encoded = Halfblocks::new(image, cells).map_err(io::Error::other)?;
@@ -286,7 +292,11 @@ fn query_terminal(options: QueryStdioOptions) -> Option<GraphicsBackend> {
         }));
     }
 
-    Some(GraphicsBackend::Fixed(picker))
+    if picker.protocol_type() == ProtocolType::Halfblocks {
+        Some(GraphicsBackend::Halfblocks(cell))
+    } else {
+        Some(GraphicsBackend::Fixed(picker))
+    }
 }
 
 fn valid_cell_size(cell: FontSize) -> bool {
@@ -359,10 +369,13 @@ fn query_multiplexer(tmux: bool, options: QueryStdioOptions) -> Option<KittyTerm
                 }
             }
         }
-        if finished
-            && supports_kitty
-            && let Some(cell) = cell_size.or_else(window_cell_size)
-        {
+
+        if finished && supports_kitty {
+            // Herdr can advertise Kitty before an attached client supplies pixel dimensions.
+            let cell = cell_size
+                .or_else(window_cell_size)
+                .or((!tmux).then_some(DEFAULT_CELL_SIZE))?;
+
             return Some(KittyTerminal {
                 cell,
                 tmux,
@@ -380,7 +393,8 @@ fn window_cell_size() -> Option<FontSize> {
     let width = window.width.checked_div(window.columns)?;
     let height = window.height.checked_div(window.rows)?;
 
-    Some(FontSize::new(width, height))
+    let cell = FontSize::new(width, height);
+    valid_cell_size(cell).then_some(cell)
 }
 
 #[cfg(unix)]

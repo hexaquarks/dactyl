@@ -24,6 +24,7 @@ SCROLL_STEPS = 8
 PROBE = b"\x1b[5n"
 KITTY_REPLY = b"\x1b_Gi=31;OK\x1b\\\x1b_Gi=32;OK\x1b\\\x1b[6;24;14t\x1b[0n"
 STATUS_REPLY = b"\x1b[0n"
+KITTY_WITHOUT_CELL_SIZE = KITTY_REPLY.replace(b"\x1b[6;24;14t", b"")
 KITTY_COMMAND = re.compile(rb"\x1b_G([^;]*);([A-Za-z0-9+/=]*)\x1b\\")
 KITTY_PLACEHOLDER = "\U0010EEEE".encode()
 FRAME_END = b"\x1b[?2026l"
@@ -33,6 +34,7 @@ UP = b"\x1b[A"
 WHEEL_DOWN_PAPER = b"\x1b[<65;50;10M"
 WHEEL_UP_PAPER = b"\x1b[<64;50;10M"
 KITTY_COORDINATES = (ROOT / "src/page_graphics/kitty_diacritics.txt").read_text().rstrip()
+SEAM_ROW = 78
 FOCUS_PDF = b"\x18p"
 
 
@@ -63,14 +65,14 @@ signal-hook = {{ version = "0.3", default-features = false }}
     shutil.copyfile(ROOT / "Cargo.lock", directory / "Cargo.lock")
     target = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")).resolve()
     subprocess.run(
-        ["cargo", "build", "--offline", "--manifest-path", str(directory / "Cargo.toml"),
+        ["cargo", "build", "--release", "--offline", "--manifest-path", str(directory / "Cargo.toml"),
          "--target-dir", str(target)],
         check=True,
     )
-    return target / "debug" / "dactyl-pdf-terminal-fixture"
+    return target / "release" / "dactyl-pdf-terminal-fixture"
 
 
-def create_profile(directory, page=1, source="graphics-pages.pdf"):
+def create_profile(directory, page=1, source="graphics-pages.pdf", scroll_row=0):
     (directory / "library").mkdir(parents=True)
     (directory / "pdf").mkdir()
     record = directory / "library" / f"{PAPER_ID}.json"
@@ -84,13 +86,13 @@ def create_profile(directory, page=1, source="graphics-pages.pdf"):
             "pdf_url": "offline",
             "published_at": [1970, 1, 0, 0, 0, 0, 0, 0, 0],
         },
-        "position": {"page": page},
+        "position": {"page": page, "pdf_scroll_row": scroll_row},
     }))
     shutil.copyfile(ROOT / "tests/fixtures" / source, directory / "pdf" / f"{PAPER_ID}.pdf")
     return record
 
 
-def graphic(data, frame_end=FRAME_END):
+def graphics(data, frame_end=FRAME_END):
     chunks = []
     for command in KITTY_COMMAND.finditer(data):
         fields = dict(item.split(b"=", 1) for item in command[1].split(b",") if b"=" in item)
@@ -106,9 +108,13 @@ def graphic(data, frame_end=FRAME_END):
                 pixels = zlib.decompress(pixels)
 
             assert len(pixels) == int(header[b"s"]) * int(header[b"v"]) * 4
-            return pixels
+            yield header, pixels
+            chunks = []
 
-    return None
+
+def graphic(data, frame_end=FRAME_END):
+    image = next(graphics(data, frame_end), None)
+    return image[1] if image else None
 
 
 class Terminal:
@@ -245,6 +251,21 @@ def test_resume(binary, profile):
         terminal.quit()
 
 
+def test_native_seam_contains_both_image_only_pages(binary, profile):
+    # A 108-column compact paper pane fits page 1 into 83 rows at this font size.
+    create_profile(profile, source="continuous-pages.pdf", scroll_row=SEAM_ROW)
+    with launch(binary, profile) as terminal:
+        frame = terminal.wait(lambda data: len(list(graphics(data))) == 2)
+        (_, red), (_, green) = graphics(frame)
+        assert kitty_row(SEAM_ROW) in frame and kitty_row(0) in frame
+
+        red_middle = len(red) // 8 * 4
+        green_middle = len(green) // 8 * 4
+        assert red[red_middle] > red[red_middle + 1]
+        assert green[green_middle + 1] > green[green_middle]
+        terminal.quit()
+
+
 def test_wheel_advances_and_reverses_the_original_page(binary, profile):
     create_profile(profile, source="continuous-pages.pdf")
     with launch(binary, profile) as terminal:
@@ -279,7 +300,7 @@ def test_help_does_not_retire_or_reupload_displayed_pages(binary, profile):
 
 def test_herdr_uses_kitty_without_opt_in(binary, profile):
     create_profile(profile, page=2)
-    with launch(binary, profile, herdr=True) as terminal:
+    with launch(binary, profile, herdr=True, reply=KITTY_WITHOUT_CELL_SIZE) as terminal:
         pixels = terminal.image()
         green = sum(g > r and g > b for r, g, b, _ in zip(*[iter(pixels)] * 4))
         assert green > 100, "Expected the landscape figure's green pixels"
@@ -415,7 +436,8 @@ if __name__ == "__main__":
         directory = Path(temporary)
         runner = build_fixture_runner(directory)
         tmux_tests = (test_tmux_passthrough, test_tmux_background_preserves_sibling_options)
-        for test in (test_retry, test_resume, test_wheel_advances_and_reverses_the_original_page,
+        for test in (test_retry, test_resume, test_native_seam_contains_both_image_only_pages,
+                     test_wheel_advances_and_reverses_the_original_page,
                      test_help_does_not_retire_or_reupload_displayed_pages, test_herdr_uses_kitty_without_opt_in,
                      test_text_extraction_failure_keeps_the_raster_reader, *tmux_tests):
             if sys.argv[1:] and test.__name__ not in sys.argv[1:]:
