@@ -7,7 +7,8 @@ use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use dactyl::assistant::{
-    Answer, AnswerFuture, AssistantError, AssistantPrompt, AssistantTransport, Passage,
+    Answer, AnswerFuture, AnswerProgress, AssistantError, AssistantPrompt, AssistantTransport,
+    Passage,
 };
 use dactyl::conversation_storage::{CompletedTurn, ConversationStorage};
 use dactyl::library::{Library, ReadingPosition};
@@ -324,7 +325,7 @@ fn a_busy_chat_checkpoint_reports_a_retriable_error() {
 }
 
 #[test]
-fn unfinished_cancelled_and_invalid_replies_leave_the_previous_checkpoint_intact() {
+fn streamed_cancelled_and_invalid_replies_leave_the_previous_checkpoint_intact() {
     let profile = TestProfile::new();
     let paper = profile.paper(1);
     profile.save_record(&paper);
@@ -335,6 +336,9 @@ fn unfinished_cancelled_and_invalid_replies_leave_the_previous_checkpoint_intact
 
     ask(&mut workspace, "Will this request finish?");
     let cancelled = requests.recv_timeout(TIMEOUT).unwrap();
+    cancelled.preview(r#"{"passages":[{"text":"Visible partial"#);
+    wait_for_screen(&mut workspace, "Visible partial");
+
     save(&mut workspace);
     wait_for_screen(&mut workspace, "Waiting for reply");
     assert_eq!(profile.storage().load(&paper.id).unwrap(), existing);
@@ -342,10 +346,17 @@ fn unfinished_cancelled_and_invalid_replies_leave_the_previous_checkpoint_intact
     focus_chat(&mut workspace);
     press(&mut workspace, KeyCode::Esc, KeyModifiers::NONE);
     wait_for_screen(&mut workspace, "Request cancelled");
+    assert!(!render(&workspace).contains("Visible partial"));
     let _ = cancelled.reply.send(Ok(cited("Too late.", 1)));
 
     press(&mut workspace, KeyCode::Enter, KeyModifiers::NONE);
-    answer(&requests, "Unsupported citation.", 99);
+    let invalid = requests.recv_timeout(TIMEOUT).unwrap();
+    invalid.preview(r#"{"passages":[{"text":"Unvalidated detail"#);
+    wait_for_screen(&mut workspace, "Unvalidated detail");
+    invalid
+        .reply
+        .send(Ok(cited("Unsupported citation.", 99)))
+        .unwrap();
     wait_for_screen(&mut workspace, "invalid reply");
     assert_eq!(profile.storage().load(&paper.id).unwrap(), existing);
 
@@ -439,17 +450,47 @@ impl TestProfile {
 
 struct Request {
     input: Value,
+    progress: Option<AnswerProgress>,
     reply: oneshot::Sender<Result<Answer, AssistantError>>,
+}
+
+impl Request {
+    fn preview(&self, chunk: &str) {
+        self.progress.as_ref().unwrap().push(chunk).unwrap();
+    }
 }
 
 struct FixtureTransport(mpsc::Sender<Request>);
 
 impl AssistantTransport for FixtureTransport {
     fn answer<'a>(&'a self, prompt: &'a AssistantPrompt) -> AnswerFuture<'a> {
+        self.request(prompt, None)
+    }
+
+    fn answer_streaming<'a>(
+        &'a self,
+        prompt: &'a AssistantPrompt,
+        progress: AnswerProgress,
+    ) -> AnswerFuture<'a> {
+        self.request(prompt, Some(progress))
+    }
+}
+
+impl FixtureTransport {
+    fn request<'a>(
+        &'a self,
+        prompt: &'a AssistantPrompt,
+        progress: Option<AnswerProgress>,
+    ) -> AnswerFuture<'a> {
         Box::pin(async move {
             let (reply, response) = oneshot::channel();
             let input = serde_json::from_str(&prompt.input).unwrap();
-            self.0.send(Request { input, reply }).unwrap();
+            let request = Request {
+                input,
+                progress,
+                reply,
+            };
+            self.0.send(request).unwrap();
 
             response.await.unwrap()
         })
