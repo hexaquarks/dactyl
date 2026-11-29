@@ -1,0 +1,163 @@
+use std::fs;
+use std::num::NonZeroU32;
+use std::sync::Barrier;
+use std::thread;
+
+use dactyl::library::{Library, ReadingPosition};
+use dactyl::paper::{Paper, PaperId};
+use tempfile::tempdir;
+use time::OffsetDateTime;
+
+#[test]
+fn a_cross_listed_version_has_one_record_and_appears_under_both_subjects() {
+    let profile = tempdir().unwrap();
+    let library = Library::new(profile.path().to_path_buf());
+    let original = paper(
+        NonZeroU32::MIN,
+        &["astro-ph.GA", "astro-ph.CO", "astro-ph.GA"],
+    );
+    let overlapping = paper(NonZeroU32::MIN, &["astro-ph.GA"]);
+    let position = ReadingPosition::default();
+
+    library.save(original, position).unwrap();
+    library.save(overlapping, position).unwrap();
+    let saved = library.load().unwrap();
+
+    assert_eq!(saved.entries().len(), 1);
+    assert_eq!(
+        saved.entries()[0].paper.categories,
+        ["astro-ph.GA", "astro-ph.CO"]
+    );
+    let json_records = fs::read_dir(profile.path())
+        .unwrap()
+        .filter(|entry| {
+            entry
+                .as_ref()
+                .unwrap()
+                .path()
+                .extension()
+                .is_some_and(|ext| ext == "json")
+        })
+        .count();
+    assert_eq!(json_records, 1);
+
+    let subjects = saved.by_subject();
+    assert_eq!(subjects["astro-ph.GA"], [&saved.entries()[0]]);
+    assert_eq!(subjects["astro-ph.CO"], [&saved.entries()[0]]);
+}
+
+#[test]
+fn positions_survive_restart_and_are_isolated_by_version() {
+    let profile = tempdir().unwrap();
+    let first = paper(NonZeroU32::MIN, &["astro-ph.GA"]);
+    let second = paper(NonZeroU32::new(2).unwrap(), &["astro-ph.GA"]);
+    let starting_position = ReadingPosition::default();
+    let resumed_position = ReadingPosition {
+        page: 19,
+        line: 14,
+        wrapped_line: 0,
+    };
+
+    let library = Library::new(profile.path().to_path_buf());
+    library.save(first.clone(), starting_position).unwrap();
+    library.save(second.clone(), starting_position).unwrap();
+    library
+        .update_position(&first.id, resumed_position)
+        .unwrap();
+
+    let restarted = Library::new(profile.path().to_path_buf()).load().unwrap();
+
+    assert_eq!(restarted.entries().len(), 2);
+    assert_eq!(restarted.position(&first.id), Some(resumed_position));
+    assert_eq!(restarted.position(&second.id), Some(starting_position));
+}
+
+#[test]
+fn recording_position_does_not_save_an_unsaved_version() {
+    let profile = tempdir().unwrap();
+    let library = Library::new(profile.path().to_path_buf());
+    let unsaved = paper(NonZeroU32::MIN, &[]);
+
+    library
+        .update_position(
+            &unsaved.id,
+            ReadingPosition {
+                page: 2,
+                line: 0,
+                wrapped_line: 0,
+            },
+        )
+        .unwrap();
+
+    assert!(library.load().unwrap().entries().is_empty());
+}
+
+#[test]
+fn a_record_without_subject_metadata_can_still_be_found() {
+    let profile = tempdir().unwrap();
+    let library = Library::new(profile.path().to_path_buf());
+    let unsorted = paper(NonZeroU32::MIN, &[]);
+
+    library.save(unsorted, ReadingPosition::default()).unwrap();
+
+    let saved = library.load().unwrap();
+    assert_eq!(saved.by_subject()["Uncategorized"], [&saved.entries()[0]]);
+}
+
+#[test]
+fn a_damaged_record_does_not_hide_other_saved_papers() {
+    let profile = tempdir().unwrap();
+    let library = Library::new(profile.path().to_path_buf());
+    let readable = paper(NonZeroU32::MIN, &["astro-ph.GA"]);
+
+    library
+        .save(readable.clone(), ReadingPosition::default())
+        .unwrap();
+    fs::write(profile.path().join("2501.01234v2.json"), b"{incomplete").unwrap();
+
+    let saved = library.load().unwrap();
+
+    assert_eq!(saved.entries()[0].paper, readable);
+    assert_eq!(saved.unreadable_records(), 1);
+}
+
+#[test]
+fn concurrent_saves_preserve_all_cross_listed_subjects() {
+    const WRITERS: usize = 12;
+    let profile = tempdir().unwrap();
+    let ready = Barrier::new(WRITERS);
+
+    thread::scope(|scope| {
+        for number in 0..WRITERS {
+            let directory = profile.path().to_path_buf();
+            let ready = &ready;
+            scope.spawn(move || {
+                let library = Library::new(directory);
+                let category = format!("subject.{number}");
+                let paper = paper(NonZeroU32::MIN, &[&category]);
+
+                ready.wait();
+                library.save(paper, ReadingPosition::default()).unwrap();
+            });
+        }
+    });
+
+    let saved = Library::new(profile.path().to_path_buf()).load().unwrap();
+    assert_eq!(saved.entries().len(), 1);
+    assert_eq!(saved.by_subject().len(), WRITERS);
+}
+
+fn paper(version: NonZeroU32, categories: &[&str]) -> Paper {
+    Paper {
+        id: PaperId::new("2501.01234", version),
+        title: "A fixture paper".into(),
+        authors: vec!["Fixture Author".into()],
+        summary: "The abstract is different from the body.".into(),
+        categories: categories
+            .iter()
+            .map(|category| (*category).into())
+            .collect(),
+        pdf_url: format!("https://arxiv.org/pdf/2501.01234v{version}"),
+        published_at: OffsetDateTime::UNIX_EPOCH,
+    }
+}

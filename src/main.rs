@@ -19,28 +19,42 @@ fn main() -> io::Result<()> {
         Arc::clone(&shutdown_requested),
     )?;
 
-    let session = ratatui::try_init().and_then(|terminal| run(terminal, &shutdown_requested));
+    let mut workspace = Workspace::local()?;
+    let session =
+        ratatui::try_init().and_then(|terminal| run(terminal, &mut workspace, &shutdown_requested));
     let restored = ratatui::try_restore();
 
     session.and(restored)
 }
 
-fn run(mut terminal: DefaultTerminal, shutdown_requested: &AtomicBool) -> io::Result<()> {
-    let mut workspace = Workspace::default();
-    terminal.draw(|frame| workspace.draw(frame))?;
+fn run(
+    mut terminal: DefaultTerminal,
+    workspace: &mut Workspace,
+    shutdown_requested: &AtomicBool,
+) -> io::Result<()> {
+    let mut redraw = true;
 
     while !shutdown_requested.load(Ordering::Relaxed) {
+        if workspace.poll() || redraw {
+            terminal.draw(|frame| workspace.draw(frame))?;
+        }
+        redraw = false;
+
         if !event::poll(EVENT_POLL_INTERVAL)? {
             continue;
         }
 
-        if let Event::Key(key) = event::read()?
-            && workspace.handle_key(key).is_break()
-        {
-            break;
-        }
+        match event::read()? {
+            Event::Key(key) => {
+                if workspace.handle_key(key).is_break() {
+                    break;
+                }
 
-        terminal.draw(|frame| workspace.draw(frame))?;
+                redraw = true;
+            }
+            Event::Resize(_, _) => redraw = true,
+            _ => {}
+        }
     }
 
     Ok(())

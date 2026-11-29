@@ -1,8 +1,9 @@
 use std::{fmt, num::NonZeroU32};
 
+use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
 pub struct PaperId {
     arxiv_id: String,
     version: NonZeroU32,
@@ -32,7 +33,7 @@ impl fmt::Display for PaperId {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Paper {
     pub id: PaperId,
     pub title: String,

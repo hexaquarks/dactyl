@@ -1,19 +1,96 @@
 mod discovery;
 mod library;
+mod library_worker;
+mod pdf_loads;
+mod reader;
 mod view;
 
+use std::io;
 use std::ops::ControlFlow;
+use std::path::PathBuf;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use directories::ProjectDirs;
 use ratatui::Frame;
+
+use crate::library::{Library, ReadingPosition};
+use crate::paper::Paper;
+use crate::pdf::{PdfCache, PdfDocument};
+use pdf_loads::{LoadMode, PdfLoads};
 
 #[derive(Default)]
 pub struct Workspace {
     destination: Destination,
     focus: Focus,
+    dashboard: library::Dashboard,
+    reader: Option<reader::Reader>,
+    pdf_loads: Option<PdfLoads>,
 }
 
 impl Workspace {
+    pub fn local() -> io::Result<Self> {
+        let directories = ProjectDirs::from("", "", "dactyl")
+            .ok_or_else(|| io::Error::other("Could not locate Dactyl's local data directories"))?;
+
+        Self::with_profile(
+            directories.data_local_dir().join("library"),
+            directories.cache_dir().join("pdf"),
+        )
+    }
+
+    pub fn with_profile(library_dir: PathBuf, cache_dir: PathBuf) -> io::Result<Self> {
+        Ok(Self {
+            dashboard: library::Dashboard::new(Library::new(library_dir))?,
+            pdf_loads: Some(PdfLoads::new(PdfCache::new(cache_dir))),
+            ..Self::default()
+        })
+    }
+
+    /// Open a selected paper in the center pane. Escape returns to the current destination.
+    pub fn open(&mut self, paper: Paper) {
+        let mut reader = reader::Reader::new(paper);
+        if let Some(loads) = &mut self.pdf_loads {
+            loads.request(&reader.paper, LoadMode::Open);
+        } else {
+            let error = io::Error::other("PDF cache is unavailable.");
+            reader.finish_open(Err(error), ReadingPosition::default());
+        }
+
+        self.reader = Some(reader);
+        self.focus = Focus::Content;
+    }
+
+    /// The active paper, its cached PDF and text, and the current physical reading position.
+    pub fn active_document(&self) -> Option<(&Paper, &PdfDocument, ReadingPosition)> {
+        let reader = self.reader.as_ref()?;
+
+        Some((&reader.paper, reader.document()?, reader.position))
+    }
+
+    /// Apply completed background work and report whether the terminal needs to redraw.
+    pub fn poll(&mut self) -> bool {
+        let dashboard_changed = self.dashboard.poll();
+        // Wait for the saved position before presenting the document.
+        if self.dashboard.is_loading() {
+            return dashboard_changed;
+        }
+
+        let reader = self.reader.as_mut().filter(|reader| reader.is_loading());
+        let selected = reader.as_ref().map(|reader| &reader.paper.id);
+        let outcome = self
+            .pdf_loads
+            .as_mut()
+            .and_then(|loads| loads.poll(selected));
+
+        if let (Some(reader), Some(outcome)) = (reader, outcome) {
+            let resume = self.dashboard.position(&reader.paper.id);
+            reader.finish_open(outcome, resume);
+            return true;
+        }
+
+        dashboard_changed
+    }
+
     pub fn handle_key(&mut self, key: KeyEvent) -> ControlFlow<()> {
         if key.kind == KeyEventKind::Release {
             return ControlFlow::Continue(());
@@ -26,11 +103,18 @@ impl Workspace {
             (KeyCode::BackTab, _) | (KeyCode::Tab, KeyModifiers::SHIFT) => {
                 self.focus = self.focus.previous();
             }
+            (KeyCode::Esc, KeyModifiers::NONE) if self.reader.is_some() => {
+                self.close_reader();
+                self.focus = Focus::Content;
+            }
             (KeyCode::Up, KeyModifiers::NONE) if self.focus == Focus::Navigation => {
-                self.destination = Destination::Dashboard;
+                self.navigate(Destination::Dashboard);
             }
             (KeyCode::Down, KeyModifiers::NONE) if self.focus == Focus::Navigation => {
-                self.destination = Destination::Discover;
+                self.navigate(Destination::Discover);
+            }
+            (code, KeyModifiers::NONE) if self.focus == Focus::Content => {
+                self.handle_content_key(code);
             }
             _ => {}
         }
@@ -40,6 +124,49 @@ impl Workspace {
 
     pub fn draw(&self, frame: &mut Frame) {
         view::draw(frame, self);
+    }
+
+    fn navigate(&mut self, destination: Destination) {
+        if destination != self.destination {
+            self.destination = destination;
+            self.close_reader();
+        }
+    }
+
+    fn close_reader(&mut self) {
+        self.reader = None;
+        if let Some(loads) = &mut self.pdf_loads {
+            loads.cancel_queued();
+        }
+    }
+
+    fn handle_content_key(&mut self, key: KeyCode) {
+        if let Some(reader) = &mut self.reader {
+            match reader.handle_key(key) {
+                Some(reader::Action::Save) => {
+                    self.dashboard.save(reader.paper.clone(), reader.position);
+                }
+                Some(reader::Action::PositionChanged) => {
+                    self.dashboard
+                        .update_position(&reader.paper.id, reader.position);
+                }
+                Some(reader::Action::Retry) => {
+                    if let Some(loads) = &mut self.pdf_loads {
+                        loads.request(&reader.paper, LoadMode::Retry);
+                        reader.begin_retry();
+                    }
+                }
+                None => {}
+            }
+
+            return;
+        }
+
+        if self.destination == Destination::Dashboard
+            && let Some(library::Action::OpenPaper(paper)) = self.dashboard.handle_key(key)
+        {
+            self.open(paper);
+        }
     }
 }
 
