@@ -31,7 +31,8 @@ def open_notes(binary, profile, expected=b"Markdown notes"):
         terminal.send(STATUS_REPLY)
         terminal.wait(b"PDF terminal fixture")
         terminal.send(FOCUS_PDF + b"\r")
-        terminal.wait(b"Page 1 / 2")
+        # Wait for a pixel from the text-terminal raster. The page label can span ANSI updates.
+        terminal.wait("▀".encode())
         terminal.send(TOGGLE_NOTES)
         terminal.wait(expected)
 
