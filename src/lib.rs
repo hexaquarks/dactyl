@@ -6,4 +6,6 @@ pub mod paper;
 mod paper_files;
 pub mod pdf;
 pub mod taxonomy;
+pub mod theme;
+
 pub mod workspace;
