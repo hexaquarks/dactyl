@@ -310,6 +310,35 @@ fn compact_picker_owns_tab_and_escape_cancels_only_the_draft() {
     );
 }
 
+#[test]
+fn papers_show_the_current_position_and_keep_two_records_visible_at_55_columns() {
+    let mut workspace = Workspace::default();
+    let request = browse_galaxies(&mut workspace);
+    let feed = PAPERS.replace(
+        "Galaxies &amp;\n      their neighbors",
+        "Measuring the ages of galactic neighbors with repeated observations",
+    );
+    complete(&mut workspace, request, &feed);
+
+    let first = render(&workspace, 55, 15);
+    assert!(first.contains("Papers  1 of 2"), "{first}");
+    assert!(first.contains("Measuring the ages"), "{first}");
+    assert!(first.contains("Historical survey of galaxies"), "{first}");
+    assert!(first.contains("Enter Open"), "{first}");
+
+    press(&mut workspace, KeyCode::Down);
+    let second = render(&workspace, 100, 28);
+    assert!(second.contains("Papers  2 of 2"), "{second}");
+    assert!(
+        second.contains("› Historical survey of galaxies"),
+        "{second}"
+    );
+    assert!(
+        second.contains("An earlier study of galaxy populations."),
+        "{second}"
+    );
+}
+
 fn open_from_navigation(workspace: &mut Workspace) {
     press(workspace, KeyCode::Down);
     press(workspace, KeyCode::Enter);

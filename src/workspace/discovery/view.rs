@@ -22,7 +22,9 @@ const CATEGORY_COLUMNS: std::ops::RangeInclusive<u16> = 26..=38;
 const COLUMN_GUTTER: u16 = 5;
 const TREE_INDENT: usize = 2;
 const CURSOR_WIDTH: usize = 2;
+const CATEGORY_NAME_ROWS: usize = 2;
 const LIST_TITLE_ROWS: usize = 2;
+const MIN_SPACED_LIST_ROWS: usize = 8;
 const MIN_PREVIEW_BODY_ROWS: u16 = 9;
 const MAX_PREVIEW_ROWS: u16 = 6;
 
@@ -127,7 +129,8 @@ fn draw_tree(frame: &mut Frame, area: Rect, discovery: &Discovery, show_heading:
         _ => &tree.filter,
     };
     let active = discovery.pane == Pane::Categories && discovery.input.is_none();
-    let body = draw_heading(frame, area, Pane::Categories, show_heading, filter, editing);
+    let heading = show_heading.then(|| section_title(Pane::Categories));
+    let body = draw_heading(frame, area, heading, "Filter", filter, editing);
 
     let visible = tree.visible(filter);
     if visible.is_empty() {
@@ -161,7 +164,7 @@ fn tree_item(
     let node = tree.node(index);
     let selected = discovery.subject == Some(index);
     let branch = match node.kind {
-        Kind::Subject => "",
+        Kind::Subject => "  ",
         _ if !filter.trim().is_empty() || tree.is_expanded(index) => "▾ ",
         _ => "▸ ",
     };
@@ -177,9 +180,27 @@ fn tree_item(
         Style::new().fg(TEXT)
     };
 
-    let width = usize::from(area.width).saturating_sub(Span::raw(&prefix).width());
-    let name = truncate(node.name, width);
-    ListItem::new(Line::styled(format!("{prefix}{name}"), style))
+    let prefix_width = Span::raw(&prefix).width();
+    let width = usize::from(area.width).saturating_sub(prefix_width);
+    if width == 0 {
+        return ListItem::new(Line::styled(prefix, style));
+    }
+
+    let rows = usize::from(area.height).min(CATEGORY_NAME_ROWS);
+    let lines = wrapped_excerpt(node.name, width, rows)
+        .into_iter()
+        .enumerate()
+        .map(|(row, name)| {
+            let leader = if row == 0 {
+                prefix.clone()
+            } else {
+                " ".repeat(prefix_width)
+            };
+            Line::styled(format!("{leader}{name}"), style)
+        })
+        .collect::<Vec<_>>();
+
+    ListItem::new(lines)
 }
 
 fn draw_results(frame: &mut Frame, area: Rect, discovery: &Discovery, show_heading: bool) {
@@ -192,7 +213,8 @@ fn draw_results(frame: &mut Frame, area: Rect, discovery: &Discovery, show_headi
         Some(Input::Search(draft)) => draft,
         _ => &discovery.text,
     };
-    let body = draw_heading(frame, area, Pane::Papers, show_heading, query, editing);
+    let heading = show_heading.then(|| papers_heading(discovery, area.width));
+    let body = draw_heading(frame, area, heading, "Query", query, editing);
     let body = if !editing && body.height > 2 {
         draw_scope(frame, body, discovery)
     } else {
@@ -214,15 +236,40 @@ fn draw_results(frame: &mut Frame, area: Rect, discovery: &Discovery, show_headi
     }
 }
 
+fn section_title(pane: Pane) -> Line<'static> {
+    Line::from(Span::styled(pane.label(), Style::new().fg(TEXT).bold()))
+}
+
+fn papers_heading(discovery: &Discovery, width: u16) -> Line<'static> {
+    let mut heading = section_title(Pane::Papers);
+    let Results::Loaded(papers) = &discovery.results else {
+        return heading;
+    };
+    if papers.is_empty() {
+        return heading;
+    }
+
+    let position = discovery.result_cursor + 1;
+    let count = Span::styled(
+        format!("  {position} of {}", papers.len()),
+        Style::new().fg(MUTED),
+    );
+    if heading.width() + count.width() <= usize::from(width) {
+        heading.spans.push(count);
+    }
+
+    heading
+}
+
 fn draw_heading(
     frame: &mut Frame,
     area: Rect,
-    pane: Pane,
-    show_heading: bool,
+    title: Option<Line<'_>>,
+    prompt: &str,
     value: &str,
     editing: bool,
 ) -> Rect {
-    let heading_rows = u16::from(show_heading);
+    let heading_rows = u16::from(title.is_some());
     let input_rows = u16::from(editing || (!value.is_empty() && area.height >= 5));
     let [heading, input, body] = Layout::vertical([
         Constraint::Length(heading_rows),
@@ -231,15 +278,9 @@ fn draw_heading(
     ])
     .areas(area);
 
-    frame.render_widget(
-        Line::styled(pane.label(), Style::new().fg(TEXT).bold()),
-        heading,
-    );
-
-    let prompt = match pane {
-        Pane::Categories => "Filter",
-        Pane::Papers => "Query",
-    };
+    if let Some(title) = title {
+        frame.render_widget(title, heading);
+    }
     if !input.is_empty() {
         draw_input(frame, input, prompt, value, editing);
     }
@@ -298,7 +339,7 @@ fn draw_papers(frame: &mut Frame, area: Rect, discovery: &Discovery, papers: &[P
     }
 
     let preview_height = if area.height >= MIN_PREVIEW_BODY_ROWS {
-        (area.height / 3).clamp(3, MAX_PREVIEW_ROWS)
+        (area.height / 4).clamp(3, MAX_PREVIEW_ROWS)
     } else {
         0
     };
@@ -322,7 +363,8 @@ fn paper_item(paper: &Paper, area: Rect, active: bool) -> ListItem<'static> {
     let width = usize::from(area.width).saturating_sub(CURSOR_WIDTH);
     let available_rows = usize::from(area.height);
     let metadata_rows = usize::from(available_rows >= 2);
-    let gap = available_rows >= 5;
+    // In short lists, keep room for two full records before adding blank rows.
+    let gap = available_rows >= MIN_SPACED_LIST_ROWS;
     let title_rows = available_rows
         .saturating_sub(metadata_rows)
         .min(LIST_TITLE_ROWS);
@@ -528,10 +570,7 @@ fn wrapped_excerpt(text: &str, width: usize, rows: usize) -> Vec<String> {
     if wrapped.len() > rows
         && let Some(last) = lines.last_mut()
     {
-        *last = format!(
-            "{}…",
-            truncate(last, width.saturating_sub(1)).trim_end_matches('…')
-        );
+        *last = with_ellipsis(last, width);
     }
 
     lines
@@ -543,13 +582,17 @@ fn truncate(text: &str, width: usize) -> String {
         return text.to_owned();
     }
 
+    with_ellipsis(text, width)
+}
+
+fn with_ellipsis(text: &str, width: usize) -> String {
     if width == 0 {
         return String::new();
     }
 
     let mut remaining = width - 1;
     let mut shortened = String::new();
-    for grapheme in span.styled_graphemes(Style::default()) {
+    for grapheme in Span::raw(text).styled_graphemes(Style::default()) {
         let columns = Span::raw(grapheme.symbol).width();
         if columns > remaining {
             break;
@@ -560,4 +603,15 @@ fn truncate(text: &str, width: usize) -> String {
     }
 
     format!("{}…", shortened.trim_end())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{truncate, wrapped_excerpt};
+
+    #[test]
+    fn excerpts_use_the_last_available_column_for_the_ellipsis() {
+        assert_eq!(wrapped_excerpt("abcdefghijk", 6, 1), ["abcde…"]);
+        assert_eq!(truncate("銀河研究", 5), "銀河…");
+    }
 }
