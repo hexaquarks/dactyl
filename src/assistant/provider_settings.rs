@@ -1,4 +1,4 @@
-use std::fs::{self, File};
+use std::fs::{self, File, TryLockError};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -6,7 +6,7 @@ use secrecy::SecretString;
 
 use super::commands::Command;
 use super::prompt::AssistantPrompt;
-use super::provider::{Answer, AssistantError, AssistantTransport, Codex};
+use super::provider::{Answer, AssistantError, Codex};
 use super::provider_api::ApiProviders;
 use super::provider_profile::{
     KeySource, Keychain, Profile, Provider, SecretStore, resolve_key, validate_key,
@@ -38,26 +38,47 @@ impl ProviderBackends {
         prompt: &AssistantPrompt,
         path: Option<PathBuf>,
     ) -> Result<Answer, AssistantError> {
+        let path = path.as_deref();
+        check_profile(path, &profile)?;
+        let admit_request = || lock_current_profile(path, &profile);
+
         match profile.provider {
             Provider::Codex => {
                 self.codex
                     .clone()
-                    .with_model(profile.model)
-                    .answer(prompt)
+                    .with_model(profile.model.clone())
+                    .request(prompt, admit_request)
                     .await
             }
             Provider::OpenAi | Provider::Anthropic => {
                 let key = self.request_key(&profile, path).await?;
-                self.api.answer(&profile, &key, prompt).await
+
+                self.api.answer(&profile, &key, prompt, admit_request).await
             }
             Provider::Disconnected => Err(AssistantError::ProviderDisconnected),
         }
     }
 
+    pub(super) async fn active_models(
+        &self,
+        profile: Profile,
+        path: Option<PathBuf>,
+    ) -> Result<Vec<String>, AssistantError> {
+        let path = path.as_deref();
+        check_profile(path, &profile)?;
+        let key = self.request_key(&profile, path).await?;
+
+        self.api
+            .models(profile.provider, &key, || {
+                lock_current_profile(path, &profile)
+            })
+            .await
+    }
+
     async fn request_key(
         &self,
         profile: &Profile,
-        path: Option<PathBuf>,
+        path: Option<&Path>,
     ) -> Result<SecretString, AssistantError> {
         let store = Arc::clone(&self.store);
         let Some(path) = path.filter(|_| profile.key_source == KeySource::Saved) else {
@@ -70,6 +91,7 @@ impl ProviderBackends {
             .await;
         };
         let expected = profile.clone();
+        let path = path.to_owned();
 
         tokio::task::spawn_blocking(move || {
             // Read preferences and the associated key together. Another window can replace both.
@@ -77,12 +99,11 @@ impl ProviderBackends {
             if key_update_pending(&path)? {
                 return Err(AssistantError::InterruptedKeyUpdate);
             }
-            let provider = expected.provider;
-            if Profile::load(&path) != Ok(expected) {
-                return Err(AssistantError::ProviderPreferencesChanged);
-            }
+            check_profile(Some(&path), &expected)?;
 
-            let key = store.get(provider)?.ok_or(AssistantError::MissingApiKey)?;
+            let key = store
+                .get(expected.provider)?
+                .ok_or(AssistantError::MissingApiKey)?;
             validate_key(&key)?;
 
             Ok(key)
@@ -90,6 +111,26 @@ impl ProviderBackends {
         .await
         .map_err(|_| AssistantError::CredentialStore)?
     }
+}
+
+fn lock_current_profile(
+    path: Option<&Path>,
+    expected: &Profile,
+) -> Result<Option<File>, AssistantError> {
+    let lock = path.map(lock_profile).transpose()?;
+    check_profile(path, expected)?;
+
+    Ok(lock)
+}
+
+fn check_profile(path: Option<&Path>, expected: &Profile) -> Result<(), AssistantError> {
+    if let Some(path) = path
+        && Profile::load(path).as_ref() != Ok(expected)
+    {
+        return Err(AssistantError::ProviderPreferencesChanged);
+    }
+
+    Ok(())
 }
 
 pub(super) struct ProviderSettings {
@@ -236,8 +277,9 @@ fn lock_profile(path: &Path) -> Result<File, AssistantError> {
         .truncate(false)
         .open(directory.join("provider.lock"))
         .map_err(|_| AssistantError::ProviderPreferences)?;
-    lock.lock()
-        .map_err(|_| AssistantError::ProviderPreferences)?;
-
-    Ok(lock)
+    match lock.try_lock() {
+        Ok(()) => Ok(lock),
+        Err(TryLockError::WouldBlock) => Err(AssistantError::ProviderPreferencesBusy),
+        Err(TryLockError::Error(_)) => Err(AssistantError::ProviderPreferences),
+    }
 }

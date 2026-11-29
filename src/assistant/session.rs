@@ -420,6 +420,15 @@ impl Assistant {
             return;
         }
 
+        let allows_history = match &self.transport {
+            Some(transport) => transport.allows_history(),
+            None => match &self.providers.profile {
+                Ok(profile) if profile.provider == Provider::Codex => {
+                    self.providers.backends.codex.allows_history()
+                }
+                _ => true,
+            },
+        };
         let Some(conversation) = self.conversation_mut() else {
             return;
         };
@@ -432,7 +441,11 @@ impl Assistant {
         let level = conversation.level;
 
         conversation.notice = None;
-        let history = &conversation.turns[conversation.history_start..];
+        let history = if allows_history {
+            &conversation.turns[conversation.history_start..]
+        } else {
+            &[]
+        };
         let Some(prompt) = build_prompt(paper, level, action, history) else {
             conversation.notice = Some(Notice::NoEvidence);
             return;

@@ -248,6 +248,157 @@ fn a_replaced_saved_key_cannot_be_used_by_a_stale_window() {
 }
 
 #[test]
+fn a_stale_environment_key_window_cannot_send_after_a_profile_disconnect() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("provider.json");
+    let mut profile = Profile::new(Provider::OpenAi, OPENAI_MODEL);
+    profile.key_source = KeySource::Environment;
+    profile.stage(&path).unwrap().persist(&path).unwrap();
+
+    let store = Arc::new(MemoryStore::default());
+    let (endpoint, requests) = http_fixture(vec![
+        (200, reply(Provider::OpenAi)),
+        (200, reply(Provider::OpenAi)),
+    ]);
+    let mut first = local(&path, &endpoint, &store);
+    ask_about_paper(&mut first);
+    ask_about_paper(&mut first);
+
+    let _first_request = requests.recv_timeout(DEADLINE).unwrap();
+    let follow_up = requests.recv_timeout(DEADLINE).unwrap();
+    let evidence: Value = serde_json::from_str(follow_up.body["input"].as_str().unwrap()).unwrap();
+    assert_eq!(evidence["earlier_dialogue"].as_array().unwrap().len(), 1);
+
+    let mut other = local(&path, &endpoint, &store);
+    submit(&mut other, "/logout", None);
+    wait_screen(&mut other, "Disconnected from the provider");
+
+    submit_paper_question(&mut first);
+    wait_for(
+        &mut first,
+        |assistant| !assistant.is_pending(),
+        "request completion",
+    );
+    assert!(matches!(
+        first.notice(),
+        Some(super::Notice::Failed(
+            AssistantError::ProviderPreferencesChanged
+        ))
+    ));
+    assert_eq!(first.turns().len(), 2);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_codex_browser_login_in_another_profile_cannot_carry_earlier_dialogue() {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    use crate::assistant::Codex;
+
+    let directory = tempfile::tempdir().unwrap();
+    let auth = directory.path().join("account");
+    fs::write(&auth, "A").unwrap();
+    let executable = directory.path().join("codex");
+    fs::write(
+        &executable,
+        r#"#!/bin/sh
+fixture=$(/usr/bin/dirname "$0")
+if [ "$1" = login ]; then
+    if [ "$2" = status ]; then
+        if [ -f "$fixture/pause-status" ] && [ ! -f "$fixture/status-waiting" ]; then
+            /usr/bin/touch "$fixture/status-waiting"
+            while [ -f "$fixture/pause-status" ]; do
+                /bin/sleep 0.01
+            done
+        fi
+        printf 'Logged in using ChatGPT\n' >&2
+    else
+        printf B > "$fixture/account"
+    fi
+    exit 0
+fi
+/bin/cat > "$fixture/prompt-$(/bin/cat "$fixture/account")"
+while [ "$1" != "--output-last-message" ]; do shift; done
+printf '%s' '{"passages":[{"text":"The peak is 500 nanometers.","pages":[1]}],"evidence_limit":""}' > "$2"
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+    let codex = Codex::for_test(executable, DEADLINE);
+
+    let path_a = directory.path().join("profile-a").join("provider.json");
+    let mut first = Assistant::with_profile(path_a.clone());
+    first.providers.backends.codex = codex.clone();
+    ask_about_paper(&mut first);
+    assert!(directory.path().join("prompt-A").exists());
+
+    let path_b = directory.path().join("profile-b").join("provider.json");
+    let mut other = Assistant::with_profile(path_b);
+    other.providers.backends.codex = codex.clone();
+    connect_codex_in_browser(&mut other);
+
+    ask_about_paper(&mut first);
+    let input = fs::read_to_string(directory.path().join("prompt-B")).unwrap();
+    let (_, payload) = input.split_once("Paper request JSON\n").unwrap();
+    let evidence: Value = serde_json::from_str(payload).unwrap();
+    assert_grounded(payload);
+    assert!(evidence["earlier_dialogue"].as_array().unwrap().is_empty());
+    assert_eq!(first.turns().len(), 2);
+
+    let gate = directory.path().join("pause-status");
+    let waiting = directory.path().join("status-waiting");
+    fs::File::create(&gate).unwrap();
+
+    let prompt_b = directory.path().join("prompt-B");
+    fs::remove_file(&prompt_b).unwrap();
+    submit_paper_question(&mut first);
+    wait_for(&mut first, |_| waiting.exists(), "paused CLI login status");
+
+    let mut same_profile = Assistant::with_profile(path_a);
+    same_profile.providers.backends.codex = codex;
+    connect_codex_in_browser(&mut same_profile);
+    fs::remove_file(gate).unwrap();
+
+    wait_for(
+        &mut first,
+        |assistant| !assistant.is_pending(),
+        "request completion",
+    );
+    assert!(matches!(
+        first.notice(),
+        Some(super::Notice::Failed(
+            AssistantError::ProviderPreferencesChanged
+        ))
+    ));
+    assert!(!prompt_b.exists());
+}
+
+#[cfg(unix)]
+fn connect_codex_in_browser(assistant: &mut Assistant) {
+    submit(assistant, "/login", None);
+    press(assistant, KeyCode::Enter, None);
+    press(assistant, KeyCode::Enter, None);
+    wait_screen(assistant, "Connected to ChatGPT / Codex");
+}
+
+#[test]
+fn a_held_profile_lock_returns_control_without_waiting_for_its_owner() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("provider.json");
+    let mut assistant = Assistant::with_profile(path.clone());
+    let lock = std::fs::File::create(directory.path().join("provider.lock")).unwrap();
+    lock.lock().unwrap();
+
+    submit(&mut assistant, "/logout", None);
+    wait_screen(&mut assistant, "Provider preferences are busy");
+
+    assert!(!path.exists());
+    drop(assistant);
+    drop(lock);
+}
+
+#[test]
 fn an_interrupted_saved_key_update_requires_reconnect_before_sending_a_question() {
     let profile = tempfile::tempdir().unwrap();
     let path = profile.path().join("provider.json");

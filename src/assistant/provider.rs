@@ -74,6 +74,10 @@ pub type AnswerFuture<'a> =
 
 pub trait AssistantTransport: Send + Sync + 'static {
     fn answer<'a>(&'a self, prompt: &'a AssistantPrompt) -> AnswerFuture<'a>;
+
+    fn allows_history(&self) -> bool {
+        true
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -101,6 +105,7 @@ pub enum AssistantError {
     Unavailable,
     ProviderDisconnected,
     ProviderPreferences,
+    ProviderPreferencesBusy,
     ProviderPreferencesChanged,
     InterruptedKeyUpdate,
     MissingApiKey,
@@ -137,6 +142,9 @@ impl fmt::Display for AssistantError {
             Self::ProviderDisconnected => formatter.write_str("Choose a provider with /login."),
             Self::ProviderPreferences => formatter
                 .write_str("Could not load or save provider preferences. Use /login to reconnect."),
+            Self::ProviderPreferencesBusy => {
+                formatter.write_str("Provider preferences are busy in another window. Try again.")
+            }
             Self::ProviderPreferencesChanged => formatter.write_str(
                 "Provider preferences changed in another window. Use /login to reconnect.",
             ),
@@ -184,7 +192,12 @@ impl Default for Codex {
 
 impl AssistantTransport for Codex {
     fn answer<'a>(&'a self, prompt: &'a AssistantPrompt) -> AnswerFuture<'a> {
-        Box::pin(self.request(prompt))
+        Box::pin(self.request(prompt, || Ok(None)))
+    }
+
+    fn allows_history(&self) -> bool {
+        // CLI login status reports the method. Exec can see a different account at startup.
+        false
     }
 }
 
@@ -222,7 +235,11 @@ impl Codex {
         self.check_login(workspace.path()).await
     }
 
-    async fn request(&self, prompt: &AssistantPrompt) -> Result<Answer, AssistantError> {
+    pub(super) async fn request(
+        &self,
+        prompt: &AssistantPrompt,
+        admit_request: impl FnOnce() -> Result<Option<File>, AssistantError>,
+    ) -> Result<Answer, AssistantError> {
         let workspace = tempfile::tempdir().map_err(|_| AssistantError::Unavailable)?;
         let input = prompt_input(prompt)?;
         let schema = workspace.path().join("answer-schema.json");
@@ -230,7 +247,9 @@ impl Codex {
 
         self.check_login(workspace.path()).await?;
         fs::write(&schema, answer_schema().to_string()).map_err(|_| AssistantError::Unavailable)?;
-        self.run(workspace.path(), input, &schema, &reply).await?;
+
+        self.run(workspace.path(), input, &schema, &reply, admit_request)
+            .await?;
 
         read_reply(&reply)
     }
@@ -272,6 +291,7 @@ impl Codex {
         input: File,
         schema: &Path,
         reply: &Path,
+        admit_request: impl FnOnce() -> Result<Option<File>, AssistantError>,
     ) -> Result<(), AssistantError> {
         let mut command = self.command(workspace);
         command.args([
@@ -321,7 +341,11 @@ impl Codex {
             .arg("-")
             .stdin(input);
 
-        let mut process = RunningCodex::spawn(command)?;
+        let mut process = {
+            // The login check can outlast the profile. Keep it current through spawn.
+            let _profile_lock = admit_request()?;
+            RunningCodex::spawn(command)?
+        };
         let status = timeout(self.request_timeout, process.child.wait())
             .await
             .map_err(|_| AssistantError::TimedOut)?

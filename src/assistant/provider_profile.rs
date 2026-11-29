@@ -56,7 +56,7 @@ pub(super) struct Profile {
     pub(super) provider: Provider,
     pub(super) model: String,
     pub(super) key_source: KeySource,
-    // Reconnecting a saved key invalidates the preferences snapshot held by another window.
+    // Each login invalidates older windows, even when the provider and model match.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) credential_revision: Option<Uuid>,
 }

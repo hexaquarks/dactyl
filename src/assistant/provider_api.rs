@@ -1,7 +1,10 @@
+use std::fs::File;
+use std::future::poll_fn;
+use std::pin::pin;
 use std::time::Duration;
 
 use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderValue};
-use reqwest::{Client, Response, StatusCode};
+use reqwest::{Client, RequestBuilder, Response, StatusCode};
 use secrecy::{ExposeSecret, SecretString};
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
@@ -78,6 +81,7 @@ impl ApiProviders {
         &self,
         provider: Provider,
         key: &SecretString,
+        admit_request: impl Fn() -> Result<Option<File>, AssistantError>,
     ) -> Result<Vec<String>, AssistantError> {
         let base = self.base_url(provider)?;
         let client = client(CATALOG_TIMEOUT)?;
@@ -90,7 +94,7 @@ impl ApiProviders {
         let endpoint = format!("{base}/models");
 
         tokio::time::timeout(CATALOG_TIMEOUT, async {
-            let ids = fetch_models(client, provider, &endpoint, headers).await?;
+            let ids = fetch_models(client, provider, &endpoint, headers, admit_request).await?;
             let models: Vec<String> = curated
                 .iter()
                 .filter(|model| ids.iter().any(|id| id == **model))
@@ -111,6 +115,7 @@ impl ApiProviders {
         profile: &Profile,
         key: &SecretString,
         prompt: &AssistantPrompt,
+        admit_request: impl FnOnce() -> Result<Option<File>, AssistantError>,
     ) -> Result<Answer, AssistantError> {
         let base = self.base_url(profile.provider)?;
         let (path, payload) = match profile.provider {
@@ -119,13 +124,12 @@ impl ApiProviders {
             _ => return Err(AssistantError::ProviderDisconnected),
         };
 
-        let response = client(REQUEST_TIMEOUT)?
+        let request = client(REQUEST_TIMEOUT)?
             .post(format!("{base}/{path}"))
             .headers(headers(profile.provider, key)?)
-            .json(&payload)
-            .send()
-            .await
-            .map_err(network_error)?;
+            .json(&payload);
+        let response = send_request(request, admit_request).await?;
+
         let mut remaining = MAX_ANSWER_BYTES;
         let response = read_json(response, &mut remaining).await?;
 
@@ -133,11 +137,29 @@ impl ApiProviders {
     }
 }
 
+async fn send_request(
+    request: RequestBuilder,
+    admit_request: impl FnOnce() -> Result<Option<File>, AssistantError>,
+) -> Result<Response, AssistantError> {
+    let mut profile_lock = admit_request()?;
+    let mut response = pin!(request.send());
+
+    poll_fn(|context| {
+        // Reqwest begins I/O when first polled. Release the lock before waiting for it.
+        let result = response.as_mut().poll(context);
+        drop(profile_lock.take());
+        result
+    })
+    .await
+    .map_err(network_error)
+}
+
 async fn fetch_models(
     client: Client,
     provider: Provider,
     endpoint: &str,
     headers: HeaderMap,
+    admit_request: impl Fn() -> Result<Option<File>, AssistantError>,
 ) -> Result<Vec<String>, AssistantError> {
     let mut ids = Vec::new();
     let mut cursor = String::new();
@@ -152,7 +174,7 @@ async fn fetch_models(
             }
         }
 
-        let response = request.send().await.map_err(network_error)?;
+        let response = send_request(request, &admit_request).await?;
         let page = read_json(response, &mut remaining).await?;
         let data = page["data"]
             .as_array()
