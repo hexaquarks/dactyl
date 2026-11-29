@@ -127,7 +127,6 @@ pub(super) struct PageSlice {
     pub(super) cells: Size,
     pub(super) source_y: u32,
     pub(super) source_height: u32,
-    pub(super) scroll_row: u32,
     pub(super) max_scroll_row: u32,
     image_height: u32,
 }
@@ -175,7 +174,6 @@ impl PageSlice {
             cells: Size::new(columns as u16, rows as u16),
             source_y,
             source_height: source_end - source_y,
-            scroll_row,
             max_scroll_row,
             image_height,
         })

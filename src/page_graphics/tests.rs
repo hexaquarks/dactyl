@@ -71,9 +71,9 @@ fn viewport_fits_width_scrolls_to_the_end_and_reflows_after_resize() {
     assert_eq!(top.cells, Size::new(20, 6));
     assert_eq!(top.source_y, 0);
     assert_eq!(bottom.source_y + bottom.source_height, 600);
-    assert_eq!(bottom.scroll_row, 9);
+    assert_eq!(bottom.max_scroll_row, 9);
     assert_eq!(resized.cells, Size::new(10, 8));
-    assert_eq!(resized.scroll_row, 0);
+    assert_eq!(resized.max_scroll_row, 0);
     assert_eq!(resized.source_height, 600);
 }
 
@@ -232,21 +232,21 @@ fn toggle_returns_to_text_and_can_request_pdf_again() {
     send.send(Ok(test_render(&viewport))).unwrap();
     terminal
         .draw(|frame| {
-            assert_eq!(graphics.draw(frame, area, page), GraphicsStatus::Pdf);
+            assert_eq!(graphics.draw(frame, area, page, 0), GraphicsStatus::Pdf);
         })
         .unwrap();
 
     assert!(graphics.toggle());
     terminal
         .draw(|frame| {
-            assert_eq!(graphics.draw(frame, area, page), GraphicsStatus::Text);
+            assert_eq!(graphics.draw(frame, area, page, 0), GraphicsStatus::Text);
         })
         .unwrap();
 
     assert!(graphics.toggle());
     terminal
         .draw(|frame| {
-            assert_eq!(graphics.draw(frame, area, page), GraphicsStatus::Loading);
+            assert_eq!(graphics.draw(frame, area, page, 0), GraphicsStatus::Loading);
         })
         .unwrap();
 }
@@ -263,6 +263,7 @@ fn unsupported_terminal_draws_text_without_starting_poppler() {
                 frame,
                 Rect::new(0, 0, 24, 8),
                 Some((pdf_path, NonZeroUsize::new(1).unwrap())),
+                0,
             );
             assert_eq!(status, GraphicsStatus::Text);
         })

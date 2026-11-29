@@ -19,6 +19,9 @@ pub struct ReadingPosition {
     pub line: usize,
     /// Display rows skipped within the current extracted line at the reading width.
     pub wrapped_line: usize,
+    /// Terminal rows skipped from the top of the rendered PDF page.
+    #[serde(default)]
+    pub pdf_scroll_row: u32,
 }
 
 impl Default for ReadingPosition {
@@ -27,6 +30,7 @@ impl Default for ReadingPosition {
             page: 1,
             line: 0,
             wrapped_line: 0,
+            pdf_scroll_row: 0,
         }
     }
 }

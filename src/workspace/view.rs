@@ -222,8 +222,14 @@ fn bindings(workspace: &Workspace) -> Vec<(&'static str, &'static str)> {
     }
 
     let discovering = workspace.destination == Destination::Discover && workspace.reader.is_none();
+    let reader_can_retry = workspace.focus == Focus::Content
+        && workspace
+            .reader
+            .as_ref()
+            .is_some_and(|reader| reader.can_retry() || workspace.graphics.borrow().can_retry());
+
     let mut hints = Vec::new();
-    if discovering && workspace.discovery.can_retry() {
+    if reader_can_retry || (discovering && workspace.discovery.can_retry()) {
         hints.push(RETRY_HINT);
     }
 
@@ -261,11 +267,9 @@ fn append_content_shortcuts(hints: &mut Vec<(&'static str, &'static str)>, works
                 ("s", "Save"),
                 ("p", "PDF path"),
             ]);
-            if workspace.graphics.borrow().supports_pdf() {
+            if workspace.graphics.borrow().can_toggle() {
                 hints.push(("v", "PDF/Text"));
             }
-        } else if reader.can_retry() {
-            hints.push(RETRY_HINT);
         }
     } else if workspace.destination == Destination::Dashboard {
         if workspace.dashboard.can_retry() {

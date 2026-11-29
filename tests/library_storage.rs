@@ -56,6 +56,7 @@ fn positions_survive_restart_and_are_isolated_by_version() {
         page: 19,
         line: 14,
         wrapped_line: 0,
+        pdf_scroll_row: 0,
     };
 
     let library = Library::new(profile.path().to_path_buf());
@@ -85,6 +86,7 @@ fn recording_position_does_not_save_an_unsaved_version() {
                 page: 2,
                 line: 0,
                 wrapped_line: 0,
+                pdf_scroll_row: 0,
             },
         )
         .unwrap();

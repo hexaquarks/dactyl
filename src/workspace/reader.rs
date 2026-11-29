@@ -68,6 +68,7 @@ impl Reader {
                 let last_line = last_line(&document, self.position.page);
                 self.position.line = resume.line.min(last_line);
                 self.position.wrapped_line = resume.wrapped_line;
+                self.position.pdf_scroll_row = resume.pdf_scroll_row;
 
                 LoadState::Ready(document)
             }
@@ -102,6 +103,7 @@ impl Reader {
         match key {
             KeyCode::Char('s') => return Some(Action::Save),
             KeyCode::Char('p') => self.show_path = !self.show_path,
+            KeyCode::Char('r') => graphics.retry(),
             KeyCode::Char('v') if graphics.toggle() => self.show_path = false,
             KeyCode::Left | KeyCode::PageUp if previous.page > 1 => {
                 self.position = ReadingPosition {
@@ -115,12 +117,17 @@ impl Reader {
                     ..ReadingPosition::default()
                 };
             }
-            KeyCode::Down if graphics.scroll(1) => {}
-            KeyCode::Up if graphics.scroll(-1) => {}
             KeyCode::Down | KeyCode::Up => {
-                let page = &document.pages()[previous.page - 1];
-                let width = self.wrap_width.get();
-                self.position = scroll(page, previous, width, key == KeyCode::Down);
+                let forward = key == KeyCode::Down;
+                let rows = if forward { 1 } else { -1 };
+
+                if let Some(row) = graphics.scroll(previous.page, previous.pdf_scroll_row, rows) {
+                    self.position.pdf_scroll_row = row;
+                } else {
+                    let page = &document.pages()[previous.page - 1];
+                    let width = self.wrap_width.get();
+                    self.position = scroll(page, previous, width, forward);
+                }
             }
             _ => {}
         }
@@ -218,7 +225,7 @@ impl Reader {
         }
 
         let source = NonZeroUsize::new(self.position.page).map(|page| (document.path(), page));
-        let message = match graphics.draw(frame, text_area, source) {
+        let message = match graphics.draw(frame, text_area, source, self.position.pdf_scroll_row) {
             GraphicsStatus::Pdf => return,
             GraphicsStatus::Text => None,
             GraphicsStatus::Loading => Some("Rendering PDF page…".to_owned()),
@@ -226,9 +233,14 @@ impl Reader {
         };
 
         let text_area = if let Some(message) = message {
+            let width = usize::from(text_area.width.max(1));
+            let lines = textwrap::wrap(&message, width);
+            let rows = lines.len().min(usize::from(text_area.height)) as u16;
             let [notice, text] =
-                Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(text_area);
-            frame.render_widget(Paragraph::new(message).fg(MUTED), notice);
+                Layout::vertical([Constraint::Length(rows), Constraint::Fill(1)]).areas(text_area);
+
+            let lines = lines.into_iter().map(Line::from).collect::<Vec<_>>();
+            frame.render_widget(Paragraph::new(lines).fg(MUTED), notice);
             text
         } else {
             text_area

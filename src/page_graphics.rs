@@ -1,4 +1,5 @@
 use std::{
+    env,
     io::{self, Write},
     num::{NonZeroU32, NonZeroUsize},
     path::{Path, PathBuf},
@@ -37,7 +38,7 @@ pub enum GraphicsStatus<'a> {
 }
 
 pub struct PageGraphics {
-    terminal: Option<KittyTerminal>,
+    backend: GraphicsBackend,
     show_text: bool,
     viewport: Option<PageViewport>,
     rasters: LruCache<NonZeroUsize, Arc<DynamicImage>>,
@@ -46,6 +47,14 @@ pub struct PageGraphics {
     failure: Option<String>,
     presented: Option<NonZeroU32>,
     retired: Vec<NonZeroU32>,
+}
+
+#[derive(Clone, Copy)]
+enum GraphicsBackend {
+    Unavailable,
+    DeferredHerdr,
+    HerdrProbeFailed,
+    Kitty(KittyTerminal),
 }
 
 impl Default for PageGraphics {
@@ -57,12 +66,20 @@ impl Default for PageGraphics {
 impl PageGraphics {
     /// Probe before the event loop starts reading terminal input.
     pub fn detect() -> Self {
+        // Herdr can answer a Kitty probe even when its outer client cannot display images.
+        if env::var_os("HERDR_PANE_ID").is_some() {
+            return Self {
+                backend: GraphicsBackend::DeferredHerdr,
+                ..Self::default()
+            };
+        }
+
         Self::with_terminal(KittyTerminal::detect())
     }
 
     fn with_terminal(terminal: Option<KittyTerminal>) -> Self {
         Self {
-            terminal,
+            backend: terminal.map_or(GraphicsBackend::Unavailable, GraphicsBackend::Kitty),
             show_text: false,
             viewport: None,
             rasters: LruCache::new(RASTER_CACHE_PAGES),
@@ -84,43 +101,57 @@ impl PageGraphics {
     }
 
     pub fn toggle(&mut self) -> bool {
-        if !self.supports_pdf() {
-            return false;
+        match self.backend {
+            GraphicsBackend::Unavailable => return false,
+            GraphicsBackend::Kitty(_) => self.show_text = !self.show_text,
+            GraphicsBackend::DeferredHerdr | GraphicsBackend::HerdrProbeFailed => {
+                // The key event has been read. Probe before the event loop reads input again.
+                self.backend = KittyTerminal::detect()
+                    .map_or(GraphicsBackend::HerdrProbeFailed, GraphicsBackend::Kitty);
+            }
         }
 
-        self.show_text = !self.show_text;
         self.clear();
 
         true
     }
 
-    /// Return false when scrolling should be handled by the reader's text view.
-    pub fn scroll(&mut self, rows: i32) -> bool {
+    pub fn can_retry(&self) -> bool {
+        self.failure.is_some()
+    }
+
+    pub fn retry(&mut self) {
+        self.failure = None;
+    }
+
+    /// Return the next graphic offset, or let the reader scroll its text.
+    pub fn scroll(&self, page: usize, scroll_row: u32, rows: i32) -> Option<u32> {
         if self.failure.is_some() {
-            return false;
+            return None;
         }
 
-        let Some(viewport) = self.viewport.as_mut() else {
-            return false;
+        let viewport = self.viewport.as_ref()?;
+        if viewport.source.page.get() != page {
+            return None;
+        }
+
+        // The first image establishes how far the page can scroll at this size.
+        let Some((_, image)) = self.prepared.as_ref() else {
+            return Some(scroll_row);
         };
 
-        let requested_row = viewport.scroll_row.saturating_add_signed(rows);
-        let max_row = self
-            .prepared
-            .as_ref()
-            .map_or(u32::MAX, |(_, image)| image.max_scroll_row);
+        let visible_row = scroll_row.min(image.max_scroll_row);
+        let requested_row = visible_row.saturating_add_signed(rows);
 
-        viewport.scroll_row = requested_row.min(max_row);
-
-        true
+        Some(requested_row.min(image.max_scroll_row))
     }
 
     pub fn is_pending(&self) -> bool {
         self.job.is_some()
     }
 
-    pub fn supports_pdf(&self) -> bool {
-        self.terminal.is_some()
+    pub fn can_toggle(&self) -> bool {
+        !matches!(self.backend, GraphicsBackend::Unavailable)
     }
 
     pub fn clear(&mut self) {
@@ -134,13 +165,18 @@ impl PageGraphics {
         frame: &mut Frame,
         area: Rect,
         page: Option<(&Path, NonZeroUsize)>,
+        scroll_row: u32,
     ) -> GraphicsStatus<'_> {
-        let viewport = self.viewport_for(area, page);
+        let viewport = self.viewport_for(area, page, scroll_row);
         self.set_viewport(viewport);
         self.poll();
 
         if self.viewport.is_none() {
             self.set_presented(None);
+            if matches!(self.backend, GraphicsBackend::HerdrProbeFailed) {
+                return GraphicsStatus::Failed("Kitty graphics are unavailable in this pane.");
+            }
+
             return GraphicsStatus::Text;
         }
 
@@ -171,7 +207,7 @@ impl PageGraphics {
 
     /// Flush after drawing a replacement and once more before leaving the alternate screen.
     pub fn flush_retired(&mut self, writer: &mut impl Write) -> io::Result<()> {
-        let Some(terminal) = self.terminal else {
+        let GraphicsBackend::Kitty(terminal) = self.backend else {
             return Ok(());
         };
 
@@ -196,18 +232,14 @@ impl PageGraphics {
         &self,
         area: Rect,
         page: Option<(&Path, NonZeroUsize)>,
+        scroll_row: u32,
     ) -> Option<PageViewport> {
-        if self.terminal.is_none() || self.show_text || area.is_empty() {
+        if !matches!(self.backend, GraphicsBackend::Kitty(_)) || self.show_text || area.is_empty() {
             return None;
         }
 
         let (path, page) = page?;
         let source = PageSource::new(path, page);
-        let scroll_row = self
-            .viewport
-            .as_ref()
-            .filter(|viewport| viewport.source == source)
-            .map_or(0, |viewport| viewport.scroll_row);
 
         Some(PageViewport {
             source,
@@ -275,7 +307,7 @@ impl PageGraphics {
             return true;
         }
 
-        let Some(viewport) = self.viewport.as_mut() else {
+        let Some(viewport) = self.viewport.as_ref() else {
             return true;
         };
 
@@ -284,7 +316,6 @@ impl PageGraphics {
                 self.rasters.put(viewport.source.page, output.raster);
 
                 if *viewport == job.viewport {
-                    viewport.scroll_row = output.prepared.scroll_row;
                     self.prepared = Some((viewport.clone(), output.prepared));
                 }
             }
@@ -299,7 +330,9 @@ impl PageGraphics {
     }
 
     fn start_job(&mut self) {
-        let (Some(terminal), Some(viewport)) = (self.terminal, self.viewport.as_ref()) else {
+        let (GraphicsBackend::Kitty(terminal), Some(viewport)) =
+            (self.backend, self.viewport.as_ref())
+        else {
             return;
         };
 
@@ -357,7 +390,6 @@ impl PageViewport {
 struct PreparedPage {
     id: NonZeroU32,
     protocol: Protocol,
-    scroll_row: u32,
     max_scroll_row: u32,
 }
 
@@ -434,7 +466,6 @@ fn render_view(
     let prepared = PreparedPage {
         id,
         protocol,
-        scroll_row: slice.scroll_row,
         max_scroll_row: slice.max_scroll_row,
     };
 

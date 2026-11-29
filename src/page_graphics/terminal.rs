@@ -45,11 +45,6 @@ impl KittyTerminal {
             return None;
         }
 
-        // The pane emulator can answer Kitty probes even if the outer Herdr client cannot display images.
-        if env::var_os("HERDR_PANE_ID").is_some() {
-            return None;
-        }
-
         let options = QueryStdioOptions {
             timeout_ms: CAPABILITY_QUERY_TIMEOUT_MS,
             kitty_compression: true,
