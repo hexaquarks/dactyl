@@ -143,14 +143,19 @@ fn draw_pane(frame: &mut Frame, area: Rect, workspace: &Workspace, pane: Focus) 
                 discovery::view::draw_results(frame, inner, &workspace.discovery)
             }
         },
-        Focus::Assistant => {
-            let message = if workspace.reader.is_some() {
-                "No conversation"
-            } else {
-                "No paper open"
-            };
-            draw_empty_state(frame, inner, message);
-        }
+        Focus::Assistant => draw_assistant(frame, inner, workspace, focused),
+    }
+}
+
+fn draw_assistant(frame: &mut Frame, area: Rect, workspace: &Workspace, focused: bool) {
+    if let Some((_, _, position)) = workspace.active_document() {
+        workspace
+            .assistant
+            .draw(frame, area, Some(position.page), focused, ACCENT, MUTED);
+    } else if workspace.reader.is_some() {
+        draw_empty_state(frame, area, "Paper text is unavailable.");
+    } else {
+        draw_empty_state(frame, area, "No paper open");
     }
 }
 
@@ -253,7 +258,13 @@ fn bindings(workspace: &Workspace) -> Vec<(&'static str, &'static str)> {
         Focus::Assistant => {}
     }
 
-    hints.push(("q", "Quit"));
+    let quit_key = if workspace.focus == Focus::Assistant && workspace.active_document().is_some() {
+        "Ctrl+C"
+    } else {
+        "q"
+    };
+    hints.push((quit_key, "Quit"));
+
     hints
 }
 
