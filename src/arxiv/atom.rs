@@ -61,13 +61,15 @@ fn parse_entry(entry: Node<'_, '_>) -> Result<Paper, FeedError> {
         .map(|author| required_text(author, "name"))
         .collect::<Result<_, _>>()?;
 
+    let pdf_url = pdf_url(entry, &id)?;
+
     Ok(Paper {
         id,
         title,
         authors,
         summary,
         categories: categories(entry),
-        pdf_url: pdf_url(entry)?,
+        pdf_url,
         published_at,
     })
 }
@@ -118,7 +120,7 @@ fn categories(entry: Node<'_, '_>) -> Vec<String> {
     categories
 }
 
-fn pdf_url(entry: Node<'_, '_>) -> Result<String, FeedError> {
+fn pdf_url(entry: Node<'_, '_>, id: &PaperId) -> Result<String, FeedError> {
     let href = entry
         .children()
         .filter(|node| node.has_tag_name((ATOM, "link")))
@@ -129,10 +131,12 @@ fn pdf_url(entry: Node<'_, '_>) -> Result<String, FeedError> {
         .find_map(|link| link.attribute("href"))
         .ok_or_else(|| FeedError::Invalid("missing PDF link".into()))?;
 
-    let mut url = Url::parse(href).map_err(|error| FeedError::Invalid(error.to_string()))?;
-    if url.scheme() == "http" && matches!(url.host_str(), Some("arxiv.org" | "export.arxiv.org")) {
-        // arXiv's Atom response can still advertise HTTP links.
-        let _ = url.set_scheme("https");
+    let url = Url::parse(href).map_err(|error| FeedError::Invalid(error.to_string()))?;
+    let url = id.pin_arxiv_pdf_url(url);
+
+    let path = url.path().strip_suffix(".pdf").unwrap_or(url.path());
+    if !matches!(url.scheme(), "http" | "https") || path != id.pdf_path() {
+        return Err(FeedError::Invalid(format!("PDF link does not match {id}")));
     }
 
     Ok(url.into())

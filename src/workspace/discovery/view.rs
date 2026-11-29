@@ -115,7 +115,7 @@ pub(in crate::workspace) fn draw_results(frame: &mut Frame, area: Rect, discover
         }
         Results::Loaded(papers) => draw_papers(frame, body, papers, discovery.result_cursor),
         Results::Failed(reason) => {
-            let message = format!("Could not load papers\n{reason}\n\nRetry with r");
+            let message = format!("Could not load papers  /  Retry with r\n{reason}");
             draw_empty_state(frame, body, &message);
         }
     }

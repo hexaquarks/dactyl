@@ -183,6 +183,26 @@ fn s6_atom_errors_can_be_retried_after_changing_panes_in_a_small_terminal() {
 }
 
 #[test]
+fn short_results_keep_retry_visible_when_the_error_wraps() {
+    let mut workspace = Workspace::default();
+    let request = browse_galaxies(&mut workspace);
+    let long_error = API_ERROR.replace(
+        "Invalid search query",
+        "The discovery service could not connect to arXiv while waiting for the current query.",
+    );
+    complete(&mut workspace, request, &long_error);
+    press(&mut workspace, KeyCode::Tab);
+
+    let screen = render(&workspace, 50, 8);
+    assert!(screen.contains("Could not load papers"), "{screen}");
+    assert!(screen.contains("Retry with r"), "{screen}");
+
+    press(&mut workspace, KeyCode::Char('r'));
+    let retry = workspace.take_discovery_update().unwrap();
+    assert_eq!(parameter(&retry, "search_query"), "cat:astro-ph.GA");
+}
+
+#[test]
 fn clearing_subject_scope_without_text_cancels_pending_discovery() {
     let mut workspace = Workspace::default();
     let request = browse_galaxies(&mut workspace);

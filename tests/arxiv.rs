@@ -63,6 +63,37 @@ fn atom_preserves_version_publication_author_and_cross_lists() {
 }
 
 #[test]
+fn atom_pins_bare_and_mismatched_official_pdf_links_to_the_entry_identity() {
+    let fixture = include_str!("fixtures/arxiv/papers.xml");
+
+    for source in [
+        "http://arxiv.org/pdf/2501.01234",
+        "http://arxiv.org/pdf/2501.01234v4",
+        "http://arxiv.org/pdf/2501.99999v3",
+    ] {
+        let feed = fixture.replace("http://arxiv.org/pdf/2501.01234v3", source);
+        let papers = parse_feed(&feed).unwrap();
+
+        assert_eq!(
+            papers[0].pdf_url, "https://arxiv.org/pdf/2501.01234v3",
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn atom_rejects_an_unverified_pdf_version_from_another_host() {
+    let fixture = include_str!("fixtures/arxiv/papers.xml");
+    let feed = fixture.replace(
+        "http://arxiv.org/pdf/2501.01234v3",
+        "https://example.test/pdf/2501.01234v4",
+    );
+
+    let error = parse_feed(&feed).unwrap_err();
+    assert!(error.to_string().contains("2501.01234v3"));
+}
+
+#[test]
 fn empty_and_invalid_feeds_are_distinct() {
     assert!(
         parse_feed(include_str!("fixtures/arxiv/empty.xml"))
