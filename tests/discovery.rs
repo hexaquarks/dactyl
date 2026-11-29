@@ -14,7 +14,13 @@ use dactyl::{
     theme,
     workspace::Workspace,
 };
-use ratatui::{Terminal, backend::TestBackend, buffer::Buffer, layout::Position, style::Modifier};
+use ratatui::{
+    Terminal,
+    backend::TestBackend,
+    buffer::Buffer,
+    layout::{Position, Rect},
+    style::Modifier,
+};
 
 const PAPERS: &str = include_str!("fixtures/arxiv/papers.xml");
 const EMPTY: &str = include_str!("fixtures/arxiv/empty.xml");
@@ -651,27 +657,82 @@ fn picker_mouse_activates_categories_and_ignores_clicks_through_the_modal() {
 }
 
 #[test]
-fn compact_picker_clicks_wrapped_rows_after_the_list_scrolls() {
+fn blank_rows_after_scrolling_mixed_height_records_ignore_pointer_input() {
+    let mut workspace = Workspace::default();
+    let request = browse_galaxies(&mut workspace);
+    complete_numbered_results(&mut workspace, request, 8, 3);
+
+    let mut terminal = Terminal::new(TestBackend::new(132, 42)).unwrap();
+    terminal.draw(|frame| workspace.draw(frame)).unwrap();
+
+    for _ in 0..4 {
+        press(&mut workspace, KeyCode::Down);
+        terminal.draw(|frame| workspace.draw(frame)).unwrap();
+    }
+
+    let pictured = terminal.backend().to_string();
+    assert!(pictured.contains("Papers  5 of 8"), "{pictured}");
+    assert!(!pictured.contains("Paper 6 is short"), "{pictured}");
+
+    let buffer = terminal.backend().buffer();
+    // The original reproduction clicks the blank row immediately below paper five.
+    let blank = Position::new(60, 24);
+    assert_eq!(buffer[blank].symbol(), " ");
+    assert!(!send_mouse(&mut workspace, buffer.area, blank, LEFT_CLICK));
+    assert!(!send_mouse(
+        &mut workspace,
+        buffer.area,
+        blank,
+        MouseEventKind::ScrollDown,
+    ));
+    assert_eq!(
+        workspace.selected_paper().unwrap().title,
+        "Paper 5 is short"
+    );
+}
+
+#[test]
+fn wide_picker_click_previews_a_paper_and_open_confirms_it() {
+    let mut workspace = Workspace::default();
+    let request = browse_galaxies(&mut workspace);
+    complete(&mut workspace, request, PAPERS);
+
+    let mut terminal = Terminal::new(TestBackend::new(128, 38)).unwrap();
+    assert!(mouse_at(
+        &mut workspace,
+        &mut terminal,
+        "Chris Example",
+        LEFT_CLICK
+    ));
+
+    let picker = render(&workspace, 128, 38);
+    assert!(picker.contains("Papers  2 of 2"), "{picker}");
+    assert!(
+        picker.contains("› Historical survey of galaxies"),
+        "{picker}"
+    );
+    assert!(
+        picker.contains("An earlier study of galaxy populations."),
+        "{picker}"
+    );
+
+    assert!(mouse_at(
+        &mut workspace,
+        &mut terminal,
+        "› Open",
+        LEFT_CLICK
+    ));
+    let reader = render(&workspace, 128, 38);
+    assert!(reader.contains("9901234v2"), "{reader}");
+    assert!(!reader.contains("Papers  2 of 2"), "{reader}");
+}
+
+#[test]
+fn compact_picker_selects_a_scrolled_paper_before_enter_opens_it() {
     const COUNT: u32 = 18;
     let mut workspace = Workspace::default();
     let request = browse_galaxies(&mut workspace);
-    let original = parse_feed(PAPERS).unwrap().remove(0);
-
-    let papers = (1..=COUNT)
-        .map(|number| {
-            let mut paper = original.clone();
-            paper.id = PaperId::new(format!("2501.{number:05}"), NonZeroU32::MIN);
-            paper.title = format!(
-                "Paper {number} measures the age of nearby galaxies with repeat observations"
-            );
-            paper.authors = vec![format!("Author {number}")];
-            paper
-        })
-        .collect();
-    workspace.finish_discovery(Completion {
-        generation: request.generation,
-        result: Ok(papers),
-    });
+    complete_numbered_results(&mut workspace, request, COUNT, COUNT);
 
     press(&mut workspace, KeyCode::End);
     let mut terminal = Terminal::new(TestBackend::new(55, 15)).unwrap();
@@ -690,6 +751,10 @@ fn compact_picker_clicks_wrapped_rows_after_the_list_scrolls() {
     );
 
     mouse_at(&mut workspace, &mut terminal, "Author 18", LEFT_CLICK);
+    let picker = render(&workspace, 55, 15);
+    assert!(picker.contains("Papers  18 of 18"), "{picker}");
+
+    press(&mut workspace, KeyCode::Enter);
     let reader = render(&workspace, 55, 15);
     assert!(reader.contains("Paper 18"), "{reader}");
     assert!(!reader.contains("Papers  18 of 18"), "{reader}");
@@ -697,6 +762,35 @@ fn compact_picker_clicks_wrapped_rows_after_the_list_scrolls() {
     press(&mut workspace, KeyCode::Esc);
     let picker = render(&workspace, 55, 15);
     assert!(picker.contains("Papers  18 of 18"), "{picker}");
+}
+
+fn complete_numbered_results(
+    workspace: &mut Workspace,
+    request: Request,
+    count: u32,
+    long_titles: u32,
+) {
+    let original = parse_feed(PAPERS).unwrap().remove(0);
+    let papers = (1..=count)
+        .map(|number| {
+            let mut paper = original.clone();
+            paper.id = PaperId::new(format!("2501.{number:05}"), NonZeroU32::MIN);
+            paper.title = if number <= long_titles {
+                format!(
+                    "Paper {number} measures the age of nearby galaxies with repeat observations"
+                )
+            } else {
+                format!("Paper {number} is short")
+            };
+            paper.authors = vec![format!("Author {number}")];
+            paper
+        })
+        .collect();
+
+    workspace.finish_discovery(Completion {
+        generation: request.generation,
+        result: Ok(papers),
+    });
 }
 
 const LEFT_CLICK: MouseEventKind = MouseEventKind::Down(MouseButton::Left);
@@ -710,13 +804,22 @@ fn mouse_at(
     terminal.draw(|frame| workspace.draw(frame)).unwrap();
     let buffer = terminal.backend().buffer();
     let position = find_label(buffer, label);
+    send_mouse(workspace, buffer.area, position, kind)
+}
+
+fn send_mouse(
+    workspace: &mut Workspace,
+    screen: Rect,
+    position: Position,
+    kind: MouseEventKind,
+) -> bool {
     let mouse = MouseEvent {
         kind,
         column: position.x,
         row: position.y,
         modifiers: KeyModifiers::NONE,
     };
-    workspace.handle_mouse(mouse, buffer.area)
+    workspace.handle_mouse(mouse, screen)
 }
 
 fn find_label(buffer: &Buffer, label: &str) -> Position {
@@ -762,13 +865,7 @@ fn paper_selection_keeps_metadata_muted_and_separates_records_when_there_is_room
     let gap = Position::new(authors.x, authors.y + 1);
     assert_eq!(buffer[gap].bg, theme::DIALOG_BACKGROUND);
 
-    let mouse = MouseEvent {
-        kind: LEFT_CLICK,
-        column: gap.x,
-        row: gap.y,
-        modifiers: KeyModifiers::NONE,
-    };
-    assert!(!workspace.handle_mouse(mouse, buffer.area));
+    assert!(!send_mouse(&mut workspace, buffer.area, gap, LEFT_CLICK));
     let picker = render(&workspace, 132, 42);
     assert!(picker.contains("Papers  1 of 2"), "{picker}");
 }

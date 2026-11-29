@@ -176,14 +176,15 @@ impl Discovery {
                 self.begin_input(pane);
                 None
             }
-            Target::Choice(pane, index) => {
-                self.pane = pane;
-                match pane {
-                    Pane::Categories => self.tree.cursor = Some(index),
-                    Pane::Papers => self.result_cursor = index,
-                }
-
+            Target::Choice(Pane::Categories, index) => {
+                self.pane = Pane::Categories;
+                self.tree.cursor = Some(index);
                 self.handle_picker_key(KeyCode::Enter)
+            }
+            Target::Choice(Pane::Papers, index) => {
+                self.pane = Pane::Papers;
+                self.result_cursor = index;
+                None
             }
             Target::Scroll(pane) => {
                 self.pane = pane;

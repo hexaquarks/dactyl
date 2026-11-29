@@ -1,3 +1,5 @@
+use std::ops::Range;
+
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
@@ -461,10 +463,12 @@ fn draw_choices<'a>(
             (choice.item, row)
         })
         .unzip();
-    let offset = panel.offset.min(last_visible_offset(&rows, area.height));
-    let mut state = ListState::default()
-        .with_offset(offset)
-        .with_selected(cursor);
+    let visible = visible_choice_range(&rows, panel.offset, cursor, area.height);
+    let selection = cursor
+        .filter(|index| visible.contains(index))
+        .map(|index| index - visible.start);
+    let mut state = ListState::default().with_selected(selection);
+    let items = items.into_iter().skip(visible.start).take(visible.len());
     let mut list = List::new(items).highlight_spacing(HighlightSpacing::Always);
     if active {
         let marker = Line::styled(
@@ -482,18 +486,11 @@ fn draw_choices<'a>(
     }
 
     frame.render_stateful_widget(list, area, &mut state);
-    panel.list = area;
-    panel.offset = state.offset();
+    panel.offset = visible.start;
 
-    // Ratatui skips earlier items when the selection moves out of view.
-    // Use its offset and each rendered item's height for click targets.
+    // The widget and pointer targets use the same complete records.
     let mut y = area.y;
-    for row in rows.iter().skip(panel.offset) {
-        let end = y + row.height;
-        if end > area.bottom() {
-            break;
-        }
-
+    for row in &rows[visible] {
         let choice = Rect::new(area.x, y, area.width, row.height - row.gap);
         panel.choices.push((choice, row.index));
 
@@ -502,7 +499,7 @@ fn draw_choices<'a>(
             let space = Rect::new(area.x, choice.bottom(), area.width, row.gap);
             frame.render_widget(Block::default().style(theme::dialog()), space);
         }
-        y = end;
+        y += row.height;
     }
 }
 
@@ -512,18 +509,42 @@ struct ChoiceRows {
     gap: u16,
 }
 
-fn last_visible_offset(rows: &[ChoiceRows], capacity: u16) -> usize {
+fn visible_choice_range(
+    rows: &[ChoiceRows],
+    offset: usize,
+    cursor: Option<usize>,
+    capacity: u16,
+) -> Range<usize> {
+    // When the list grows, bring earlier rows back instead of leaving space at the end.
+    let last_offset = rows.len() - fitting_rows(rows.iter().rev(), capacity);
+    let mut start = offset.min(last_offset);
+    if let Some(index) = cursor {
+        start = start.min(index);
+    }
+
+    let end = start + fitting_rows(rows[start..].iter(), capacity);
+    if let Some(index) = cursor.filter(|&index| index >= end && index < rows.len()) {
+        // Scroll just far enough to reveal a selection below the current window.
+        let end = index + 1;
+        let count = fitting_rows(rows[start..end].iter().rev(), capacity);
+        return end - count..end;
+    }
+
+    start..end
+}
+
+fn fitting_rows<'a>(rows: impl IntoIterator<Item = &'a ChoiceRows>, capacity: u16) -> usize {
     let mut remaining = capacity;
-    let mut offset = rows.len();
-    for row in rows.iter().rev() {
+    let mut count = 0;
+    for row in rows {
         let Some(unused) = remaining.checked_sub(row.height) else {
             break;
         };
         remaining = unused;
-        offset -= 1;
+        count += 1;
     }
 
-    offset
+    count
 }
 
 fn paper_item(paper: &Paper, area: Rect, gap: u16, active: bool) -> ListItem<'static> {

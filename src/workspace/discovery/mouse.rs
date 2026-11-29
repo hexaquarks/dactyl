@@ -71,7 +71,7 @@ impl HitAreas {
 
         self.panels()
             .into_iter()
-            .find(|(_, panel)| !panel.choices.is_empty() && panel.list.contains(position))
+            .find(|(_, panel)| panel.choice_at(position).is_some())
             .map(|(pane, _)| Target::Scroll(pane))
     }
 
@@ -86,7 +86,6 @@ impl HitAreas {
 #[derive(Default)]
 pub(super) struct Panel {
     pub(super) field: Rect,
-    pub(super) list: Rect,
     pub(super) offset: usize,
     pub(super) choices: Vec<(Rect, usize)>,
 }
@@ -94,7 +93,6 @@ pub(super) struct Panel {
 impl Panel {
     fn clear(&mut self) {
         self.field = Rect::default();
-        self.list = Rect::default();
         self.choices.clear();
     }
 
