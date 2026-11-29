@@ -1,6 +1,7 @@
 // Adapted from Texo 0.4.0 chat_view.rs and chat_transcript.rs. See LICENSE.
 
 mod markdown;
+mod math;
 
 use std::ops::Range;
 
@@ -298,7 +299,7 @@ fn answer_rows(reply: Reply<'_>, width: usize) -> Vec<Line<'static>> {
     let turn = match reply {
         Reply::Complete(turn) => turn,
         Reply::Partial(source) => {
-            let markdown = markdown::Markdown::parse_partial(source);
+            let markdown = markdown::Markdown::parse_partial(source, width);
             append_markdown_rows(&mut rows, source, markdown, width);
             return rows;
         }
@@ -380,7 +381,12 @@ fn styled_plain_rows(text: &str, width: usize, style: Style) -> Vec<Line<'static
 }
 
 fn append_completed_markdown(rows: &mut Vec<Line<'static>>, source: &str, width: usize) {
-    append_markdown_rows(rows, source, markdown::Markdown::parse(source), width);
+    append_markdown_rows(
+        rows,
+        source,
+        markdown::Markdown::parse(source, width),
+        width,
+    );
 }
 
 fn append_markdown_rows(

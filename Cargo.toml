@@ -5,6 +5,7 @@ edition = "2024"
 
 [dependencies]
 blake3 = "1"
+codex-mermaid = { git = "https://github.com/openai/codex.git", rev = "3d86e43b075adeba2193ec5c22ac92f55afd82e6" }
 crossterm = "0.29"
 directories = "6"
 image = { version = "0.25", default-features = false, features = ["pnm"] }

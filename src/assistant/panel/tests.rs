@@ -41,25 +41,122 @@ fn answer_structure_has_consistent_semantic_styles() {
 }
 
 #[test]
-fn math_and_mermaid_source_remains_readable() {
-    let rows = answer_rows(Reply::Partial(STRUCTURED_REPLY), 60);
+fn partial_answers_render_closed_math_and_keep_unfinished_diagrams_readable() {
+    let source = STRUCTURED_REPLY.strip_suffix("```\n").unwrap();
+    let rows = answer_rows(Reply::Partial(source), 60);
     let inline = rows
         .iter()
-        .find(|row| contents(row) == "Let $n_i$ be the count.")
+        .find(|row| contents(row) == "Let nᵢ be the count.")
         .unwrap();
     let formula = inline
         .spans
         .iter()
-        .find(|span| span.content == "$n_i$")
+        .find(|span| span.content == "nᵢ")
         .unwrap();
 
     assert_eq!(formula.style.fg, Some(theme::TEAL));
-    assert!(rows.iter().any(|row| contents(row) == r"\frac{1}{n}"));
+    assert!(rows.iter().any(|row| contents(row) == "─"));
     assert!(rows.iter().any(|row| contents(row) == "```mermaid"));
     assert!(
         rows.iter()
             .any(|row| contents(row) == "    A[Measure] --> B[Compare]")
     );
+}
+
+#[test]
+fn completed_answers_render_math_and_diagrams_before_validated_citations() {
+    let turn = Turn {
+        question: "Explain the cutoff.".to_owned(),
+        answer: format!("{}\n[PDF p. 3]", STRUCTURED_REPLY.trim_end()),
+        cited_pages: vec![3],
+    };
+    let rows = answer_rows(Reply::Complete(&turn), 48);
+    let lines: Vec<_> = rows.iter().map(contents).collect();
+
+    assert!(
+        lines.iter().any(|line| line == "Let nᵢ be the count."),
+        "{lines:?}"
+    );
+    assert!(
+        lines.windows(3).any(|triple| triple == ["1", "─", "n"]),
+        "{lines:?}"
+    );
+    let diagram = lines
+        .iter()
+        .position(|line| line.contains("Measure") && line.contains("Compare"))
+        .expect("both Mermaid nodes are displayed in the diagram");
+    let citation = lines.iter().position(|line| line == "[PDF p. 3]").unwrap();
+
+    assert!(diagram < citation);
+    assert_eq!(rows[citation].spans[0].style.fg, Some(theme::ACCENT));
+    assert!(
+        !lines
+            .iter()
+            .any(|line| line.contains("```mermaid") || line.contains(r"\frac"))
+    );
+}
+
+#[test]
+fn unfinished_or_unrenderable_blocks_keep_their_source() {
+    let sources = [
+        "```mermaid\nflowchart LR\n    A[Measure] --> B[Compare]",
+        "```mermaid\nflowchart LR\n    A[Measure] --> B[Compare]\n```",
+        "```mermaid\nunsupported diagram\n```",
+        "$$\n\\unsupported{x}\n$$",
+    ];
+
+    for source in sources {
+        let turn = Turn {
+            question: "Show the original.".to_owned(),
+            answer: source.to_owned(),
+            cited_pages: Vec::new(),
+        };
+        let rows = answer_rows(Reply::Complete(&turn), 18);
+        let header = source.lines().next().unwrap();
+
+        assert!(rows.iter().any(|row| contents(row) == header), "{source}");
+    }
+}
+
+#[test]
+fn closed_blocks_with_unfinished_syntax_keep_their_source() {
+    let fixtures = [
+        ("```mermaid\nflowchart LR\nA --> B -->\n```", "```mermaid"),
+        (
+            "```mermaid\nflowchart TB\nsubgraph Group\nA --> B\n```",
+            "```mermaid",
+        ),
+        ("```mermaid\nflowchart LR\nA --> C[bad\n```", "```mermaid"),
+        (
+            "```mermaid\nflowchart LR garbage\nA --> B\n```",
+            "```mermaid",
+        ),
+        (
+            "```mermaid\nflowchart LR\nA --> B\nclassDef unsupported invalid syntax\n```",
+            "```mermaid",
+        ),
+        (r"Before $\left(x+y$ after.", r"$\left("),
+        (r"Before $x^{}$ after.", "$x^{}$"),
+        (r"$\frac{abcdefghijklmnop}{qrstuvwxyz}$", r"$\frac{"),
+    ];
+
+    for (source, marker) in fixtures {
+        let rows = answer_rows(Reply::Partial(source), 30);
+        let displayed = rows.iter().map(contents).collect::<Vec<_>>().join("\n");
+
+        assert!(displayed.contains(marker), "{source}: {displayed}");
+    }
+}
+
+#[test]
+fn math_waits_for_the_full_length_of_each_delimiter() {
+    for source in ["$$x^2$", "$x^2$$", "$$$x^2$$$"] {
+        let rows = answer_rows(Reply::Partial(source), 40);
+        assert_eq!(contents(&rows[0]), source);
+    }
+    let source = r"Before $\left(x^2+y\right)$ after.";
+    let rows = answer_rows(Reply::Partial(source), 40);
+    assert_eq!(contents(&rows[0]), "Before (x²+y) after.");
 }
 
 #[test]
@@ -126,11 +223,11 @@ fn an_unvalidated_reply_cannot_display_a_physical_citation() {
 #[test]
 fn display_math_inside_a_quote_keeps_tex_escapes_and_one_quote_prefix() {
     for newline in ["\n", "\r\n"] {
-        let source = ["> $$", r"> \frac{1}{n} + \{x\}", "> $$"].join(newline);
+        let source = ["> $$", r"> \unsupported{\{x\}}", "> $$"].join(newline);
         let rows = answer_rows(Reply::Partial(&source), 60);
 
         let lines: Vec<_> = rows.iter().map(contents).collect();
-        assert_eq!(lines, ["│ $$", r"│ \frac{1}{n} + \{x\}", "│ $$"]);
+        assert_eq!(lines, ["│ $$", r"│ \unsupported{\{x\}}", "│ $$"]);
     }
 }
 
