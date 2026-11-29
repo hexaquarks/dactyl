@@ -32,6 +32,7 @@ const KEYCAP: Color = Color::Rgb(39, 45, 58);
 pub(super) fn draw(frame: &mut Frame, workspace: &Workspace) {
     let area = frame.area();
     if area.is_empty() {
+        workspace.graphics.borrow_mut().clear();
         return;
     }
 
@@ -45,7 +46,12 @@ pub(super) fn draw(frame: &mut Frame, workspace: &Workspace) {
         (area, Rect::default())
     };
 
-    if body.width >= WIDE_LAYOUT_WIDTH && body.height >= MIN_BORDERED_HEIGHT {
+    let wide = body.width >= WIDE_LAYOUT_WIDTH && body.height >= MIN_BORDERED_HEIGHT;
+    if workspace.reader.is_none() || (!wide && workspace.focus != Focus::Content) {
+        workspace.graphics.borrow_mut().clear();
+    }
+
+    if wide {
         draw_wide(frame, body, workspace);
     } else {
         draw_pane(frame, body, workspace, workspace.focus);
@@ -84,6 +90,10 @@ fn draw_pane(frame: &mut Frame, area: Rect, workspace: &Workspace, pane: Focus) 
     };
 
     if area.width < MIN_BORDERED_WIDTH || area.height < MIN_BORDERED_HEIGHT {
+        if pane == Focus::Content {
+            workspace.graphics.borrow_mut().clear();
+        }
+
         if pane == Focus::Navigation
             && area.height >= NAVIGATION_ROWS
             && area.width >= MIN_BORDERED_WIDTH
@@ -120,7 +130,12 @@ fn draw_pane(frame: &mut Frame, area: Rect, workspace: &Workspace, pane: Focus) 
     match pane {
         Focus::Navigation => draw_navigation(frame, inner, workspace),
         Focus::Content if let Some(reader) = &workspace.reader => {
-            reader.draw(frame, inner, &workspace.dashboard);
+            reader.draw(
+                frame,
+                inner,
+                &workspace.dashboard,
+                &mut workspace.graphics.borrow_mut(),
+            );
         }
         Focus::Content => match workspace.destination {
             Destination::Dashboard => workspace.dashboard.draw(frame, inner),
@@ -246,6 +261,9 @@ fn append_content_shortcuts(hints: &mut Vec<(&'static str, &'static str)>, works
                 ("s", "Save"),
                 ("p", "PDF path"),
             ]);
+            if workspace.graphics.borrow().supports_pdf() {
+                hints.push(("v", "PDF/Text"));
+            }
         } else if reader.can_retry() {
             hints.push(RETRY_HINT);
         }

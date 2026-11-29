@@ -74,8 +74,17 @@ impl PageGraphics {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn for_test() -> Self {
+        Self::with_terminal(Some(KittyTerminal {
+            cell: ratatui_image::FontSize::new(10, 20),
+            tmux: false,
+            compress: false,
+        }))
+    }
+
     pub fn toggle(&mut self) -> bool {
-        if self.terminal.is_none() {
+        if !self.supports_pdf() {
             return false;
         }
 
@@ -110,6 +119,10 @@ impl PageGraphics {
         self.job.is_some()
     }
 
+    pub fn supports_pdf(&self) -> bool {
+        self.terminal.is_some()
+    }
+
     pub fn clear(&mut self) {
         self.set_viewport(None);
         self.set_presented(None);
@@ -124,7 +137,7 @@ impl PageGraphics {
     ) -> GraphicsStatus<'_> {
         let viewport = self.viewport_for(area, page);
         self.set_viewport(viewport);
-        self.receive_job();
+        self.poll();
 
         if self.viewport.is_none() {
             self.set_presented(None);
@@ -246,24 +259,24 @@ impl PageGraphics {
         self.presented = image;
     }
 
-    fn receive_job(&mut self) {
+    pub fn poll(&mut self) -> bool {
         let Some(job) = self.job.as_ref() else {
-            return;
+            return false;
         };
 
         let output = match job.receive.try_recv() {
             Ok(output) => output,
-            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Empty) => return false,
             Err(TryRecvError::Disconnected) => Err("PDF graphics worker stopped".into()),
         };
 
         let job = self.job.take().expect("the completed job is still active");
         if job.cancelled.load(Ordering::Relaxed) {
-            return;
+            return true;
         }
 
         let Some(viewport) = self.viewport.as_mut() else {
-            return;
+            return true;
         };
 
         match output {
@@ -281,6 +294,8 @@ impl PageGraphics {
             }
             _ => {}
         }
+
+        true
     }
 
     fn start_job(&mut self) {

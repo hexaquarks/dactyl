@@ -5,7 +5,11 @@ mod pdf_loads;
 mod reader;
 mod view;
 
-use std::io;
+#[cfg(test)]
+mod graphics_tests;
+
+use std::cell::RefCell;
+use std::io::{self, Write};
 use std::ops::ControlFlow;
 use std::path::PathBuf;
 
@@ -15,6 +19,7 @@ use ratatui::Frame;
 
 use crate::arxiv::{Completion, Request};
 use crate::library::{Library, ReadingPosition};
+use crate::page_graphics::PageGraphics;
 use crate::paper::Paper;
 use crate::pdf::{PdfCache, PdfDocument};
 use pdf_loads::{LoadMode, PdfLoads};
@@ -27,6 +32,7 @@ pub struct Workspace {
     discovery: discovery::Discovery,
     reader: Option<reader::Reader>,
     pdf_loads: Option<PdfLoads>,
+    graphics: RefCell<PageGraphics>,
 }
 
 impl Workspace {
@@ -48,8 +54,26 @@ impl Workspace {
         })
     }
 
+    /// Detect PDF graphics before entering the terminal event loop.
+    pub fn detect_pdf_graphics(&mut self) {
+        *self.graphics.get_mut() = PageGraphics::detect();
+    }
+
+    pub fn pdf_graphics_pending(&self) -> bool {
+        self.graphics.borrow().is_pending()
+    }
+
+    pub fn flush_pdf_graphics(&mut self, writer: &mut impl Write) -> io::Result<()> {
+        self.graphics.get_mut().flush_retired(writer)
+    }
+
+    pub fn stop_pdf_graphics(&mut self, writer: &mut impl Write) -> io::Result<()> {
+        self.graphics.get_mut().shutdown(writer)
+    }
+
     /// Open a selected paper in the center pane. Escape returns to the current destination.
     pub fn open(&mut self, paper: Paper) {
+        self.graphics.get_mut().clear();
         let mut reader = reader::Reader::new(paper);
         if let Some(loads) = &mut self.pdf_loads {
             loads.request(&reader.paper, LoadMode::Open);
@@ -72,9 +96,10 @@ impl Workspace {
     /// Apply completed background work and report whether the terminal needs to redraw.
     pub fn poll(&mut self) -> bool {
         let dashboard_changed = self.dashboard.poll();
+        let graphics_changed = self.graphics.get_mut().poll();
         // Wait for the saved position before presenting the document.
         if self.dashboard.is_loading() {
-            return dashboard_changed;
+            return dashboard_changed || graphics_changed;
         }
 
         let reader = self.reader.as_mut().filter(|reader| reader.is_loading());
@@ -90,7 +115,7 @@ impl Workspace {
             return true;
         }
 
-        dashboard_changed
+        dashboard_changed || graphics_changed
     }
 
     pub fn take_discovery_update(&mut self) -> Option<Request> {
@@ -164,6 +189,7 @@ impl Workspace {
 
     fn close_reader(&mut self) {
         self.reader = None;
+        self.graphics.get_mut().clear();
         if let Some(loads) = &mut self.pdf_loads {
             loads.cancel_queued();
         }
@@ -179,7 +205,7 @@ impl Workspace {
 
     fn handle_content_key(&mut self, key: KeyCode) {
         if let Some(reader) = &mut self.reader {
-            match reader.handle_key(key) {
+            match reader.handle_key(key, self.graphics.get_mut()) {
                 Some(reader::Action::Save) => {
                     self.dashboard.save(reader.paper.clone(), reader.position);
                 }

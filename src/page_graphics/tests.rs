@@ -103,7 +103,7 @@ fn stale_images_and_failures_cannot_replace_a_new_page_or_size() {
 
         graphics.set_viewport(Some(replacement.clone()));
         send.send(Ok(test_render(&first))).unwrap();
-        graphics.receive_job();
+        graphics.poll();
 
         assert!(
             graphics.prepared.is_none(),
@@ -112,7 +112,7 @@ fn stale_images_and_failures_cannot_replace_a_new_page_or_size() {
 
         let send = pending_job(&mut graphics, &first);
         send.send(Err("obsolete error".into())).unwrap();
-        graphics.receive_job();
+        graphics.poll();
 
         assert!(
             graphics.failure.is_none(),
@@ -141,7 +141,7 @@ fn a_job_cancelled_when_leaving_the_reader_cannot_appear_after_reopening() {
     );
 
     send.send(Ok(test_render(&page))).unwrap();
-    graphics.receive_job();
+    graphics.poll();
 
     assert!(graphics.prepared.is_none());
     assert!(!graphics.is_pending());
@@ -186,7 +186,7 @@ fn resizing_a_pending_page_keeps_one_raster_job() {
     let first_render = test_render(&original);
     let expected_raster = first_render.raster.clone();
     send.send(Ok(first_render)).unwrap();
-    graphics.receive_job();
+    graphics.poll();
 
     assert!(graphics.prepared.is_none());
 
@@ -345,7 +345,7 @@ fn complete_page(graphics: &mut PageGraphics, viewport: &PageViewport) -> Arc<Dy
     let raster = output.raster.clone();
 
     send.send(Ok(output)).unwrap();
-    graphics.receive_job();
+    graphics.poll();
 
     raster
 }
