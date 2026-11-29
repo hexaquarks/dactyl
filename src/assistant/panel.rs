@@ -74,28 +74,18 @@ impl Assistant {
         let spare_rows = remaining.saturating_sub(heading_height + model_height);
         let padded = inner.width >= MIN_PADDED_COMPOSER_WIDTH && spare_rows > MIN_HISTORY_ROWS;
 
-        let hints = chat_hints(
-            conversation.level.label(),
-            inner.width,
-            focused,
-            self.is_pending(),
-            !conversation.draft.is_empty(),
-        );
-        let hints_height = hints.len().min(usize::from(spare_rows.saturating_sub(1))) as u16;
-        let padding = if padded && spare_rows > MIN_HISTORY_ROWS + hints_height {
+        let padding = if padded && spare_rows >= MIN_HISTORY_ROWS + INPUT_VERTICAL_PADDING * 2 {
             INPUT_VERTICAL_PADDING
         } else {
             0
         };
-        let header_gap =
-            u16::from(padded && spare_rows > MIN_HISTORY_ROWS + hints_height + padding * 2);
+        let header_gap = u16::from(padded && spare_rows > MIN_HISTORY_ROWS + padding * 2);
 
-        let [heading, _, history, feedback_area, controls, input, model] = Layout::vertical([
+        let [heading, _, history, feedback_area, input, model] = Layout::vertical([
             Constraint::Length(heading_height),
             Constraint::Length(header_gap),
             Constraint::Fill(1),
             Constraint::Length(feedback_height),
-            Constraint::Length(hints_height),
             Constraint::Length(COMPOSER_ROWS + padding * 2),
             Constraint::Length(model_height),
         ])
@@ -111,7 +101,6 @@ impl Assistant {
             !padded,
         );
         frame.render_widget(feedback, feedback_area);
-        frame.render_widget(Paragraph::new(hints), controls);
 
         let (draft, caret) = if self.is_question_pending() && !history.is_empty() {
             ("", 0)
@@ -189,46 +178,6 @@ fn draw_heading(frame: &mut Frame, area: Rect, focused: bool, page: Option<usize
             let context_area = Rect::new(area.right() - width, area.y, width, area.height);
             frame.render_widget(context, context_area);
         }
-    }
-}
-
-fn chat_hints(
-    level: &str,
-    width: u16,
-    focused: bool,
-    pending: bool,
-    typing: bool,
-) -> Vec<Line<'static>> {
-    let level_and_name = format!("Level: {level}");
-    if !focused || pending {
-        return vec![Line::styled(level_and_name, theme::muted())];
-    }
-
-    let level_key = if typing { "Alt+←→" } else { "←→" };
-    let full_level = theme::shortcuts(&[(level_key, &level_and_name)]);
-    let level = if full_level.width() <= usize::from(width) {
-        full_level
-    } else {
-        theme::shortcuts(&[(level_key, level)])
-    };
-
-    let mut explain = level.clone();
-    explain.push_span("  ");
-    explain.extend(theme::shortcuts(&[("Ctrl+E", "Explain")]).spans);
-    let full_ask_and_read = theme::shortcuts(&[("Enter", "Ask"), ("↑↓", "Read")]);
-    let ask_and_read = if full_ask_and_read.width() <= usize::from(width) {
-        full_ask_and_read
-    } else {
-        Line::styled("Enter Ask  ↑↓ Read", theme::muted())
-    };
-    if explain.width() <= usize::from(width) {
-        vec![explain, ask_and_read]
-    } else {
-        vec![
-            level,
-            theme::shortcuts(&[("Ctrl+E", "Explain")]),
-            ask_and_read,
-        ]
     }
 }
 

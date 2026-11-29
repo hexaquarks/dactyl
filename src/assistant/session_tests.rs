@@ -312,7 +312,7 @@ fn finish(assistant: &mut Assistant) {
 }
 
 #[test]
-fn compact_pane_shows_the_level_question_and_physical_page_citation() {
+fn compact_pane_shows_the_question_draft_and_physical_page_citation() {
     use ratatui::{Terminal, backend::TestBackend, style::Color};
 
     let (mut assistant, requests) = fake_assistant();
@@ -355,13 +355,81 @@ fn compact_pane_shows_the_level_question_and_physical_page_citation() {
     assert!(!screen.contains("**Ten photons.**"));
     assert!(screen.contains("› q"));
     assert!(screen.contains("GPT-6.2 Sol"));
-    assert!(screen.contains("Ctrl+E") && screen.contains("Explain"));
 
     let caret = terminal.get_cursor_position().unwrap();
     assert_eq!(
         terminal.backend().buffer()[(caret.x - 1, caret.y)].symbol(),
         "q"
     );
+}
+
+#[test]
+fn transcript_reaches_the_composer_without_coaching_rows() {
+    use ratatui::{Terminal, backend::TestBackend, style::Color};
+
+    for (width, height, composer_padding) in [(22, 12, 0), (68, 24, 1)] {
+        let (mut assistant, requests) = fake_assistant();
+        let id = version(1);
+        let pages = ["The paper sets a photon threshold.".to_owned()];
+        let paper = evidence(&id, &pages, 1);
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+
+        for character in "Draft".chars() {
+            key(
+                &mut assistant,
+                paper,
+                KeyCode::Char(character),
+                KeyModifiers::NONE,
+            );
+        }
+        key(&mut assistant, paper, KeyCode::Right, KeyModifiers::ALT);
+        key(
+            &mut assistant,
+            paper,
+            KeyCode::Char('e'),
+            KeyModifiers::CONTROL,
+        );
+        let request = requests.recv_timeout(FIXTURE_TIMEOUT).unwrap();
+        let reply = (1..=24)
+            .map(|line| format!("Reply row {line}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        request.reply.send(Ok(supported(&reply, 1))).unwrap();
+        finish(&mut assistant);
+
+        let draw = |terminal: &mut Terminal<TestBackend>, assistant: &Assistant| {
+            terminal
+                .draw(|frame| {
+                    assistant.draw(frame, frame.area(), Some(1), true, Color::Blue, Color::Gray);
+                })
+                .unwrap();
+            terminal.backend().to_string()
+        };
+        let screen = draw(&mut terminal, &assistant);
+        let caret = terminal.get_cursor_position().unwrap();
+        let last_transcript_row = usize::from(caret.y - composer_padding - 1);
+        let last_visible_line = screen.lines().nth(last_transcript_row).unwrap();
+
+        assert!(screen.contains("Advanced"), "{screen}");
+        assert!(screen.contains("› Draft"), "{screen}");
+        assert!(screen.contains("GPT-6.2 Sol"), "{screen}");
+        for hint in ["Alt+←→", "Level:", "Ctrl+E", "Enter", "Ask", "Read"] {
+            assert!(!screen.contains(hint), "{width}x{height}: {screen}");
+        }
+        assert!(
+            last_visible_line.contains("Reply row"),
+            "{width}x{height}: {last_visible_line}"
+        );
+
+        key(&mut assistant, paper, KeyCode::Down, KeyModifiers::NONE);
+        let scrolled = draw(&mut terminal, &assistant);
+        assert_ne!(
+            scrolled.lines().nth(last_transcript_row),
+            Some(last_visible_line)
+        );
+        key(&mut assistant, paper, KeyCode::Up, KeyModifiers::NONE);
+        assert_eq!(draw(&mut terminal, &assistant), screen);
+    }
 }
 
 #[test]

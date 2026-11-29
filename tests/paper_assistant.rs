@@ -100,7 +100,6 @@ fn assistant_shortcuts_use_the_loaded_pdf_and_all_five_skills() {
     ];
 
     for (level, instruction) in skills {
-        assert!(render(&workspace, 40).contains(level));
         explain(&mut workspace);
         let request = requests.recv_timeout(WAIT_FOR_WORKER).unwrap();
 
