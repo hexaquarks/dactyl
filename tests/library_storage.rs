@@ -54,9 +54,8 @@ fn positions_survive_restart_and_are_isolated_by_version() {
     let starting_position = ReadingPosition::default();
     let resumed_position = ReadingPosition {
         page: 19,
-        line: 14,
-        wrapped_line: 0,
         pdf_scroll_row: 0,
+        pdf_scroll_page_rows: 0,
     };
 
     let library = Library::new(profile.path().to_path_buf());
@@ -84,9 +83,8 @@ fn recording_position_does_not_save_an_unsaved_version() {
             &unsaved.id,
             ReadingPosition {
                 page: 2,
-                line: 0,
-                wrapped_line: 0,
                 pdf_scroll_row: 0,
+                pdf_scroll_page_rows: 0,
             },
         )
         .unwrap();

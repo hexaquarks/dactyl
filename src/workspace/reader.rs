@@ -1,7 +1,6 @@
 // Preview controls adapted from Texo 0.4.0 workspace_view.rs and pdf_toolbar.rs. See LICENSE.
 
 use std::io;
-use std::num::NonZeroUsize;
 
 use crossterm::event::KeyCode;
 use ratatui::{
@@ -66,8 +65,10 @@ impl Reader {
     pub(super) fn finish_open(&mut self, result: io::Result<PdfDocument>, resume: ReadingPosition) {
         self.state = match result {
             Ok(document) => {
-                self.position.page = resume.page.clamp(1, document.page_count());
-                self.position.pdf_scroll_row = resume.pdf_scroll_row;
+                self.position = ReadingPosition {
+                    page: resume.page.clamp(1, document.page_count()),
+                    ..resume
+                };
 
                 LoadState::Ready(document)
             }
@@ -115,12 +116,8 @@ impl Reader {
                 };
             }
             KeyCode::Down | KeyCode::Up => {
-                let forward = key == KeyCode::Down;
-                let rows = if forward { 1 } else { -1 };
-
-                if let Some(row) = graphics.scroll(previous.page, previous.pdf_scroll_row, rows) {
-                    self.position.pdf_scroll_row = row;
-                }
+                let rows = if key == KeyCode::Down { 1 } else { -1 };
+                self.position = graphics.scroll(previous, rows);
             }
             _ => {}
         }
@@ -164,85 +161,63 @@ impl Reader {
         ])
         .areas(area);
 
-        self.draw_preview_title(frame, details, dashboard);
         frame.render_widget(title, heading);
 
-        match &self.state {
+        let status = match &self.state {
             LoadState::Loading => {
                 graphics.clear();
                 draw_empty_state(frame, body, "Opening PDF…");
+                GraphicsStatus::Loading
             }
             LoadState::Ready(document) => {
-                self.draw_page(frame, body, document, dashboard, graphics);
+                self.draw_page(frame, body, document, dashboard, graphics)
             }
             LoadState::Failed(error) => {
                 graphics.clear();
                 draw_empty_state(frame, body, error);
+                GraphicsStatus::Failed
             }
-        }
+        };
 
+        let position = graphics.displayed_position().unwrap_or(self.position);
+        self.draw_preview_title(frame, details, dashboard, position.page, status);
         self.draw_toolbar(frame, toolbar, graphics);
     }
 
-    fn draw_preview_title(&self, frame: &mut Frame, area: Rect, dashboard: &Dashboard) {
-        let (title, compact_title) = match &self.state {
-            LoadState::Loading => ("PDF loading".to_owned(), "PDF loading".to_owned()),
-            LoadState::Failed(_) => ("PDF failed".to_owned(), "PDF failed".to_owned()),
-            LoadState::Ready(document) => {
-                let page = self.position.page;
-                let count = document.page_count();
-                let mut compact = format!("Page {page} / {count}");
-                if let Some(status) = dashboard.save_status(&self.paper.id) {
-                    compact.push_str("  ");
-                    compact.push_str(status);
-                }
-
-                (format!("PDF current  {compact}"), compact)
+    fn draw_preview_title(
+        &self,
+        frame: &mut Frame,
+        area: Rect,
+        dashboard: &Dashboard,
+        page: usize,
+        status: GraphicsStatus,
+    ) {
+        let label = match (status, self.document()) {
+            (GraphicsStatus::Failed, _) => "PDF failed".to_owned(),
+            (GraphicsStatus::Loading, _) => "PDF loading".to_owned(),
+            (GraphicsStatus::Pdf, Some(document)) => {
+                format!("Page {page} / {}", document.page_count())
             }
+            (GraphicsStatus::Pdf, None) => return,
         };
 
-        let full_hint = theme::shortcuts(&[("←→", "Page"), ("↑↓", "Scroll")]);
-        let compact_hint = theme::shortcuts(&[("←→", "Page")]);
-        let title_width = Line::raw(title.as_str()).width();
+        let paper = &self.paper.id;
+        let full = format!("{label}  {paper}");
+        let saved = dashboard.save_status(paper);
+        let with_save_status = saved.map(|saved| format!("{full}  {saved}"));
         let available = usize::from(area.width);
-        let mut title_area = area;
 
-        if self.document().is_some() {
-            let hint = if title_width + full_hint.width() + 2 <= available {
-                Some(full_hint)
-            } else if Line::raw(compact_title.as_str()).width() + compact_hint.width() + 2
-                <= available
-            {
-                Some(compact_hint)
-            } else {
-                None
-            };
-
-            if let Some(hint) = hint {
-                let [label, controls] = Layout::horizontal([
-                    Constraint::Fill(1),
-                    Constraint::Length(hint.width() as u16),
-                ])
-                .spacing(2)
-                .areas(area);
-                title_area = label;
-                frame.render_widget(hint, controls);
-            }
-        }
-
-        let full_title = format!("{title}  {}", self.paper.id);
-        let available = usize::from(title_area.width);
-        let label = if Line::raw(full_title.as_str()).width() <= available {
-            full_title
-        } else if title_width <= available {
-            title
+        let label = if let Some(with_save_status) = with_save_status
+            && Line::raw(with_save_status.as_str()).width() <= available
+        {
+            with_save_status
+        } else if Line::raw(full.as_str()).width() <= available {
+            full
         } else {
-            compact_title
+            label
         };
-        frame.render_widget(
-            Paragraph::new(label).style(theme::pane_title(true)),
-            title_area,
-        );
+
+        frame.render_widget(Paragraph::new(label).style(theme::pane_title(true)), area);
     }
 
     fn toolbar_height(&self, area: Rect) -> u16 {
@@ -335,25 +310,24 @@ impl Reader {
         document: &PdfDocument,
         dashboard: &Dashboard,
         graphics: &mut PageGraphics,
-    ) {
+    ) -> GraphicsStatus {
         let page_area = if let Some(error) = dashboard.write_error(&self.paper.id) {
-            let [notice, text] =
+            let [notice, page] =
                 Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(area);
             frame.render_widget(Paragraph::new(error).fg(theme::ERROR), notice);
-            text
+            page
         } else {
             area
         };
 
-        let source = NonZeroUsize::new(self.position.page).map(|page| (document.path(), page));
-
-        match graphics.draw(frame, page_area, source, self.position.pdf_scroll_row) {
+        let status = graphics.draw(frame, page_area, document, self.position);
+        match status {
             GraphicsStatus::Pdf => {}
             GraphicsStatus::Loading => draw_empty_state(frame, page_area, "Rendering PDF…"),
-            GraphicsStatus::Failed => {
-                draw_empty_state(frame, page_area, "Could not render PDF.");
-            }
+            GraphicsStatus::Failed => draw_empty_state(frame, page_area, "Could not render PDF."),
         }
+
+        status
     }
 }
 

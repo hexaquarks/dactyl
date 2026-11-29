@@ -1,6 +1,6 @@
 use std::fs;
 use std::io::{self, BufReader, BufWriter, Write};
-use std::path::{Path, PathBuf};
+use std::path::{self, Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -14,6 +14,8 @@ use crate::paper_files;
 
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(45);
 const PDF_OPEN_ERROR: i32 = 1;
+// pdfinfo treats an end page above its page count as the last physical page.
+const ALL_PDF_PAGES: &str = "2147483647";
 const PDF_PAGE_BREAK: char = '\x0c';
 
 #[derive(Clone, Debug)]
@@ -55,12 +57,12 @@ impl PdfCache {
             } => (path, corrupt_digest),
         };
 
-        let (staged, page_count) = self.stage_download(id, url)?;
+        let (staged, dimensions) = self.stage_download(id, url)?;
         if let Some(digest) = corrupt_digest {
-            return replace_corrupt_pdf(path, &digest, staged, page_count);
+            return replace_corrupt_pdf(path, &digest, staged, dimensions);
         }
 
-        publish_new_pdf(path, staged, page_count)
+        publish_new_pdf(path, staged, dimensions)
     }
 
     fn plan_open(&self, id: &PaperId, repair: bool) -> io::Result<OpenPlan> {
@@ -82,17 +84,21 @@ impl PdfCache {
         })
     }
 
-    fn stage_download(&self, id: &PaperId, url: &str) -> io::Result<(NamedTempFile, usize)> {
+    fn stage_download(
+        &self,
+        id: &PaperId,
+        url: &str,
+    ) -> io::Result<(NamedTempFile, Vec<PageDimensions>)> {
         fs::create_dir_all(&self.directory)?;
         let mut staged = NamedTempFile::new_in(&self.directory)?;
 
         let url = versioned_url(id, url)?;
         download(url, &mut staged)?;
 
-        let page_count = read_page_count(staged.path())?;
+        let dimensions = read_page_dimensions(staged.path())?;
         staged.as_file().sync_all()?;
 
-        Ok((staged, page_count))
+        Ok((staged, dimensions))
     }
 }
 
@@ -107,15 +113,15 @@ enum OpenPlan {
 #[derive(Clone, Debug)]
 pub struct PdfDocument {
     path: PathBuf,
-    page_count: usize,
+    dimensions: Arc<[PageDimensions]>,
     evidence: Arc<OnceLock<Vec<String>>>,
 }
 
 impl PdfDocument {
-    fn new(path: PathBuf, page_count: usize) -> Self {
+    fn new(path: PathBuf, dimensions: Vec<PageDimensions>) -> Self {
         Self {
             path,
-            page_count,
+            dimensions: dimensions.into(),
             evidence: Arc::default(),
         }
     }
@@ -125,7 +131,11 @@ impl PdfDocument {
     }
 
     pub fn page_count(&self) -> usize {
-        self.page_count
+        self.dimensions.len()
+    }
+
+    pub(crate) fn dimensions(&self) -> &[PageDimensions] {
+        &self.dimensions
     }
 
     /// Assistant evidence in physical page order. Empty pages keep their original index.
@@ -138,13 +148,13 @@ impl PdfDocument {
         let pdf_digest = pdf_digest(&self.path)?;
         if let Some(text) = ExtractedText::read(&self.path)
             && text.pdf_digest == pdf_digest
-            && text.pages.len() == self.page_count
+            && text.pages.len() == self.page_count()
         {
             return Ok(text.pages);
         }
 
         let mut pages = extract_text(&self.path)?;
-        pages.resize(self.page_count, String::new());
+        pages.resize(self.page_count(), String::new());
         let text = ExtractedText { pdf_digest, pages };
 
         // A missing or damaged sidecar never affects the original PDF.
@@ -156,16 +166,22 @@ impl PdfDocument {
 
 impl PartialEq for PdfDocument {
     fn eq(&self, other: &Self) -> bool {
-        self.path == other.path && self.page_count == other.page_count
+        self.path == other.path && self.dimensions == other.dimensions
     }
 }
 
 impl Eq for PdfDocument {}
 
-fn read_page_count(path: &Path) -> io::Result<usize> {
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct PageDimensions {
+    pub(crate) height_over_width: f64,
+}
+
+fn read_page_dimensions(path: &Path) -> io::Result<Vec<PageDimensions>> {
     let output = Command::new("pdfinfo")
         .env("LC_ALL", "C")
-        .arg(path)
+        .args(["-f", "1", "-l", ALL_PDF_PAGES, "-box"])
+        .arg(path::absolute(path)?)
         .output()
         .map_err(|error| io::Error::other(format!("Could not run Poppler pdfinfo: {error}")))?;
 
@@ -190,12 +206,65 @@ fn read_page_count(path: &Path) -> io::Result<usize> {
     }
 
     let information = String::from_utf8_lossy(&output.stdout);
-    information
+    parse_dimensions(&information)
+        .ok_or_else(|| io::Error::other("Could not determine PDF page dimensions"))
+}
+
+fn parse_dimensions(information: &str) -> Option<Vec<PageDimensions>> {
+    let count: usize = information
         .lines()
-        .find_map(|line| line.strip_prefix("Pages:"))
-        .and_then(|count| count.trim().parse::<usize>().ok())
-        .filter(|count| *count > 0)
-        .ok_or_else(|| io::Error::other("Could not determine the number of PDF pages"))
+        .find_map(|line| line.strip_prefix("Pages:"))?
+        .trim()
+        .parse()
+        .ok()?;
+    if count == 0 {
+        return None;
+    }
+
+    let mut rotations = vec![false; count];
+    let mut crop_boxes = vec![None; count];
+    for line in information.lines() {
+        let Some((attribute, values)) = line.split_once(':') else {
+            continue;
+        };
+        let mut words = attribute.split_whitespace();
+        if words.next() != Some("Page") {
+            continue;
+        }
+
+        let index = words.next()?.parse::<usize>().ok()?.checked_sub(1)?;
+        match words.next() {
+            Some("rot") => {
+                let rotation: i16 = values.trim().parse().ok()?;
+                *rotations.get_mut(index)? = rotation.rem_euclid(180) == 90;
+            }
+            Some("CropBox") => {
+                *crop_boxes.get_mut(index)? = crop_box_ratio(values);
+            }
+            _ => {}
+        }
+    }
+
+    crop_boxes
+        .into_iter()
+        .zip(rotations)
+        .map(|(ratio, rotated)| {
+            let ratio = ratio?;
+            let height_over_width = if rotated { ratio.recip() } else { ratio };
+            Some(PageDimensions { height_over_width })
+        })
+        .collect()
+}
+
+fn crop_box_ratio(values: &str) -> Option<f64> {
+    let mut coordinates = values.split_whitespace();
+    let mut coordinate = || coordinates.next()?.parse::<f64>().ok();
+    let (left, bottom, right, top) = (coordinate()?, coordinate()?, coordinate()?, coordinate()?);
+    let width = right - left;
+    let height = top - bottom;
+    let ratio = height / width;
+
+    (width > 0.0 && height > 0.0 && ratio.is_finite() && ratio > 0.0).then_some(ratio)
 }
 
 enum CachedPdf {
@@ -213,8 +282,8 @@ impl CachedPdf {
 }
 
 fn read_cached_pdf(path: PathBuf) -> io::Result<CachedPdf> {
-    match read_page_count(&path) {
-        Ok(page_count) => Ok(CachedPdf::Ready(PdfDocument::new(path, page_count))),
+    match read_page_dimensions(&path) {
+        Ok(dimensions) => Ok(CachedPdf::Ready(PdfDocument::new(path, dimensions))),
         Err(error) if error.kind() == io::ErrorKind::InvalidData => {
             let digest = pdf_digest(&path)?;
 
@@ -227,10 +296,10 @@ fn read_cached_pdf(path: PathBuf) -> io::Result<CachedPdf> {
 fn publish_new_pdf(
     path: PathBuf,
     staged: NamedTempFile,
-    page_count: usize,
+    dimensions: Vec<PageDimensions>,
 ) -> io::Result<PdfDocument> {
     match staged.persist_noclobber(&path) {
-        Ok(_) => Ok(PdfDocument::new(path, page_count)),
+        Ok(_) => Ok(PdfDocument::new(path, dimensions)),
         Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => {
             read_cached_pdf(path)?.into_result()
         }
@@ -242,7 +311,7 @@ fn replace_corrupt_pdf(
     path: PathBuf,
     corrupt_digest: &str,
     staged: NamedTempFile,
-    page_count: usize,
+    dimensions: Vec<PageDimensions>,
 ) -> io::Result<PdfDocument> {
     let lock = fs::File::options()
         .write(true)
@@ -255,11 +324,11 @@ fn replace_corrupt_pdf(
     match pdf_digest(&path) {
         Ok(digest) if digest == corrupt_digest => {
             staged.persist(&path).map_err(|error| error.error)?;
-            Ok(PdfDocument::new(path, page_count))
+            Ok(PdfDocument::new(path, dimensions))
         }
         Ok(_) => read_cached_pdf(path)?.into_result(),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            publish_new_pdf(path, staged, page_count)
+            publish_new_pdf(path, staged, dimensions)
         }
         Err(error) => Err(error),
     }

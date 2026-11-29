@@ -226,6 +226,7 @@ impl Workspace {
 
     fn handle_assistant_key(&mut self, key: KeyEvent) -> bool {
         let document = self.reader.as_ref().and_then(ready_document);
+        let displayed = self.graphics.get_mut().displayed_position();
         let requests_evidence = matches!(
             (key.code, key.modifiers),
             (KeyCode::Enter, KeyModifiers::NONE) | (KeyCode::Char('e'), KeyModifiers::CONTROL)
@@ -233,7 +234,7 @@ impl Workspace {
         let evidence = document.map(|(paper, document, position)| PaperEvidence {
             id: &paper.id,
             title: &paper.title,
-            current_page: position.page,
+            current_page: displayed.unwrap_or(position).page,
             pages: if requests_evidence {
                 document.pages()
             } else {

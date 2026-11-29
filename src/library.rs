@@ -15,22 +15,20 @@ const UNCATEGORIZED: &str = "Uncategorized";
 pub struct ReadingPosition {
     /// Physical PDF page number, starting at one.
     pub page: usize,
-    /// Number of extracted text lines above the visible text.
-    pub line: usize,
-    /// Display rows skipped within the current extracted line at the reading width.
-    pub wrapped_line: usize,
     /// Terminal rows skipped from the top of the rendered PDF page.
     #[serde(default)]
     pub pdf_scroll_row: u32,
+    /// Total rows at the width where the position was last saved.
+    #[serde(default)]
+    pub pdf_scroll_page_rows: u32,
 }
 
 impl Default for ReadingPosition {
     fn default() -> Self {
         Self {
             page: 1,
-            line: 0,
-            wrapped_line: 0,
             pdf_scroll_row: 0,
+            pdf_scroll_page_rows: 0,
         }
     }
 }

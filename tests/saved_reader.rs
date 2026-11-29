@@ -13,7 +13,6 @@ use time::OffsetDateTime;
 
 const PDF: &[u8] = include_bytes!("fixtures/physical-pages.pdf");
 const PAGE_ONE: &str = "Page 1 / 3";
-const RASTER_PIXEL: &str = "▀";
 const WAIT_FOR_WORKER: Duration = Duration::from_secs(5);
 const POLL_INTERVAL: Duration = Duration::from_millis(5);
 const SCREEN_WIDTH: u16 = 120;
@@ -25,9 +24,9 @@ fn reader_keys_turn_pages_scroll_and_return_to_the_dashboard() {
     let mut workspace = profile.workspace();
     workspace.open(profile.paper("Galaxy paper", 1));
 
-    wait_for_screen(&mut workspace, RASTER_PIXEL);
+    wait_for_screen(&mut workspace, PAGE_ONE);
     let ready = render(&workspace);
-    assert!(ready.contains("PDF current"));
+    assert!(ready.contains("2501.01234v1"));
     assert!(ready.contains(" Save  s "));
     assert!(!ready.contains(" PDF path  p "));
 
@@ -36,12 +35,12 @@ fn reader_keys_turn_pages_scroll_and_return_to_the_dashboard() {
     assert!(render(&workspace).contains(PAGE_ONE));
 
     press(&mut workspace, KeyCode::Right);
+    wait_for_screen(&mut workspace, "Page 2 / 3");
     let screen = render(&workspace);
-    assert!(screen.contains("Page 2 / 3"));
     assert!(!screen.contains("extractable text"));
 
     press(&mut workspace, KeyCode::PageDown);
-    assert!(render(&workspace).contains("Page 3 / 3"));
+    wait_for_screen(&mut workspace, "Page 3 / 3");
 
     press(&mut workspace, KeyCode::Esc);
     assert!(render(&workspace).contains("No saved papers"));
@@ -53,7 +52,7 @@ fn dashboard_reopens_the_saved_version_offline_with_page_and_scroll_position() {
     let first = profile.paper("Galaxy paper", 1);
     let mut workspace = profile.workspace();
     workspace.open(first.clone());
-    wait_for_screen(&mut workspace, RASTER_PIXEL);
+    wait_for_screen(&mut workspace, PAGE_ONE);
 
     press(&mut workspace, KeyCode::Char('s'));
     wait_for_screen(&mut workspace, "Saved");
@@ -70,34 +69,21 @@ fn dashboard_reopens_the_saved_version_offline_with_page_and_scroll_position() {
 
     let saved = Library::new(profile.library_dir()).load().unwrap();
     assert_eq!(saved.entries().len(), 1);
-    assert_eq!(
-        saved.position(&first.id),
-        Some(ReadingPosition {
-            page: 1,
-            line: 0,
-            wrapped_line: 0,
-            pdf_scroll_row: 2,
-        })
-    );
+    let position = saved.position(&first.id).unwrap();
+    assert_eq!(position.page, 1);
+    assert_eq!(position.pdf_scroll_row, 2);
+    assert!(position.pdf_scroll_page_rows > position.pdf_scroll_row);
 
     let mut restarted = profile.workspace();
     wait_for_screen(&mut restarted, "Galaxy paper");
     press(&mut restarted, KeyCode::Tab);
     press(&mut restarted, KeyCode::Down);
     press(&mut restarted, KeyCode::Enter);
-    wait_for_screen(&mut restarted, RASTER_PIXEL);
+    wait_for_screen(&mut restarted, PAGE_ONE);
 
-    let (paper, _, position) = restarted.active_document().unwrap();
+    let (paper, _, restored) = restarted.active_document().unwrap();
     assert_eq!(paper.id, first.id);
-    assert_eq!(
-        position,
-        ReadingPosition {
-            page: 1,
-            line: 0,
-            wrapped_line: 0,
-            pdf_scroll_row: 2,
-        }
-    );
+    assert_eq!(restored, position);
 }
 
 #[test]
@@ -111,11 +97,31 @@ fn the_reader_can_retry_a_failed_open_with_the_cached_pdf() {
     wait_for_screen(&mut workspace, "Download failed");
     fs::write(profile.cache_dir().join("2501.02345v1.pdf"), PDF).unwrap();
     press(&mut workspace, KeyCode::Char('r'));
-    wait_for_screen(&mut workspace, RASTER_PIXEL);
+    wait_for_screen(&mut workspace, PAGE_ONE);
     assert_eq!(
         workspace.active_document().unwrap().0.id,
         PaperId::new("2501.02345", NonZeroU32::MIN)
     );
+}
+
+#[test]
+fn vertical_scroll_crosses_physical_pages_and_reverses_at_the_document_edges() {
+    let profile = TestProfile::new();
+    let mut workspace = profile.workspace();
+    workspace.open(profile.paper("Galaxy paper", 1));
+    wait_for_screen(&mut workspace, PAGE_ONE);
+
+    for _ in 0..200 {
+        press(&mut workspace, KeyCode::Down);
+    }
+    assert_eq!(workspace.active_document().unwrap().2.page, 3);
+
+    for _ in 0..200 {
+        press(&mut workspace, KeyCode::Up);
+    }
+    let position = workspace.active_document().unwrap().2;
+    assert_eq!(position.page, 1);
+    assert_eq!(position.pdf_scroll_row, 0);
 }
 
 #[test]
@@ -126,6 +132,7 @@ fn compact_reader_keeps_page_controls_and_can_return_to_dashboard() {
     wait_for_screen(&mut workspace, PAGE_ONE);
 
     press(&mut workspace, KeyCode::Right);
+    wait_for_screen(&mut workspace, "Page 2 / 3");
     let compact = render_at(&workspace, 40, 12);
     assert!(compact.contains("Page 2 / 3"));
     assert!(!compact.contains("extractable text"));

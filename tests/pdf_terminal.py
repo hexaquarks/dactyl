@@ -29,6 +29,10 @@ KITTY_PLACEHOLDER = "\U0010EEEE".encode()
 FRAME_END = b"\x1b[?2026l"
 LEAVE_SCREEN = b"\x1b[?1049l"
 DOWN = b"\x1b[B"
+UP = b"\x1b[A"
+WHEEL_DOWN_PAPER = b"\x1b[<65;50;10M"
+WHEEL_UP_PAPER = b"\x1b[<64;50;10M"
+KITTY_COORDINATES = (ROOT / "src/page_graphics/kitty_diacritics.txt").read_text().rstrip()
 FOCUS_PDF = b"\x18p"
 
 
@@ -66,7 +70,7 @@ signal-hook = {{ version = "0.3", default-features = false }}
     return target / "debug" / "dactyl-pdf-terminal-fixture"
 
 
-def create_profile(directory, page=1):
+def create_profile(directory, page=1, source="graphics-pages.pdf"):
     (directory / "library").mkdir(parents=True)
     (directory / "pdf").mkdir()
     record = directory / "library" / f"{PAPER_ID}.json"
@@ -80,9 +84,9 @@ def create_profile(directory, page=1):
             "pdf_url": "offline",
             "published_at": [1970, 1, 0, 0, 0, 0, 0, 0, 0],
         },
-        "position": {"page": page, "line": 0, "wrapped_line": 0},
+        "position": {"page": page},
     }))
-    shutil.copyfile(ROOT / "tests/fixtures/graphics-pages.pdf", directory / "pdf" / f"{PAPER_ID}.pdf")
+    shutil.copyfile(ROOT / "tests/fixtures" / source, directory / "pdf" / f"{PAPER_ID}.pdf")
     return record
 
 
@@ -211,23 +215,65 @@ def test_retry(binary, profile):
         terminal.quit()
 
 
+def kitty_row(row):
+    return KITTY_PLACEHOLDER + (KITTY_COORDINATES[row] + KITTY_COORDINATES[0]).encode()
+
+
+def viewport_frame(data):
+    return data.count(KITTY_PLACEHOLDER) > 20 and FRAME_END in data
+
+
 def test_resume(binary, profile):
     record = create_profile(profile)
     with launch(binary, profile) as terminal:
-        first = terminal.image()
-        for _ in range(SCROLL_STEPS):
+        original = terminal.image()
+        for row in range(1, SCROLL_STEPS + 1):
             terminal.send(DOWN)
-            scrolled = terminal.image()
-        assert scrolled != first
+            frame = terminal.wait(lambda data: kitty_row(row) in data and viewport_frame(data))
+            assert graphic(frame) is None, "A warm scroll uploaded a replacement image"
         terminal.send(b"s")
         terminal.wait(FRAME_END)
         terminal.quit()
 
     position = json.loads(record.read_text())["position"]
-    assert position.get("pdf_scroll_row", 0) == SCROLL_STEPS, position
+    assert position["pdf_scroll_row"] == SCROLL_STEPS, position
+    assert position["pdf_scroll_page_rows"] > SCROLL_STEPS
 
     with launch(binary, profile) as terminal:
-        assert terminal.image() == scrolled
+        frame = terminal.wait(lambda data: kitty_row(SCROLL_STEPS) in data and graphic(data))
+        assert graphic(frame) == original
+        terminal.quit()
+
+
+def test_wheel_advances_and_reverses_the_original_page(binary, profile):
+    create_profile(profile, source="continuous-pages.pdf")
+    with launch(binary, profile) as terminal:
+        terminal.image()
+        terminal.send(WHEEL_DOWN_PAPER)
+        moved = terminal.wait(lambda data: kitty_row(1) in data and viewport_frame(data))
+        assert graphic(moved) is None
+
+        terminal.send(WHEEL_UP_PAPER)
+        restored = terminal.wait(lambda data: kitty_row(0) in data and viewport_frame(data))
+        assert graphic(restored) is None
+        terminal.quit()
+
+
+def test_help_does_not_retire_or_reupload_displayed_pages(binary, profile):
+    create_profile(profile, source="continuous-pages.pdf")
+    with launch(binary, profile, rows=50, columns=160) as terminal:
+        terminal.image()
+        terminal.send(b"\x18z")
+        terminal.image()
+
+        terminal.send(b"\x18?")
+        overlay = terminal.wait(lambda data: b"Keybindings" in data and FRAME_END in data)
+        assert b"a=d" not in overlay
+        assert graphic(overlay) is None
+
+        terminal.send(b"\x1b")
+        restored = terminal.wait(viewport_frame)
+        assert graphic(restored) is None
         terminal.quit()
 
 
@@ -266,13 +312,18 @@ def test_tmux_passthrough(binary, profile):
     for inherited, setting in ((True, "all"), (False, "off")):
         base = ["tmux", "-L", f"dactyl-pdf-pty-{os.getpid()}-{setting}", "-f", str(config)]
         command = shlex.join([str(binary), str(profile)])
-        command += '; printf "\\nDACTYL_EXIT=%s\\n" "$?"; IFS= read -r unused'
+        command += '; printf "\nDACTYL_EXIT=%s\n" "$?"; IFS= read -r unused'
         if not inherited:
             command = 'tmux set-option -p -t "$TMUX_PANE" allow-passthrough off; ' + command
+
+        # Do not start Dactyl's one-shot capability query before the tmux client attaches.
+        command = 'printf "PTY attached\n"; IFS= read -r start; ' + command
 
         try:
             with run_in_pty([*base, "new-session", "-s", "graphics", command],
                             environment, rows=20, columns=108) as (terminal, process):
+                terminal.wait(b"PTY attached")
+                terminal.send(b"\r")
                 if inherited:
                     terminal.wait(PROBE)
                     terminal.send(KITTY_REPLY)
@@ -364,7 +415,8 @@ if __name__ == "__main__":
         directory = Path(temporary)
         runner = build_fixture_runner(directory)
         tmux_tests = (test_tmux_passthrough, test_tmux_background_preserves_sibling_options)
-        for test in (test_retry, test_resume, test_herdr_uses_kitty_without_opt_in,
+        for test in (test_retry, test_resume, test_wheel_advances_and_reverses_the_original_page,
+                     test_help_does_not_retire_or_reupload_displayed_pages, test_herdr_uses_kitty_without_opt_in,
                      test_text_extraction_failure_keeps_the_raster_reader, *tmux_tests):
             if sys.argv[1:] and test.__name__ not in sys.argv[1:]:
                 continue
