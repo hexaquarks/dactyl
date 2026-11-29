@@ -47,6 +47,62 @@ fn reader_keys_turn_pages_scroll_and_return_to_the_dashboard() {
 }
 
 #[test]
+fn vim_reader_keys_turn_pages_and_scroll_at_document_bounds() {
+    let profile = TestProfile::new();
+    let mut workspace = profile.workspace();
+    workspace.open(profile.paper("Galaxy paper", 1));
+    wait_for_screen(&mut workspace, PAGE_ONE);
+    render_at(&workspace, 40, 12);
+
+    let position = |workspace: &Workspace| workspace.active_document().unwrap().2;
+    press(&mut workspace, KeyCode::Char('h'));
+    press(&mut workspace, KeyCode::Char('k'));
+    let first = position(&workspace);
+    assert_eq!((first.page, first.pdf_scroll_row), (1, 0));
+
+    press(&mut workspace, KeyCode::Char('j'));
+    assert_eq!(position(&workspace).pdf_scroll_row, 1);
+    press(&mut workspace, KeyCode::Char('k'));
+    assert_eq!(position(&workspace).pdf_scroll_row, 0);
+
+    press(&mut workspace, KeyCode::Char('l'));
+    assert_eq!(position(&workspace).page, 2);
+    press(&mut workspace, KeyCode::PageDown);
+    let last = position(&workspace);
+    assert_eq!(last.page, 3);
+    press(&mut workspace, KeyCode::Char('l'));
+    assert_eq!(position(&workspace), last);
+
+    press(&mut workspace, KeyCode::Char('h'));
+    assert_eq!(position(&workspace).page, 2);
+    press(&mut workspace, KeyCode::Left);
+    assert_eq!(position(&workspace).page, 1);
+}
+
+#[test]
+fn vim_library_keys_collapse_and_expand_the_focused_subject() {
+    let profile = TestProfile::new();
+    let paper = profile.paper("Galaxy paper", 1);
+    Library::new(profile.library_dir())
+        .save(paper, ReadingPosition::default())
+        .unwrap();
+    let mut workspace = profile.workspace();
+    wait_for_screen(&mut workspace, "Galaxy paper");
+
+    press(&mut workspace, KeyCode::Char('j'));
+    press(&mut workspace, KeyCode::Char('j'));
+    let expanded = render_at(&workspace, 40, 12);
+    assert!(expanded.contains("▾ astro-ph.CO"), "{expanded}");
+
+    press(&mut workspace, KeyCode::Char('h'));
+    let collapsed = render_at(&workspace, 40, 12);
+    assert!(collapsed.contains("▸ astro-ph.CO"), "{collapsed}");
+
+    press(&mut workspace, KeyCode::Char('l'));
+    assert_eq!(render_at(&workspace, 40, 12), expanded);
+}
+
+#[test]
 fn dashboard_reopens_the_saved_version_offline_with_page_and_scroll_position() {
     let profile = TestProfile::new();
     let first = profile.paper("Galaxy paper", 1);

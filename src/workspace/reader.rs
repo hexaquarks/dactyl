@@ -112,20 +112,26 @@ impl Reader {
         match key {
             KeyCode::Char('s') => return Some(Action::Save),
             KeyCode::Char('r') => graphics.retry(),
-            KeyCode::Left | KeyCode::PageUp if previous.page > 1 => {
+            KeyCode::Left | KeyCode::PageUp | KeyCode::Char('h') if previous.page > 1 => {
                 self.position = ReadingPosition {
                     page: previous.page - 1,
                     ..ReadingPosition::default()
                 };
             }
-            KeyCode::Right | KeyCode::PageDown if previous.page < page_count => {
+            KeyCode::Right | KeyCode::PageDown | KeyCode::Char('l')
+                if previous.page < page_count =>
+            {
                 self.position = ReadingPosition {
                     page: previous.page + 1,
                     ..ReadingPosition::default()
                 };
             }
-            KeyCode::Down | KeyCode::Up => {
-                let rows = if key == KeyCode::Down { 1 } else { -1 };
+            KeyCode::Down | KeyCode::Up | KeyCode::Char('j' | 'k') => {
+                let rows = if matches!(key, KeyCode::Down | KeyCode::Char('j')) {
+                    1
+                } else {
+                    -1
+                };
                 self.position = graphics.scroll(previous, rows);
             }
             _ => {}

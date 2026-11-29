@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crossterm::event::{Event, KeyCode, KeyEvent};
+use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 use ratatui::{Terminal, backend::TestBackend, layout::Rect};
 use secrecy::{ExposeSecret, SecretString};
 use serde_json::{Value, json};
@@ -22,6 +22,94 @@ const ANTHROPIC_KEY: &str = "anthropic-fixture-key";
 const OPENAI_MODEL: &str = "gpt-6.1-sol";
 const ANTHROPIC_MODEL: &str = "claude-sonnet-5-5";
 const SCREEN: Rect = Rect::new(0, 0, 100, 20);
+
+#[test]
+fn control_navigation_clamps_slash_suggestions() {
+    let profile = tempfile::tempdir().unwrap();
+    let mut assistant = Assistant::with_profile(profile.path().join("provider.json"));
+    type_text(&mut assistant, "/", None);
+
+    control(&mut assistant, 'p');
+    assert!(render_suggestions(&assistant).contains("› /login"));
+    control(&mut assistant, 'n');
+    assert!(render_suggestions(&assistant).contains("› /logout"));
+    control(&mut assistant, 'n');
+    control(&mut assistant, 'n');
+    assert!(render_suggestions(&assistant).contains("› /model"));
+
+    press(&mut assistant, KeyCode::Up, None);
+    control(&mut assistant, 'p');
+    assert!(render_suggestions(&assistant).contains("› /login"));
+    press(&mut assistant, KeyCode::Esc, None);
+    assert!(!assistant.handle_key(
+        KeyEvent::new(KeyCode::Char('n'), KeyModifiers::CONTROL),
+        None
+    ));
+    assert!(!render_suggestions(&assistant).contains("/login"));
+}
+
+#[test]
+fn control_navigation_clamps_provider_and_method_selections_and_leaves_key_entry_alone() {
+    let profile = tempfile::tempdir().unwrap();
+    let mut assistant = Assistant::with_profile(profile.path().join("provider.json"));
+    submit(&mut assistant, "/login", None);
+    control(&mut assistant, 'p');
+    assert!(render_dialog(&assistant).contains("› OpenAI / ChatGPT"));
+    control(&mut assistant, 'n');
+    control(&mut assistant, 'n');
+    assert!(render_dialog(&assistant).contains("› Anthropic / Claude"));
+    press(&mut assistant, KeyCode::Enter, None);
+    assert!(render_dialog(&assistant).contains("› Sign in with a new API key"));
+
+    control(&mut assistant, 'p');
+    assert!(render_dialog(&assistant).contains("› Sign in with a new API key"));
+    for _ in 0..3 {
+        control(&mut assistant, 'n');
+    }
+    assert!(render_dialog(&assistant).contains("› Use ANTHROPIC_API_KEY"));
+
+    control(&mut assistant, 'p');
+    press(&mut assistant, KeyCode::Up, None);
+    press(&mut assistant, KeyCode::Enter, None);
+    let navigation_letters = "jkhlnp";
+    type_text(&mut assistant, navigation_letters, None);
+    control(&mut assistant, 'n');
+    control(&mut assistant, 'p');
+
+    let dialog = render_dialog(&assistant);
+    assert!(dialog.contains("Enter an API key"));
+    assert!(dialog.contains("› ****** "));
+    assert!(!dialog.contains(navigation_letters));
+}
+
+#[test]
+fn control_navigation_clamps_model_selection_and_enter_persists_it() {
+    let profile = tempfile::tempdir().unwrap();
+    let path = profile.path().join("provider.json");
+    let models = crate::assistant::provider_api::codex_models();
+    Profile::new(Provider::Codex, &models[0])
+        .stage(&path)
+        .unwrap()
+        .persist(&path)
+        .unwrap();
+    let mut assistant = Assistant::with_profile(path.clone());
+    submit(&mut assistant, "/model", None);
+
+    control(&mut assistant, 'p');
+    assert!(render_dialog(&assistant).contains(&format!("› {}", models[0])));
+    for _ in &models {
+        control(&mut assistant, 'n');
+    }
+    let last = models.last().unwrap();
+    assert!(render_dialog(&assistant).contains(&format!("› {last}")));
+
+    control(&mut assistant, 'p');
+    let selected = &models[models.len() - 2];
+    assert!(render_dialog(&assistant).contains(&format!("› {selected}")));
+    press(&mut assistant, KeyCode::Enter, None);
+    wait_screen(&mut assistant, "Connected to ChatGPT / Codex");
+    assert_eq!(Profile::load(&path).unwrap().model, *selected);
+}
 
 #[test]
 fn openai_new_key_login_sends_grounded_questions_and_can_be_reused_after_restart() {
@@ -486,6 +574,13 @@ fn press(assistant: &mut Assistant, code: KeyCode, paper: Option<PaperEvidence<'
     }
 }
 
+fn control(assistant: &mut Assistant, character: char) {
+    let key = KeyEvent::new(KeyCode::Char(character), KeyModifiers::CONTROL);
+    if !assistant.handle_provider_dialog(Event::Key(key), SCREEN) {
+        assert!(assistant.handle_key(key, None));
+    }
+}
+
 fn type_text(assistant: &mut Assistant, text: &str, paper: Option<PaperEvidence<'_>>) {
     for character in text.chars() {
         press(assistant, KeyCode::Char(character), paper);
@@ -501,6 +596,14 @@ fn render_dialog(assistant: &Assistant) -> String {
     let mut terminal = Terminal::new(TestBackend::new(SCREEN.width, SCREEN.height)).unwrap();
     terminal
         .draw(|frame| assistant.draw_provider_dialog(frame))
+        .unwrap();
+    terminal.backend().to_string()
+}
+
+fn render_suggestions(assistant: &Assistant) -> String {
+    let mut terminal = Terminal::new(TestBackend::new(SCREEN.width, SCREEN.height)).unwrap();
+    terminal
+        .draw(|frame| assistant.draw_command_suggestions(frame, SCREEN))
         .unwrap();
     terminal.backend().to_string()
 }

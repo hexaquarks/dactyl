@@ -649,6 +649,24 @@ fn picker_vim_movement_matches_arrows_and_restores_paper_focus() {
 }
 
 #[test]
+fn vim_category_keys_expand_branches_and_return_to_the_parent() {
+    let mut workspace = Workspace::default();
+    open_shortcut(&mut workspace);
+
+    let collapsed = render(&workspace, 55, 15);
+    assert!(collapsed.contains("▸ Computer Science"), "{collapsed}");
+    press(&mut workspace, KeyCode::Char('l'));
+    press(&mut workspace, KeyCode::Char('j'));
+    let child = render(&workspace, 55, 15);
+    assert!(child.contains("Categories  cs.AI"), "{child}");
+    assert!(child.contains("Artificial Intelligence"), "{child}");
+
+    press(&mut workspace, KeyCode::Char('h'));
+    press(&mut workspace, KeyCode::Char('h'));
+    assert_eq!(render(&workspace, 55, 15), collapsed);
+}
+
+#[test]
 fn picker_mouse_activates_categories_and_ignores_clicks_through_the_modal() {
     let mut workspace = Workspace::default();
     let mut terminal = Terminal::new(TestBackend::new(132, 42)).unwrap();

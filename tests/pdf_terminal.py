@@ -35,18 +35,35 @@ RIGHT = b"\x1b[C"
 WHEEL_DOWN_PAPER = b"\x1b[<65;50;10M"
 WHEEL_UP_PAPER = b"\x1b[<64;50;10M"
 KITTY_COORDINATES = (ROOT / "src/page_graphics/kitty_diacritics.txt").read_text().rstrip()
+# Height of page one of continuous-pages.pdf in the default Kitty fixture viewport.
+FIRST_PAGE_ROWS = 83
 SEAM_ROW = 78
 FOCUS_PDF = b"\x18p"
 
 
-def build_fixture_runner(directory):
+def build_fixture_runner(directory, discovery_feed=None):
     # Run the production event loop with an isolated library and PDF cache.
     source = (ROOT / "src/main.rs").read_text()
     local = "let mut workspace = Workspace::local()?;"
     isolated = """let profile = std::path::PathBuf::from(std::env::args_os().nth(1).unwrap());
     let mut workspace = Workspace::with_profile(profile.join("library"), profile.join("pdf"))?;"""
     assert source.count(local) == 1
-    (directory / "main.rs").write_text(source.replace(local, isolated))
+    source = source.replace(local, isolated)
+    if discovery_feed is not None:
+        source = source.replace("    let arxiv = Client::start()?;\n", "")
+        start = source.index("fn update_discovery(")
+        end = source.index("\n}\n\n", start) + len("\n}\n\n")
+        source = source[:start] + source[end:]
+        source = source.replace("arxiv::{Client, Completion}", "arxiv::{Completion, parse_feed}")
+        update = """let discovery_changed = workspace.take_discovery_update().is_some_and(|request| {
+            let feed = include_str!("discovery.xml");
+            let result = parse_feed(feed).map_err(|error| error.to_string());
+            workspace.finish_discovery(Completion { generation: request.generation, result })
+        });"""
+        source = source.replace("let discovery_changed = update_discovery(workspace, &arxiv);", update)
+        (directory / "discovery.xml").write_text(discovery_feed)
+
+    (directory / "main.rs").write_text(source)
     (directory / "Cargo.toml").write_text(f"""
 [package]
 name = "dactyl-pdf-terminal-fixture"
@@ -314,6 +331,21 @@ def test_native_seam_contains_both_image_only_pages(binary, profile):
         green_middle = len(green) // 8 * 4
         assert red[red_middle] > red[red_middle + 1]
         assert green[green_middle + 1] > green[green_middle]
+
+        # The last forward step reaches row zero of page two.
+        forward_rows = [*range(SEAM_ROW + 1, FIRST_PAGE_ROWS), 0]
+        for down, up in ((b"j", b"k"), (WHEEL_DOWN_PAPER, WHEEL_UP_PAPER)):
+            for row in forward_rows:
+                terminal.send(down)
+                moved = terminal.wait(lambda data: kitty_row(row) in data and viewport_frame(data))
+                assert graphic(moved) is None, "Forward scroll should reuse uploaded pages"
+
+            for row in range(FIRST_PAGE_ROWS - 1, SEAM_ROW - 1, -1):
+                terminal.send(up)
+                moved = terminal.wait(lambda data: kitty_row(row) in data and viewport_frame(data))
+                assert kitty_row(0) in moved, "Reverse scroll should show both pages at the seam"
+                assert graphic(moved) is None, "Reverse scroll should reuse uploaded pages"
+
         terminal.quit()
 
 

@@ -233,9 +233,16 @@ impl ProviderDialog {
         if self.step == Step::EnterKey {
             self.edit_key(key);
         } else {
-            match key.code {
-                KeyCode::Up | KeyCode::Char('k') | KeyCode::BackTab => self.advance(false),
-                KeyCode::Down | KeyCode::Char('j') | KeyCode::Tab => self.advance(true),
+            let choosing = matches!(
+                self.step,
+                Step::ChooseProvider | Step::ChooseMethod | Step::ChooseModel
+            );
+
+            match (key.code, key.modifiers) {
+                (KeyCode::Up | KeyCode::Char('k') | KeyCode::BackTab, _) => self.advance(false),
+                (KeyCode::Down | KeyCode::Char('j') | KeyCode::Tab, _) => self.advance(true),
+                (KeyCode::Char('p'), KeyModifiers::CONTROL) if choosing => self.advance(false),
+                (KeyCode::Char('n'), KeyModifiers::CONTROL) if choosing => self.advance(true),
                 _ => {}
             }
         }

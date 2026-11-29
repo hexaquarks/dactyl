@@ -44,11 +44,11 @@ impl Sidebar {
             KeyCode::Up | KeyCode::Char('k') => self.move_selection(false, dashboard),
             KeyCode::Down | KeyCode::Char('j') => self.move_selection(true, dashboard),
             KeyCode::Enter => return self.activate(dashboard),
-            KeyCode::Left | KeyCode::Right => {
+            KeyCode::Left | KeyCode::Right | KeyCode::Char('h' | 'l') => {
                 if let Some(Row::Subject(subject)) =
                     self.rows(dashboard).get(self.selected).copied()
                 {
-                    if key == KeyCode::Left {
+                    if matches!(key, KeyCode::Left | KeyCode::Char('h')) {
                         self.collapsed.insert(subject.to_owned());
                     } else {
                         self.collapsed.remove(subject);
