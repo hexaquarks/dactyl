@@ -31,7 +31,6 @@ pub(super) fn render(source: &PageSource, cancelled: &AtomicBool) -> io::Result<
             &page,
             "-singlefile",
             "-cropbox",
-            "-png",
             "-scale-to",
         ])
         .arg(MAX_IMAGE_EDGE_PIXELS.to_string())
@@ -57,14 +56,16 @@ pub(super) fn render(source: &PageSource, cancelled: &AtomicBool) -> io::Result<
     limits.max_image_width = Some(max_decoded_edge);
     limits.max_image_height = Some(max_decoded_edge);
 
-    let mut png = ImageReader::open(output.with_extension("png")).map_err(|error| {
+    // Poppler's default PPM avoids compressing a temporary file that we immediately decode.
+    let mut reader = ImageReader::open(output.with_extension("ppm")).map_err(|error| {
         io::Error::new(
             error.kind(),
             format!("pdftoppm did not produce page {page}: {error}"),
         )
     })?;
-    png.limits(limits);
-    png.decode()
+    reader.limits(limits);
+    reader
+        .decode()
         .map_err(|error| io::Error::other(format!("Could not decode PDF page {page}: {error}")))
 }
 

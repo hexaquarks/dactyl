@@ -122,8 +122,8 @@ fn overlay_keeps_uncovered_placeholders_and_the_same_uploaded_ids() {
     wait_for_frame(&mut terminal, &mut graphics, &pdf.document, position);
     let mut before = graphics
         .prepared
-        .values()
-        .filter_map(|page| page.uploaded_id())
+        .iter()
+        .filter_map(|(_, page)| page.uploaded_id())
         .collect::<Vec<_>>();
     before.sort_unstable();
     assert_eq!(before.len(), 2);
@@ -152,8 +152,8 @@ fn overlay_keeps_uncovered_placeholders_and_the_same_uploaded_ids() {
     wait_for_frame(&mut terminal, &mut graphics, &pdf.document, position);
     let mut after = graphics
         .prepared
-        .values()
-        .filter_map(|page| page.uploaded_id())
+        .iter()
+        .filter_map(|(_, page)| page.uploaded_id())
         .collect::<Vec<_>>();
     after.sort_unstable();
     assert_eq!(before, after);
@@ -260,4 +260,56 @@ fn wait_for_frame(
         );
         thread::sleep(POLL_INTERVAL);
     }
+}
+
+#[test]
+fn returning_to_the_previous_width_keeps_its_uploaded_bitmap() {
+    let pdf = load_fixture();
+    let mut terminal = new_terminal();
+    let mut graphics = PageGraphics::for_test();
+    let position = ReadingPosition::default();
+    wait_for_frame(&mut terminal, &mut graphics, &pdf.document, position);
+
+    let original = graphics.displayed.as_ref().unwrap().slices[0].key;
+    let original_upload = graphics.prepared.get(&original).unwrap().uploaded_id();
+
+    let narrower = Rect {
+        width: VIEWPORT.width / 2,
+        ..VIEWPORT
+    };
+    let deadline = Instant::now() + WAIT_FOR_RASTER;
+    loop {
+        terminal
+            .draw(|frame| {
+                graphics.draw(frame, narrower, &pdf.document, position);
+            })
+            .unwrap();
+
+        if graphics.displayed.as_ref().unwrap().slices[0]
+            .key
+            .cells
+            .width
+            == narrower.width
+        {
+            break;
+        }
+
+        assert!(
+            Instant::now() < deadline,
+            "Timed out waiting for narrower raster"
+        );
+        thread::sleep(POLL_INTERVAL);
+    }
+
+    terminal
+        .draw(|frame| {
+            graphics.draw(frame, VIEWPORT, &pdf.document, position);
+        })
+        .unwrap();
+
+    assert_eq!(graphics.displayed.as_ref().unwrap().slices[0].key, original);
+    assert_eq!(
+        graphics.prepared.get(&original).unwrap().uploaded_id(),
+        original_upload
+    );
 }

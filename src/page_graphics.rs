@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashSet,
     io::{self, Write},
     num::{NonZeroU32, NonZeroUsize},
     path::PathBuf,
@@ -22,6 +22,8 @@ use terminal::{GraphicsBackend, PreparedPage};
 use worker::RasterJob;
 
 const RASTER_CACHE_PAGES: NonZeroUsize = NonZeroUsize::new(3).unwrap();
+// Retain a few recent prepared pages in addition to the pinned viewport and neighbors.
+const PREPARED_HISTORY_PAGES: usize = 2;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum GraphicsStatus {
@@ -37,7 +39,7 @@ pub struct PageGraphics {
     layout: Option<DocumentLayout>,
     displayed: Option<Viewport>,
     rasters: LruCache<usize, Arc<DynamicImage>>,
-    prepared: HashMap<PageKey, PreparedPage>,
+    prepared: LruCache<PageKey, PreparedPage>,
     failed: HashSet<PageKey>,
     can_retry: bool,
     job: Option<RasterJob>,
@@ -64,7 +66,7 @@ impl PageGraphics {
             layout: None,
             displayed: None,
             rasters: LruCache::new(RASTER_CACHE_PAGES),
-            prepared: HashMap::new(),
+            prepared: LruCache::unbounded(),
             failed: HashSet::new(),
             can_retry: false,
             job: None,
@@ -115,11 +117,12 @@ impl PageGraphics {
             job.cancel();
         }
 
-        for (_, page) in self.prepared.drain() {
-            if let Some(id) = page.uploaded_id() {
-                self.retired.push(id);
-            }
-        }
+        self.retired.extend(
+            self.prepared
+                .iter()
+                .filter_map(|(_, page)| page.uploaded_id()),
+        );
+        self.prepared.clear();
     }
 
     pub(crate) fn set_occluded(&mut self, occluded: bool) {
@@ -150,6 +153,8 @@ impl PageGraphics {
         let layout = self.layout.as_ref().expect("layout for the visible pane");
         let desired = layout.viewport(position);
         let candidates = self.candidate_pages(layout, &desired);
+        self.start_job(document, &desired, &candidates);
+
         self.can_retry = desired
             .slices
             .iter()
@@ -158,13 +163,12 @@ impl PageGraphics {
         if desired
             .slices
             .iter()
-            .all(|slice| self.prepared.contains_key(&slice.key))
+            .all(|slice| self.prepared.contains(&slice.key))
         {
             self.displayed = Some(desired);
         }
 
         self.keep_pages(&candidates);
-        self.start_job(document, &candidates);
 
         if self.can_retry {
             return GraphicsStatus::Failed;
@@ -235,17 +239,20 @@ impl PageGraphics {
             keep.extend(displayed.slices.iter().map(|slice| slice.key));
         }
 
-        self.prepared.retain(|key, page| {
-            if keep.contains(key) {
-                return true;
-            }
+        let evicted: Vec<_> = self
+            .prepared
+            .iter()
+            .map(|(key, _)| *key)
+            .filter(|key| !keep.contains(key))
+            .skip(PREPARED_HISTORY_PAGES)
+            .collect();
 
-            if let Some(id) = page.uploaded_id() {
+        for key in evicted {
+            if let Some(id) = self.prepared.pop(&key).and_then(|page| page.uploaded_id()) {
                 self.retired.push(id);
             }
+        }
 
-            false
-        });
         self.failed.retain(|key| keep.contains(key));
     }
 
@@ -262,7 +269,7 @@ impl PageGraphics {
             match output {
                 Ok((raster, prepared)) => {
                     self.rasters.put(job.key.page, raster);
-                    self.prepared.insert(job.key, prepared);
+                    self.prepared.put(job.key, prepared);
                 }
                 Err(_) => {
                     self.failed.insert(job.key);
@@ -273,27 +280,29 @@ impl PageGraphics {
         true
     }
 
-    fn start_job(&mut self, document: &PdfDocument, candidates: &[PageKey]) {
-        let needed = candidates
-            .iter()
-            .find(|key| !self.prepared.contains_key(*key) && !self.failed.contains(*key))
-            .copied();
+    fn start_job(&mut self, document: &PdfDocument, desired: &Viewport, candidates: &[PageKey]) {
+        let needs_page = |key: &PageKey| !self.prepared.contains(key) && !self.failed.contains(key);
 
         if let Some(job) = &self.job {
-            if !candidates.iter().any(|key| key.page == job.key.page) {
+            let mut visible = desired.slices.iter().map(|slice| &slice.key);
+            let waiting_for_pixels = visible.clone().any(needs_page);
+            let job_is_visible = visible.any(|key| key.page == job.key.page);
+
+            // Let speculative work finish while the requested viewport is warm.
+            // A cold viewport takes precedence over a job for an off-screen page.
+            if waiting_for_pixels && !job_is_visible {
                 job.cancel();
             }
 
             return;
         }
 
-        if let Some(key) = needed {
+        if let Some(&key) = candidates.iter().find(|key| needs_page(key)) {
             let raster = self.rasters.get(&key.page).cloned();
             match RasterJob::start(document, key, self.backend.clone(), raster) {
                 Ok(job) => self.job = Some(job),
                 Err(_) => {
                     self.failed.insert(key);
-                    self.can_retry = true;
                 }
             }
         }
