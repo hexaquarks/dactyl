@@ -185,6 +185,47 @@ fn escape_in_the_assistant_cancels_the_request_and_keeps_the_pdf_open() {
     assert!(!screen.contains("Cancelled answer."));
 }
 
+#[test]
+fn short_assistant_shows_the_question_draft_before_sending() {
+    let profile = tempfile::tempdir().unwrap();
+    let (mut workspace, _) = workspace(&profile);
+
+    workspace.open(cached_paper(&profile, 1));
+    wait_for_document(&mut workspace);
+    press(&mut workspace, KeyCode::Tab);
+    press(&mut workspace, KeyCode::Char('q'));
+
+    assert!(render_at(&workspace, 40, 5).contains("> q"));
+    assert!(render_at(&workspace, 40, 3).contains("> q"));
+}
+
+#[test]
+fn short_assistant_shows_complete_provider_recovery_guidance() {
+    let profile = tempfile::tempdir().unwrap();
+    let (mut workspace, requests) = workspace(&profile);
+
+    workspace.open(cached_paper(&profile, 1));
+    wait_for_document(&mut workspace);
+    press(&mut workspace, KeyCode::Tab);
+    explain(&mut workspace);
+    let request = requests.recv_timeout(WAIT_FOR_WORKER).unwrap();
+    request
+        .reply
+        .send(Err(AssistantError::CodexFailed))
+        .unwrap();
+
+    wait_for(&mut workspace, |workspace| {
+        render(workspace, 40).contains("retry.")
+    });
+    for height in 6..=12 {
+        let screen = render_at(&workspace, 40, height);
+
+        assert!(screen.contains("Codex could not answer."), "{screen}");
+        assert!(screen.contains("retry."), "height {height}: {screen}");
+        assert!(screen.contains("> Type a question"), "{screen}");
+    }
+}
+
 struct Request {
     input: Value,
     instructions: String,
@@ -262,7 +303,11 @@ fn cited(text: &str, page: usize) -> Answer {
 }
 
 fn render(workspace: &Workspace, width: u16) -> String {
-    let mut terminal = Terminal::new(TestBackend::new(width, 20)).unwrap();
+    render_at(workspace, width, 20)
+}
+
+fn render_at(workspace: &Workspace, width: u16, height: u16) -> String {
+    let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
     terminal.draw(|frame| workspace.draw(frame)).unwrap();
 
     terminal.backend().to_string()

@@ -21,10 +21,11 @@ const GROUNDING: &str = concat!(
     "no evidentiary authority. Distinguish observations, the authors' interpretation, and your own inferences. ",
     "Label any analogy or example you introduce as illustrative. Do not infer unseen figures, equations, or results.\n",
     "Put supported statements in passages, each with the physical PDF page numbers of its supporting excerpts. Cite only ",
-    "numbers listed as pdf_page in excerpts. Leave page labels out of passage prose because the reader adds them. ",
-    "Use evidence_limit to say specifically what cannot be established. If there is no usable evidence for the request, ",
-    "return zero passages and explain the gap. If the current or explicitly requested pages lack text, say so when this ",
-    "affects the answer. An omitted page or excerpt leaves the claim unresolved.\n",
+    "numbers listed as pdf_page in excerpts. The reader adds bracketed PDF citations using the passage page numbers. ",
+    "Leave bracketed PDF citations out of passage text and evidence_limit. Use evidence_limit to say in plain language ",
+    "what cannot be established. If there is no usable evidence for the request, return zero passages and explain the ",
+    "gap. If the current or explicitly requested pages lack text, say so when this affects the answer. An omitted page ",
+    "or excerpt leaves the claim unresolved.\n",
 );
 
 #[derive(Clone, Copy, Default, Eq, PartialEq)]

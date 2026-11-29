@@ -11,17 +11,21 @@ use std::time::Duration;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::io::AsyncReadExt;
-use tokio::process::{Child, Command};
+use tokio::process::{Child, ChildStderr, Command};
 use tokio::time::timeout;
 
 use super::prompt::AssistantPrompt;
 
 const MODEL: &str = "gpt-6.2-sol";
-const LOGIN_STATUS_PREFIX: &[u8] = b"Logged in using ChatGPT";
+const LOGIN_STATUS_PREFIX: &[u8] = b"Logged in using ";
+const CHATGPT_LOGIN_STATUS: &[u8] = b"Logged in using ChatGPT";
+const MAX_LOGIN_STATUS_BYTES: u64 = 4 * 1024;
 const LOGIN_STATUS_TIMEOUT: Duration = Duration::from_secs(5);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(75);
 const MAX_PROMPT_BYTES: usize = 64 * 1024;
 const MAX_REPLY_BYTES: u64 = 64 * 1024;
+const PDF_CITATION_LABEL: &str = "PDF";
+const PDF_CITATION_PAGE_MARKER: &str = "p.";
 
 const CODEX_ENVIRONMENT: &[&str] = &[
     "PATH",
@@ -107,9 +111,9 @@ impl fmt::Display for AssistantError {
                 "Codex could not answer. Check your connection and Codex access, then retry.",
             ),
             Self::TimedOut => formatter.write_str("Codex timed out. Try again."),
-            Self::InvalidReply => formatter.write_str(
-                "The answer could not be verified against the supplied pages. Try again.",
-            ),
+            Self::InvalidReply => {
+                formatter.write_str("Codex returned an invalid reply or page reference. Try again.")
+            }
             Self::ContextTooLarge => {
                 formatter.write_str("The question and excerpts exceed the assistant context limit.")
             }
@@ -168,18 +172,13 @@ impl Codex {
         let mut process = RunningCodex::spawn(command)?;
 
         let check = async {
-            let mut prefix = [0; LOGIN_STATUS_PREFIX.len()];
-            let mut output = process
+            let output = process
                 .child
                 .stderr
                 .take()
                 .ok_or(AssistantError::Unavailable)?;
 
-            // Codex reports the login type on stderr. Read only the ChatGPT prefix length,
-            // which ends before any key excerpt Codex might print for another login type.
-            let chatgpt_login =
-                output.read_exact(&mut prefix).await.is_ok() && prefix == LOGIN_STATUS_PREFIX;
-            drop(output);
+            let chatgpt_login = reports_chatgpt_login(output).await;
             let status = process
                 .child
                 .wait()
@@ -287,6 +286,33 @@ impl Codex {
     }
 }
 
+async fn reports_chatgpt_login(output: ChildStderr) -> bool {
+    let mut output = output.take(MAX_LOGIN_STATUS_BYTES);
+    let mut line = Vec::new();
+
+    while let Ok(byte) = output.read_u8().await {
+        if byte == b'\n' {
+            let status = line.strip_suffix(b"\r").unwrap_or(&line);
+            if status == CHATGPT_LOGIN_STATUS {
+                return true;
+            }
+
+            line.clear();
+            continue;
+        }
+
+        line.push(byte);
+        let status = line.strip_suffix(b"\r").unwrap_or(&line);
+
+        // Stop at the first different login type, before Codex can report a key excerpt.
+        if status.starts_with(LOGIN_STATUS_PREFIX) && !CHATGPT_LOGIN_STATUS.starts_with(status) {
+            return false;
+        }
+    }
+
+    false
+}
+
 fn prompt_input(prompt: &AssistantPrompt) -> Result<File, AssistantError> {
     if prompt.instructions.len() + prompt.input.len() > MAX_PROMPT_BYTES {
         return Err(AssistantError::ContextTooLarge);
@@ -390,6 +416,7 @@ pub(super) fn render_answer(
         let mut pages = passage.pages;
 
         if text.is_empty()
+            || has_inline_pdf_citation(text)
             || pages.is_empty()
             || pages.iter().any(|page| !supplied_pages.contains(page))
         {
@@ -401,7 +428,7 @@ pub(super) fn render_answer(
 
         let labels: Vec<_> = pages
             .iter()
-            .map(|page| format!("[PDF p. {page}]"))
+            .map(|page| format!("[{PDF_CITATION_LABEL} {PDF_CITATION_PAGE_MARKER} {page}]"))
             .collect();
         paragraphs.push(format!("{text}\n{}", labels.join(" ")));
         cited_pages.extend(pages);
@@ -409,6 +436,9 @@ pub(super) fn render_answer(
 
     let evidence_limit = terminal_text(answer.evidence_limit);
     let evidence_limit = evidence_limit.trim();
+    if has_inline_pdf_citation(evidence_limit) {
+        return Err(AssistantError::InvalidReply);
+    }
     if !evidence_limit.is_empty() {
         paragraphs.push(format!("Evidence limit\n{evidence_limit}"));
     }
@@ -421,6 +451,21 @@ pub(super) fn render_answer(
     cited_pages.dedup();
 
     Ok((paragraphs.join("\n\n"), cited_pages))
+}
+
+fn has_inline_pdf_citation(text: &str) -> bool {
+    // The application reserves this citation format for page numbers checked against its excerpts.
+    text.split('[').skip(1).any(|bracketed| {
+        let mut words = bracketed.split_whitespace();
+        let document_label = words.next().unwrap_or_default();
+        let page_marker = words
+            .next()
+            .and_then(|word| word.get(..PDF_CITATION_PAGE_MARKER.len()))
+            .unwrap_or_default();
+
+        document_label.eq_ignore_ascii_case(PDF_CITATION_LABEL)
+            && page_marker.eq_ignore_ascii_case(PDF_CITATION_PAGE_MARKER)
+    })
 }
 
 fn terminal_text(mut text: String) -> String {

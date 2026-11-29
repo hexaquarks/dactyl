@@ -10,8 +10,9 @@ use super::Assistant;
 use super::prompt::Turn;
 use super::session::Conversation;
 
-const MIN_COMPOSER_HEIGHT: u16 = 3;
+const COMPOSER_HEIGHT: u16 = 1;
 const MIN_HINTS_HEIGHT: u16 = 7;
+const HINT_ROWS: u16 = 2;
 const FULL_HINTS_WIDTH: u16 = 22;
 
 impl Assistant {
@@ -33,29 +34,23 @@ impl Assistant {
             return;
         };
 
-        let status = if self.is_pending() {
-            "Waiting for Codex. Esc cancels.".to_owned()
-        } else {
-            self.notice()
-                .map(|notice| notice.to_string())
-                .unwrap_or_default()
-        };
-        let feedback = wrapped(status).fg(accent);
-        let composer_height = u16::from(area.height >= MIN_COMPOSER_HEIGHT);
-        let hints_height = if area.height >= MIN_HINTS_HEIGHT {
-            2
+        let feedback = self.feedback().fg(accent);
+        let heading_height = u16::from(area.height > COMPOSER_HEIGHT);
+        let feedback_capacity = feedback_capacity(area);
+        let feedback_height = line_count(&feedback, area.width).min(feedback_capacity);
+        let hints_height = if area.height >= MIN_HINTS_HEIGHT
+            && feedback_capacity.saturating_sub(feedback_height) >= HINT_ROWS
+        {
+            HINT_ROWS
         } else {
             0
         };
-        let reserved_height = 1 + composer_height + hints_height;
-        let feedback_height =
-            line_count(&feedback, area.width).min(area.height.saturating_sub(reserved_height));
 
         let [heading, transcript, feedback_area, composer, hints] = Layout::vertical([
-            Constraint::Length(1),
+            Constraint::Length(heading_height),
             Constraint::Fill(1),
             Constraint::Length(feedback_height),
-            Constraint::Length(composer_height),
+            Constraint::Length(COMPOSER_HEIGHT),
             Constraint::Length(hints_height),
         ])
         .areas(area);
@@ -73,6 +68,28 @@ impl Assistant {
         );
         draw_hints(frame, hints, muted);
     }
+
+    pub(crate) fn feedback_fits(&self, area: Rect) -> bool {
+        line_count(&self.feedback(), area.width) <= feedback_capacity(area)
+    }
+
+    fn feedback(&self) -> Paragraph<'static> {
+        let status = if self.is_pending() {
+            "Waiting for Codex. Esc cancels.".to_owned()
+        } else {
+            self.notice()
+                .map(|notice| notice.to_string())
+                .unwrap_or_default()
+        };
+
+        wrapped(status)
+    }
+}
+
+fn feedback_capacity(area: Rect) -> u16 {
+    let heading_height = u16::from(area.height > COMPOSER_HEIGHT);
+
+    area.height.saturating_sub(heading_height + COMPOSER_HEIGHT)
 }
 
 fn draw_heading(

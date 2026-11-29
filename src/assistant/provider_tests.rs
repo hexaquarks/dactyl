@@ -52,6 +52,36 @@ fn an_api_only_login_does_not_start_exec() {
 }
 
 #[test]
+fn codex_accepts_a_complete_chatgpt_status_line_after_a_warning() {
+    let fixture = CliFixture::with_login(
+        "Warning: Codex has another command on PATH.\nLogged in using ChatGPT",
+        "touch \"$fixture/started\"; exit 19",
+    );
+
+    let error = runtime()
+        .block_on(fixture.codex().answer(&prompt()))
+        .unwrap_err();
+
+    assert_eq!(error, AssistantError::CodexFailed);
+    assert!(fixture.path.join("started").exists());
+}
+
+#[test]
+fn a_longer_status_line_with_the_chatgpt_prefix_does_not_start_exec() {
+    let fixture = CliFixture::with_login(
+        "Logged in using ChatGPT (unrecognized mode)",
+        "touch \"$fixture/started\"",
+    );
+
+    let error = runtime()
+        .block_on(fixture.codex().answer(&prompt()))
+        .unwrap_err();
+
+    assert_eq!(error, AssistantError::LoginRequired);
+    assert!(!fixture.path.join("started").exists());
+}
+
+#[test]
 fn missing_codex_is_recoverable() {
     let fixture = tempfile::tempdir().unwrap();
     let provider = Codex::for_test(fixture.path().join("missing"), WAIT_FOR_FIXTURE);
@@ -135,6 +165,41 @@ fn renderer_rejects_page_numbers_outside_the_supplied_evidence() {
         render_answer(answer, &[1, 3]),
         Err(AssistantError::InvalidReply)
     );
+}
+
+#[test]
+fn renderer_rejects_inline_pdf_citations_in_passages() {
+    for space in [' ', '\u{00a0}', '\u{202f}'] {
+        let answer = Answer {
+            passages: vec![Passage {
+                text: format!("Fabricated result [PDF{space}p. 99]."),
+                pages: vec![3],
+            }],
+            evidence_limit: String::new(),
+        };
+
+        assert_eq!(
+            render_answer(answer, &[1, 3]),
+            Err(AssistantError::InvalidReply),
+            "inline citation with {space:?}"
+        );
+    }
+}
+
+#[test]
+fn renderer_rejects_inline_pdf_citations_in_evidence_limits() {
+    for space in [' ', '\u{00a0}', '\u{202f}'] {
+        let answer = Answer {
+            passages: Vec::new(),
+            evidence_limit: format!("Fabricated result [PDF{space}p. 99]."),
+        };
+
+        assert_eq!(
+            render_answer(answer, &[1, 3]),
+            Err(AssistantError::InvalidReply),
+            "inline citation with {space:?}"
+        );
+    }
 }
 
 #[test]

@@ -79,6 +79,9 @@ fn draw_wide(frame: &mut Frame, area: Rect, workspace: &Workspace) {
 }
 
 fn draw_pane(frame: &mut Frame, area: Rect, workspace: &Workspace, pane: Focus) {
+    let focused = pane == workspace.focus;
+    let active_assistant = pane == Focus::Assistant && workspace.active_document().is_some();
+
     let title = match pane {
         Focus::Navigation => "Dactyl",
         Focus::Content if workspace.reader.is_some() => reader::TITLE,
@@ -90,6 +93,11 @@ fn draw_pane(frame: &mut Frame, area: Rect, workspace: &Workspace, pane: Focus) 
     };
 
     if area.width < MIN_BORDERED_WIDTH || area.height < MIN_BORDERED_HEIGHT {
+        if active_assistant {
+            draw_assistant(frame, area, workspace, focused);
+            return;
+        }
+
         if pane == Focus::Content {
             workspace.graphics.borrow_mut().clear();
         }
@@ -112,7 +120,6 @@ fn draw_pane(frame: &mut Frame, area: Rect, workspace: &Workspace, pane: Focus) 
         return;
     }
 
-    let focused = pane == workspace.focus;
     let title_color = if focused { ACCENT } else { TEXT };
     let border_color = if focused { ACCENT } else { DIVIDER };
     let border = Block::bordered()
@@ -125,6 +132,11 @@ fn draw_pane(frame: &mut Frame, area: Rect, workspace: &Workspace, pane: Focus) 
         .padding(Padding::horizontal(1));
 
     let inner = border.inner(area);
+    if active_assistant && !workspace.assistant.feedback_fits(inner) {
+        draw_assistant(frame, area, workspace, focused);
+        return;
+    }
+
     frame.render_widget(border, area);
 
     match pane {
