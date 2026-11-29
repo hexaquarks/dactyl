@@ -1,0 +1,410 @@
+use std::{
+    io::{self, Write},
+    num::{NonZeroU32, NonZeroUsize},
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver, TryRecvError},
+    },
+    thread::{self, JoinHandle},
+};
+
+use image::DynamicImage;
+use ratatui::{
+    Frame,
+    layout::{Rect, Size},
+};
+use ratatui_image::{Image, protocol::Protocol};
+
+#[path = "page_graphics/raster.rs"]
+mod raster;
+#[path = "page_graphics/terminal.rs"]
+mod terminal;
+
+use terminal::KittyTerminal;
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum GraphicsStatus<'a> {
+    Text,
+    Loading,
+    Failed(&'a str),
+    Pdf,
+}
+
+#[derive(Default)]
+pub struct PageGraphics {
+    terminal: Option<KittyTerminal>,
+    show_text: bool,
+    viewport: Option<PageViewport>,
+    raster: Option<Arc<DynamicImage>>,
+    job: Option<RenderJob>,
+    prepared: Option<(PageViewport, PreparedPage)>,
+    failure: Option<String>,
+    presented: Option<NonZeroU32>,
+    retired: Vec<NonZeroU32>,
+}
+
+impl PageGraphics {
+    /// Probe before the event loop starts reading terminal input.
+    pub fn detect() -> Self {
+        Self::with_terminal(KittyTerminal::detect())
+    }
+
+    fn with_terminal(terminal: Option<KittyTerminal>) -> Self {
+        Self {
+            terminal,
+            ..Self::default()
+        }
+    }
+
+    pub fn toggle(&mut self) -> bool {
+        if self.terminal.is_none() {
+            return false;
+        }
+
+        self.show_text = !self.show_text;
+        self.clear();
+
+        true
+    }
+
+    /// Return false when scrolling should be handled by the reader's text view.
+    pub fn scroll(&mut self, rows: i32) -> bool {
+        if self.failure.is_some() {
+            return false;
+        }
+
+        let Some(viewport) = self.viewport.as_mut() else {
+            return false;
+        };
+
+        let requested_row = viewport.scroll_row.saturating_add_signed(rows);
+        let max_row = self
+            .prepared
+            .as_ref()
+            .map_or(u32::MAX, |(_, image)| image.max_scroll_row);
+
+        viewport.scroll_row = requested_row.min(max_row);
+
+        true
+    }
+
+    pub fn is_pending(&self) -> bool {
+        self.job.is_some()
+    }
+
+    pub fn clear(&mut self) {
+        self.set_viewport(None);
+        self.set_presented(None);
+    }
+
+    /// Call with the center content rectangle, or clear when leaving the reader.
+    pub fn draw(
+        &mut self,
+        frame: &mut Frame,
+        area: Rect,
+        page: Option<(&Path, NonZeroUsize)>,
+    ) -> GraphicsStatus<'_> {
+        let viewport = self.viewport_for(area, page);
+        self.set_viewport(viewport);
+        self.receive_job();
+
+        if self.viewport.is_none() {
+            self.set_presented(None);
+            return GraphicsStatus::Text;
+        }
+
+        self.start_job();
+
+        // Keep the current slice visible while scrolling within the same page and pane size.
+        // Changing the physical page or resizing clears it in set_viewport.
+        if let Some((_, prepared)) = self.prepared.as_ref() {
+            let cells = prepared.protocol.size();
+            let x = area.x + area.width.saturating_sub(cells.width) / 2;
+            let target = Rect::new(x, area.y, cells.width, cells.height);
+            let image_id = prepared.id;
+
+            frame.render_widget(Image::new(&prepared.protocol), target);
+            self.set_presented(Some(image_id));
+
+            return GraphicsStatus::Pdf;
+        }
+
+        self.set_presented(None);
+
+        if let Some(error) = self.failure.as_deref() {
+            return GraphicsStatus::Failed(error);
+        }
+
+        GraphicsStatus::Loading
+    }
+
+    /// Flush after drawing a replacement and once more before leaving the alternate screen.
+    pub fn flush_retired(&mut self, writer: &mut impl Write) -> io::Result<()> {
+        let Some(terminal) = self.terminal else {
+            return Ok(());
+        };
+
+        if self.retired.is_empty() {
+            return Ok(());
+        }
+
+        for id in self.retired.drain(..) {
+            terminal.delete(writer, id)?;
+        }
+
+        writer.flush()
+    }
+
+    pub fn shutdown(&mut self, writer: &mut impl Write) -> io::Result<()> {
+        self.clear();
+        self.job = None;
+        self.flush_retired(writer)
+    }
+
+    fn viewport_for(
+        &self,
+        area: Rect,
+        page: Option<(&Path, NonZeroUsize)>,
+    ) -> Option<PageViewport> {
+        if self.terminal.is_none() || self.show_text || area.is_empty() {
+            return None;
+        }
+
+        let (path, page) = page?;
+        let source = PageSource::new(path, page);
+        let scroll_row = self
+            .viewport
+            .as_ref()
+            .filter(|viewport| viewport.source == source)
+            .map_or(0, |viewport| viewport.scroll_row);
+
+        Some(PageViewport {
+            source,
+            area: area.as_size(),
+            scroll_row,
+        })
+    }
+
+    fn set_viewport(&mut self, viewport: Option<PageViewport>) {
+        if self.viewport == viewport {
+            return;
+        }
+
+        let previous_source = self.viewport.as_ref().map(|view| &view.source);
+        let next_source = viewport.as_ref().map(|view| &view.source);
+        if previous_source != next_source {
+            if let Some(job) = self.job.as_ref() {
+                job.cancel();
+            }
+
+            self.raster = None;
+        }
+
+        if let Some((prepared_view, _)) = self.prepared.as_ref()
+            && !viewport
+                .as_ref()
+                .is_some_and(|next| prepared_view.same_geometry(next))
+        {
+            self.prepared = None;
+        }
+
+        self.failure = None;
+        self.viewport = viewport;
+    }
+
+    fn set_presented(&mut self, image: Option<NonZeroU32>) {
+        if self.presented == image {
+            return;
+        }
+
+        if let Some(previous) = self.presented {
+            self.retired.push(previous);
+        }
+
+        self.presented = image;
+    }
+
+    fn receive_job(&mut self) {
+        let Some(job) = self.job.as_ref() else {
+            return;
+        };
+
+        let output = match job.receive.try_recv() {
+            Ok(output) => output,
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => Err("PDF graphics worker stopped".into()),
+        };
+
+        let job = self.job.take().expect("the completed job is still active");
+        if job.cancelled.load(Ordering::Relaxed) {
+            return;
+        }
+
+        let Some(viewport) = self.viewport.as_mut() else {
+            return;
+        };
+
+        match output {
+            Ok(output) if viewport.source == job.viewport.source => {
+                self.raster = Some(output.raster);
+
+                if *viewport == job.viewport {
+                    viewport.scroll_row = output.prepared.scroll_row;
+                    self.prepared = Some((viewport.clone(), output.prepared));
+                }
+            }
+            Err(error) if *viewport == job.viewport => {
+                self.prepared = None;
+                self.failure = Some(error);
+            }
+            _ => {}
+        }
+    }
+
+    fn start_job(&mut self) {
+        let (Some(terminal), Some(viewport)) = (self.terminal, self.viewport.as_ref()) else {
+            return;
+        };
+
+        if self.job.is_some() || self.failure.is_some() {
+            return;
+        }
+
+        if self
+            .prepared
+            .as_ref()
+            .is_some_and(|(prepared_view, _)| prepared_view == viewport)
+        {
+            return;
+        }
+
+        match RenderJob::start(terminal, viewport.clone(), self.raster.clone()) {
+            Ok(job) => self.job = Some(job),
+            Err(error) => {
+                self.prepared = None;
+                self.failure = Some(format!("Could not start the PDF graphics worker: {error}"));
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PageSource {
+    pdf_path: PathBuf,
+    page: NonZeroUsize,
+}
+
+impl PageSource {
+    fn new(pdf_path: &Path, page: NonZeroUsize) -> Self {
+        Self {
+            pdf_path: pdf_path.to_owned(),
+            page,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PageViewport {
+    source: PageSource,
+    area: Size,
+    scroll_row: u32,
+}
+
+impl PageViewport {
+    fn same_geometry(&self, next: &Self) -> bool {
+        self.source == next.source && self.area == next.area
+    }
+}
+
+struct PreparedPage {
+    id: NonZeroU32,
+    protocol: Protocol,
+    scroll_row: u32,
+    max_scroll_row: u32,
+}
+
+struct RenderOutput {
+    raster: Arc<DynamicImage>,
+    prepared: PreparedPage,
+}
+
+struct RenderJob {
+    viewport: PageViewport,
+    cancelled: Arc<AtomicBool>,
+    receive: Receiver<Result<RenderOutput, String>>,
+    worker: Option<JoinHandle<()>>,
+}
+
+impl RenderJob {
+    fn start(
+        terminal: KittyTerminal,
+        viewport: PageViewport,
+        raster: Option<Arc<DynamicImage>>,
+    ) -> io::Result<Self> {
+        let (send, receive) = mpsc::channel();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let worker_cancelled = Arc::clone(&cancelled);
+        let worker_view = viewport.clone();
+
+        let worker = thread::Builder::new()
+            .name("pdf-graphics".into())
+            .spawn(move || {
+                let result = render_view(terminal, worker_view, raster, &worker_cancelled);
+                let _ = send.send(result.map_err(|error| error.to_string()));
+            })?;
+
+        Ok(Self {
+            viewport,
+            cancelled,
+            receive,
+            worker: Some(worker),
+        })
+    }
+
+    fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Relaxed);
+    }
+}
+
+impl Drop for RenderJob {
+    fn drop(&mut self) {
+        self.cancel();
+
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
+fn render_view(
+    terminal: KittyTerminal,
+    viewport: PageViewport,
+    cached_raster: Option<Arc<DynamicImage>>,
+    cancelled: &AtomicBool,
+) -> io::Result<RenderOutput> {
+    let raster = match cached_raster {
+        Some(raster) => raster,
+        None => Arc::new(raster::render(&viewport.source, cancelled)?),
+    };
+
+    raster::check_cancelled(cancelled)?;
+
+    let slice = terminal.slice(&raster, viewport.area, viewport.scroll_row)?;
+    let id = rand::random::<NonZeroU32>();
+    let protocol = terminal.encode(&raster, &slice, id)?;
+
+    let prepared = PreparedPage {
+        id,
+        protocol,
+        scroll_row: slice.scroll_row,
+        max_scroll_row: slice.max_scroll_row,
+    };
+
+    Ok(RenderOutput { raster, prepared })
+}
+
+#[cfg(test)]
+#[path = "page_graphics/tests.rs"]
+mod tests;

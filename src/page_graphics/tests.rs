@@ -1,0 +1,266 @@
+use std::{
+    io::Write,
+    num::{NonZeroU32, NonZeroUsize},
+    path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+};
+
+use image::{DynamicImage, GenericImageView};
+use ratatui::{
+    Terminal,
+    backend::TestBackend,
+    layout::{Rect, Size},
+};
+use ratatui_image::FontSize;
+
+use super::{
+    GraphicsStatus, PageGraphics, PageSource, PageViewport, RenderJob, RenderOutput, raster,
+    render_view, terminal::KittyTerminal,
+};
+
+const FIXTURE: &[u8] = include_bytes!("../../tests/fixtures/graphics-pages.pdf");
+
+#[test]
+fn poppler_rasterizes_only_the_requested_physical_page() {
+    let mut pdf = tempfile::NamedTempFile::new().unwrap();
+    pdf.write_all(FIXTURE).unwrap();
+
+    let first = PageSource::new(pdf.path(), NonZeroUsize::new(1).unwrap());
+    let second = PageSource::new(pdf.path(), NonZeroUsize::new(2).unwrap());
+    let cancelled = AtomicBool::new(false);
+
+    let portrait = raster::render(&first, &cancelled).unwrap();
+    let landscape = raster::render(&second, &cancelled).unwrap();
+
+    assert!(portrait.height() > portrait.width());
+    assert!(landscape.width() > landscape.height());
+    assert!(portrait.height() <= raster::MAX_IMAGE_EDGE_PIXELS + 1);
+    assert!(landscape.width() <= raster::MAX_IMAGE_EDGE_PIXELS + 1);
+
+    let portrait_figure = portrait.get_pixel(portrait.width() / 2, portrait.height() / 2);
+    let landscape_figure = landscape.get_pixel(landscape.width() / 2, landscape.height() / 2);
+    assert!(portrait_figure[0] > portrait_figure[1]);
+    assert!(landscape_figure[1] > landscape_figure[0]);
+}
+
+#[test]
+fn invalid_page_fails_without_returning_another_page() {
+    let mut pdf = tempfile::NamedTempFile::new().unwrap();
+    pdf.write_all(FIXTURE).unwrap();
+
+    let missing = PageSource::new(pdf.path(), NonZeroUsize::new(3).unwrap());
+    let error = raster::render(&missing, &AtomicBool::new(false)).unwrap_err();
+
+    assert!(error.to_string().contains("pdftoppm"));
+}
+
+#[test]
+fn viewport_fits_width_scrolls_to_the_end_and_reflows_after_resize() {
+    let font = FontSize::new(10, 20);
+    let portrait = Size::new(400, 600);
+
+    let top = raster::PageSlice::new(portrait, Size::new(20, 6), font, 0).unwrap();
+    let bottom = raster::PageSlice::new(portrait, Size::new(20, 6), font, u32::MAX).unwrap();
+    let resized = raster::PageSlice::new(portrait, Size::new(10, 12), font, u32::MAX).unwrap();
+
+    assert_eq!(top.cells, Size::new(20, 6));
+    assert_eq!(top.source_y, 0);
+    assert_eq!(bottom.source_y + bottom.source_height, 600);
+    assert_eq!(bottom.scroll_row, 9);
+    assert_eq!(resized.cells, Size::new(10, 8));
+    assert_eq!(resized.scroll_row, 0);
+    assert_eq!(resized.source_height, 600);
+}
+
+#[test]
+fn giant_viewports_have_a_bounded_graphics_canvas() {
+    let font = FontSize::new(11, 23);
+    let slice = raster::PageSlice::new(Size::new(800, 900), Size::new(u16::MAX, u16::MAX), font, 0)
+        .unwrap();
+
+    assert!(u32::from(slice.cells.width) * u32::from(font.width) <= raster::MAX_IMAGE_EDGE_PIXELS);
+    assert!(
+        u32::from(slice.cells.height) * u32::from(font.height) <= raster::MAX_IMAGE_EDGE_PIXELS
+    );
+}
+
+#[test]
+fn stale_images_and_failures_cannot_replace_a_new_page_or_size() {
+    let first = test_viewport("a.pdf", 1, Size::new(30, 12));
+    let other_paper = test_viewport("b.pdf", 1, Size::new(30, 12));
+    let next_page = test_viewport("a.pdf", 2, Size::new(30, 12));
+    let resized = test_viewport("a.pdf", 1, Size::new(10, 16));
+
+    for replacement in [other_paper, next_page, resized] {
+        let mut graphics = PageGraphics::with_terminal(Some(test_terminal()));
+        graphics.set_viewport(Some(first.clone()));
+        let send = pending_job(&mut graphics, &first);
+
+        graphics.set_viewport(Some(replacement.clone()));
+        send.send(Ok(test_render(&first))).unwrap();
+        graphics.receive_job();
+
+        assert!(
+            graphics.prepared.is_none(),
+            "obsolete image appeared for {replacement:?}"
+        );
+
+        let send = pending_job(&mut graphics, &first);
+        send.send(Err("obsolete error".into())).unwrap();
+        graphics.receive_job();
+
+        assert!(
+            graphics.failure.is_none(),
+            "obsolete error appeared for {replacement:?}"
+        );
+    }
+}
+
+#[test]
+fn a_job_cancelled_when_leaving_the_reader_cannot_appear_after_reopening() {
+    let page = test_viewport("a.pdf", 1, Size::new(30, 12));
+    let mut graphics = PageGraphics::with_terminal(Some(test_terminal()));
+    graphics.set_viewport(Some(page.clone()));
+    let send = pending_job(&mut graphics, &page);
+
+    graphics.clear();
+    graphics.set_viewport(Some(page.clone()));
+
+    assert!(
+        graphics
+            .job
+            .as_ref()
+            .unwrap()
+            .cancelled
+            .load(Ordering::Relaxed)
+    );
+
+    send.send(Ok(test_render(&page))).unwrap();
+    graphics.receive_job();
+
+    assert!(graphics.prepared.is_none());
+    assert!(!graphics.is_pending());
+}
+
+#[test]
+fn toggle_returns_to_text_and_can_request_pdf_again() {
+    let area = Rect::new(0, 0, 24, 8);
+    let mut graphics = PageGraphics::with_terminal(Some(test_terminal()));
+    let mut terminal = Terminal::new(TestBackend::new(area.width, area.height)).unwrap();
+    let viewport = test_viewport("paper.pdf", 1, area.as_size());
+    let page = Some((viewport.source.pdf_path.as_path(), viewport.source.page));
+
+    graphics.set_viewport(Some(viewport.clone()));
+    let send = pending_job(&mut graphics, &viewport);
+    send.send(Ok(test_render(&viewport))).unwrap();
+    terminal
+        .draw(|frame| {
+            assert_eq!(graphics.draw(frame, area, page), GraphicsStatus::Pdf);
+        })
+        .unwrap();
+
+    assert!(graphics.toggle());
+    terminal
+        .draw(|frame| {
+            assert_eq!(graphics.draw(frame, area, page), GraphicsStatus::Text);
+        })
+        .unwrap();
+
+    assert!(graphics.toggle());
+    terminal
+        .draw(|frame| {
+            assert_eq!(graphics.draw(frame, area, page), GraphicsStatus::Loading);
+        })
+        .unwrap();
+}
+
+#[test]
+fn unsupported_terminal_draws_text_without_starting_poppler() {
+    let mut graphics = PageGraphics::default();
+    let mut terminal = Terminal::new(TestBackend::new(24, 8)).unwrap();
+    let pdf_path = Path::new("missing.pdf");
+
+    terminal
+        .draw(|frame| {
+            let status = graphics.draw(
+                frame,
+                Rect::new(0, 0, 24, 8),
+                Some((pdf_path, NonZeroUsize::new(1).unwrap())),
+            );
+            assert_eq!(status, GraphicsStatus::Text);
+        })
+        .unwrap();
+
+    assert!(!graphics.is_pending());
+}
+
+#[test]
+fn retiring_kitty_images_frees_only_dactyl_image_data() {
+    let id = NonZeroU32::new(41).unwrap();
+    let mut output = Vec::new();
+    let mut graphics = PageGraphics::with_terminal(Some(test_terminal()));
+    graphics.presented = Some(id);
+
+    graphics.clear();
+    graphics.flush_retired(&mut output).unwrap();
+
+    let wire = String::from_utf8(output).unwrap();
+    assert!(wire.contains("a=d"));
+    assert!(wire.contains("d=I"));
+    assert!(wire.contains("i=41"));
+}
+
+#[test]
+fn cancellation_prevents_starting_poppler() {
+    let missing = PageSource::new(Path::new("missing.pdf"), NonZeroUsize::new(1).unwrap());
+    let error = raster::render(&missing, &AtomicBool::new(true)).unwrap_err();
+
+    assert_eq!(error.kind(), std::io::ErrorKind::Interrupted);
+}
+
+fn test_terminal() -> KittyTerminal {
+    KittyTerminal {
+        cell: FontSize::new(10, 20),
+        tmux: false,
+        compress: false,
+    }
+}
+
+fn test_viewport(path: &str, page: usize, area: Size) -> PageViewport {
+    PageViewport {
+        source: PageSource::new(Path::new(path), NonZeroUsize::new(page).unwrap()),
+        area,
+        scroll_row: 0,
+    }
+}
+
+fn pending_job(
+    graphics: &mut PageGraphics,
+    viewport: &PageViewport,
+) -> mpsc::Sender<Result<RenderOutput, String>> {
+    let (send, receive) = mpsc::channel();
+
+    graphics.job = Some(RenderJob {
+        viewport: viewport.clone(),
+        cancelled: Arc::new(AtomicBool::new(false)),
+        receive,
+        worker: None,
+    });
+
+    send
+}
+
+fn test_render(viewport: &PageViewport) -> RenderOutput {
+    let image = Arc::new(DynamicImage::new_rgb8(40, 40));
+    render_view(
+        test_terminal(),
+        viewport.clone(),
+        Some(image),
+        &AtomicBool::new(false),
+    )
+    .unwrap()
+}
