@@ -11,6 +11,7 @@ use std::{
 };
 
 use image::DynamicImage;
+use lru::LruCache;
 use ratatui::{
     Frame,
     layout::{Rect, Size},
@@ -24,6 +25,9 @@ mod terminal;
 
 use terminal::KittyTerminal;
 
+// Keep the active page and two neighbors without caching viewport-specific uploads.
+const RASTER_CACHE_PAGES: NonZeroUsize = NonZeroUsize::new(3).unwrap();
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum GraphicsStatus<'a> {
     Text,
@@ -32,17 +36,22 @@ pub enum GraphicsStatus<'a> {
     Pdf,
 }
 
-#[derive(Default)]
 pub struct PageGraphics {
     terminal: Option<KittyTerminal>,
     show_text: bool,
     viewport: Option<PageViewport>,
-    raster: Option<Arc<DynamicImage>>,
+    rasters: LruCache<NonZeroUsize, Arc<DynamicImage>>,
     job: Option<RenderJob>,
     prepared: Option<(PageViewport, PreparedPage)>,
     failure: Option<String>,
     presented: Option<NonZeroU32>,
     retired: Vec<NonZeroU32>,
+}
+
+impl Default for PageGraphics {
+    fn default() -> Self {
+        Self::with_terminal(None)
+    }
 }
 
 impl PageGraphics {
@@ -54,7 +63,14 @@ impl PageGraphics {
     fn with_terminal(terminal: Option<KittyTerminal>) -> Self {
         Self {
             terminal,
-            ..Self::default()
+            show_text: false,
+            viewport: None,
+            rasters: LruCache::new(RASTER_CACHE_PAGES),
+            job: None,
+            prepared: None,
+            failure: None,
+            presented: None,
+            retired: Vec::new(),
         }
     }
 
@@ -194,12 +210,16 @@ impl PageGraphics {
 
         let previous_source = self.viewport.as_ref().map(|view| &view.source);
         let next_source = viewport.as_ref().map(|view| &view.source);
-        if previous_source != next_source {
-            if let Some(job) = self.job.as_ref() {
-                job.cancel();
-            }
+        if previous_source != next_source
+            && let Some(job) = self.job.as_ref()
+        {
+            job.cancel();
+        }
 
-            self.raster = None;
+        let previous_pdf = previous_source.map(|source| &source.pdf_path);
+        let next_pdf = next_source.map(|source| &source.pdf_path);
+        if previous_pdf != next_pdf {
+            self.rasters.clear();
         }
 
         if let Some((prepared_view, _)) = self.prepared.as_ref()
@@ -248,7 +268,7 @@ impl PageGraphics {
 
         match output {
             Ok(output) if viewport.source == job.viewport.source => {
-                self.raster = Some(output.raster);
+                self.rasters.put(viewport.source.page, output.raster);
 
                 if *viewport == job.viewport {
                     viewport.scroll_row = output.prepared.scroll_row;
@@ -280,7 +300,8 @@ impl PageGraphics {
             return;
         }
 
-        match RenderJob::start(terminal, viewport.clone(), self.raster.clone()) {
+        let cached_raster = self.rasters.get(&viewport.source.page).cloned();
+        match RenderJob::start(terminal, viewport.clone(), cached_raster) {
             Ok(job) => self.job = Some(job),
             Err(error) => {
                 self.prepared = None;

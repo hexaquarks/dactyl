@@ -7,6 +7,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
+    time::Duration,
 };
 
 use image::{DynamicImage, GenericImageView};
@@ -147,6 +148,78 @@ fn a_job_cancelled_when_leaving_the_reader_cannot_appear_after_reopening() {
 }
 
 #[test]
+fn revisiting_a_page_reuses_the_raster_after_page_turns_and_resize() {
+    let wide = Size::new(30, 12);
+    let narrow = Size::new(16, 15);
+    let first = test_viewport("paper.pdf", 1, wide);
+    let second = test_viewport("paper.pdf", 2, wide);
+    let revisit = test_viewport("paper.pdf", 1, narrow);
+    let mut graphics = PageGraphics::with_terminal(Some(test_terminal()));
+
+    let first_raster = complete_page(&mut graphics, &first);
+    complete_page(&mut graphics, &second);
+
+    graphics.set_viewport(Some(revisit));
+    graphics.start_job();
+    let output = graphics
+        .job
+        .as_ref()
+        .unwrap()
+        .receive
+        .recv_timeout(Duration::from_secs(5))
+        .unwrap()
+        .unwrap();
+
+    assert!(Arc::ptr_eq(&first_raster, &output.raster));
+}
+
+#[test]
+fn resizing_a_pending_page_keeps_one_raster_job() {
+    let original = test_viewport("paper.pdf", 1, Size::new(30, 12));
+    let resized = test_viewport("paper.pdf", 1, Size::new(16, 15));
+    let mut graphics = PageGraphics::with_terminal(Some(test_terminal()));
+    graphics.set_viewport(Some(original.clone()));
+    let send = pending_job(&mut graphics, &original);
+
+    graphics.set_viewport(Some(resized.clone()));
+    graphics.start_job();
+    let first_render = test_render(&original);
+    let expected_raster = first_render.raster.clone();
+    send.send(Ok(first_render)).unwrap();
+    graphics.receive_job();
+
+    assert!(graphics.prepared.is_none());
+
+    graphics.start_job();
+    let job = graphics.job.as_ref().unwrap();
+    assert_eq!(job.viewport, resized);
+    let output = job
+        .receive
+        .recv_timeout(Duration::from_secs(5))
+        .unwrap()
+        .unwrap();
+
+    assert!(Arc::ptr_eq(&expected_raster, &output.raster));
+}
+
+#[test]
+fn raster_cache_evicts_the_oldest_page_and_clears_for_a_new_pdf() {
+    let area = Size::new(20, 10);
+    let mut graphics = PageGraphics::with_terminal(Some(test_terminal()));
+
+    for page in 1..=4 {
+        complete_page(&mut graphics, &test_viewport("first.pdf", page, area));
+    }
+
+    assert_eq!(graphics.rasters.len(), 3);
+    assert!(graphics.rasters.peek(&NonZeroUsize::MIN).is_none());
+
+    graphics.set_viewport(Some(test_viewport("second.pdf", 4, area)));
+
+    assert!(graphics.rasters.is_empty());
+}
+
+#[test]
 fn toggle_returns_to_text_and_can_request_pdf_again() {
     let area = Rect::new(0, 0, 24, 8);
     let mut graphics = PageGraphics::with_terminal(Some(test_terminal()));
@@ -263,4 +336,16 @@ fn test_render(viewport: &PageViewport) -> RenderOutput {
         &AtomicBool::new(false),
     )
     .unwrap()
+}
+
+fn complete_page(graphics: &mut PageGraphics, viewport: &PageViewport) -> Arc<DynamicImage> {
+    graphics.set_viewport(Some(viewport.clone()));
+    let send = pending_job(graphics, viewport);
+    let output = test_render(viewport);
+    let raster = output.raster.clone();
+
+    send.send(Ok(output)).unwrap();
+    graphics.receive_job();
+
+    raster
 }
