@@ -100,9 +100,7 @@ impl Discovery {
                 self.text.clear();
                 self.queue_query(false);
             }
-            KeyCode::Char('r') if matches!(self.results, Results::Failed(_)) => {
-                self.queue_query(true)
-            }
+            KeyCode::Char('r') if self.can_retry() => self.queue_query(true),
             _ if *focus == Focus::Navigation => match self.tree.handle_key(key) {
                 TreeAction::Dashboard => return Some(Action::ShowDashboard),
                 TreeAction::Browse(index) => {
@@ -175,6 +173,10 @@ impl Discovery {
             Results::Loaded(papers) => papers.get(self.result_cursor),
             _ => None,
         }
+    }
+
+    pub(super) fn can_retry(&self) -> bool {
+        matches!(self.results, Results::Failed(_))
     }
 
     pub(super) fn is_editing(&self) -> bool {

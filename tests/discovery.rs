@@ -195,11 +195,46 @@ fn short_results_keep_retry_visible_when_the_error_wraps() {
 
     let screen = render(&workspace, 50, 8);
     assert!(screen.contains("Could not load papers"), "{screen}");
-    assert!(screen.contains("Retry with r"), "{screen}");
+    assert!(retry_is_first_in_footer(&screen), "{screen}");
 
     press(&mut workspace, KeyCode::Char('r'));
     let retry = workspace.take_discovery_update().unwrap();
     assert_eq!(parameter(&retry, "search_query"), "cat:astro-ph.GA");
+}
+
+#[test]
+fn long_query_failure_keeps_retry_and_error_at_96_by_8() {
+    assert_long_query_failure(96, 8);
+}
+
+#[test]
+fn long_query_failure_keeps_retry_and_error_at_36_by_7() {
+    assert_long_query_failure(36, 7);
+}
+
+fn assert_long_query_failure(width: u16, height: u16) {
+    let mut workspace = Workspace::default();
+    browse_galaxies(&mut workspace);
+    press(&mut workspace, KeyCode::Char('/'));
+    type_text(
+        &mut workspace,
+        "galaxy formation and mergers in the early universe",
+    );
+    press(&mut workspace, KeyCode::Enter);
+
+    let request = workspace.take_discovery_update().unwrap();
+    let previous_generation = request.generation;
+    complete(&mut workspace, request, API_ERROR);
+
+    let screen = render(&workspace, width, height);
+    assert!(retry_is_first_in_footer(&screen), "{screen}");
+    assert!(screen.contains("arXiv rejected the query"), "{screen}");
+    assert!(screen.contains("Could not load papers"), "{screen}");
+
+    press(&mut workspace, KeyCode::Char('r'));
+    let retry = workspace.take_discovery_update().unwrap();
+    assert_ne!(retry.generation, previous_generation);
+    assert_eq!(parameter(&retry, "sortBy"), "relevance");
 }
 
 #[test]
@@ -262,6 +297,19 @@ fn type_text(workspace: &mut Workspace, text: &str) {
 fn press(workspace: &mut Workspace, key: KeyCode) {
     let flow = workspace.handle_key(KeyEvent::new(key, KeyModifiers::NONE));
     assert_eq!(flow, ControlFlow::Continue(()));
+}
+
+fn retry_is_first_in_footer(screen: &str) -> bool {
+    let footer = screen
+        .lines()
+        .rfind(|line| !line.trim().is_empty())
+        .unwrap();
+
+    footer
+        .trim_matches('"')
+        .split_whitespace()
+        .take(2)
+        .eq(["r", "Retry"])
 }
 
 fn render(workspace: &Workspace, width: u16, height: u16) -> String {

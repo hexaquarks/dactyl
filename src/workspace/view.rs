@@ -19,6 +19,7 @@ const MIN_BORDERED_WIDTH: u16 = 16;
 const MIN_BORDERED_HEIGHT: u16 = 4;
 const NAVIGATION_ROWS: u16 = 2;
 const STATUS_HEIGHT: u16 = 1;
+const RETRY_HINT: (&str, &str) = ("r", "Retry");
 
 const BACKGROUND: Color = Color::Rgb(17, 19, 24);
 pub(super) const SELECTION: Color = Color::Rgb(31, 42, 61);
@@ -174,8 +175,8 @@ fn draw_status(frame: &mut Frame, area: Rect, workspace: &Workspace) {
     let plain_hints = hints.iter().map(|(key, action)| format!("{key} {action}"));
     let plain = Line::from(plain_hints.collect::<Vec<_>>().join("  "));
 
-    if !workspace.discovery.is_editing() {
-        hints.insert(1, ("Shift+Tab", "Back"));
+    if let Some(tab) = hints.iter().position(|(key, _)| *key == "Tab") {
+        hints.insert(tab + 1, ("Shift+Tab", "Back"));
     }
     let full = shortcut_line(&hints);
 
@@ -187,8 +188,14 @@ fn draw_status(frame: &mut Frame, area: Rect, workspace: &Workspace) {
     } else if plain.width() <= width {
         plain
     } else {
-        let keys: Vec<_> = hints.iter().map(|(key, _)| *key).collect();
-        Line::from(keys.join("  "))
+        let keys = hints.iter().map(|&(key, action)| {
+            if (key, action) == RETRY_HINT {
+                format!("{key} {action}")
+            } else {
+                key.to_owned()
+            }
+        });
+        Line::from(keys.collect::<Vec<_>>().join("  "))
     };
 
     frame.render_widget(Paragraph::new(line), area);
@@ -200,7 +207,12 @@ fn bindings(workspace: &Workspace) -> Vec<(&'static str, &'static str)> {
     }
 
     let discovering = workspace.destination == Destination::Discover && workspace.reader.is_none();
-    let mut hints = vec![("Tab", "Focus")];
+    let mut hints = Vec::new();
+    if discovering && workspace.discovery.can_retry() {
+        hints.push(RETRY_HINT);
+    }
+
+    hints.push(("Tab", "Focus"));
     match workspace.focus {
         Focus::Navigation if discovering => hints.extend([
             ("↑↓", "Navigate"),
@@ -235,11 +247,11 @@ fn append_content_shortcuts(hints: &mut Vec<(&'static str, &'static str)>, works
                 ("p", "PDF path"),
             ]);
         } else if reader.can_retry() {
-            hints.push(("r", "Retry"));
+            hints.push(RETRY_HINT);
         }
     } else if workspace.destination == Destination::Dashboard {
         if workspace.dashboard.can_retry() {
-            hints.push(("r", "Retry"));
+            hints.push(RETRY_HINT);
         } else if workspace.dashboard.has_papers() {
             hints.extend([("↑↓", "Select"), ("Enter", "Open")]);
         }

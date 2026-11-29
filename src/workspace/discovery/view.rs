@@ -13,6 +13,7 @@ use crate::workspace::view::{ACCENT, MUTED, SELECTION, TEXT, draw_empty_state};
 
 pub(in crate::workspace) const TITLE: &str = "Results";
 const TREE_INDENT: usize = 2;
+const FAILED_RESULT_ROWS: u16 = 2;
 
 pub(in crate::workspace) fn draw_tree(frame: &mut Frame, area: Rect, discovery: &Discovery) {
     if area.is_empty() {
@@ -37,7 +38,7 @@ pub(in crate::workspace) fn draw_tree(frame: &mut Frame, area: Rect, discovery: 
         heading.extend(wrap(&label, area.width.into(), style));
     }
 
-    let body = draw_heading(frame, area, heading);
+    let body = draw_heading(frame, area, heading, 1);
     let visible = tree.visible(filter);
     if visible.is_empty() {
         draw_empty_state(frame, body, "No matching subjects");
@@ -100,8 +101,15 @@ pub(in crate::workspace) fn draw_results(frame: &mut Frame, area: Rect, discover
         return;
     }
 
+    let editing_search = matches!(&discovery.input, Some(Input::Search(_)));
+    let minimum_body_rows = if discovery.can_retry() && !editing_search {
+        FAILED_RESULT_ROWS
+    } else {
+        1
+    };
+
     let header = results_heading(discovery, area.width);
-    let body = draw_heading(frame, area, header);
+    let body = draw_heading(frame, area, header, minimum_body_rows);
 
     match &discovery.results {
         Results::Idle => draw_empty_state(
@@ -115,7 +123,7 @@ pub(in crate::workspace) fn draw_results(frame: &mut Frame, area: Rect, discover
         }
         Results::Loaded(papers) => draw_papers(frame, body, papers, discovery.result_cursor),
         Results::Failed(reason) => {
-            let message = format!("Could not load papers  /  Retry with r\n{reason}");
+            let message = format!("Could not load papers\n{reason}");
             draw_empty_state(frame, body, &message);
         }
     }
@@ -156,11 +164,18 @@ fn results_heading(discovery: &Discovery, width: u16) -> Vec<Line<'static>> {
     lines
 }
 
-fn draw_heading(frame: &mut Frame, area: Rect, mut lines: Vec<Line<'static>>) -> Rect {
+fn draw_heading(
+    frame: &mut Frame,
+    area: Rect,
+    mut lines: Vec<Line<'static>>,
+    minimum_body_rows: u16,
+) -> Rect {
     if area.height > 3 {
         lines.push(Line::default());
     }
-    let height = lines.len().min(usize::from(area.height.saturating_sub(1)));
+    let height = lines
+        .len()
+        .min(usize::from(area.height.saturating_sub(minimum_body_rows)));
     let [heading, body] =
         Layout::vertical([Constraint::Length(height as u16), Constraint::Fill(1)]).areas(area);
     frame.render_widget(Paragraph::new(lines), heading);
