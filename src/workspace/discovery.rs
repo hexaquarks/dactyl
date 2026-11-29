@@ -1,17 +1,19 @@
 mod form;
+mod mouse;
 mod tree;
 pub(super) mod view;
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind};
+use ratatui::layout::Rect;
 
 use crate::{
     arxiv::{Completion, Query, Request},
     paper::Paper,
 };
 
-use self::tree::SubjectTree;
+use self::{mouse::Target, tree::SubjectTree};
 
 #[derive(Default)]
 pub(super) struct Discovery {
@@ -26,6 +28,7 @@ pub(super) struct Discovery {
     results: Results,
     result_cursor: usize,
     abstract_scroll: Cell<Option<u16>>,
+    hits: RefCell<mouse::HitAreas>,
 }
 
 pub(super) enum Action {
@@ -139,6 +142,65 @@ impl Discovery {
         None
     }
 
+    pub(super) fn handle_mouse(
+        &mut self,
+        mouse: MouseEvent,
+        screen: Rect,
+    ) -> (bool, Option<Action>) {
+        let Some(target) = self.hits.get_mut().target(mouse, screen) else {
+            return (false, None);
+        };
+
+        let direction = if mouse.kind == MouseEventKind::ScrollUp {
+            KeyCode::Up
+        } else {
+            KeyCode::Down
+        };
+
+        let action = match target {
+            Target::Cancel => self.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)),
+            Target::Primary if self.input.is_some() => {
+                self.apply_input();
+                None
+            }
+            Target::Primary if self.pane == Pane::Papers && self.can_retry() => {
+                self.handle_picker_key(KeyCode::Char('r'))
+            }
+            Target::Primary => self.handle_picker_key(KeyCode::Enter),
+            Target::Abstract => {
+                self.handle_abstract_key(KeyEvent::new(direction, KeyModifiers::NONE));
+                None
+            }
+            _ if self.input.is_some() => None,
+            Target::Field(pane) => {
+                self.begin_input(pane);
+                None
+            }
+            Target::Choice(pane, index) => {
+                self.pane = pane;
+                match pane {
+                    Pane::Categories => self.tree.cursor = Some(index),
+                    Pane::Papers => self.result_cursor = index,
+                }
+
+                self.handle_picker_key(KeyCode::Enter)
+            }
+            Target::Scroll(pane) => {
+                self.pane = pane;
+                self.handle_picker_key(direction)
+            }
+        };
+
+        (true, action)
+    }
+
+    fn begin_input(&mut self, pane: Pane) {
+        self.input = Some(match pane {
+            Pane::Categories => Input::Filter(self.tree.filter.clone()),
+            Pane::Papers => Input::Search(self.text.clone()),
+        });
+    }
+
     fn handle_abstract_key(&mut self, key: KeyEvent) -> bool {
         let scroll = self.abstract_scroll.get_mut();
         let Some(offset) = scroll else {
@@ -162,8 +224,8 @@ impl Discovery {
     fn handle_picker_key(&mut self, key: KeyCode) -> Option<Action> {
         match key {
             KeyCode::Esc => return Some(Action::Dismiss),
-            KeyCode::Char('/') => self.input = Some(Input::Search(self.text.clone())),
-            KeyCode::Char('f') => self.input = Some(Input::Filter(self.tree.filter.clone())),
+            KeyCode::Char('/') => self.begin_input(Pane::Papers),
+            KeyCode::Char('f') => self.begin_input(Pane::Categories),
             KeyCode::Char('g') => {
                 self.subject = None;
                 self.pane = Pane::Papers;

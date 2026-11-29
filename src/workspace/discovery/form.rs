@@ -141,8 +141,12 @@ impl FormLayout {
         [cancel, action]
     }
 
-    pub(super) fn draw_buttons(&self, frame: &mut Frame, cancel_label: &str, action: Option<&str>) {
-        let [cancel, primary] = self.button_areas(action);
+    pub(super) fn draw_buttons(
+        frame: &mut Frame,
+        [cancel, primary]: [Rect; 2],
+        cancel_label: &str,
+        action: Option<&str>,
+    ) {
         draw_button(frame, cancel, cancel_label, false);
         if let Some(label) = action {
             draw_button(frame, primary, label, true);

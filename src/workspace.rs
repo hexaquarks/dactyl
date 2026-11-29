@@ -237,7 +237,12 @@ impl Workspace {
     }
 
     fn handle_discovery_key(&mut self, key: KeyEvent) {
-        match self.discovery.handle_key(key) {
+        let action = self.discovery.handle_key(key);
+        self.apply_discovery_action(action);
+    }
+
+    fn apply_discovery_action(&mut self, action: Option<discovery::Action>) {
+        match action {
             Some(discovery::Action::Dismiss) => self.discover_open = false,
             Some(discovery::Action::OpenPaper(paper)) => {
                 // Selecting the paper already open just returns to the reader.

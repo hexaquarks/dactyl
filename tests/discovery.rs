@@ -1,17 +1,20 @@
 use std::{
     io::{BufRead, BufReader, Write},
     net::TcpListener,
+    num::NonZeroU32,
     ops::ControlFlow,
     thread,
     time::{Duration, Instant},
 };
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use dactyl::{
     arxiv::{Completion, Request, parse_feed},
+    paper::PaperId,
+    theme,
     workspace::Workspace,
 };
-use ratatui::{Terminal, backend::TestBackend};
+use ratatui::{Terminal, backend::TestBackend, buffer::Buffer, layout::Position, style::Modifier};
 
 const PAPERS: &str = include_str!("fixtures/arxiv/papers.xml");
 const EMPTY: &str = include_str!("fixtures/arxiv/empty.xml");
@@ -413,6 +416,7 @@ fn assert_short_paper_hints(width: u16, height: u16) {
 
     let footer = screen
         .lines()
+        .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "))
         .find(|line| line.contains("a Abstract"))
         .unwrap_or_else(|| {
             panic!("The abstract shortcut is missing at {width}×{height}\n{screen}")
@@ -605,4 +609,166 @@ fn picker_vim_movement_matches_arrows_and_restores_paper_focus() {
     press(&mut workspace, KeyCode::BackTab);
     let papers = render(&workspace, 55, 15);
     assert!(papers.contains("Papers  1 of 2"), "{papers}");
+}
+
+#[test]
+fn picker_mouse_activates_categories_and_ignores_clicks_through_the_modal() {
+    let mut workspace = Workspace::default();
+    let mut terminal = Terminal::new(TestBackend::new(132, 42)).unwrap();
+    open_shortcut(&mut workspace);
+
+    mouse_at(&mut workspace, &mut terminal, "Physics", LEFT_CLICK);
+    mouse_at(&mut workspace, &mut terminal, "Astrophysics", LEFT_CLICK);
+    mouse_at(&mut workspace, &mut terminal, "Galaxies", LEFT_CLICK);
+    let request = workspace.take_discovery_update().unwrap();
+    assert_eq!(parameter(&request, "search_query"), "cat:astro-ph.GA");
+    complete(&mut workspace, request, PAPERS);
+
+    assert!(!mouse_at(
+        &mut workspace,
+        &mut terminal,
+        "Dashboard",
+        LEFT_CLICK
+    ));
+    mouse_at(
+        &mut workspace,
+        &mut terminal,
+        "Ana Example",
+        MouseEventKind::ScrollDown,
+    );
+    assert_eq!(
+        workspace.selected_paper().unwrap().id.to_string(),
+        "astro-ph/9901234v2"
+    );
+
+    mouse_at(&mut workspace, &mut terminal, "Cancel", LEFT_CLICK);
+    let dashboard = render(&workspace, 132, 42);
+    assert!(!dashboard.contains("Papers  2 of 2"), "{dashboard}");
+
+    open_shortcut(&mut workspace);
+    let picker = render(&workspace, 132, 42);
+    assert!(picker.contains("Papers  2 of 2"), "{picker}");
+}
+
+#[test]
+fn compact_picker_clicks_wrapped_rows_after_the_list_scrolls() {
+    const COUNT: u32 = 18;
+    let mut workspace = Workspace::default();
+    let request = browse_galaxies(&mut workspace);
+    let original = parse_feed(PAPERS).unwrap().remove(0);
+
+    let papers = (1..=COUNT)
+        .map(|number| {
+            let mut paper = original.clone();
+            paper.id = PaperId::new(format!("2501.{number:05}"), NonZeroU32::MIN);
+            paper.title = format!(
+                "Paper {number} measures the age of nearby galaxies with repeat observations"
+            );
+            paper.authors = vec![format!("Author {number}")];
+            paper
+        })
+        .collect();
+    workspace.finish_discovery(Completion {
+        generation: request.generation,
+        result: Ok(papers),
+    });
+
+    press(&mut workspace, KeyCode::End);
+    let mut terminal = Terminal::new(TestBackend::new(55, 15)).unwrap();
+    mouse_at(
+        &mut workspace,
+        &mut terminal,
+        "Author 18",
+        MouseEventKind::ScrollUp,
+    );
+    assert!(
+        workspace
+            .selected_paper()
+            .unwrap()
+            .title
+            .starts_with("Paper 17")
+    );
+
+    mouse_at(&mut workspace, &mut terminal, "Author 18", LEFT_CLICK);
+    let reader = render(&workspace, 55, 15);
+    assert!(reader.contains("Paper 18"), "{reader}");
+    assert!(!reader.contains("Papers  18 of 18"), "{reader}");
+
+    press(&mut workspace, KeyCode::Esc);
+    let picker = render(&workspace, 55, 15);
+    assert!(picker.contains("Papers  18 of 18"), "{picker}");
+}
+
+const LEFT_CLICK: MouseEventKind = MouseEventKind::Down(MouseButton::Left);
+
+fn mouse_at(
+    workspace: &mut Workspace,
+    terminal: &mut Terminal<TestBackend>,
+    label: &str,
+    kind: MouseEventKind,
+) -> bool {
+    terminal.draw(|frame| workspace.draw(frame)).unwrap();
+    let buffer = terminal.backend().buffer();
+    let position = find_label(buffer, label);
+    let mouse = MouseEvent {
+        kind,
+        column: position.x,
+        row: position.y,
+        modifiers: KeyModifiers::NONE,
+    };
+    workspace.handle_mouse(mouse, buffer.area)
+}
+
+fn find_label(buffer: &Buffer, label: &str) -> Position {
+    let length = label.chars().count() as u16;
+
+    for row in buffer.area.rows() {
+        for x in row.left()..=row.right().saturating_sub(length) {
+            let matches = (x..x + length)
+                .flat_map(|column| buffer[(column, row.y)].symbol().chars())
+                .eq(label.chars());
+            if matches {
+                return Position::new(x, row.y);
+            }
+        }
+    }
+
+    panic!("Missing hit target {label:?}\n{buffer:?}");
+}
+
+#[test]
+fn paper_selection_keeps_metadata_muted_and_separates_records_when_there_is_room() {
+    let mut workspace = Workspace::default();
+    let request = browse_galaxies(&mut workspace);
+    complete(&mut workspace, request, PAPERS);
+
+    let mut terminal = Terminal::new(TestBackend::new(132, 42)).unwrap();
+    terminal.draw(|frame| workspace.draw(frame)).unwrap();
+    let buffer = terminal.backend().buffer();
+
+    let title = &buffer[find_label(buffer, "Galaxies & their neighbors")];
+    assert_eq!(title.bg, theme::SELECTION);
+    assert!(title.modifier.contains(Modifier::BOLD));
+
+    let authors = find_label(buffer, "Ana Example");
+    let metadata = &buffer[authors];
+    assert_eq!(metadata.bg, theme::SELECTION);
+    assert_eq!(metadata.fg, theme::MUTED);
+    assert!(!metadata.modifier.contains(Modifier::BOLD));
+
+    let next = find_label(buffer, "Historical survey of galaxies");
+    assert_eq!(next.y, authors.y + 2);
+
+    let gap = Position::new(authors.x, authors.y + 1);
+    assert_eq!(buffer[gap].bg, theme::DIALOG_BACKGROUND);
+
+    let mouse = MouseEvent {
+        kind: LEFT_CLICK,
+        column: gap.x,
+        row: gap.y,
+        modifiers: KeyModifiers::NONE,
+    };
+    assert!(!workspace.handle_mouse(mouse, buffer.area));
+    let picker = render(&workspace, 132, 42);
+    assert!(picker.contains("Papers  1 of 2"), "{picker}");
 }

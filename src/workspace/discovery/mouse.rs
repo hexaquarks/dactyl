@@ -1,0 +1,107 @@
+use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+use ratatui::layout::{Position, Rect};
+
+use super::Pane;
+
+pub(super) enum Target {
+    Cancel,
+    Primary,
+    Field(Pane),
+    Choice(Pane, usize),
+    Scroll(Pane),
+    Abstract,
+}
+
+#[derive(Default)]
+pub(super) struct HitAreas {
+    screen: Rect,
+    buttons: [Rect; 2],
+    pub(super) categories: Panel,
+    pub(super) papers: Panel,
+    pub(super) abstract_body: Rect,
+}
+
+impl HitAreas {
+    pub(super) fn reset(&mut self, screen: Rect, buttons: [Rect; 2]) {
+        self.screen = screen;
+        self.buttons = buttons;
+        self.abstract_body = Rect::default();
+        self.categories.clear();
+        self.papers.clear();
+    }
+
+    pub(super) fn target(&self, mouse: MouseEvent, screen: Rect) -> Option<Target> {
+        if self.screen != screen {
+            return None;
+        }
+
+        let position = Position::new(mouse.column, mouse.row);
+        match mouse.kind {
+            MouseEventKind::Down(MouseButton::Left) => self.click(position),
+            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => self.scroll(position),
+            _ => None,
+        }
+    }
+
+    fn click(&self, position: Position) -> Option<Target> {
+        let [cancel, primary] = self.buttons;
+        if cancel.contains(position) {
+            return Some(Target::Cancel);
+        }
+        if primary.contains(position) {
+            return Some(Target::Primary);
+        }
+
+        for (pane, panel) in self.panels() {
+            if panel.field.contains(position) {
+                return Some(Target::Field(pane));
+            }
+            if let Some(index) = panel.choice_at(position) {
+                return Some(Target::Choice(pane, index));
+            }
+        }
+
+        None
+    }
+
+    fn scroll(&self, position: Position) -> Option<Target> {
+        if self.abstract_body.contains(position) {
+            return Some(Target::Abstract);
+        }
+
+        self.panels()
+            .into_iter()
+            .find(|(_, panel)| !panel.choices.is_empty() && panel.list.contains(position))
+            .map(|(pane, _)| Target::Scroll(pane))
+    }
+
+    fn panels(&self) -> [(Pane, &Panel); 2] {
+        [
+            (Pane::Categories, &self.categories),
+            (Pane::Papers, &self.papers),
+        ]
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Panel {
+    pub(super) field: Rect,
+    pub(super) list: Rect,
+    pub(super) offset: usize,
+    pub(super) choices: Vec<(Rect, usize)>,
+}
+
+impl Panel {
+    fn clear(&mut self) {
+        self.field = Rect::default();
+        self.list = Rect::default();
+        self.choices.clear();
+    }
+
+    fn choice_at(&self, position: Position) -> Option<usize> {
+        self.choices
+            .iter()
+            .find(|(area, _)| area.contains(position))
+            .map(|&(_, index)| index)
+    }
+}

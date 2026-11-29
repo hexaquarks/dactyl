@@ -16,8 +16,8 @@ use super::{
     reader,
 };
 
-// These aliases also serve the reader and picker while their ports are in progress.
-pub(super) use crate::theme::{ACCENT, KEYCAP, MUTED, SELECTION, TEXT};
+// The reader uses these colors until its view is ported.
+pub(super) use crate::theme::{ACCENT, MUTED};
 
 const MULTIPANE_WIDTH: u16 = 100;
 const MULTIPANE_HEIGHT: u16 = 20;

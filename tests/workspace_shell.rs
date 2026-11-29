@@ -104,7 +104,7 @@ fn prefix_feedback_and_searchable_help_keep_the_workspace_underneath() {
     press(&mut workspace, KeyCode::Enter);
     let discover = draw(&workspace, COLUMNS, ROWS);
     assert!(text(&discover).contains("Categories"));
-    assert_eq!(discover[(SIDEBAR_WIDTH, 0)], initial[(SIDEBAR_WIDTH, 0)]);
+    assert_eq!(discover[(COLUMNS - 1, 0)], initial[(COLUMNS - 1, 0)]);
 }
 
 #[test]
