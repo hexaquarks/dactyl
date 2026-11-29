@@ -2,18 +2,23 @@
 
 mod markdown;
 
+use std::ops::Range;
+
 use ratatui::{
     Frame,
+    buffer::CellWidth,
     layout::{Constraint, Layout, Margin, Position, Rect},
     style::{Color, Style},
     text::{Line, Span},
     widgets::{Block, Padding, Paragraph, Wrap},
 };
+use unicode_segmentation::UnicodeSegmentation;
 
 use crate::theme;
 
 use super::Assistant;
 use super::prompt::Turn;
+use super::provider::has_inline_pdf_citation;
 use super::session::{Conversation, Notice};
 
 const MODEL_LABEL: &str = "GPT-6.2 Sol";
@@ -237,7 +242,11 @@ fn draw_transcript(
     let offset = offset.min(last_offset).min(usize::from(u16::MAX));
 
     conversation.scroll.set(Some(offset as u16));
-    frame.render_widget(Paragraph::new(rows).scroll((offset as u16, 0)), area);
+    for (row, line) in (area.top()..area.bottom()).zip(rows.iter().skip(offset)) {
+        let row_area = Rect::new(area.x, row, area.width, 1);
+        frame.buffer_mut().set_style(row_area, line.style);
+        frame.render_widget(line, row_area);
+    }
 }
 
 fn transcript_rows(turn: &Turn, width: u16, compact: bool) -> Vec<Line<'static>> {
@@ -318,40 +327,96 @@ fn append_markdown_rows(rows: &mut Vec<Line<'static>>, source: &str, width: usiz
         rows.push(Line::default());
     }
 
-    rows.extend(wrap_text(&markdown.text, width, &markdown.styles));
+    // Markdown can decode brackets and remove emphasis around a reserved citation.
+    // Display the literal provider text if formatting would produce that citation.
+    if has_inline_pdf_citation(&markdown.text) {
+        rows.extend(wrap_text(source.trim_start_matches('\n'), width, &[]));
+    } else {
+        rows.extend(wrap_text(&markdown.text, width, &markdown.styles));
+    }
 }
 
 fn wrap_text(text: &str, width: usize, styles: &[markdown::StyledText]) -> Vec<Line<'static>> {
     let mut rows = Vec::new();
     let mut line_start = 0;
-    let options =
-        textwrap::Options::new(width).word_splitter(textwrap::WordSplitter::NoHyphenation);
+    let options = textwrap::Options::new(width)
+        .word_splitter(textwrap::WordSplitter::NoHyphenation)
+        .break_words(false);
 
     for physical_line in text.split_inclusive('\n') {
         let paragraph = physical_line.trim_end_matches('\n');
-        let mut next_byte = 0;
-
-        for wrapped in textwrap::wrap(paragraph, &options) {
-            // With no inserted hyphens or indentation, each wrapped row is a source slice.
-            let skipped = paragraph[next_byte..]
-                .find(wrapped.as_ref())
-                .expect("wrapped source row");
-            let start = next_byte + skipped;
-            let end = start + wrapped.len();
-
+        for bytes in paragraph_rows(paragraph, &options) {
             rows.push(styled_row(
                 text,
                 styles,
-                line_start + start,
-                line_start + end,
+                line_start + bytes.start,
+                line_start + bytes.end,
             ));
-            next_byte = end;
         }
 
         line_start += physical_line.len();
     }
 
     rows
+}
+
+fn paragraph_rows(paragraph: &str, options: &textwrap::Options<'_>) -> Vec<Range<usize>> {
+    let mut rows = Vec::new();
+    let mut source_graphemes = paragraph.grapheme_indices(true).peekable();
+    let mut next_byte = 0;
+
+    for wrapped in textwrap::wrap(paragraph, options) {
+        // With no inserted hyphens or indentation, each wrapped row is a source slice.
+        let skipped = paragraph[next_byte..]
+            .find(wrapped.as_ref())
+            .expect("wrapped transcript text is a source slice");
+        let start = next_byte + skipped;
+        let end = start + wrapped.len();
+        next_byte = end;
+
+        // Skip only whole clusters when word wrapping has trimmed whitespace.
+        while source_graphemes
+            .next_if(|(offset, grapheme)| offset + grapheme.len() <= start)
+            .is_some()
+        {}
+        let graphemes =
+            std::iter::from_fn(|| source_graphemes.next_if(|(offset, _)| *offset < end));
+        append_grapheme_rows(&mut rows, graphemes, options.width);
+    }
+
+    if rows.is_empty() {
+        rows.push(0..0);
+    }
+
+    rows
+}
+
+fn append_grapheme_rows<'a>(
+    rows: &mut Vec<Range<usize>>,
+    graphemes: impl Iterator<Item = (usize, &'a str)>,
+    width: usize,
+) {
+    let mut graphemes = graphemes.peekable();
+    let Some(&(start, _)) = graphemes.peek() else {
+        return;
+    };
+
+    let mut current = start..start;
+    let mut columns = 0;
+
+    for (offset, grapheme) in graphemes {
+        let grapheme_width = usize::from(grapheme.cell_width());
+        if columns > 0 && columns + grapheme_width > width {
+            rows.push(current);
+            current = offset..offset;
+            columns = 0;
+        }
+
+        current.end = offset + grapheme.len();
+        columns += grapheme_width;
+    }
+
+    rows.push(current);
 }
 
 fn styled_row(

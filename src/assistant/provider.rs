@@ -453,7 +453,7 @@ pub(super) fn render_answer(
     Ok((paragraphs.join("\n\n"), cited_pages))
 }
 
-fn has_inline_pdf_citation(text: &str) -> bool {
+pub(super) fn has_inline_pdf_citation(text: &str) -> bool {
     // The application reserves this citation format for page numbers checked against its excerpts.
     text.split('[').skip(1).any(|bracketed| {
         let mut words = bracketed.split_whitespace();

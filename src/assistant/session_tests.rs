@@ -355,4 +355,89 @@ fn compact_pane_shows_the_level_question_and_physical_page_citation() {
     assert!(screen.contains("› q"));
     assert!(screen.contains("GPT-6.2 Sol"));
     assert!(screen.contains("Ctrl+E") && screen.contains("Explain"));
+
+    let caret = terminal.get_cursor_position().unwrap();
+    assert_eq!(
+        terminal.backend().buffer()[(caret.x - 1, caret.y)].symbol(),
+        "q"
+    );
+}
+
+#[test]
+fn prompt_padding_and_trailing_cells_use_texos_prompt_background() {
+    use ratatui::{Terminal, backend::TestBackend, style::Color};
+
+    let (mut assistant, requests) = fake_assistant();
+    let id = version(1);
+    let pages = ["The paper sets a photon threshold.".to_owned()];
+    let paper = evidence(&id, &pages, 1);
+    let mut terminal = Terminal::new(TestBackend::new(68, 24)).unwrap();
+
+    key(
+        &mut assistant,
+        paper,
+        KeyCode::Char('q'),
+        KeyModifiers::NONE,
+    );
+    key(&mut assistant, paper, KeyCode::Enter, KeyModifiers::NONE);
+    let request = requests.recv_timeout(FIXTURE_TIMEOUT).unwrap();
+    request
+        .reply
+        .send(Ok(supported("Ten photons.", 1)))
+        .unwrap();
+    finish(&mut assistant);
+
+    terminal
+        .draw(|frame| {
+            assistant.draw(frame, frame.area(), Some(1), true, Color::Blue, Color::Gray);
+        })
+        .unwrap();
+
+    let buffer = terminal.backend().buffer();
+    let prompt_cell = buffer
+        .content
+        .iter()
+        .position(|cell| cell.symbol() == ">")
+        .unwrap();
+    let prompt_row = prompt_cell / usize::from(buffer.area.width);
+    let final_column = buffer.area.right() - crate::theme::PANEL_PADDING - 1;
+    for row in [prompt_row - 1, prompt_row, prompt_row + 1] {
+        assert_eq!(
+            buffer[(final_column, row as u16)].bg,
+            crate::theme::ELEVATED
+        );
+    }
+}
+
+#[test]
+fn markdown_rendering_cannot_turn_model_text_into_a_physical_citation() {
+    use ratatui::{Terminal, backend::TestBackend, style::Color};
+
+    let (mut assistant, requests) = fake_assistant();
+    let id = version(1);
+    let pages = ["The paper sets a photon threshold.".to_owned()];
+    let paper = evidence(&id, &pages, 1);
+    let mut terminal = Terminal::new(TestBackend::new(68, 24)).unwrap();
+
+    key(
+        &mut assistant,
+        paper,
+        KeyCode::Char('e'),
+        KeyModifiers::CONTROL,
+    );
+    let request = requests.recv_timeout(FIXTURE_TIMEOUT).unwrap();
+    let encoded_claim = "A claim &#91;**PDF** p. 99&#93;.";
+    request.reply.send(Ok(supported(encoded_claim, 1))).unwrap();
+    finish(&mut assistant);
+
+    terminal
+        .draw(|frame| {
+            assistant.draw(frame, frame.area(), Some(1), true, Color::Blue, Color::Gray);
+        })
+        .unwrap();
+
+    let screen = terminal.backend().to_string();
+    assert!(screen.contains(encoded_claim));
+    assert!(screen.contains("[PDF p. 1]"));
+    assert!(!screen.contains("[PDF p. 99]"));
 }
