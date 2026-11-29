@@ -147,6 +147,26 @@ fn narrow_reader_scrolls_through_wrapped_text_before_advancing_a_source_line() {
     assert_eq!(workspace.active_document().unwrap().2.line, 0);
 }
 
+#[test]
+fn compact_dashboard_distinguishes_versions_of_a_long_title() {
+    let profile = TestProfile::new();
+    let title = "Searching galaxies with a deliberately long paper title";
+    let library = Library::new(profile.library_dir());
+    for version in [1, 2] {
+        library
+            .save(profile.paper(title, version), ReadingPosition::default())
+            .unwrap();
+    }
+
+    let mut workspace = profile.workspace();
+    wait_for_screen(&mut workspace, "astro-ph.GA");
+    press(&mut workspace, KeyCode::Tab);
+
+    let screen = render_at(&workspace, 40, 12);
+    assert!(screen.contains("2501.01234v1"));
+    assert!(screen.contains("2501.01234v2"));
+}
+
 struct TestProfile(TempDir);
 
 impl TestProfile {

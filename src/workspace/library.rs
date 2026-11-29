@@ -243,7 +243,7 @@ impl Dashboard {
                 }
 
                 let paper = &entry.paper;
-                let label = format!("{}  [{}]", paper.title, paper.id);
+                let label = format!("{}  {}", paper.id, paper.title);
                 rows.push(ListItem::new(label));
                 paper_index += 1;
             }
