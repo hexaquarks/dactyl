@@ -92,6 +92,7 @@ impl Workspace {
             'H' | 'J' | 'K' | 'L' => self.resize_directional_pane(command, screen),
             'c' => self.cycle_pane(false),
             'p' => self.focus_pane(Focus::Content),
+            'n' => self.show_discovery(),
             't' => self.toggle_treeview(),
             'r' => self.show_tree(),
             // The wide workspace has one row of work panes, so both commands use the same zoom.

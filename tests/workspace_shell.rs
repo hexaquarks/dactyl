@@ -221,3 +221,38 @@ fn mouse_focus_divider_and_picker_routing_follow_the_rendered_workspace() {
         "┌"
     );
 }
+
+#[test]
+fn prefix_right_replaces_the_library_with_paper_at_compact_sizes() {
+    for (width, height) in [(58, 28), (44, 12)] {
+        let mut workspace = Workspace::default();
+        prefix(&mut workspace, 'r');
+        let tree = text(&draw(&workspace, width, height));
+        assert!(tree.contains("Dashboard"), "{width}x{height}: {tree}");
+
+        prefix(&mut workspace, 'l');
+        let paper = text(&draw(&workspace, width, height));
+        assert!(paper.contains("Saved papers"), "{width}x{height}: {paper}");
+        assert!(!paper.contains("Dashboard"), "{width}x{height}: {paper}");
+    }
+}
+
+#[test]
+fn prefix_n_opens_discover_and_escape_restores_chat_focus() {
+    for (width, height) in [(128, 38), (58, 28)] {
+        let mut workspace = Workspace::default();
+        prefix(&mut workspace, 'p');
+        prefix(&mut workspace, 'c');
+        let chat = draw(&workspace, width, height);
+
+        prefix(&mut workspace, 'n');
+        let discover = text(&draw(&workspace, width, height));
+        assert!(
+            discover.contains("Categories"),
+            "{width}x{height}: {discover}"
+        );
+
+        press(&mut workspace, KeyCode::Esc);
+        assert_eq!(draw(&workspace, width, height), chat);
+    }
+}

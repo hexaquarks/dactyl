@@ -77,6 +77,13 @@ impl Workspace {
 
     pub(super) fn select_directional_pane(&mut self, direction: char, area: Rect) {
         self.zoom = None;
+
+        // In compact layouts, the library takes the paper's place until focus moves right.
+        if self.focus == Focus::Navigation && direction == 'l' {
+            self.focus_pane(Focus::Content);
+            return;
+        }
+
         let layout = self.workspace_layout(area);
         if let Some(focus) = neighboring_pane(&layout, self.focus, direction) {
             self.focus_pane(focus);

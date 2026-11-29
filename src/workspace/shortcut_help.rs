@@ -35,7 +35,7 @@ const BINDINGS: &[(&str, &str, &str)] = &[
     ("Panes", "prefix+p", "Focus PDF preview"),
     ("Library", "↑/↓ or j/k", "Move tree selection"),
     ("Library", "Enter", "Open selection or toggle subject"),
-    ("Library", "Ctrl+D", "Open Discover"),
+    ("Library", "prefix+n / Ctrl+D", "Open Discover"),
     ("Paper", "←/→ or PgUp/PgDn", "Turn page"),
     ("Paper", "↑/↓", "Scroll page"),
     ("Paper", "s / p / v", "Save paper / PDF path / PDF or text"),
