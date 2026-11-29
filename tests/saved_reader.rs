@@ -235,6 +235,22 @@ fn wait_for_screen(workspace: &mut Workspace, expected: &str) {
 }
 
 #[test]
+fn a_held_download_shows_progress_until_original_pixels_arrive() {
+    let profile = TestProfile::new();
+    let server = PdfServer::new();
+    let mut workspace = profile.workspace();
+    let paper = seed_uncached_paper(&profile, &server, 1);
+
+    workspace.open(paper);
+    let (_, connection) = server.accept();
+    wait_for_screen(&mut workspace, "Downloading PDF");
+
+    respond_pdf(connection, PDF);
+    wait_for_screen(&mut workspace, PAGE_ONE);
+    assert!(!render(&workspace).contains("Downloading PDF"));
+}
+
+#[test]
 fn a_slow_download_cannot_replace_a_newer_open_paper() {
     let profile = TestProfile::new();
     let mut workspace = profile.workspace();

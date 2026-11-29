@@ -29,11 +29,7 @@ impl PdfCache {
     }
 
     pub fn open(&self, id: &PaperId, url: &str) -> io::Result<PdfDocument> {
-        self.load(id, url, false)
-    }
-
-    pub(crate) fn retry(&self, id: &PaperId, url: &str) -> io::Result<PdfDocument> {
-        self.load(id, url, true)
+        self.open_for_reader(id, url, false, || {})
     }
 
     /// Read the local PDF, or report that opening it would require a download.
@@ -48,7 +44,13 @@ impl PdfCache {
         }
     }
 
-    fn load(&self, id: &PaperId, url: &str, repair: bool) -> io::Result<PdfDocument> {
+    pub(crate) fn open_for_reader(
+        &self,
+        id: &PaperId,
+        url: &str,
+        repair: bool,
+        download_started: impl FnOnce(),
+    ) -> io::Result<PdfDocument> {
         let (path, corrupt_digest) = match self.plan_open(id, repair)? {
             OpenPlan::Cached(document) => return Ok(document),
             OpenPlan::Download {
@@ -57,6 +59,7 @@ impl PdfCache {
             } => (path, corrupt_digest),
         };
 
+        download_started();
         let (staged, dimensions) = self.stage_download(id, url)?;
         if let Some(digest) = corrupt_digest {
             return replace_corrupt_pdf(path, &digest, staged, dimensions);

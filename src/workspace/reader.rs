@@ -34,7 +34,7 @@ pub(super) struct Reader {
 }
 
 enum LoadState {
-    Loading,
+    Loading { downloading: bool },
     Ready(PdfDocument),
     Failed(String),
 }
@@ -49,17 +49,27 @@ impl Reader {
     pub(super) fn new(paper: Paper) -> Self {
         Self {
             paper,
-            state: LoadState::Loading,
+            state: LoadState::Loading { downloading: false },
             position: ReadingPosition::default(),
         }
     }
 
     pub(super) fn is_loading(&self) -> bool {
-        matches!(self.state, LoadState::Loading)
+        matches!(self.state, LoadState::Loading { .. })
     }
 
     pub(super) fn begin_retry(&mut self) {
-        self.state = LoadState::Loading;
+        self.state = LoadState::Loading { downloading: false };
+    }
+
+    pub(super) fn set_downloading(&mut self, started: bool) -> bool {
+        let LoadState::Loading { downloading } = &mut self.state else {
+            return false;
+        };
+
+        let changed = *downloading != started;
+        *downloading = started;
+        changed
     }
 
     pub(super) fn finish_open(&mut self, result: io::Result<PdfDocument>, resume: ReadingPosition) {
@@ -164,9 +174,14 @@ impl Reader {
         frame.render_widget(title, heading);
 
         let status = match &self.state {
-            LoadState::Loading => {
+            LoadState::Loading { downloading } => {
                 graphics.clear();
-                draw_empty_state(frame, body, "Opening PDF…");
+                let message = if *downloading {
+                    "Downloading PDF…"
+                } else {
+                    "Opening PDF…"
+                };
+                draw_empty_state(frame, body, message);
                 GraphicsStatus::Loading
             }
             LoadState::Ready(document) => {
@@ -194,7 +209,7 @@ impl Reader {
     ) {
         let label = match (status, self.document()) {
             (GraphicsStatus::Failed, _) => "PDF failed".to_owned(),
-            (GraphicsStatus::Loading, _) => "PDF loading".to_owned(),
+            (GraphicsStatus::Loading, _) => "PDF".to_owned(),
             (GraphicsStatus::Pdf, Some(document)) => {
                 format!("Page {page} / {}", document.page_count())
             }
