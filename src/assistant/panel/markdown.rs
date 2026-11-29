@@ -19,6 +19,8 @@ const MAX_MATH_BYTES: usize = 4_096;
 pub(super) struct Markdown {
     pub(super) text: String,
     pub(super) styles: Vec<StyledText>,
+    /// Byte offsets in `text` where a fitted display math row begins.
+    pub(super) fitted_row_starts: Vec<usize>,
 }
 
 #[derive(Clone)]
@@ -70,6 +72,7 @@ struct Renderer<'a> {
     show_code_fences: bool,
     text: String,
     styles: Vec<StyledText>,
+    fitted_row_starts: Vec<usize>,
     style_stack: Vec<Style>,
     destinations: Vec<Destination<'a>>,
     lists: Vec<Option<u64>>,
@@ -390,22 +393,14 @@ impl<'a> Renderer<'a> {
         {
             let width = layout
                 .required_width
-                .unwrap_or_else(|| usize::from(layout.text.cell_width()));
+                .unwrap_or_else(|| math::display_width(&layout.text));
             let available = self.block_width();
 
             if width <= available && (!inline || !layout.text.contains('\n')) {
                 if inline {
                     self.write_styled(&layout.text, style);
                 } else {
-                    let padding = " ".repeat((available - width) / 2);
-                    self.space_after_block();
-
-                    // The same indent on every row preserves the alignment within the equation.
-                    for line in layout.text.split_inclusive('\n') {
-                        self.write_styled(&format!("{padding}{line}"), style);
-                    }
-
-                    self.space_after_block();
+                    self.write_display_math(&layout.text, (available - width) / 2, style);
                 }
                 return;
             }
@@ -415,6 +410,29 @@ impl<'a> Renderer<'a> {
         let delimiter = if inline { "$" } else { "$$" };
         let source = format!("{delimiter}{body}{delimiter}");
         self.write_styled(&source, style);
+    }
+
+    fn write_display_math(&mut self, text: &str, left_padding: usize, style: Style) {
+        self.space_after_block();
+        self.flush_breaks();
+        let padding = " ".repeat(left_padding);
+
+        for (index, line) in text.lines().enumerate() {
+            if index > 0 {
+                self.append("\n");
+            }
+
+            let line = line.trim_end();
+            if line.is_empty() {
+                // Leave separators blank even inside quotes and lists.
+                continue;
+            }
+
+            self.fitted_row_starts.push(self.text.len());
+            self.write_styled(&format!("{padding}{line}"), style);
+        }
+
+        self.space_after_block();
     }
 
     fn block_width(&self) -> usize {
@@ -494,6 +512,7 @@ impl<'a> Renderer<'a> {
         Markdown {
             text: self.text,
             styles: self.styles,
+            fitted_row_starts: self.fitted_row_starts,
         }
     }
 }

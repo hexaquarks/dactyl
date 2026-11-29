@@ -121,6 +121,60 @@ fn display_math_is_centered_without_moving_inline_math() {
 }
 
 #[test]
+fn fitted_display_math_keeps_wide_graphemes_on_the_same_row() {
+    let source = r"$$
+\frac{\text{abcd👩‍🔬👩‍🔬👩‍🔬👩‍🔬}}{n}
+$$";
+    let equation_width = 12;
+
+    for width in [21, 37] {
+        let rows = answer_rows(Reply::Partial(source), width);
+        let lines: Vec<_> = rows.iter().map(contents).collect();
+        let left = " ".repeat((width - equation_width) / 2);
+
+        assert_eq!(
+            lines,
+            [
+                format!("{left}abcd👩‍🔬👩‍🔬👩‍🔬👩‍🔬"),
+                format!("{left}{}", "─".repeat(equation_width)),
+                format!("{left}     n"),
+            ],
+        );
+    }
+
+    let narrow_rows = answer_rows(Reply::Partial(source), equation_width - 1);
+    assert_eq!(contents(&narrow_rows[0]), "$$");
+}
+
+#[test]
+fn display_math_measures_text_in_terminal_cells_before_centering() {
+    let source = r"$$P = \text{لالالالالالالا}$$";
+    let rows = answer_rows(Reply::Partial(source), 21);
+    let lines: Vec<_> = rows.iter().map(contents).collect();
+
+    assert_eq!(lines, [" P = لالالالالالالا"]);
+}
+
+#[test]
+fn quoted_display_math_leaves_its_empty_row_blank() {
+    let source = r"> $$
+> \begin{aligned}
+> u &=v \\
+> \\
+> w &=z
+> \end{aligned}
+> $$";
+
+    let rows = answer_rows(Reply::Partial(source), 26);
+    let lines: Vec<_> = rows.iter().map(contents).collect();
+
+    assert_eq!(lines.len(), 3);
+    assert_eq!(lines[0].strip_prefix("│ ").unwrap().trim_start(), "u =v");
+    assert_eq!(lines[1], "");
+    assert_eq!(lines[2].strip_prefix("│ ").unwrap().trim_start(), "w =z");
+}
+
+#[test]
 fn unfinished_or_unrenderable_blocks_keep_their_source() {
     let sources = [
         "```mermaid\nflowchart LR\n    A[Measure] --> B[Compare]",

@@ -14,8 +14,12 @@ const MAX_ROWS: usize = 16;
 const MAX_COLUMNS: usize = 256;
 const MAX_NESTING_DEPTH: usize = 32;
 
-fn display_width(text: &str) -> usize {
-    usize::from(text.cell_width())
+pub(super) fn display_width(text: &str) -> usize {
+    // Ratatui draws each cluster in its own cells. A whole string can count
+    // ligatures that the terminal cells cannot share.
+    text.graphemes(true)
+        .map(|grapheme| usize::from(grapheme.cell_width()))
+        .sum()
 }
 
 struct Layout {

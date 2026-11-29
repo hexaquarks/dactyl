@@ -268,7 +268,7 @@ fn prompt_rows(question: &str, width: usize, compact: bool) -> Vec<Line<'static>
         rows.push(Line::styled("", prompt_style));
     }
 
-    let wrapped = wrap_text(question, width, &[]);
+    let wrapped = wrap_text(question, width, &[], &[]);
     rows.extend(with_marker(wrapped, Span::raw(" > "), prompt_style));
 
     if !compact {
@@ -377,7 +377,7 @@ fn styled_plain_rows(text: &str, width: usize, style: Style) -> Vec<Line<'static
         bytes: 0..text.len(),
         style,
     };
-    wrap_text(text, width, &[span])
+    wrap_text(text, width, &[span], &[])
 }
 
 fn append_completed_markdown(rows: &mut Vec<Line<'static>>, source: &str, width: usize) {
@@ -417,10 +417,20 @@ fn append_markdown_rows(
     if leading_gap {
         rows.push(Line::default());
     }
-    rows.extend(wrap_text(&markdown.text, width, &markdown.styles));
+    rows.extend(wrap_text(
+        &markdown.text,
+        width,
+        &markdown.styles,
+        &markdown.fitted_row_starts,
+    ));
 }
 
-fn wrap_text(text: &str, width: usize, styles: &[markdown::StyledText]) -> Vec<Line<'static>> {
+fn wrap_text(
+    text: &str,
+    width: usize,
+    styles: &[markdown::StyledText],
+    fitted_row_starts: &[usize],
+) -> Vec<Line<'static>> {
     let mut rows = Vec::new();
     let mut line_start = 0;
     let options = textwrap::Options::new(width)
@@ -429,13 +439,23 @@ fn wrap_text(text: &str, width: usize, styles: &[markdown::StyledText]) -> Vec<L
 
     for physical_line in text.split_inclusive('\n') {
         let paragraph = physical_line.trim_end_matches('\n');
-        for bytes in paragraph_rows(paragraph, &options) {
+        if fitted_row_starts.binary_search(&line_start).is_ok() {
+            // Preserve math rows already fitted to the terminal's grapheme widths.
             rows.push(styled_row(
                 text,
                 styles,
-                line_start + bytes.start,
-                line_start + bytes.end,
+                line_start,
+                line_start + paragraph.len(),
             ));
+        } else {
+            for bytes in paragraph_rows(paragraph, &options) {
+                rows.push(styled_row(
+                    text,
+                    styles,
+                    line_start + bytes.start,
+                    line_start + bytes.end,
+                ));
+            }
         }
 
         line_start += physical_line.len();
