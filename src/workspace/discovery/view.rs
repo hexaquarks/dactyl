@@ -3,7 +3,7 @@ use ratatui::{
     layout::{Constraint, Layout, Position, Rect},
     style::{Color, Style},
     text::{Line, Span},
-    widgets::{Block, BorderType, Borders, List, ListItem, ListState, Padding, Paragraph},
+    widgets::{Block, BorderType, Borders, List, ListItem, ListState, Padding, Paragraph, Wrap},
 };
 
 use crate::{paper::Paper, taxonomy::Kind};
@@ -27,6 +27,10 @@ const LIST_TITLE_ROWS: usize = 2;
 const MIN_SPACED_LIST_ROWS: usize = 8;
 const MIN_PREVIEW_BODY_ROWS: u16 = 9;
 const MAX_PREVIEW_ROWS: u16 = 6;
+const ABSTRACT_MEASURE: u16 = 76;
+const ABSTRACT_TITLE_ROWS: u16 = 3;
+const MIN_DRAFT_COLUMNS: u16 = 6;
+const PROMPT_GAP: &str = "  ";
 
 pub(in crate::workspace) fn draw(frame: &mut Frame, screen: Rect, discovery: &Discovery) {
     frame.render_widget(Block::new().style(Style::new().bg(BACKDROP)), screen);
@@ -66,6 +70,14 @@ pub(in crate::workspace) fn draw(frame: &mut Frame, screen: Rect, discovery: &Di
         );
         body
     };
+
+    if let Some(scroll) = discovery.abstract_scroll.get()
+        && let Some(paper) = discovery.selected_paper()
+    {
+        let scroll = draw_abstract(frame, body, paper, scroll);
+        discovery.abstract_scroll.set(Some(scroll));
+        return;
+    }
 
     if body.width >= MIN_SPLIT_WIDTH && body.height >= MIN_SPLIT_HEIGHT {
         draw_split(frame, body, discovery);
@@ -129,7 +141,7 @@ fn draw_tree(frame: &mut Frame, area: Rect, discovery: &Discovery, show_heading:
         _ => &tree.filter,
     };
     let active = discovery.pane == Pane::Categories && discovery.input.is_none();
-    let heading = show_heading.then(|| section_title(Pane::Categories));
+    let heading = show_heading.then(|| category_heading(discovery, area.width, active));
     let body = draw_heading(frame, area, heading, "Filter", filter, editing);
 
     let visible = tree.visible(filter);
@@ -214,7 +226,12 @@ fn draw_results(frame: &mut Frame, area: Rect, discovery: &Discovery, show_headi
         _ => &discovery.text,
     };
     let heading = show_heading.then(|| papers_heading(discovery, area.width));
-    let body = draw_heading(frame, area, heading, "Query", query, editing);
+    let prompt = if editing {
+        search_prompt(discovery, area.width)
+    } else {
+        "Query".to_owned()
+    };
+    let body = draw_heading(frame, area, heading, &prompt, query, editing);
     let body = if !editing && body.height > 2 {
         draw_scope(frame, body, discovery)
     } else {
@@ -240,6 +257,18 @@ fn section_title(pane: Pane) -> Line<'static> {
     Line::from(Span::styled(pane.label(), Style::new().fg(TEXT).bold()))
 }
 
+fn category_heading(discovery: &Discovery, width: u16, active: bool) -> Line<'static> {
+    let mut heading = section_title(Pane::Categories);
+    if active && let Some(index) = discovery.tree.cursor {
+        let node = discovery.tree.node(index);
+        if node.kind != Kind::Group {
+            append_heading_detail(&mut heading, node.code, width);
+        }
+    }
+
+    heading
+}
+
 fn papers_heading(discovery: &Discovery, width: u16) -> Line<'static> {
     let mut heading = section_title(Pane::Papers);
     let Results::Loaded(papers) = &discovery.results else {
@@ -250,15 +279,17 @@ fn papers_heading(discovery: &Discovery, width: u16) -> Line<'static> {
     }
 
     let position = discovery.result_cursor + 1;
-    let count = Span::styled(
-        format!("  {position} of {}", papers.len()),
-        Style::new().fg(MUTED),
-    );
-    if heading.width() + count.width() <= usize::from(width) {
-        heading.spans.push(count);
-    }
+    let count = format!("{position} of {}", papers.len());
+    append_heading_detail(&mut heading, &count, width);
 
     heading
+}
+
+fn append_heading_detail(heading: &mut Line<'static>, detail: &str, width: u16) {
+    let detail = Span::styled(format!("  {detail}"), Style::new().fg(MUTED));
+    if heading.width() + detail.width() <= usize::from(width) {
+        heading.spans.push(detail);
+    }
 }
 
 fn draw_heading(
@@ -288,25 +319,46 @@ fn draw_heading(
     body
 }
 
+fn search_prompt(discovery: &Discovery, width: u16) -> String {
+    let scope = discovery.subject_code().unwrap_or("All arXiv");
+    let prompt = format!("Query [{scope}]");
+    let label_width = Span::raw(&prompt).width() + PROMPT_GAP.len();
+
+    if label_width <= usize::from(width.saturating_sub(MIN_DRAFT_COLUMNS)) {
+        prompt
+    } else {
+        scope.to_owned()
+    }
+}
+
 fn draw_input(frame: &mut Frame, area: Rect, prompt: &str, value: &str, editing: bool) {
-    let text = format!("{prompt}  {value}");
+    let prompt_width = usize::from(area.width.saturating_sub(MIN_DRAFT_COLUMNS));
+    let label = truncate(&format!("{prompt}{PROMPT_GAP}"), prompt_width);
+    let label = Span::styled(label, Style::new().fg(MUTED));
+    let [label_area, draft] = Layout::horizontal([
+        Constraint::Length(label.width() as u16),
+        Constraint::Fill(1),
+    ])
+    .areas(area);
+    frame.render_widget(label, label_area);
+
     let style = if editing {
         Style::new().fg(ACCENT)
     } else {
         Style::new().fg(MUTED)
     };
-    let line = Line::styled(text, style);
+    let line = Line::styled(value, style);
     let length = u16::try_from(line.width()).unwrap_or(u16::MAX);
-    let last_column = area.width.saturating_sub(1);
+    let last_column = draft.width.saturating_sub(1);
     let offset = if editing {
         length.saturating_sub(last_column)
     } else {
         0
     };
 
-    frame.render_widget(Paragraph::new(line).scroll((0, offset)), area);
+    frame.render_widget(Paragraph::new(line).scroll((0, offset)), draft);
     if editing {
-        frame.set_cursor_position(Position::new(area.x + length.min(last_column), area.y));
+        frame.set_cursor_position(Position::new(draft.x + length.min(last_column), draft.y));
     }
 }
 
@@ -437,6 +489,51 @@ fn draw_preview(frame: &mut Frame, area: Rect, paper: &Paper) {
     frame.render_widget(Paragraph::new(lines), excerpt);
 }
 
+fn draw_abstract(frame: &mut Frame, mut area: Rect, paper: &Paper, scroll: u16) -> u16 {
+    if area.is_empty() {
+        return scroll;
+    }
+
+    area.width = area.width.min(ABSTRACT_MEASURE);
+    let gap = u16::from(area.height >= 6);
+    let title_rows = area.height.saturating_sub(2 + gap).min(ABSTRACT_TITLE_ROWS);
+    let title = wrapped_excerpt(
+        &paper.title,
+        usize::from(area.width),
+        usize::from(title_rows),
+    );
+    let [heading, title_area, _, body] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Length(title.len() as u16),
+        Constraint::Length(gap),
+        Constraint::Fill(1),
+    ])
+    .areas(area);
+
+    frame.render_widget(
+        Line::styled("Abstract", Style::new().fg(TEXT).bold()),
+        heading,
+    );
+    frame.render_widget(Paragraph::new(title.join("\n")), title_area);
+
+    let text = if paper.summary.is_empty() {
+        "No abstract available."
+    } else {
+        &paper.summary
+    };
+    let abstract_text = Paragraph::new(text)
+        .style(Style::new().fg(MUTED))
+        .wrap(Wrap { trim: true });
+
+    let last_line = abstract_text
+        .line_count(body.width)
+        .saturating_sub(usize::from(body.height));
+    let scroll = scroll.min(u16::try_from(last_line).unwrap_or(u16::MAX));
+    frame.render_widget(abstract_text.scroll((scroll, 0)), body);
+
+    scroll
+}
+
 fn draw_rule(frame: &mut Frame, area: Rect) {
     frame.render_widget(
         Block::new()
@@ -447,14 +544,15 @@ fn draw_rule(frame: &mut Frame, area: Rect) {
 }
 
 fn draw_footer(frame: &mut Frame, area: Rect, discovery: &Discovery) -> Rect {
-    let (primary, secondary) = bindings(discovery);
+    let (primary, mut secondary) = bindings(discovery);
     let width = usize::from(area.width);
     let plain = hint_line(&primary, false);
 
     let mut all = primary.clone();
     all.extend(secondary.iter().copied());
     let full = hint_line(&all, true);
-    let main = if full.width() <= width {
+    let fits_one_row = full.width() <= width;
+    let main = if fits_one_row {
         full
     } else {
         let styled = hint_line(&primary, true);
@@ -465,11 +563,13 @@ fn draw_footer(frame: &mut Frame, area: Rect, discovery: &Discovery) -> Rect {
         }
     };
 
-    let extra = hint_line(&secondary, false);
-    let extra_row = !secondary.is_empty()
-        && main.width() < hint_line(&all, false).width()
-        && extra.width() <= width
-        && area.height >= 10;
+    let mut extra = hint_line(&secondary, false);
+    while extra.width() > width {
+        secondary.pop();
+        extra = hint_line(&secondary, false);
+    }
+
+    let extra_row = !fits_one_row && !secondary.is_empty() && area.height >= 10;
     let footer_rows = 1 + u16::from(extra_row);
     let separator_rows = u16::from(area.height >= 12);
     let [body, rule, footer] = Layout::vertical([
@@ -492,6 +592,10 @@ fn draw_footer(frame: &mut Frame, area: Rect, discovery: &Discovery) -> Rect {
 type Binding = (&'static str, &'static str);
 
 fn bindings(discovery: &Discovery) -> (Vec<Binding>, Vec<Binding>) {
+    if discovery.abstract_scroll.get().is_some() {
+        return (vec![("Esc", "Papers"), ("↑↓", "Scroll")], vec![]);
+    }
+
     if discovery.input.is_some() {
         return (
             vec![("Enter", "Apply"), ("Esc", "Cancel"), ("Ctrl+U", "Clear")],
@@ -516,6 +620,7 @@ fn bindings(discovery: &Discovery) -> (Vec<Binding>, Vec<Binding>) {
         Pane::Papers => {
             if discovery.selected_paper().is_some() {
                 primary.push(("Enter", "Open"));
+                secondary.insert(0, ("a", "Abstract"));
             }
             primary.push(("/", "Search"));
             if discovery.subject.is_some() {

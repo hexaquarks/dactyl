@@ -1,6 +1,8 @@
 mod tree;
 pub(super) mod view;
 
+use std::cell::Cell;
+
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::{
@@ -22,6 +24,7 @@ pub(super) struct Discovery {
     update: Option<Request>,
     results: Results,
     result_cursor: usize,
+    abstract_scroll: Cell<Option<u16>>,
 }
 
 pub(super) enum Action {
@@ -118,7 +121,7 @@ impl Discovery {
     }
 
     pub(super) fn handle_key(&mut self, key: KeyEvent) -> Option<Action> {
-        if self.handle_input(key) {
+        if self.handle_abstract_key(key) || self.handle_input(key) {
             return None;
         }
 
@@ -133,6 +136,22 @@ impl Discovery {
         }
 
         None
+    }
+
+    fn handle_abstract_key(&mut self, key: KeyEvent) -> bool {
+        let scroll = self.abstract_scroll.get_mut();
+        let Some(offset) = scroll else {
+            return false;
+        };
+
+        match (key.code, key.modifiers) {
+            (KeyCode::Esc, KeyModifiers::NONE) => *scroll = None,
+            (KeyCode::Up, KeyModifiers::NONE) => *offset = offset.saturating_sub(1),
+            (KeyCode::Down, KeyModifiers::NONE) => *offset = offset.saturating_add(1),
+            _ => {}
+        }
+
+        true
     }
 
     fn handle_picker_key(&mut self, key: KeyCode) -> Option<Action> {
@@ -174,6 +193,9 @@ impl Discovery {
         match key {
             KeyCode::Up => self.result_cursor = self.result_cursor.saturating_sub(1),
             KeyCode::Down if self.result_cursor + 1 < papers.len() => self.result_cursor += 1,
+            KeyCode::Char('a') if self.selected_paper().is_some() => {
+                self.abstract_scroll.set(Some(0));
+            }
             KeyCode::Enter => return self.selected_paper().cloned().map(Action::OpenPaper),
             _ => {}
         }
@@ -181,9 +203,12 @@ impl Discovery {
         None
     }
 
+    fn subject_code(&self) -> Option<&'static str> {
+        self.subject.map(|index| self.tree.node(index).code)
+    }
+
     fn queue_query(&mut self, retry: bool) {
-        let category = self.subject.map(|index| self.tree.node(index).code);
-        let query = Query::new(category, &self.text);
+        let query = Query::new(self.subject_code(), &self.text);
         if !retry && self.active_query == query {
             return;
         }

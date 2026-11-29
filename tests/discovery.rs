@@ -339,6 +339,101 @@ fn papers_show_the_current_position_and_keep_two_records_visible_at_55_columns()
     );
 }
 
+#[test]
+fn focused_subject_shows_its_code_before_activation() {
+    let mut workspace = Workspace::default();
+    focus_galaxies(&mut workspace);
+
+    for (width, height) in [(100, 28), (55, 15)] {
+        let screen = render(&workspace, width, height);
+        assert!(screen.contains("Categories  astro-ph.GA"), "{screen}");
+        assert!(!screen.contains("astro-ph.CO"), "{screen}");
+    }
+
+    assert!(workspace.take_discovery_update().is_none());
+    press(&mut workspace, KeyCode::Up);
+
+    let screen = render(&workspace, 100, 28);
+    assert!(screen.contains("Categories  astro-ph.EP"), "{screen}");
+    assert!(!screen.contains("astro-ph.GA"), "{screen}");
+}
+
+#[test]
+fn search_keeps_the_effective_scope_visible_while_the_draft_scrolls() {
+    let mut workspace = Workspace::default();
+    let request = browse_galaxies(&mut workspace);
+    complete(&mut workspace, request, PAPERS);
+
+    press(&mut workspace, KeyCode::Char('/'));
+    type_text(
+        &mut workspace,
+        "a long query about the formation of galaxies with visible tail",
+    );
+    let scoped = render(&workspace, 55, 15);
+    assert!(scoped.contains("Query [astro-ph.GA]"), "{scoped}");
+    assert!(scoped.contains("visible tail"), "{scoped}");
+
+    press(&mut workspace, KeyCode::Esc);
+    assert!(workspace.take_discovery_update().is_none());
+    press(&mut workspace, KeyCode::Char('g'));
+    press(&mut workspace, KeyCode::Char('/'));
+
+    let global = render(&workspace, 55, 15);
+    assert!(global.contains("Query [All arXiv]"), "{global}");
+}
+
+#[test]
+fn compact_abstract_scrolls_and_returns_to_the_same_result() {
+    let mut workspace = Workspace::default();
+    let request = browse_galaxies(&mut workspace);
+    let opening = "An earlier study of galaxy populations.";
+    let body = "A group of neighboring galaxies can trace the local density. ".repeat(12);
+    let ending = "Conclusions.";
+    let feed = PAPERS.replace(opening, &format!("{opening} {body}{ending}"));
+    complete(&mut workspace, request, &feed);
+    press(&mut workspace, KeyCode::Down);
+    let selected = workspace.selected_paper().unwrap().id.clone();
+
+    let papers = render(&workspace, 55, 15);
+    assert!(papers.contains("a Abstract"), "{papers}");
+    assert!(
+        papers.contains("› Historical survey of galaxies"),
+        "{papers}"
+    );
+
+    press(&mut workspace, KeyCode::Char('a'));
+    let preview = render(&workspace, 55, 15);
+    assert!(preview.contains(opening), "{preview}");
+    assert!(!preview.contains(ending), "{preview}");
+    assert!(
+        preview.contains("Papers") && preview.contains("Scroll"),
+        "{preview}"
+    );
+
+    press(&mut workspace, KeyCode::Tab);
+    press(&mut workspace, KeyCode::Enter);
+    press(&mut workspace, KeyCode::Char('q'));
+    for _ in 0..25 {
+        press(&mut workspace, KeyCode::Down);
+        render(&workspace, 55, 15);
+    }
+
+    let tail = render(&workspace, 55, 15);
+    assert!(tail.contains(ending), "{tail}");
+    assert!(!tail.contains(opening), "{tail}");
+    assert_eq!(workspace.selected_paper().unwrap().id, selected);
+
+    press(&mut workspace, KeyCode::Esc);
+    let papers = render(&workspace, 55, 15);
+    assert!(papers.contains("Papers  2 of 2"), "{papers}");
+    assert!(
+        papers.contains("› Historical survey of galaxies"),
+        "{papers}"
+    );
+    assert!(!papers.contains(ending), "{papers}");
+    assert_eq!(workspace.selected_paper().unwrap().id, selected);
+}
+
 fn open_from_navigation(workspace: &mut Workspace) {
     press(workspace, KeyCode::Down);
     press(workspace, KeyCode::Enter);
@@ -350,6 +445,13 @@ fn open_shortcut(workspace: &mut Workspace) {
 }
 
 fn browse_galaxies(workspace: &mut Workspace) -> Request {
+    focus_galaxies(workspace);
+    press(workspace, KeyCode::Enter);
+
+    workspace.take_discovery_update().unwrap()
+}
+
+fn focus_galaxies(workspace: &mut Workspace) {
     open_from_navigation(workspace);
     for _ in 0..4 {
         press(workspace, KeyCode::Down);
@@ -361,9 +463,6 @@ fn browse_galaxies(workspace: &mut Workspace) -> Request {
     for _ in 0..3 {
         press(workspace, KeyCode::Down);
     }
-
-    press(workspace, KeyCode::Enter);
-    workspace.take_discovery_update().unwrap()
 }
 
 fn parameter(request: &Request, name: &str) -> String {
