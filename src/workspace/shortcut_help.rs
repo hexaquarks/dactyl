@@ -33,6 +33,11 @@ const BINDINGS: &[(&str, &str, &str)] = &[
     ("Panes", "prefix+t", "Toggle tree"),
     ("Panes", "prefix+r", "Focus library tree"),
     ("Panes", "prefix+p", "Focus PDF preview"),
+    (
+        "Panes",
+        "prefix+m",
+        "Switch between chat and Markdown notes",
+    ),
     ("Library", "↑/↓ or j/k", "Move tree selection"),
     ("Library", "Enter", "Open selection or toggle subject"),
     ("Library", "prefix+n / Ctrl+D", "Open Discover"),
@@ -42,6 +47,7 @@ const BINDINGS: &[(&str, &str, &str)] = &[
     ("Paper", "r / Esc", "Retry / return to results or library"),
     ("Chat", "←/→ or ↑/↓", "Explanation level or scroll"),
     ("Chat", "Enter / Ctrl+E", "Send question / explain page"),
+    ("Notes", "Ctrl+S", "Save notes now or retry"),
 ];
 
 #[derive(Default)]
