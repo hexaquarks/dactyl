@@ -167,6 +167,8 @@ fn draw_status(frame: &mut Frame, area: Rect, workspace: &Workspace) {
     hints.push(("q", "Quit"));
 
     let compact = shortcut_line(&hints);
+    let plain_hints = hints.iter().map(|(key, action)| format!("{key} {action}"));
+    let plain = Line::from(plain_hints.collect::<Vec<_>>().join("  "));
     let keys = hints.iter().map(|(key, _)| *key).collect::<Vec<_>>();
     hints.insert(1, ("Shift+Tab", "Back"));
     let full = shortcut_line(&hints);
@@ -176,6 +178,8 @@ fn draw_status(frame: &mut Frame, area: Rect, workspace: &Workspace) {
         full
     } else if compact.width() <= width {
         compact
+    } else if plain.width() <= width {
+        plain
     } else {
         Line::from(keys.join("  "))
     };

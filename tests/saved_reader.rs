@@ -240,52 +240,20 @@ fn wait_for_screen(workspace: &mut Workspace, expected: &str) {
 
 #[test]
 fn a_slow_download_cannot_replace_a_newer_open_paper() {
-    use std::io::{BufRead, BufReader, Write};
-    use std::net::TcpListener;
-
     let profile = TestProfile::new();
     let mut workspace = profile.workspace();
-
-    let server = TcpListener::bind("127.0.0.1:0").unwrap();
-    server.set_nonblocking(true).unwrap();
-    let mut slow = profile.paper("Slow paper", 1);
+    let server = PdfServer::new();
+    let slow = seed_uncached_paper(&profile, &server, 1);
     let slow_cache = profile.cache_dir().join(format!("{}.pdf", slow.id));
-    fs::remove_file(&slow_cache).unwrap();
-    slow.pdf_url = format!("http://{}/pdf/{}", server.local_addr().unwrap(), slow.id);
     workspace.open(slow);
     assert!(render(&workspace).contains("Opening PDF"));
-
-    let deadline = Instant::now() + WAIT_FOR_WORKER;
-    let mut connection = loop {
-        match server.accept() {
-            Ok((connection, _)) => break connection,
-            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                assert!(Instant::now() < deadline, "Slow download did not start");
-                thread::sleep(POLL_INTERVAL);
-            }
-            Err(error) => panic!("Could not accept PDF request: {error}"),
-        }
-    };
+    let (_, connection) = server.accept();
 
     let fast = profile.paper("New paper", 2);
     workspace.open(fast.clone());
     wait_for_screen(&mut workspace, PAGE_ONE);
 
-    connection.set_nonblocking(false).unwrap();
-    connection.set_read_timeout(Some(WAIT_FOR_WORKER)).unwrap();
-    for header in BufReader::new(&mut connection).lines() {
-        if header.unwrap().is_empty() {
-            break;
-        }
-    }
-
-    write!(
-        connection,
-        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-        PDF.len(),
-    )
-    .unwrap();
-    connection.write_all(PDF).unwrap();
+    respond_pdf(connection, PDF);
 
     let text_cache = slow_cache.with_extension("text.json");
     let deadline = Instant::now() + WAIT_FOR_WORKER;
@@ -306,4 +274,225 @@ fn a_slow_download_cannot_replace_a_newer_open_paper() {
     }
 
     assert!(!render(&workspace).contains("Slow paper"));
+}
+
+#[test]
+fn retry_replaces_a_corrupt_cached_pdf_only_after_validating_the_download() {
+    let profile = TestProfile::new();
+    let mut workspace = profile.workspace();
+    let server = PdfServer::new();
+    let mut paper = profile.paper("A cached paper", 1);
+    paper.pdf_url = server.url(&paper.id);
+    let original = profile.cache_dir().join(format!("{}.pdf", paper.id));
+    let corrupt = b"This PDF was truncated";
+    fs::write(&original, corrupt).unwrap();
+
+    workspace.open(paper);
+    wait_for_screen(&mut workspace, "Could not extract PDF text");
+    server.assert_no_request();
+
+    press(&mut workspace, KeyCode::Char('r'));
+    let (_, connection) = server.accept();
+    respond_pdf(connection, b"This replacement is invalid");
+    wait_for_screen(&mut workspace, "Could not extract PDF text");
+    assert_eq!(fs::read(&original).unwrap(), corrupt);
+
+    press(&mut workspace, KeyCode::Char('r'));
+    let (_, connection) = server.accept();
+    respond_pdf(connection, PDF);
+    wait_for_screen(&mut workspace, PAGE_ONE);
+
+    assert_eq!(fs::read(original).unwrap(), PDF);
+}
+
+#[test]
+fn a_pending_repair_preserves_a_valid_copy_published_in_the_meantime() {
+    let profile = TestProfile::new();
+    let mut workspace = profile.workspace();
+    let server = PdfServer::new();
+    let mut paper = profile.paper("A cached paper", 1);
+    paper.pdf_url = server.url(&paper.id);
+    let original = profile.cache_dir().join(format!("{}.pdf", paper.id));
+    fs::write(&original, b"Corrupt PDF").unwrap();
+
+    workspace.open(paper);
+    wait_for_screen(&mut workspace, "Could not extract PDF text");
+    press(&mut workspace, KeyCode::Char('r'));
+    let (_, connection) = server.accept();
+
+    fs::write(&original, PDF).unwrap();
+    let mut replacement = PDF.to_vec();
+    replacement.push(b'\n');
+    respond_pdf(connection, &replacement);
+
+    wait_for_screen(&mut workspace, PAGE_ONE);
+    assert_eq!(fs::read(original).unwrap(), PDF);
+}
+
+#[test]
+fn repeated_dashboard_opens_share_one_in_flight_pdf_request() {
+    let profile = TestProfile::new();
+    let server = PdfServer::new();
+    let paper = seed_uncached_paper(&profile, &server, 1);
+    Library::new(profile.library_dir())
+        .save(paper, ReadingPosition::default())
+        .unwrap();
+    let mut workspace = profile.workspace();
+    wait_for_screen(&mut workspace, "Held PDF");
+
+    press(&mut workspace, KeyCode::Tab);
+    press(&mut workspace, KeyCode::Enter);
+    let (_, first) = server.accept();
+
+    for _ in 1..12 {
+        press(&mut workspace, KeyCode::Esc);
+        press(&mut workspace, KeyCode::Enter);
+        workspace.poll();
+    }
+
+    server.assert_no_request();
+    respond_pdf(first, PDF);
+    wait_for_screen(&mut workspace, PAGE_ONE);
+}
+
+#[test]
+fn distinct_opens_queue_only_the_latest_paper_when_workers_are_busy() {
+    let profile = TestProfile::new();
+    let server = PdfServer::new();
+    let mut workspace = profile.workspace();
+    let papers: Vec<_> = (1..=5)
+        .map(|version| seed_uncached_paper(&profile, &server, version))
+        .collect();
+
+    workspace.open(papers[0].clone());
+    let (_, first) = server.accept();
+    workspace.open(papers[1].clone());
+    let (_, second) = server.accept();
+
+    for paper in &papers[2..] {
+        workspace.open(paper.clone());
+        workspace.poll();
+    }
+
+    server.assert_no_request();
+    respond_pdf(first, PDF);
+    let (request, latest) = server.accept_while(|| {
+        workspace.poll();
+    });
+    assert_eq!(request, format!("GET /pdf/{} HTTP/1.1", papers[4].id));
+
+    respond_pdf(latest, PDF);
+    respond_pdf(second, PDF);
+    wait_for_screen(&mut workspace, PAGE_ONE);
+    assert_eq!(workspace.active_document().unwrap().0.id, papers[4].id);
+    server.assert_no_request();
+}
+
+#[test]
+fn a_six_row_reader_keeps_space_for_body_and_open_errors() {
+    let profile = TestProfile::new();
+    let mut workspace = profile.workspace();
+    let long_title = "A deliberately long title that wraps across two rows in the reader";
+    workspace.open(profile.paper(long_title, 1));
+    wait_for_screen(&mut workspace, PAGE_ONE);
+
+    let ready = render_at(&workspace, 42, 6);
+    assert!(ready.contains("Page 1 / 3"));
+    assert!(ready.contains("An original fixture"));
+
+    let unavailable = profile.paper(long_title, 2);
+    fs::remove_file(profile.cache_dir().join(format!("{}.pdf", unavailable.id))).unwrap();
+    workspace.open(unavailable);
+    wait_for_screen(&mut workspace, "Download failed");
+
+    let failed = render_at(&workspace, 42, 6);
+    assert!(failed.contains("Download failed"));
+    assert!(failed.contains("Retry"));
+}
+
+fn seed_uncached_paper(profile: &TestProfile, server: &PdfServer, version: u32) -> Paper {
+    let mut paper = profile.paper("Held PDF", version);
+    fs::remove_file(profile.cache_dir().join(format!("{}.pdf", paper.id))).unwrap();
+    paper.pdf_url = server.url(&paper.id);
+
+    paper
+}
+
+struct PdfServer {
+    listener: std::net::TcpListener,
+}
+
+impl PdfServer {
+    fn new() -> Self {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+
+        Self { listener }
+    }
+
+    fn url(&self, id: &PaperId) -> String {
+        format!("http://{}/pdf/{id}", self.listener.local_addr().unwrap())
+    }
+
+    fn accept(&self) -> (String, std::net::TcpStream) {
+        self.accept_while(|| {})
+    }
+
+    fn accept_while(&self, mut poll: impl FnMut()) -> (String, std::net::TcpStream) {
+        let deadline = Instant::now() + WAIT_FOR_WORKER;
+
+        loop {
+            poll();
+            if let Some(request) = self.try_accept() {
+                return request;
+            }
+
+            assert!(Instant::now() < deadline, "The PDF request did not arrive");
+            thread::sleep(POLL_INTERVAL);
+        }
+    }
+
+    fn try_accept(&self) -> Option<(String, std::net::TcpStream)> {
+        use std::io::{BufRead, BufReader};
+
+        let mut connection = match self.listener.accept() {
+            Ok((connection, _)) => connection,
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => return None,
+            Err(error) => panic!("Could not accept PDF request: {error}"),
+        };
+        connection.set_nonblocking(false).unwrap();
+        connection.set_read_timeout(Some(WAIT_FOR_WORKER)).unwrap();
+
+        let mut headers = BufReader::new(&mut connection).lines();
+        let request = headers.next().unwrap().unwrap();
+        for header in headers {
+            if header.unwrap().is_empty() {
+                break;
+            }
+        }
+
+        Some((request, connection))
+    }
+
+    fn assert_no_request(&self) {
+        const NO_REQUEST_WINDOW: Duration = Duration::from_millis(100);
+        let deadline = Instant::now() + NO_REQUEST_WINDOW;
+
+        while Instant::now() < deadline {
+            assert!(self.try_accept().is_none(), "Unexpected PDF request");
+            thread::sleep(POLL_INTERVAL);
+        }
+    }
+}
+
+fn respond_pdf(mut connection: std::net::TcpStream, bytes: &[u8]) {
+    use std::io::Write;
+
+    write!(
+        connection,
+        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        bytes.len(),
+    )
+    .unwrap();
+    connection.write_all(bytes).unwrap();
 }

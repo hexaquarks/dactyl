@@ -12,6 +12,7 @@ use crate::paper::PaperId;
 use crate::paper_files;
 
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(45);
+const PDF_OPEN_ERROR: i32 = 1;
 const PDF_PAGE_BREAK: char = '\x0c';
 
 #[derive(Clone, Debug)]
@@ -25,13 +26,40 @@ impl PdfCache {
     }
 
     pub fn open(&self, id: &PaperId, url: &str) -> io::Result<PdfDocument> {
+        self.load(id, url, false)
+    }
+
+    pub(crate) fn retry(&self, id: &PaperId, url: &str) -> io::Result<PdfDocument> {
+        self.load(id, url, true)
+    }
+
+    fn load(&self, id: &PaperId, url: &str, repair: bool) -> io::Result<PdfDocument> {
         let filename = format!("{}.pdf", paper_files::file_stem(id)?);
         let path = self.directory.join(filename);
 
-        if path.try_exists()? {
-            return PdfDocument::open_cached(path);
+        let corrupt_digest = if path.try_exists()? {
+            match read_cached_pdf(path.clone())? {
+                CachedPdf::Ready(document) => return Ok(document),
+                CachedPdf::Corrupt { digest, .. } if repair => Some(digest),
+                CachedPdf::Corrupt { error, .. } => return Err(error),
+            }
+        } else {
+            None
+        };
+
+        let (staged, text) = self.stage_download(id, url)?;
+        if let Some(digest) = corrupt_digest {
+            return replace_corrupt_pdf(path, &digest, staged, text);
         }
 
+        publish_new_pdf(path, staged, text)
+    }
+
+    fn stage_download(
+        &self,
+        id: &PaperId,
+        url: &str,
+    ) -> io::Result<(NamedTempFile, ExtractedText)> {
         fs::create_dir_all(&self.directory)?;
         let mut staged = NamedTempFile::new_in(&self.directory)?;
 
@@ -44,14 +72,7 @@ impl PdfCache {
         };
         staged.as_file().sync_all()?;
 
-        // A second reader can finish the same version first. Use the file that won the race.
-        match staged.persist_noclobber(&path) {
-            Ok(_) => Ok(text.into_document(path)),
-            Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => {
-                PdfDocument::open_cached(path)
-            }
-            Err(error) => Err(error.error),
-        }
+        Ok((staged, text))
     }
 }
 
@@ -62,30 +83,6 @@ pub struct PdfDocument {
 }
 
 impl PdfDocument {
-    fn open_cached(path: PathBuf) -> io::Result<Self> {
-        let digest = pdf_digest(&path)?;
-        let cached = ExtractedText::read(&path);
-        if let Some(text) = cached
-            && text.pdf_digest == digest
-            && !text.pages.is_empty()
-        {
-            return Ok(Self {
-                path,
-                pages: text.pages,
-            });
-        }
-
-        let pages = extract_text(&path).map_err(|error| {
-            io::Error::other(format!("{error} (cached PDF: {})", path.display()))
-        })?;
-        let text = ExtractedText {
-            pdf_digest: digest,
-            pages,
-        };
-
-        Ok(text.into_document(path))
-    }
-
     pub fn path(&self) -> &Path {
         &self.path
     }
@@ -93,6 +90,93 @@ impl PdfDocument {
     /// Entries are in physical PDF order, including pages with no extractable text.
     pub fn pages(&self) -> &[String] {
         &self.pages
+    }
+}
+
+enum CachedPdf {
+    Ready(PdfDocument),
+    Corrupt { digest: String, error: io::Error },
+}
+
+impl CachedPdf {
+    fn into_result(self) -> io::Result<PdfDocument> {
+        match self {
+            Self::Ready(document) => Ok(document),
+            Self::Corrupt { error, .. } => Err(error),
+        }
+    }
+}
+
+fn read_cached_pdf(path: PathBuf) -> io::Result<CachedPdf> {
+    let digest = pdf_digest(&path)?;
+    if let Some(text) = ExtractedText::read(&path)
+        && text.pdf_digest == digest
+        && !text.pages.is_empty()
+    {
+        return Ok(CachedPdf::Ready(PdfDocument {
+            path,
+            pages: text.pages,
+        }));
+    }
+
+    match extract_text(&path) {
+        Ok(pages) => {
+            let text = ExtractedText {
+                pdf_digest: digest,
+                pages,
+            };
+            Ok(CachedPdf::Ready(text.into_document(path)))
+        }
+        Err(error) => {
+            let kind = error.kind();
+            let error = io::Error::new(kind, format!("{error} (cached PDF: {})", path.display()));
+            if kind == io::ErrorKind::InvalidData {
+                Ok(CachedPdf::Corrupt { digest, error })
+            } else {
+                Err(error)
+            }
+        }
+    }
+}
+
+fn publish_new_pdf(
+    path: PathBuf,
+    staged: NamedTempFile,
+    text: ExtractedText,
+) -> io::Result<PdfDocument> {
+    match staged.persist_noclobber(&path) {
+        Ok(_) => Ok(text.into_document(path)),
+        Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => {
+            read_cached_pdf(path)?.into_result()
+        }
+        Err(error) => Err(error.error),
+    }
+}
+
+fn replace_corrupt_pdf(
+    path: PathBuf,
+    corrupt_digest: &str,
+    staged: NamedTempFile,
+    text: ExtractedText,
+) -> io::Result<PdfDocument> {
+    let lock = fs::File::options()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path.with_extension("lock"))?;
+    lock.lock()?;
+
+    // Another process may have repaired this version while the replacement downloaded.
+    match pdf_digest(&path) {
+        Ok(digest) if digest == corrupt_digest => {
+            staged.persist(&path).map_err(|error| error.error)?;
+            Ok(text.into_document(path))
+        }
+        Ok(_) => read_cached_pdf(path)?.into_result(),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            publish_new_pdf(path, staged, text)
+        }
+        Err(error) => Err(error),
     }
 }
 
@@ -202,9 +286,21 @@ fn extract_text(path: &Path) -> io::Result<Vec<String>> {
         let details = String::from_utf8_lossy(&output.stderr);
         let reason = details.lines().find(|line| !line.trim().is_empty());
         let reason = reason.unwrap_or("pdftotext exited unsuccessfully");
-        return Err(io::Error::other(format!(
-            "Could not extract PDF text: {reason}"
-        )));
+        // An open error can also mean a password or inaccessible file. Require a syntax
+        // diagnostic before letting Retry replace the original.
+        let has_syntax_error = details
+            .lines()
+            .any(|line| line.starts_with("Syntax Error:"));
+        let invalid_pdf = output.status.code() == Some(PDF_OPEN_ERROR) && has_syntax_error;
+        let kind = if invalid_pdf {
+            io::ErrorKind::InvalidData
+        } else {
+            io::ErrorKind::Other
+        };
+        return Err(io::Error::new(
+            kind,
+            format!("Could not extract PDF text: {reason}"),
+        ));
     }
 
     let text = String::from_utf8(output.stdout).map_err(io::Error::other)?;

@@ -1,6 +1,7 @@
 mod discovery;
 mod library;
 mod library_worker;
+mod pdf_loads;
 mod reader;
 mod view;
 
@@ -15,6 +16,7 @@ use ratatui::Frame;
 use crate::library::{Library, ReadingPosition};
 use crate::paper::Paper;
 use crate::pdf::{PdfCache, PdfDocument};
+use pdf_loads::{LoadMode, PdfLoads};
 
 #[derive(Default)]
 pub struct Workspace {
@@ -22,7 +24,7 @@ pub struct Workspace {
     focus: Focus,
     dashboard: library::Dashboard,
     reader: Option<reader::Reader>,
-    pdf_cache: Option<PdfCache>,
+    pdf_loads: Option<PdfLoads>,
 }
 
 impl Workspace {
@@ -39,14 +41,22 @@ impl Workspace {
     pub fn with_profile(library_dir: PathBuf, cache_dir: PathBuf) -> io::Result<Self> {
         Ok(Self {
             dashboard: library::Dashboard::new(Library::new(library_dir))?,
-            pdf_cache: Some(PdfCache::new(cache_dir)),
+            pdf_loads: Some(PdfLoads::new(PdfCache::new(cache_dir))),
             ..Self::default()
         })
     }
 
     /// Open a selected paper in the center pane. Escape returns to the current destination.
     pub fn open(&mut self, paper: Paper) {
-        self.reader = Some(reader::Reader::open(paper, self.pdf_cache.as_ref()));
+        let mut reader = reader::Reader::new(paper);
+        if let Some(loads) = &mut self.pdf_loads {
+            loads.request(&reader.paper, LoadMode::Open);
+        } else {
+            let error = io::Error::other("PDF cache is unavailable.");
+            reader.finish_open(Err(error), ReadingPosition::default());
+        }
+
+        self.reader = Some(reader);
         self.focus = Focus::Content;
     }
 
@@ -60,19 +70,25 @@ impl Workspace {
     /// Apply completed background work and report whether the terminal needs to redraw.
     pub fn poll(&mut self) -> bool {
         let dashboard_changed = self.dashboard.poll();
-        let Some(reader) = &mut self.reader else {
-            return dashboard_changed;
-        };
-
         // Wait for the saved position before presenting the document.
         if self.dashboard.is_loading() {
             return dashboard_changed;
         }
 
-        let resume = self.dashboard.position(&reader.paper.id);
-        let reader_changed = reader.poll(resume);
+        let reader = self.reader.as_mut().filter(|reader| reader.is_loading());
+        let selected = reader.as_ref().map(|reader| &reader.paper.id);
+        let outcome = self
+            .pdf_loads
+            .as_mut()
+            .and_then(|loads| loads.poll(selected));
 
-        dashboard_changed || reader_changed
+        if let (Some(reader), Some(outcome)) = (reader, outcome) {
+            let resume = self.dashboard.position(&reader.paper.id);
+            reader.finish_open(outcome, resume);
+            return true;
+        }
+
+        dashboard_changed
     }
 
     pub fn handle_key(&mut self, key: KeyEvent) -> ControlFlow<()> {
@@ -88,7 +104,7 @@ impl Workspace {
                 self.focus = self.focus.previous();
             }
             (KeyCode::Esc, KeyModifiers::NONE) if self.reader.is_some() => {
-                self.reader = None;
+                self.close_reader();
                 self.focus = Focus::Content;
             }
             (KeyCode::Up, KeyModifiers::NONE) if self.focus == Focus::Navigation => {
@@ -113,7 +129,14 @@ impl Workspace {
     fn navigate(&mut self, destination: Destination) {
         if destination != self.destination {
             self.destination = destination;
-            self.reader = None;
+            self.close_reader();
+        }
+    }
+
+    fn close_reader(&mut self) {
+        self.reader = None;
+        if let Some(loads) = &mut self.pdf_loads {
+            loads.cancel_queued();
         }
     }
 
@@ -128,7 +151,10 @@ impl Workspace {
                         .update_position(&reader.paper.id, reader.position);
                 }
                 Some(reader::Action::Retry) => {
-                    *reader = reader::Reader::open(reader.paper.clone(), self.pdf_cache.as_ref());
+                    if let Some(loads) = &mut self.pdf_loads {
+                        loads.request(&reader.paper, LoadMode::Retry);
+                        reader.begin_retry();
+                    }
                 }
                 None => {}
             }

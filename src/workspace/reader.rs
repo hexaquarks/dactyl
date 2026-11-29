@@ -1,7 +1,5 @@
 use std::cell::Cell;
 use std::io;
-use std::sync::mpsc::{self, Receiver, TryRecvError};
-use std::thread;
 
 use crossterm::event::KeyCode;
 use ratatui::{
@@ -14,7 +12,7 @@ use ratatui::{
 
 use crate::library::ReadingPosition;
 use crate::paper::Paper;
-use crate::pdf::{PdfCache, PdfDocument};
+use crate::pdf::PdfDocument;
 
 use super::library::Dashboard;
 use super::view::{ACCENT, MUTED, draw_empty_state};
@@ -31,7 +29,7 @@ pub(super) struct Reader {
 }
 
 enum LoadState {
-    Loading(Receiver<io::Result<PdfDocument>>),
+    Loading,
     Ready(PdfDocument),
     Failed(String),
 }
@@ -43,43 +41,36 @@ pub(super) enum Action {
 }
 
 impl Reader {
-    pub(super) fn open(paper: Paper, cache: Option<&PdfCache>) -> Self {
-        let state = match cache {
-            Some(cache) => start_loading(&paper, cache),
-            None => LoadState::Failed("PDF cache is unavailable.".into()),
-        };
-
+    pub(super) fn new(paper: Paper) -> Self {
         Self {
             paper,
-            state,
+            state: LoadState::Loading,
             position: ReadingPosition::default(),
             show_path: false,
             wrap_width: Cell::new(1),
         }
     }
 
-    pub(super) fn poll(&mut self, resume: ReadingPosition) -> bool {
-        let LoadState::Loading(results) = &self.state else {
-            return false;
-        };
+    pub(super) fn is_loading(&self) -> bool {
+        matches!(self.state, LoadState::Loading)
+    }
 
-        match results.try_recv() {
-            Ok(Ok(document)) => {
+    pub(super) fn begin_retry(&mut self) {
+        self.state = LoadState::Loading;
+    }
+
+    pub(super) fn finish_open(&mut self, result: io::Result<PdfDocument>, resume: ReadingPosition) {
+        self.state = match result {
+            Ok(document) => {
                 self.position.page = resume.page.clamp(1, document.pages().len());
                 let last_line = last_line(&document, self.position.page);
                 self.position.line = resume.line.min(last_line);
                 self.position.wrapped_line = resume.wrapped_line;
-                self.state = LoadState::Ready(document);
-            }
-            Ok(Err(error)) => self.state = LoadState::Failed(error.to_string()),
-            Err(TryRecvError::Empty) => return false,
-            Err(TryRecvError::Disconnected) => {
-                self.state =
-                    LoadState::Failed("PDF reader stopped before opening the paper.".into());
-            }
-        }
 
-        true
+                LoadState::Ready(document)
+            }
+            Err(error) => LoadState::Failed(error.to_string()),
+        };
     }
 
     pub(super) fn document(&self) -> Option<&PdfDocument> {
@@ -140,9 +131,12 @@ impl Reader {
         let title = Line::from(self.paper.title.as_str());
         let title_rows = title.width().div_ceil(usize::from(area.width.max(1)));
         let title_rows = title_rows.clamp(1, usize::from(MAX_TITLE_ROWS)) as u16;
+        let details_rows = u16::from(area.height > 1);
+        let title_rows = title_rows.min(area.height.saturating_sub(details_rows + 1));
+
         let [heading, details, body] = Layout::vertical([
             Constraint::Length(title_rows),
-            Constraint::Length(1),
+            Constraint::Length(details_rows),
             Constraint::Fill(1),
         ])
         .areas(area);
@@ -154,14 +148,14 @@ impl Reader {
         frame.render_widget(Paragraph::new(self.details(dashboard)).fg(MUTED), details);
 
         match &self.state {
-            LoadState::Loading(_) => {
+            LoadState::Loading => {
                 draw_empty_state(frame, body, "Opening PDF…");
             }
             LoadState::Ready(document) => {
                 self.draw_page(frame, body, document, dashboard);
             }
             LoadState::Failed(error) => {
-                draw_empty_state(frame, body, &format!("Could not open PDF. {error}"))
+                draw_empty_state(frame, body, error);
             }
         }
     }
@@ -269,23 +263,4 @@ fn scroll(
 
 fn last_line(document: &PdfDocument, page: usize) -> usize {
     document.pages()[page - 1].lines().count().saturating_sub(1)
-}
-
-fn start_loading(paper: &Paper, cache: &PdfCache) -> LoadState {
-    let (finished, results) = mpsc::channel();
-    let cache = cache.clone();
-    let id = paper.id.clone();
-    let url = paper.pdf_url.clone();
-
-    // Each open has its own receiver. Replacing or closing the reader discards obsolete replies.
-    let spawn = thread::Builder::new()
-        .name("paper-pdf".into())
-        .spawn(move || {
-            let _ = finished.send(cache.open(&id, &url));
-        });
-
-    match spawn {
-        Ok(_) => LoadState::Loading(results),
-        Err(error) => LoadState::Failed(format!("Could not start the PDF reader: {error}")),
-    }
 }
