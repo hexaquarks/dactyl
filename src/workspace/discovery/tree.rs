@@ -4,12 +4,6 @@ use crossterm::event::KeyCode;
 
 use crate::taxonomy::{Kind, Node, Taxonomy};
 
-pub(super) enum TreeAction {
-    Stay,
-    Dashboard,
-    Browse(usize),
-}
-
 pub(super) struct SubjectTree {
     taxonomy: Taxonomy,
     expanded: HashSet<usize>,
@@ -23,7 +17,7 @@ impl Default for SubjectTree {
             taxonomy: Taxonomy::official(),
             expanded: HashSet::new(),
             filter: String::new(),
-            cursor: None,
+            cursor: Some(0),
         }
     }
 }
@@ -47,25 +41,27 @@ impl SubjectTree {
 
     pub(super) fn set_filter(&mut self, filter: String) {
         self.filter = filter.trim().to_owned();
-        self.cursor = None;
+        let visible = self.visible(&self.filter);
 
-        if !self.filter.is_empty() {
-            self.cursor = self
-                .visible(&self.filter)
-                .into_iter()
+        if self.filter.is_empty() {
+            self.cursor = self.cursor.and_then(|index| {
+                std::iter::once(index)
+                    .chain(self.taxonomy.ancestors(index))
+                    .find(|ancestor| visible.contains(ancestor))
+            });
+        } else {
+            self.cursor = visible
+                .iter()
+                .copied()
                 .find(|&index| self.node(index).kind == Kind::Subject);
         }
+
+        self.cursor = self.cursor.or_else(|| visible.first().copied());
     }
 
-    pub(super) fn handle_key(&mut self, key: KeyCode) -> TreeAction {
+    pub(super) fn handle_key(&mut self, key: KeyCode) -> Option<usize> {
         match key {
-            KeyCode::Up => {
-                if self.cursor.is_none() {
-                    return TreeAction::Dashboard;
-                }
-
-                self.move_cursor(false);
-            }
+            KeyCode::Up => self.move_cursor(false),
             KeyCode::Down => self.move_cursor(true),
             KeyCode::Left => self.collapse_or_go_to_parent(),
             KeyCode::Right => {
@@ -76,22 +72,21 @@ impl SubjectTree {
                 }
             }
             KeyCode::Enter => {
-                if let Some(index) = self.cursor {
-                    if self.node(index).kind == Kind::Subject {
-                        return TreeAction::Browse(index);
-                    }
+                let index = self.cursor?;
+                if self.node(index).kind == Kind::Subject {
+                    // The chosen subject stays reachable after clearing a filter.
+                    self.expanded.extend(self.taxonomy.ancestors(index));
+                    return Some(index);
+                }
 
-                    if self.filter.is_empty() && !self.expanded.remove(&index) {
-                        self.expanded.insert(index);
-                    }
-                } else {
-                    self.move_cursor(true);
+                if self.filter.is_empty() && !self.expanded.remove(&index) {
+                    self.expanded.insert(index);
                 }
             }
             _ => {}
         }
 
-        TreeAction::Stay
+        None
     }
 
     fn move_cursor(&mut self, down: bool) {
@@ -103,8 +98,8 @@ impl SubjectTree {
         self.cursor = match (position, down) {
             (None, true) => visible.first().copied(),
             (Some(position), true) => visible.get(position + 1).copied().or(self.cursor),
-            (Some(position), false) => position.checked_sub(1).map(|previous| visible[previous]),
-            (None, false) => None,
+            (Some(position), false) => Some(visible[position.saturating_sub(1)]),
+            (None, false) => visible.first().copied(),
         };
     }
 

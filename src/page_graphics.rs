@@ -159,6 +159,15 @@ impl PageGraphics {
         self.set_presented(None);
     }
 
+    pub(crate) fn suspend(&mut self) {
+        // The terminal deletes the upload while a modal is visible. Keep the
+        // viewport and raster cache so revealing the reader only needs a new upload.
+        if self.presented.is_some() {
+            self.prepared = None;
+            self.set_presented(None);
+        }
+    }
+
     /// Call with the center content rectangle, or clear when leaving the reader.
     pub fn draw(
         &mut self,

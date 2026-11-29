@@ -19,10 +19,9 @@ const SCREEN_WIDTH: u16 = 120;
 const SCREEN_HEIGHT: u16 = 18;
 
 #[test]
-fn reader_keys_turn_pages_scroll_and_return_to_the_current_destination() {
+fn reader_keys_turn_pages_scroll_and_return_to_the_dashboard() {
     let profile = TestProfile::new();
     let mut workspace = profile.workspace();
-    press(&mut workspace, KeyCode::Down);
     workspace.open(profile.paper("Galaxy paper", 1));
 
     wait_for_screen(&mut workspace, PAGE_ONE);
@@ -40,7 +39,7 @@ fn reader_keys_turn_pages_scroll_and_return_to_the_current_destination() {
     assert!(render(&workspace).contains("The third physical page"));
 
     press(&mut workspace, KeyCode::Esc);
-    assert!(render(&workspace).contains("No results"));
+    assert!(render(&workspace).contains("No saved papers"));
 }
 
 #[test]

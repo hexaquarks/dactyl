@@ -6,10 +6,12 @@ use std::{
     time::{Duration, Instant},
 };
 
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::{Terminal, backend::TestBackend};
 use reqwest::Url;
 
 use super::{Client, MIN_REQUEST_INTERVAL, Request};
-use crate::arxiv::Query;
+use crate::{arxiv::Query, workspace::Workspace};
 
 const EMPTY_FEED: &str = include_str!("../../../tests/fixtures/arxiv/empty.xml");
 const ERROR_FEED: &str = include_str!("../../../tests/fixtures/arxiv/error.xml");
@@ -60,6 +62,63 @@ fn a_non_atom_http_error_reports_the_status() {
         completion.result.unwrap_err(),
         "arXiv returned HTTP 503 Service Unavailable"
     );
+}
+
+#[test]
+fn compact_discover_retries_a_failed_http_request_with_the_same_query() {
+    static RATE_LIMIT: Mutex<Option<Instant>> = Mutex::new(None);
+
+    let (endpoint, requests) = serve([
+        ("503 Service Unavailable", "<html>Unavailable</html>"),
+        ("200 OK", EMPTY_FEED),
+    ]);
+    let browser = Client::spawn(endpoint, &RATE_LIMIT).unwrap();
+    let mut workspace = Workspace::default();
+    let shortcut = KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL);
+    assert!(workspace.handle_key(shortcut).is_continue());
+
+    let query = "/galaxies".chars().map(KeyCode::Char);
+    for code in query.chain([KeyCode::Enter]) {
+        assert!(
+            workspace
+                .handle_key(KeyEvent::new(code, KeyModifiers::NONE))
+                .is_continue()
+        );
+    }
+
+    send_and_complete(&browser, &mut workspace);
+    let failure = render_compact_picker(&workspace);
+    assert!(
+        failure.contains("HTTP 503 Service Unavailable"),
+        "{failure}"
+    );
+    assert!(failure.contains("Retry"), "{failure}");
+
+    let retry = KeyEvent::new(KeyCode::Char('r'), KeyModifiers::NONE);
+    assert!(workspace.handle_key(retry).is_continue());
+
+    send_and_complete(&browser, &mut workspace);
+    let recovered = render_compact_picker(&workspace);
+    assert!(recovered.contains("No papers found"), "{recovered}");
+    let (first, _) = requests.recv_timeout(FIXTURE_TIMEOUT).unwrap();
+    let (second, _) = requests.recv_timeout(FIXTURE_TIMEOUT).unwrap();
+    assert_eq!(first, second);
+}
+
+fn send_and_complete(client: &Client, workspace: &mut Workspace) {
+    client
+        .submit(workspace.take_discovery_update().unwrap())
+        .unwrap();
+
+    let completion = client.completions.recv_timeout(FIXTURE_TIMEOUT).unwrap();
+    assert!(workspace.finish_discovery(completion));
+}
+
+fn render_compact_picker(workspace: &Workspace) -> String {
+    let mut terminal = Terminal::new(TestBackend::new(55, 15)).unwrap();
+    terminal.draw(|frame| workspace.draw(frame)).unwrap();
+
+    terminal.backend().to_string()
 }
 
 fn submit(client: &Client, generation: u64, category: Option<&str>, text: &str) {

@@ -27,7 +27,9 @@ use pdf_loads::{LoadMode, PdfLoads};
 
 #[derive(Default)]
 pub struct Workspace {
-    destination: Destination,
+    navigation: Navigation,
+    discover_open: bool,
+    return_to_discover: bool,
     focus: Focus,
     dashboard: library::Dashboard,
     discovery: discovery::Discovery,
@@ -80,8 +82,10 @@ impl Workspace {
         self.graphics.get_mut().shutdown(writer)
     }
 
-    /// Open a selected paper in the center pane. Escape returns to the current destination.
+    /// Open a paper in the reading workspace.
     pub fn open(&mut self, paper: Paper) {
+        self.discover_open = false;
+        self.return_to_discover = false;
         self.assistant.select_paper(None);
         self.graphics.get_mut().clear();
         let mut reader = reader::Reader::new(paper);
@@ -149,11 +153,7 @@ impl Workspace {
     }
 
     pub fn selected_paper(&self) -> Option<&Paper> {
-        if self.destination == Destination::Discover {
-            return self.discovery.selected_paper();
-        }
-
-        None
+        self.discovery.selected_paper()
     }
 
     pub fn handle_key(&mut self, key: KeyEvent) -> ControlFlow<()> {
@@ -165,10 +165,16 @@ impl Workspace {
             return ControlFlow::Break(());
         }
 
-        let discovering = self.destination == Destination::Discover && self.reader.is_none();
-        if discovering && self.discovery.handle_input(key) {
+        if self.discover_open {
+            self.handle_discovery_key(key);
             return ControlFlow::Continue(());
         }
+
+        if (key.code, key.modifiers) == (KeyCode::Char('d'), KeyModifiers::CONTROL) {
+            self.show_discovery();
+            return ControlFlow::Continue(());
+        }
+
         if self.focus == Focus::Assistant && self.handle_assistant_key(key) {
             return ControlFlow::Continue(());
         }
@@ -182,15 +188,13 @@ impl Workspace {
             (KeyCode::Esc, KeyModifiers::NONE) if self.reader.is_some() => {
                 self.close_reader();
                 self.focus = Focus::Content;
+
+                if std::mem::take(&mut self.return_to_discover) {
+                    self.show_discovery();
+                }
             }
-            (code, KeyModifiers::NONE | KeyModifiers::SHIFT) if discovering => {
-                self.handle_discovery_key(code);
-            }
-            (KeyCode::Up, KeyModifiers::NONE) if self.focus == Focus::Navigation => {
-                self.navigate(Destination::Dashboard);
-            }
-            (KeyCode::Down, KeyModifiers::NONE) if self.focus == Focus::Navigation => {
-                self.navigate(Destination::Discover);
+            (code, KeyModifiers::NONE) if self.focus == Focus::Navigation => {
+                self.handle_navigation_key(code);
             }
             (code, KeyModifiers::NONE) if self.focus == Focus::Content => {
                 self.handle_content_key(code);
@@ -205,11 +209,25 @@ impl Workspace {
         view::draw(frame, self);
     }
 
-    fn navigate(&mut self, destination: Destination) {
-        if destination != self.destination {
-            self.destination = destination;
-            self.close_reader();
+    fn handle_navigation_key(&mut self, key: KeyCode) {
+        match key {
+            KeyCode::Up => self.navigation = Navigation::Dashboard,
+            KeyCode::Down => self.navigation = Navigation::Discover,
+            KeyCode::Enter => match self.navigation {
+                Navigation::Dashboard => {
+                    self.close_reader();
+                    self.return_to_discover = false;
+                    self.focus = Focus::Content;
+                }
+                Navigation::Discover => self.show_discovery(),
+            },
+            _ => {}
         }
+    }
+
+    fn show_discovery(&mut self) {
+        self.graphics.get_mut().suspend();
+        self.discover_open = true;
     }
 
     fn close_reader(&mut self) {
@@ -234,10 +252,23 @@ impl Workspace {
         self.assistant.handle_key(key, evidence)
     }
 
-    fn handle_discovery_key(&mut self, key: KeyCode) {
-        match self.discovery.handle_key(key, &mut self.focus) {
-            Some(discovery::Action::ShowDashboard) => self.navigate(Destination::Dashboard),
-            Some(discovery::Action::OpenPaper(paper)) => self.open(paper),
+    fn handle_discovery_key(&mut self, key: KeyEvent) {
+        match self.discovery.handle_key(key) {
+            Some(discovery::Action::Dismiss) => self.discover_open = false,
+            Some(discovery::Action::OpenPaper(paper)) => {
+                // Selecting the paper already open just returns to the reader.
+                if self
+                    .reader
+                    .as_ref()
+                    .is_some_and(|reader| reader.paper.id == paper.id)
+                {
+                    self.discover_open = false;
+                    self.focus = Focus::Content;
+                } else {
+                    self.open(paper);
+                    self.return_to_discover = true;
+                }
+            }
             None => {}
         }
     }
@@ -264,9 +295,7 @@ impl Workspace {
             return;
         }
 
-        if self.destination == Destination::Dashboard
-            && let Some(library::Action::OpenPaper(paper)) = self.dashboard.handle_key(key)
-        {
+        if let Some(library::Action::OpenPaper(paper)) = self.dashboard.handle_key(key) {
             self.open(paper);
         }
     }
@@ -277,13 +306,13 @@ fn ready_document(reader: &reader::Reader) -> Option<(&Paper, &PdfDocument, Read
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
-enum Destination {
+enum Navigation {
     #[default]
     Dashboard,
     Discover,
 }
 
-impl Destination {
+impl Navigation {
     fn label(self) -> &'static str {
         match self {
             Self::Dashboard => "Dashboard",

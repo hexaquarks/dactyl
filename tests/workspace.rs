@@ -24,101 +24,88 @@ fn launch_displays_dashboard_with_all_three_panes() {
 }
 
 #[test]
-fn arrows_switch_destinations_through_workspace_key_routing() {
+fn navigation_highlights_discover_and_enter_opens_the_picker() {
     let mut workspace = Workspace::default();
 
     press(&mut workspace, KeyCode::Down);
-    let screen = render(&workspace, WIDE_COLUMNS, ROWS);
+    let navigation = render(&workspace, WIDE_COLUMNS, ROWS);
+    assert!(navigation.contains("▸ Discover"), "{navigation}");
+    assert!(navigation.contains("No saved papers"), "{navigation}");
+    assert!(navigation.contains("Enter"), "{navigation}");
 
-    assert!(screen.contains("Results"));
-    assert!(screen.contains("No results"));
-    assert!(!screen.contains("No saved papers"));
+    press(&mut workspace, KeyCode::Enter);
+    let picker = render(&workspace, WIDE_COLUMNS, ROWS);
+    assert!(picker.contains("Discover"), "{picker}");
+    assert!(picker.contains("Categories"), "{picker}");
+    assert!(picker.contains("Papers"), "{picker}");
+    assert!(!picker.contains("Assistant"), "{picker}");
+    assert!(!picker.contains("No saved papers"), "{picker}");
 
-    press(&mut workspace, KeyCode::Up);
-    let screen = render(&workspace, WIDE_COLUMNS, ROWS);
-
-    assert!(screen.contains("No saved papers"));
+    press(&mut workspace, KeyCode::Esc);
+    let navigation = render(&workspace, WIDE_COLUMNS, ROWS);
+    assert!(navigation.contains("▸ Discover"), "{navigation}");
+    assert!(navigation.contains("No saved papers"), "{navigation}");
 }
 
 #[test]
-fn compact_layout_shows_each_focused_pane_in_order() {
+fn compact_layout_shows_each_focused_workspace_pane_in_order() {
     let mut workspace = Workspace::default();
 
     let navigation = render(&workspace, COMPACT_COLUMNS, ROWS);
-
     assert!(navigation.contains("Dashboard"));
     assert!(navigation.contains("Discover"));
-    assert!(navigation.contains("↑↓"));
-    assert!(!navigation.contains("Saved papers"));
     assert!(!navigation.contains("Assistant"));
 
-    press(&mut workspace, KeyCode::Down);
     press(&mut workspace, KeyCode::Tab);
-    let results = render(&workspace, COMPACT_COLUMNS, ROWS);
-
-    assert!(results.contains("No results"));
-    assert!(!results.contains("Dashboard"));
-    assert!(!results.contains("Assistant"));
+    let dashboard = render(&workspace, COMPACT_COLUMNS, ROWS);
+    assert!(dashboard.contains("No saved papers"));
+    assert!(!dashboard.contains("Discover"));
+    assert!(!dashboard.contains("Assistant"));
 
     press(&mut workspace, KeyCode::Tab);
     let assistant = render(&workspace, COMPACT_COLUMNS, ROWS);
-
     assert!(assistant.contains("Assistant"));
-    assert!(!assistant.contains("Results"));
 
     press(&mut workspace, KeyCode::Tab);
     let navigation = render(&workspace, COMPACT_COLUMNS, ROWS);
-
-    assert!(navigation.contains("Discover"));
-    assert!(!navigation.contains("Assistant"));
+    assert!(navigation.contains("▸ Dashboard"));
 }
 
 #[test]
-fn shift_tab_reverses_focus_without_changing_the_destination() {
+fn shift_tab_reverses_workspace_focus() {
     let mut workspace = Workspace::default();
-    press(&mut workspace, KeyCode::Down);
-
     let back_tab = KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT);
-    let _ = workspace.handle_key(back_tab);
-    let screen = render(&workspace, COMPACT_COLUMNS, ROWS);
+    assert_eq!(workspace.handle_key(back_tab), ControlFlow::Continue(()));
+    assert!(render(&workspace, COMPACT_COLUMNS, ROWS).contains("Assistant"));
 
-    assert!(screen.contains("Assistant"));
-
-    press(&mut workspace, KeyCode::Up);
-    let _ = workspace.handle_key(back_tab);
-    let screen = render(&workspace, COMPACT_COLUMNS, ROWS);
-
-    assert!(screen.contains("No results"));
+    assert_eq!(workspace.handle_key(back_tab), ControlFlow::Continue(()));
+    assert!(render(&workspace, COMPACT_COLUMNS, ROWS).contains("No saved papers"));
 }
 
 #[test]
-fn three_rows_keep_destinations_and_keyboard_hints_visible() {
+fn three_rows_keep_the_picker_dismissible_and_allow_switching_sides() {
     const SHORT_ROWS: u16 = 3;
 
     let mut workspace = Workspace::default();
     let navigation = render(&workspace, COMPACT_COLUMNS, SHORT_ROWS);
-
     assert!(navigation.contains("▸ Dashboard"), "{navigation}");
     assert!(navigation.contains("Discover"), "{navigation}");
-    assert!(navigation.contains("↑↓"), "{navigation}");
-    assert!(navigation.contains("Tab"), "{navigation}");
-    assert!(navigation.contains("Quit"), "{navigation}");
 
     press(&mut workspace, KeyCode::Down);
-    let navigation = render(&workspace, COMPACT_COLUMNS, SHORT_ROWS);
-
-    assert!(navigation.contains("▸ Discover"), "{navigation}");
+    press(&mut workspace, KeyCode::Enter);
+    let categories = render(&workspace, COMPACT_COLUMNS, SHORT_ROWS);
+    assert!(categories.contains("Categories"), "{categories}");
+    assert!(
+        categories.contains("Tab") && categories.contains("Esc"),
+        "{categories}"
+    );
 
     press(&mut workspace, KeyCode::Tab);
-    let results = render(&workspace, COMPACT_COLUMNS, SHORT_ROWS);
+    let papers = render(&workspace, COMPACT_COLUMNS, SHORT_ROWS);
+    assert!(papers.contains("Papers"), "{papers}");
 
-    assert!(results.contains("Results"), "{results}");
-    assert!(results.contains("Shift+Tab"), "{results}");
-
-    let back_tab = KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT);
-    assert_eq!(workspace.handle_key(back_tab), ControlFlow::Continue(()));
+    press(&mut workspace, KeyCode::Esc);
     let navigation = render(&workspace, COMPACT_COLUMNS, SHORT_ROWS);
-
     assert!(navigation.contains("▸ Discover"), "{navigation}");
 }
 
@@ -134,20 +121,25 @@ fn key_release_does_not_move_focus() {
 }
 
 #[test]
-fn resizing_preserves_focus_and_selected_destination() {
+fn resizing_the_picker_keeps_its_active_side() {
     let mut workspace = Workspace::default();
     press(&mut workspace, KeyCode::Down);
+    press(&mut workspace, KeyCode::Enter);
     press(&mut workspace, KeyCode::Tab);
 
     let wide = render(&workspace, WIDE_COLUMNS, ROWS);
-
-    assert!(wide.contains("No results"));
-    assert!(wide.contains("Assistant"));
+    assert!(
+        wide.contains("Categories") && wide.contains("Papers"),
+        "{wide}"
+    );
 
     let compact = render(&workspace, COMPACT_COLUMNS, ROWS);
+    assert!(compact.contains("Papers"), "{compact}");
+    assert!(!compact.contains("Computer Science"), "{compact}");
 
-    assert!(compact.contains("No results"));
-    assert!(!compact.contains("Assistant"));
+    press(&mut workspace, KeyCode::BackTab);
+    let categories = render(&workspace, COMPACT_COLUMNS, ROWS);
+    assert!(categories.contains("Computer Science"), "{categories}");
 }
 
 #[test]

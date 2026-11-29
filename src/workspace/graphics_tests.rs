@@ -48,6 +48,36 @@ fn discovery_opens_pdf_graphics_and_restores_the_selected_result() {
     let second = wait_for_pdf(&mut workspace);
     assert!(second.contains("Page 2 / 2"));
 
+    let shortcut = KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL);
+    let _ = workspace.handle_key(shortcut);
+    let picker = render(&workspace);
+    assert!(
+        picker.contains("Discover") && picker.contains("Categories"),
+        "{picker}"
+    );
+    assert!(!picker.contains(IMAGE_CELL));
+    assert!(!picker.contains("Assistant"));
+    let mut terminal_commands = Vec::new();
+    workspace
+        .flush_pdf_graphics(&mut terminal_commands)
+        .unwrap();
+    assert!(
+        String::from_utf8(terminal_commands)
+            .unwrap()
+            .contains("a=d")
+    );
+    assert_eq!(workspace.active_document().unwrap().2.page, 2);
+
+    press(&mut workspace, KeyCode::Tab);
+    press(&mut workspace, KeyCode::Left);
+    press(&mut workspace, KeyCode::Char('v'));
+    let isolated = render(&workspace);
+    assert!(!isolated.contains(IMAGE_CELL));
+    assert_eq!(workspace.active_document().unwrap().2.page, 2);
+
+    press(&mut workspace, KeyCode::Esc);
+    assert!(wait_for_pdf(&mut workspace).contains("Page 2 / 2"));
+
     press(&mut workspace, KeyCode::Char('v'));
     let text = render(&workspace);
     assert!(text.contains("Landscape page"));
@@ -75,6 +105,7 @@ fn discovery_opens_pdf_graphics_and_restores_the_selected_result() {
 
 fn open_discovery_result(workspace: &mut Workspace, paper: Paper) {
     press(workspace, KeyCode::Down);
+    press(workspace, KeyCode::Enter);
     press(workspace, KeyCode::Char('/'));
 
     for letter in "galaxy".chars() {

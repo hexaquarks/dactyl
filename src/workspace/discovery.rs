@@ -8,12 +8,12 @@ use crate::{
     paper::Paper,
 };
 
-use self::tree::{SubjectTree, TreeAction};
-use super::Focus;
+use self::tree::SubjectTree;
 
 #[derive(Default)]
 pub(super) struct Discovery {
     tree: SubjectTree,
+    pane: Pane,
     subject: Option<usize>,
     text: String,
     input: Option<Input>,
@@ -25,8 +25,31 @@ pub(super) struct Discovery {
 }
 
 pub(super) enum Action {
-    ShowDashboard,
+    Dismiss,
     OpenPaper(Paper),
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Pane {
+    #[default]
+    Categories,
+    Papers,
+}
+
+impl Pane {
+    fn other(self) -> Self {
+        match self {
+            Self::Categories => Self::Papers,
+            Self::Papers => Self::Categories,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Categories => "Categories",
+            Self::Papers => "Papers",
+        }
+    }
 }
 
 enum Input {
@@ -44,7 +67,7 @@ enum Results {
 }
 
 impl Discovery {
-    pub(super) fn handle_input(&mut self, key: KeyEvent) -> bool {
+    fn handle_input(&mut self, key: KeyEvent) -> bool {
         let Some(input) = &mut self.input else {
             return false;
         };
@@ -73,44 +96,71 @@ impl Discovery {
 
     fn apply_input(&mut self) {
         match self.input.take() {
-            Some(Input::Filter(filter)) => self.tree.set_filter(filter),
+            Some(Input::Filter(filter)) => {
+                self.tree.set_filter(filter);
+                self.pane = Pane::Categories;
+            }
             Some(Input::Search(text)) => {
                 self.text = text.trim().to_owned();
+                self.pane = Pane::Papers;
                 self.queue_query(false);
             }
             None => {}
         }
     }
 
-    pub(super) fn handle_key(&mut self, key: KeyCode, focus: &mut Focus) -> Option<Action> {
+    fn visible_pane(&self) -> Pane {
+        match self.input {
+            Some(Input::Filter(_)) => Pane::Categories,
+            Some(Input::Search(_)) => Pane::Papers,
+            None => self.pane,
+        }
+    }
+
+    pub(super) fn handle_key(&mut self, key: KeyEvent) -> Option<Action> {
+        if self.handle_input(key) {
+            return None;
+        }
+
+        match (key.code, key.modifiers) {
+            (KeyCode::Tab, KeyModifiers::NONE | KeyModifiers::SHIFT) | (KeyCode::BackTab, _) => {
+                self.pane = self.pane.other();
+            }
+            (code, KeyModifiers::NONE | KeyModifiers::SHIFT) => {
+                return self.handle_picker_key(code);
+            }
+            _ => {}
+        }
+
+        None
+    }
+
+    fn handle_picker_key(&mut self, key: KeyCode) -> Option<Action> {
         match key {
-            KeyCode::Char('/') => {
-                self.input = Some(Input::Search(self.text.clone()));
-                *focus = Focus::Content;
-            }
-            KeyCode::Char('f') => {
-                self.input = Some(Input::Filter(self.tree.filter.clone()));
-                *focus = Focus::Navigation;
-            }
+            KeyCode::Esc => return Some(Action::Dismiss),
+            KeyCode::Char('/') => self.input = Some(Input::Search(self.text.clone())),
+            KeyCode::Char('f') => self.input = Some(Input::Filter(self.tree.filter.clone())),
             KeyCode::Char('g') => {
                 self.subject = None;
+                self.pane = Pane::Papers;
                 self.queue_query(false);
             }
             KeyCode::Char('x') => {
                 self.text.clear();
                 self.queue_query(false);
             }
-            KeyCode::Char('r') if self.can_retry() => self.queue_query(true),
-            _ if *focus == Focus::Navigation => match self.tree.handle_key(key) {
-                TreeAction::Dashboard => return Some(Action::ShowDashboard),
-                TreeAction::Browse(index) => {
+            KeyCode::Char('r') if self.can_retry() => {
+                self.pane = Pane::Papers;
+                self.queue_query(true);
+            }
+            _ if self.pane == Pane::Categories => {
+                if let Some(index) = self.tree.handle_key(key) {
                     self.subject = Some(index);
+                    self.pane = Pane::Papers;
                     self.queue_query(false);
                 }
-                TreeAction::Stay => {}
-            },
-            _ if *focus == Focus::Content => return self.handle_results_key(key),
-            _ => {}
+            }
+            _ => return self.handle_results_key(key),
         }
 
         None
@@ -175,11 +225,7 @@ impl Discovery {
         }
     }
 
-    pub(super) fn can_retry(&self) -> bool {
+    fn can_retry(&self) -> bool {
         matches!(self.results, Results::Failed(_))
-    }
-
-    pub(super) fn is_editing(&self) -> bool {
-        self.input.is_some()
     }
 }
