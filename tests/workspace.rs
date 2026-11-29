@@ -26,23 +26,25 @@ fn launch_displays_dashboard_with_all_three_panes() {
 
 #[test]
 fn navigation_highlights_discover_and_enter_opens_the_picker() {
+    const TALL_ROWS: u16 = 38;
+
     let mut workspace = Workspace::default();
 
     press(&mut workspace, KeyCode::Down);
-    let navigation = render(&workspace, WIDE_COLUMNS, WIDE_ROWS);
+    let navigation = render(&workspace, WIDE_COLUMNS, TALL_ROWS);
     assert!(navigation.contains("Discover"), "{navigation}");
     assert!(navigation.contains("No saved papers"), "{navigation}");
     assert!(navigation.contains("Shortcuts"), "{navigation}");
 
     press(&mut workspace, KeyCode::Enter);
-    let picker = render(&workspace, WIDE_COLUMNS, WIDE_ROWS);
+    let picker = render(&workspace, WIDE_COLUMNS, TALL_ROWS);
     assert!(picker.contains("Discover"), "{picker}");
     assert!(picker.contains("Categories"), "{picker}");
     assert!(picker.contains("Papers"), "{picker}");
     assert!(picker.contains("Hide tree"), "{picker}");
 
     press(&mut workspace, KeyCode::Esc);
-    let navigation = render(&workspace, WIDE_COLUMNS, WIDE_ROWS);
+    let navigation = render(&workspace, WIDE_COLUMNS, TALL_ROWS);
     assert!(navigation.contains("Discover"), "{navigation}");
     assert!(navigation.contains("No saved papers"), "{navigation}");
 }

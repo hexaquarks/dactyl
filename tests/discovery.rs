@@ -562,7 +562,7 @@ fn render(workspace: &Workspace, width: u16, height: u16) -> String {
 }
 
 #[test]
-fn picker_matches_texo_form_bounds_and_keeps_workspace_cells_outside() {
+fn wide_picker_keeps_texo_form_style_and_workspace_cells_outside() {
     let mut workspace = Workspace::default();
     let mut terminal = Terminal::new(TestBackend::new(132, 42)).unwrap();
     terminal.draw(|frame| workspace.draw(frame)).unwrap();
@@ -572,8 +572,7 @@ fn picker_matches_texo_form_bounds_and_keeps_workspace_cells_outside() {
     terminal.draw(|frame| workspace.draw(frame)).unwrap();
     let picker = terminal.backend().buffer();
 
-    // Texo centers a 76-column, 34-row gallery on an ordinary terminal.
-    let bounds = ratatui::layout::Rect::new(28, 4, 76, 34);
+    let bounds = Rect::new(10, 4, 112, 34);
     let corner = &picker[(bounds.x, bounds.y)];
     assert_eq!(corner.symbol(), "╭");
     assert_eq!(corner.bg, ratatui::style::Color::Rgb(24, 24, 37));
@@ -582,14 +581,46 @@ fn picker_matches_texo_form_bounds_and_keeps_workspace_cells_outside() {
         picker[(bounds.right() - 1, bounds.bottom() - 1)].symbol(),
         "╯"
     );
-    assert_eq!(picker[(30, 7)].bg, ratatui::style::Color::Rgb(30, 30, 46));
-    assert_eq!(picker[(30, 35)].symbol(), "─");
-    assert_eq!(picker[(30, 36)].bg, ratatui::style::Color::Rgb(40, 42, 48));
+    assert_eq!(picker[(12, 7)].bg, ratatui::style::Color::Rgb(30, 30, 46));
+    assert_eq!(picker[(12, 35)].symbol(), "─");
+    assert_eq!(picker[(12, 36)].bg, ratatui::style::Color::Rgb(40, 42, 48));
 
     for position in background.area.positions() {
         if !bounds.contains(position) {
             assert_eq!(picker[position], background[position], "{position:?}");
         }
+    }
+}
+
+#[test]
+fn picker_uses_available_width_without_changing_the_compact_breakpoint() {
+    let mut workspace = Workspace::default();
+    open_shortcut(&mut workspace);
+
+    for (columns, expected_width, split) in [
+        (55, 55, false),
+        (71, 71, false),
+        (72, 72, true),
+        (80, 76, true),
+        (96, 88, true),
+        (180, 112, true),
+    ] {
+        let mut terminal = Terminal::new(TestBackend::new(columns, 24)).unwrap();
+        terminal.draw(|frame| workspace.draw(frame)).unwrap();
+
+        let buffer = terminal.backend().buffer();
+        let left = (columns - expected_width) / 2;
+        let right = left + expected_width - 1;
+        assert_eq!(buffer[(left, 0)].symbol(), "╭", "{columns} columns");
+        assert_eq!(buffer[(right, 0)].symbol(), "╮", "{columns} columns");
+
+        let screen = terminal.backend().to_string();
+        let mut headings = screen.lines().skip(1).take(2);
+        assert_eq!(
+            headings.any(|line| line.contains("Papers")),
+            split,
+            "{screen}"
+        );
     }
 }
 
@@ -621,6 +652,9 @@ fn picker_vim_movement_matches_arrows_and_restores_paper_focus() {
 fn picker_mouse_activates_categories_and_ignores_clicks_through_the_modal() {
     let mut workspace = Workspace::default();
     let mut terminal = Terminal::new(TestBackend::new(132, 42)).unwrap();
+    terminal.draw(|frame| workspace.draw(frame)).unwrap();
+    let dashboard = find_label(terminal.backend().buffer(), "Dashboard");
+
     open_shortcut(&mut workspace);
 
     mouse_at(&mut workspace, &mut terminal, "Physics", LEFT_CLICK);
@@ -630,12 +664,16 @@ fn picker_mouse_activates_categories_and_ignores_clicks_through_the_modal() {
     assert_eq!(parameter(&request, "search_query"), "cat:astro-ph.GA");
     complete(&mut workspace, request, PAPERS);
 
-    assert!(!mouse_at(
+    terminal.draw(|frame| workspace.draw(frame)).unwrap();
+    let buffer = terminal.backend().buffer();
+    assert_eq!(buffer[dashboard].symbol(), "D");
+    assert!(!send_mouse(
         &mut workspace,
-        &mut terminal,
-        "Dashboard",
+        buffer.area,
+        dashboard,
         LEFT_CLICK
     ));
+
     mouse_at(
         &mut workspace,
         &mut terminal,
@@ -662,7 +700,7 @@ fn blank_rows_after_scrolling_mixed_height_records_ignore_pointer_input() {
     let request = browse_galaxies(&mut workspace);
     complete_numbered_results(&mut workspace, request, 8, 3);
 
-    let mut terminal = Terminal::new(TestBackend::new(132, 42)).unwrap();
+    let mut terminal = Terminal::new(TestBackend::new(132, 33)).unwrap();
     terminal.draw(|frame| workspace.draw(frame)).unwrap();
 
     for _ in 0..4 {
@@ -672,11 +710,13 @@ fn blank_rows_after_scrolling_mixed_height_records_ignore_pointer_input() {
 
     let pictured = terminal.backend().to_string();
     assert!(pictured.contains("Papers  5 of 8"), "{pictured}");
+    assert!(!pictured.contains("Author 1"), "{pictured}");
     assert!(!pictured.contains("Paper 6 is short"), "{pictured}");
 
     let buffer = terminal.backend().buffer();
-    // The original reproduction clicks the blank row immediately below paper five.
-    let blank = Position::new(60, 24);
+    let authors = find_label(buffer, "Author 5");
+    // Skip the separator and click the unused row after the last visible record.
+    let blank = Position::new(authors.x, authors.y + 2);
     assert_eq!(buffer[blank].symbol(), " ");
     assert!(!send_mouse(&mut workspace, buffer.area, blank, LEFT_CLICK));
     assert!(!send_mouse(
@@ -692,16 +732,22 @@ fn blank_rows_after_scrolling_mixed_height_records_ignore_pointer_input() {
 }
 
 #[test]
-fn wide_picker_click_previews_a_paper_and_open_confirms_it() {
+fn wide_picker_click_on_the_long_title_tail_previews_before_opening() {
+    let original_title = "Historical survey of galaxies";
+    let title = concat!(
+        "Historical survey of galaxies with repeated observations of stellar populations ",
+        "and the evolution of nearby systems using deep infrared spectroscopy"
+    );
+    let feed = PAPERS.replace(original_title, title);
     let mut workspace = Workspace::default();
     let request = browse_galaxies(&mut workspace);
-    complete(&mut workspace, request, PAPERS);
+    complete(&mut workspace, request, &feed);
 
     let mut terminal = Terminal::new(TestBackend::new(128, 38)).unwrap();
     assert!(mouse_at(
         &mut workspace,
         &mut terminal,
-        "Chris Example",
+        "infrared spectroscopy",
         LEFT_CLICK
     ));
 
@@ -777,7 +823,7 @@ fn complete_numbered_results(
             paper.id = PaperId::new(format!("2501.{number:05}"), NonZeroU32::MIN);
             paper.title = if number <= long_titles {
                 format!(
-                    "Paper {number} measures the age of nearby galaxies with repeat observations"
+                    "Paper {number} measures the age of nearby galaxies with repeat observations from infrared telescopes"
                 )
             } else {
                 format!("Paper {number} is short")

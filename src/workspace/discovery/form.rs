@@ -11,7 +11,9 @@ use crate::theme;
 
 use super::Pane;
 
-const FORM_WIDTH: u16 = 76;
+const BASE_FORM_WIDTH: u16 = 76;
+const MAX_FORM_WIDTH: u16 = 112;
+const WORKSPACE_GUTTER: u16 = 4;
 const BODY_ROWS: u16 = 26;
 const FORM_MARGIN: Margin = Margin::new(2, 1);
 const FOOTER_HEIGHT: u16 = 4;
@@ -40,7 +42,12 @@ pub(super) struct FormLayout {
 
 impl FormLayout {
     pub(super) fn new(screen: Rect) -> Self {
-        let width = screen.width.min(FORM_WIDTH);
+        // Keep the compact layout and leave the workspace visible as the dialog grows.
+        let width = screen
+            .width
+            .saturating_sub(2 * WORKSPACE_GUTTER)
+            .clamp(BASE_FORM_WIDTH, MAX_FORM_WIDTH)
+            .min(screen.width);
         let height = screen.height.min(BODY_ROWS + FOOTER_HEIGHT + 4);
         let area = Rect::new(
             screen.x + (screen.width - width) / 2,
