@@ -387,20 +387,28 @@ impl<'a> Renderer<'a> {
         if complete_delimiters
             && body.len() <= MAX_MATH_BYTES
             && let Some(layout) = math::render(body, mode)
-            && layout
-                .required_width
-                .unwrap_or_else(|| usize::from(layout.text.cell_width()))
-                <= self.block_width()
-            && (!inline || !layout.text.contains('\n'))
         {
-            if !inline {
-                self.space_after_block();
+            let width = layout
+                .required_width
+                .unwrap_or_else(|| usize::from(layout.text.cell_width()));
+            let available = self.block_width();
+
+            if width <= available && (!inline || !layout.text.contains('\n')) {
+                if inline {
+                    self.write_styled(&layout.text, style);
+                } else {
+                    let padding = " ".repeat((available - width) / 2);
+                    self.space_after_block();
+
+                    // The same indent on every row preserves the alignment within the equation.
+                    for line in layout.text.split_inclusive('\n') {
+                        self.write_styled(&format!("{padding}{line}"), style);
+                    }
+
+                    self.space_after_block();
+                }
+                return;
             }
-            self.write_styled(&layout.text, style);
-            if !inline {
-                self.space_after_block();
-            }
-            return;
         }
 
         // The parser retains TeX escapes and strips surrounding quote or list markers.

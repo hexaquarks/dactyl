@@ -55,7 +55,7 @@ fn partial_answers_render_closed_math_and_keep_unfinished_diagrams_readable() {
         .unwrap();
 
     assert_eq!(formula.style.fg, Some(theme::TEAL));
-    assert!(rows.iter().any(|row| contents(row) == "─"));
+    assert!(rows.iter().any(|row| contents(row).trim_start() == "─"));
     assert!(rows.iter().any(|row| contents(row) == "```mermaid"));
     assert!(
         rows.iter()
@@ -71,7 +71,10 @@ fn completed_answers_render_math_and_diagrams_before_validated_citations() {
         cited_pages: vec![3],
     };
     let rows = answer_rows(Reply::Complete(&turn), 48);
-    let lines: Vec<_> = rows.iter().map(contents).collect();
+    let lines: Vec<_> = rows
+        .iter()
+        .map(|row| contents(row).trim_start().to_owned())
+        .collect();
 
     assert!(
         lines.iter().any(|line| line == "Let nᵢ be the count."),
@@ -94,6 +97,27 @@ fn completed_answers_render_math_and_diagrams_before_validated_citations() {
             .iter()
             .any(|line| line.contains("```mermaid") || line.contains(r"\frac"))
     );
+}
+
+#[test]
+fn display_math_is_centered_without_moving_inline_math() {
+    let source = "Inline $x^2$ stays in the sentence.\n\n$$\n\\frac{1}{n}\n$$";
+
+    for width in [36, 61] {
+        let rows = answer_rows(Reply::Partial(source), width);
+        assert_eq!(contents(&rows[0]), "Inline x² stays in the sentence.");
+
+        let first = rows
+            .iter()
+            .position(|row| contents(row).trim() == "1")
+            .unwrap();
+        let left = " ".repeat((width - 1) / 2);
+        let fraction: Vec<_> = rows[first..first + 3].iter().map(contents).collect();
+        assert_eq!(
+            fraction,
+            [format!("{left}1"), format!("{left}─"), format!("{left}n")]
+        );
+    }
 }
 
 #[test]
