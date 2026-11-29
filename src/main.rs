@@ -83,6 +83,7 @@ fn run_events(
                 terminal.draw(|frame| workspace.draw(frame))?;
                 workspace.flush_pdf_graphics(terminal.backend_mut())
             })??;
+            workspace.record_pdf_presentation();
         }
         redraw = false;
         update_bracketed_paste(

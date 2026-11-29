@@ -41,7 +41,6 @@ enum LoadState {
 
 pub(super) enum Action {
     Save,
-    PositionChanged,
     Retry,
 }
 
@@ -132,11 +131,7 @@ impl Reader {
             _ => {}
         }
 
-        if self.position != previous {
-            Some(Action::PositionChanged)
-        } else {
-            None
-        }
+        None
     }
 
     pub(super) fn draw(

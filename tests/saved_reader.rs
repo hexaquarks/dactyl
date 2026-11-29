@@ -59,6 +59,8 @@ fn dashboard_reopens_the_saved_version_offline_with_page_and_scroll_position() {
     press(&mut workspace, KeyCode::Char('s'));
     press(&mut workspace, KeyCode::Down);
     press(&mut workspace, KeyCode::Down);
+    assert!(render(&workspace).contains(PAGE_ONE));
+    workspace.record_pdf_presentation();
     press(&mut workspace, KeyCode::Esc);
 
     let dashboard = render(&workspace);
