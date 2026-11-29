@@ -6,7 +6,7 @@ use ratatui::{
     widgets::{Block, BorderType, Padding, Paragraph, Wrap},
 };
 
-use super::{Destination, Focus, Workspace, discovery, library, reader};
+use super::{Focus, Navigation, Workspace, discovery, library, reader};
 
 const NAVIGATION_WIDTH: u16 = 22;
 const MAX_NAVIGATION_WIDTH: u16 = 36;
@@ -27,12 +27,17 @@ const DIVIDER: Color = Color::Rgb(77, 87, 108);
 pub(super) const TEXT: Color = Color::Rgb(220, 225, 239);
 pub(super) const MUTED: Color = Color::Rgb(165, 175, 196);
 pub(super) const ACCENT: Color = Color::Rgb(146, 188, 255);
-const KEYCAP: Color = Color::Rgb(39, 45, 58);
+pub(super) const KEYCAP: Color = Color::Rgb(39, 45, 58);
 
 pub(super) fn draw(frame: &mut Frame, workspace: &Workspace) {
     let area = frame.area();
     if area.is_empty() {
         workspace.graphics.borrow_mut().clear();
+        return;
+    }
+
+    if workspace.discover_open {
+        discovery::view::draw(frame, area, &workspace.discovery);
         return;
     }
 
@@ -85,10 +90,7 @@ fn draw_pane(frame: &mut Frame, area: Rect, workspace: &Workspace, pane: Focus) 
     let title = match pane {
         Focus::Navigation => "Dactyl",
         Focus::Content if workspace.reader.is_some() => reader::TITLE,
-        Focus::Content => match workspace.destination {
-            Destination::Dashboard => library::TITLE,
-            Destination::Discover => discovery::view::TITLE,
-        },
+        Focus::Content => library::TITLE,
         Focus::Assistant => "Assistant",
     };
 
@@ -111,7 +113,7 @@ fn draw_pane(frame: &mut Frame, area: Rect, workspace: &Workspace, pane: Focus) 
         }
 
         let label = if pane == Focus::Navigation {
-            workspace.destination.label()
+            workspace.navigation.label()
         } else {
             title
         };
@@ -149,12 +151,7 @@ fn draw_pane(frame: &mut Frame, area: Rect, workspace: &Workspace, pane: Focus) 
                 &mut workspace.graphics.borrow_mut(),
             );
         }
-        Focus::Content => match workspace.destination {
-            Destination::Dashboard => workspace.dashboard.draw(frame, inner),
-            Destination::Discover => {
-                discovery::view::draw_results(frame, inner, &workspace.discovery)
-            }
-        },
+        Focus::Content => workspace.dashboard.draw(frame, inner),
         Focus::Assistant => draw_assistant(frame, inner, workspace, focused),
     }
 }
@@ -172,25 +169,26 @@ fn draw_assistant(frame: &mut Frame, area: Rect, workspace: &Workspace, focused:
 }
 
 fn draw_navigation(frame: &mut Frame, area: Rect, workspace: &Workspace) {
-    let destinations = [Destination::Dashboard, Destination::Discover];
-    let lines = destinations.map(|destination| {
-        if destination == workspace.destination {
-            Line::styled(
-                format!(" ▸ {} ", destination.label()),
+    let lines = [Navigation::Dashboard, Navigation::Discover].map(|item| {
+        let label = if item == workspace.navigation {
+            Span::styled(
+                format!(" ▸ {} ", item.label()),
                 Style::new().fg(ACCENT).bg(SELECTION).bold(),
             )
         } else {
-            Line::styled(format!("   {}", destination.label()), Style::new().fg(TEXT))
+            Span::styled(format!("   {} ", item.label()), Style::new().fg(TEXT))
+        };
+
+        let mut line = Line::from(label);
+        if item == Navigation::Discover {
+            line.spans
+                .push(Span::styled(" Ctrl+D", Style::new().fg(MUTED)));
         }
+
+        line
     });
 
-    let [destinations, subjects] =
-        Layout::vertical([Constraint::Length(NAVIGATION_ROWS), Constraint::Fill(1)]).areas(area);
-    frame.render_widget(Paragraph::new(lines.to_vec()), destinations);
-
-    if workspace.destination == Destination::Discover {
-        discovery::view::draw_tree(frame, subjects, &workspace.discovery);
-    }
+    frame.render_widget(Paragraph::new(lines.to_vec()), area);
 }
 
 pub(super) fn draw_empty_state(frame: &mut Frame, area: Rect, message: &str) {
@@ -234,11 +232,6 @@ fn draw_status(frame: &mut Frame, area: Rect, workspace: &Workspace) {
 }
 
 fn bindings(workspace: &Workspace) -> Vec<(&'static str, &'static str)> {
-    if workspace.discovery.is_editing() {
-        return vec![("Enter", "Apply"), ("Esc", "Cancel"), ("Ctrl+U", "Clear")];
-    }
-
-    let discovering = workspace.destination == Destination::Discover && workspace.reader.is_none();
     let reader_can_retry = workspace.focus == Focus::Content
         && workspace
             .reader
@@ -246,28 +239,21 @@ fn bindings(workspace: &Workspace) -> Vec<(&'static str, &'static str)> {
             .is_some_and(|reader| reader.can_retry() || workspace.graphics.borrow().can_retry());
 
     let mut hints = Vec::new();
-    if reader_can_retry || (discovering && workspace.discovery.can_retry()) {
+    if reader_can_retry {
         hints.push(RETRY_HINT);
     }
 
     hints.push(("Tab", "Focus"));
     match workspace.focus {
-        Focus::Navigation if discovering => hints.extend([
-            ("↑↓", "Navigate"),
-            ("Enter", "Choose"),
-            ("f", "Filter"),
-            ("/", "Search"),
-        ]),
         Focus::Navigation => hints.push(("↑↓", "Navigate")),
-        Focus::Content if discovering => hints.extend([
-            ("↑↓", "Select"),
-            ("Enter", "Open"),
-            ("/", "Search"),
-            ("g", "All arXiv"),
-            ("x", "Clear query"),
-        ]),
         Focus::Content => append_content_shortcuts(&mut hints, workspace),
         Focus::Assistant => {}
+    }
+
+    if workspace.focus == Focus::Navigation && workspace.navigation == Navigation::Discover {
+        hints.push(("Enter", "Choose"));
+    } else if workspace.reader.is_some() {
+        hints.push(("Ctrl+D", "Discover"));
     }
 
     let quit_key = if workspace.focus == Focus::Assistant && workspace.active_document().is_some() {
@@ -294,12 +280,10 @@ fn append_content_shortcuts(hints: &mut Vec<(&'static str, &'static str)>, works
                 hints.push(("v", "PDF/Text"));
             }
         }
-    } else if workspace.destination == Destination::Dashboard {
-        if workspace.dashboard.can_retry() {
-            hints.push(RETRY_HINT);
-        } else if workspace.dashboard.has_papers() {
-            hints.extend([("↑↓", "Select"), ("Enter", "Open")]);
-        }
+    } else if workspace.dashboard.can_retry() {
+        hints.push(RETRY_HINT);
+    } else if workspace.dashboard.has_papers() {
+        hints.extend([("↑↓", "Select"), ("Enter", "Open")]);
     }
 }
 

@@ -110,6 +110,37 @@ fn assistant_shortcuts_use_the_loaded_pdf_and_all_five_skills() {
 }
 
 #[test]
+fn dismissing_discover_returns_to_the_existing_assistant_draft() {
+    let profile = tempfile::tempdir().unwrap();
+    let (mut workspace, requests) = workspace(&profile);
+
+    workspace.open(cached_paper(&profile, 1));
+    wait_for_document(&mut workspace);
+    press(&mut workspace, KeyCode::Tab);
+
+    for character in "Existing question".chars() {
+        press(&mut workspace, KeyCode::Char(character));
+    }
+
+    let discover = KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL);
+    assert_eq!(workspace.handle_key(discover), ControlFlow::Continue(()));
+    let modal = render(&workspace, 55);
+    assert!(modal.contains("Categories"), "{modal}");
+    assert!(!modal.contains("Existing question"), "{modal}");
+
+    press(&mut workspace, KeyCode::Backspace);
+    explain(&mut workspace);
+    press(&mut workspace, KeyCode::Tab);
+    press(&mut workspace, KeyCode::Enter);
+    press(&mut workspace, KeyCode::Esc);
+
+    let assistant = render(&workspace, 55);
+    assert!(assistant.contains("Assistant"), "{assistant}");
+    assert!(assistant.contains("Existing question"), "{assistant}");
+    assert!(requests.try_recv().is_err());
+}
+
+#[test]
 fn opening_a_new_version_discards_an_unapplied_reply_for_the_old_version() {
     let profile = tempfile::tempdir().unwrap();
     let (mut workspace, requests) = workspace(&profile);
