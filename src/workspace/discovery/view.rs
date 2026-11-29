@@ -545,6 +545,7 @@ fn draw_rule(frame: &mut Frame, area: Rect) {
 
 fn draw_footer(frame: &mut Frame, area: Rect, discovery: &Discovery) -> Rect {
     let (primary, mut secondary) = bindings(discovery);
+    let has_abstract_hint = secondary.first() == Some(&ABSTRACT_HINT);
     let width = usize::from(area.width);
     let plain = hint_line(&primary, false);
 
@@ -552,8 +553,17 @@ fn draw_footer(frame: &mut Frame, area: Rect, discovery: &Discovery) -> Rect {
     all.extend(secondary.iter().copied());
     let full = hint_line(&all, true);
     let fits_one_row = full.width() <= width;
+    let mut extra = hint_line(&secondary, false);
+    while extra.width() > width {
+        secondary.pop();
+        extra = hint_line(&secondary, false);
+    }
+
+    let extra_row = !fits_one_row && !secondary.is_empty() && area.height >= 10;
     let main = if fits_one_row {
         full
+    } else if has_abstract_hint && !extra_row {
+        short_paper_hints(width)
     } else {
         let styled = hint_line(&primary, true);
         if styled.width() <= width {
@@ -563,13 +573,6 @@ fn draw_footer(frame: &mut Frame, area: Rect, discovery: &Discovery) -> Rect {
         }
     };
 
-    let mut extra = hint_line(&secondary, false);
-    while extra.width() > width {
-        secondary.pop();
-        extra = hint_line(&secondary, false);
-    }
-
-    let extra_row = !fits_one_row && !secondary.is_empty() && area.height >= 10;
     let footer_rows = 1 + u16::from(extra_row);
     let separator_rows = u16::from(area.height >= 12);
     let [body, rule, footer] = Layout::vertical([
@@ -590,6 +593,26 @@ fn draw_footer(frame: &mut Frame, area: Rect, discovery: &Discovery) -> Rect {
 }
 
 type Binding = (&'static str, &'static str);
+
+const ABSTRACT_HINT: Binding = ("a", "Abstract");
+const OPEN_HINT: Binding = ("Enter", "Open");
+
+fn short_paper_hints(width: usize) -> Line<'static> {
+    let hints = [
+        OPEN_HINT,
+        ABSTRACT_HINT,
+        ("Esc", "Close"),
+        ("Tab", ""),
+        ("/", ""),
+    ];
+    let line = hint_line(&hints, false);
+    if line.width() <= width {
+        return line;
+    }
+
+    let hints = [OPEN_HINT, ABSTRACT_HINT, ("Esc", ""), ("Tab", "")];
+    hint_line(&hints, false)
+}
 
 fn bindings(discovery: &Discovery) -> (Vec<Binding>, Vec<Binding>) {
     if discovery.abstract_scroll.get().is_some() {
@@ -619,8 +642,8 @@ fn bindings(discovery: &Discovery) -> (Vec<Binding>, Vec<Binding>) {
         }
         Pane::Papers => {
             if discovery.selected_paper().is_some() {
-                primary.push(("Enter", "Open"));
-                secondary.insert(0, ("a", "Abstract"));
+                primary.push(OPEN_HINT);
+                secondary.insert(0, ABSTRACT_HINT);
             }
             primary.push(("/", "Search"));
             if discovery.subject.is_some() {
@@ -650,7 +673,9 @@ fn hint_line(bindings: &[Binding], keycaps: bool) -> Line<'static> {
             Span::styled(key, Style::new().fg(TEXT).bold())
         };
         spans.push(key);
-        spans.push(Span::styled(format!(" {action}"), Style::new().fg(MUTED)));
+        if !action.is_empty() {
+            spans.push(Span::styled(format!(" {action}"), Style::new().fg(MUTED)));
+        }
     }
 
     Line::from(spans)

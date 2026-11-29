@@ -214,6 +214,11 @@ fn long_query_failure_keeps_retry_and_error_at_96_by_8() {
 }
 
 #[test]
+fn long_query_failure_keeps_retry_and_error_at_55_by_13() {
+    assert_long_query_failure(55, 13);
+}
+
+#[test]
 fn long_query_failure_keeps_retry_and_error_at_36_by_7() {
     assert_long_query_failure(36, 7);
 }
@@ -234,6 +239,7 @@ fn assert_long_query_failure(width: u16, height: u16) {
 
     let screen = render(&workspace, width, height);
     assert!(retry_is_first_in_footer(&screen), "{screen}");
+    assert!(!screen.contains("a Abstract"), "{screen}");
     assert!(screen.contains("arXiv rejected the query"), "{screen}");
     assert!(screen.contains("Could not load papers"), "{screen}");
 
@@ -380,6 +386,41 @@ fn search_keeps_the_effective_scope_visible_while_the_draft_scrolls() {
 
     let global = render(&workspace, 55, 15);
     assert!(global.contains("Query [All arXiv]"), "{global}");
+}
+
+#[test]
+fn abstract_and_reader_shortcuts_fit_at_55_by_13() {
+    assert_short_paper_hints(55, 13);
+}
+
+#[test]
+fn abstract_and_reader_shortcuts_fit_at_50_by_8() {
+    assert_short_paper_hints(50, 8);
+}
+
+#[test]
+fn abstract_and_reader_shortcuts_fit_at_36_by_7() {
+    assert_short_paper_hints(36, 7);
+}
+
+fn assert_short_paper_hints(width: u16, height: u16) {
+    let mut workspace = Workspace::default();
+    let request = browse_galaxies(&mut workspace);
+    complete(&mut workspace, request, PAPERS);
+
+    let screen = render(&workspace, width, height);
+    assert!(screen.contains("Galaxies & their neighbors"), "{screen}");
+
+    let footer = screen
+        .lines()
+        .find(|line| line.contains("a Abstract"))
+        .unwrap_or_else(|| {
+            panic!("The abstract shortcut is missing at {width}×{height}\n{screen}")
+        });
+
+    assert!(footer.contains("Enter Open"), "{screen}");
+    assert!(footer.contains("Esc"), "{screen}");
+    assert!(footer.contains("Tab"), "{screen}");
 }
 
 #[test]
