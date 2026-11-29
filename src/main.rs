@@ -27,10 +27,11 @@ fn main() -> io::Result<()> {
     )?;
 
     let mut workspace = Workspace::local()?;
-    workspace.detect_pdf_graphics();
-
-    let session =
-        ratatui::try_init().and_then(|terminal| run(terminal, &mut workspace, &shutdown_requested));
+    let session = ratatui::try_init().and_then(|terminal| {
+        // Preserve the original terminal mode before a graphics probe can time out.
+        workspace.detect_pdf_graphics();
+        run(terminal, &mut workspace, &shutdown_requested)
+    });
     let restored = ratatui::try_restore();
 
     session.and(restored)

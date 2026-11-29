@@ -1,5 +1,6 @@
 use std::{
     env,
+    ffi::OsString,
     io::{self, IsTerminal, Write},
     num::NonZeroU32,
     process::{Command, Stdio},
@@ -23,6 +24,8 @@ use super::raster::{MAX_IMAGE_EDGE_PIXELS, PageSlice};
 const CAPABILITY_QUERY_TIMEOUT_MS: i32 = 500;
 // Kitty's quiet mode suppresses replies so cleanup cannot inject terminal input.
 const NO_PROTOCOL_REPLIES: u8 = 2;
+const TMUX_PASSTHROUGH_OPTION: &str = "allow-passthrough";
+const TMUX_RELIABLE_PASSTHROUGH: &str = "all";
 
 #[derive(Clone, Copy)]
 pub(super) struct KittyTerminal {
@@ -52,7 +55,7 @@ impl KittyTerminal {
             kitty_compression: true,
             ..QueryStdioOptions::default()
         };
-        let picker = Picker::from_query_stdio_with_options(options).ok()?;
+        let picker = query_terminal(options)?;
 
         if picker.protocol_type() != ProtocolType::Kitty {
             return None;
@@ -66,14 +69,9 @@ impl KittyTerminal {
             return None;
         }
 
-        let tmux = picker.tmux_detected();
-        if tmux && !enable_tmux_graphics() {
-            return None;
-        }
-
         Some(Self {
             cell,
-            tmux,
+            tmux: picker.tmux_detected(),
             compress: picker
                 .capabilities()
                 .contains(&Capability::KittyCompression),
@@ -131,19 +129,85 @@ impl KittyTerminal {
     }
 }
 
-fn enable_tmux_graphics() -> bool {
-    let Some(pane) = env::var_os("TMUX_PANE") else {
-        return false;
-    };
+fn query_terminal(options: QueryStdioOptions) -> Option<Picker> {
+    // Match the library's tmux detection so an unsupported pane skips its probe entirely.
+    let in_tmux = env::var("TERM").is_ok_and(|term| term.starts_with("tmux"))
+        || env::var("TERM_PROGRAM").is_ok_and(|program| program == "tmux");
+    if !in_tmux {
+        return Picker::from_query_stdio_with_options(options).ok();
+    }
 
-    // tmux can discard an upload while redrawing if passthrough is only set to "on".
-    Command::new("tmux")
-        .args(["set-option", "-p", "-t"])
-        .arg(pane)
-        .args(["allow-passthrough", "all"])
+    let pane = TmuxPane::with_passthrough()?;
+    let picker = Picker::from_query_stdio_with_options(options);
+
+    // ratatui-image sets a pane-local "on" during the probe. Restore the original
+    // setting before drawing, even if the outer terminal failed to answer.
+    if !pane.restore_passthrough() {
+        return None;
+    }
+
+    picker.ok()
+}
+
+struct TmuxPane {
+    id: OsString,
+    local_passthrough: bool,
+}
+
+impl TmuxPane {
+    fn with_passthrough() -> Option<Self> {
+        let id = env::var_os("TMUX_PANE")?;
+        let mut effective = Command::new("tmux");
+        effective
+            .args(["show-options", "-A", "-p", "-v", "-t"])
+            .arg(&id);
+
+        // "on" can drop uploads during redraw. Use text unless the user already allows "all".
+        let effective = read_tmux_passthrough(effective)?;
+        if effective != TMUX_RELIABLE_PASSTHROUGH {
+            return None;
+        }
+
+        let mut local = Command::new("tmux");
+        local.args(["show-options", "-p", "-v", "-t"]).arg(&id);
+
+        let local_passthrough = !read_tmux_passthrough(local)?.is_empty();
+        Some(Self {
+            id,
+            local_passthrough,
+        })
+    }
+
+    fn restore_passthrough(&self) -> bool {
+        let mut command = Command::new("tmux");
+        command.args(["set-option", "-p", "-t"]).arg(&self.id);
+
+        if self.local_passthrough {
+            command.args([TMUX_PASSTHROUGH_OPTION, TMUX_RELIABLE_PASSTHROUGH]);
+        } else {
+            command.args(["-u", TMUX_PASSTHROUGH_OPTION]);
+        }
+
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success())
+    }
+}
+
+fn read_tmux_passthrough(mut command: Command) -> Option<String> {
+    let output = command
+        .arg(TMUX_PASSTHROUGH_OPTION)
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success())
+        .output()
+        .ok()?;
+
+    if !output.status.success() {
+        return None;
+    }
+
+    Some(String::from_utf8(output.stdout).ok()?.trim().to_owned())
 }
