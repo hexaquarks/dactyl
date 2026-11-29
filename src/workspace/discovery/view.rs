@@ -23,6 +23,7 @@ const TREE_INDENT: usize = 2;
 const CURSOR_WIDTH: usize = 2;
 const CATEGORY_NAME_ROWS: usize = 2;
 const LIST_TITLE_ROWS: usize = 2;
+const LIST_TITLE_ROWS_WITH_DETAILS: usize = 4;
 const MIN_SPACED_LIST_ROWS: u16 = 8;
 const MIN_PREVIEW_BODY_ROWS: u16 = 9;
 const MAX_PREVIEW_ROWS: u16 = 6;
@@ -470,8 +471,20 @@ fn draw_papers(
 
     let active = discovery.pane == Pane::Papers && discovery.input.is_none();
     let gap = u16::from(list.height >= MIN_SPACED_LIST_ROWS);
+    let title_limit = if thumbnail.is_some() {
+        LIST_TITLE_ROWS_WITH_DETAILS
+    } else {
+        LIST_TITLE_ROWS
+    };
+
     let items = papers.iter().enumerate().map(|(index, paper)| {
-        let item = paper_item(paper, list, gap, active && index == discovery.result_cursor);
+        let item = paper_item(
+            paper,
+            list,
+            gap,
+            title_limit,
+            active && index == discovery.result_cursor,
+        );
         Choice::new(index, item, gap)
     });
     draw_choices(
@@ -639,13 +652,19 @@ fn fitting_rows<'a>(rows: impl IntoIterator<Item = &'a ChoiceRows>, capacity: u1
     count
 }
 
-fn paper_item(paper: &Paper, area: Rect, gap: u16, active: bool) -> ListItem<'static> {
+fn paper_item(
+    paper: &Paper,
+    area: Rect,
+    gap: u16,
+    title_limit: usize,
+    active: bool,
+) -> ListItem<'static> {
     let width = usize::from(area.width).saturating_sub(CURSOR_WIDTH);
     let available_rows = usize::from(area.height);
     let metadata_rows = usize::from(available_rows >= 2);
     let title_rows = available_rows
         .saturating_sub(metadata_rows)
-        .min(LIST_TITLE_ROWS);
+        .min(title_limit);
     let title_style = if active {
         theme::dialog_title().add_modifier(Modifier::BOLD)
     } else {

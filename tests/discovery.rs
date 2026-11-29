@@ -754,18 +754,23 @@ fn wide_picker_click_on_a_wrapped_title_previews_before_opening() {
     let original_title = "Historical survey of galaxies";
     let title = concat!(
         "Historical survey of galaxies with repeated observations of stellar populations ",
-        "and the evolution of nearby systems using deep infrared spectroscopy"
+        "using high resolution infrared spectroscopy and improved measurements of distant stellar systems"
     );
     let feed = PAPERS.replace(original_title, title);
     let mut workspace = Workspace::default();
     let request = browse_galaxies(&mut workspace);
     complete(&mut workspace, request, &feed);
 
+    for width in [111, 112] {
+        let picker = render(&workspace, width, 42);
+        assert!(picker.contains("spectroscopy"), "{picker}");
+    }
+
     let mut terminal = Terminal::new(TestBackend::new(128, 38)).unwrap();
     assert!(mouse_at(
         &mut workspace,
         &mut terminal,
-        "observations of stellar populations",
+        "spectroscopy",
         LEFT_CLICK
     ));
 
@@ -981,6 +986,8 @@ fn confirming_a_downloaded_thumbnail_opens_the_same_cached_pdf() {
     let request_line = download.join().unwrap();
     assert_eq!(request_line.split_whitespace().nth(1), Some(versioned_path));
     assert!(!profile.path().join("pdf/2501.01234v3.pdf").exists());
+    let opened_path = profile.path().join("pdf/astro-ph_9901234v2.pdf");
+    assert!(!opened_path.exists());
 
     press(&mut workspace, KeyCode::Enter);
     let deadline = Instant::now() + PDF_FIXTURE_TIMEOUT;
@@ -989,6 +996,7 @@ fn confirming_a_downloaded_thumbnail_opens_the_same_cached_pdf() {
         if let Some((paper, _, position)) = workspace.active_document() {
             assert_eq!(paper.id.to_string(), "astro-ph/9901234v2");
             assert_eq!(position.page, 1);
+            assert_eq!(std::fs::read(opened_path).unwrap(), PDF);
             break;
         }
 
@@ -1011,4 +1019,48 @@ fn wait_for_thumbnail(workspace: &mut Workspace) {
         assert!(Instant::now() < deadline, "{screen}");
         thread::sleep(WORKER_POLL_INTERVAL);
     }
+}
+
+#[test]
+fn a_stalled_preview_does_not_delay_the_next_cached_paper() {
+    let profile = tempfile::tempdir().unwrap();
+    let cache = profile.path().join("pdf");
+    std::fs::create_dir_all(&cache).unwrap();
+    std::fs::write(cache.join("2501.05678v2.pdf"), PDF).unwrap();
+    let mut workspace = Workspace::with_profile(profile.path().join("library"), cache).unwrap();
+
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let stalled_url = format!("http://{}/pdf/2501.01234v3", listener.local_addr().unwrap());
+    let feed = PAPERS
+        .replace("http://arxiv.org/pdf/2501.01234v3", &stalled_url)
+        .replace("astro-ph/9901234v2", "2501.05678v2");
+    let request = browse_galaxies(&mut workspace);
+    complete(&mut workspace, request, &feed);
+    let _ = render(&workspace, 132, 42);
+
+    let deadline = Instant::now() + PDF_FIXTURE_TIMEOUT;
+    let stalled_connection = loop {
+        workspace.poll();
+        match listener.accept() {
+            Ok((stream, _)) => break stream,
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
+            Err(error) => panic!("{error}"),
+        }
+
+        assert!(
+            Instant::now() < deadline,
+            "Preview did not start downloading"
+        );
+        thread::sleep(WORKER_POLL_INTERVAL);
+    };
+
+    press(&mut workspace, KeyCode::Down);
+    wait_for_thumbnail(&mut workspace);
+    assert_eq!(
+        workspace.selected_paper().unwrap().id.to_string(),
+        "2501.05678v2"
+    );
+    drop(stalled_connection);
+    assert!(!profile.path().join("pdf/2501.01234v3.pdf").exists());
 }

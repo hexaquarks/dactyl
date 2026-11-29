@@ -185,8 +185,6 @@ pub(super) fn draw(frame: &mut Frame, workspace: &Workspace) {
     if workspace.discover_open {
         let thumbnail_visible = workspace.shortcuts.is_none() && workspace.quit_dialog.is_none();
         discovery::view::draw(frame, area, &workspace.discovery, thumbnail_visible);
-    } else {
-        workspace.discovery.preview.borrow_mut().hide();
     }
     if let Some(help) = &workspace.shortcuts {
         help.draw(frame);

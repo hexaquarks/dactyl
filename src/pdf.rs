@@ -1,5 +1,5 @@
 use std::fs;
-use std::io::{self, BufReader, BufWriter, Read, Write};
+use std::io::{self, BufReader, BufWriter, Write};
 use std::path::{self, Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, OnceLock};
@@ -7,37 +7,32 @@ use std::time::Duration;
 
 use reqwest::{Url, blocking::Client};
 use serde::{Deserialize, Serialize};
-use tempfile::NamedTempFile;
+use tempfile::{NamedTempFile, TempPath};
 
 use crate::paper::PaperId;
 use crate::paper_files;
 
-const READER_DOWNLOAD: DownloadBudget = DownloadBudget {
-    timeout: Duration::from_secs(45),
-    max_bytes: None,
-};
-const PREVIEW_DOWNLOAD: DownloadBudget = DownloadBudget {
-    timeout: Duration::from_secs(8),
-    max_bytes: Some(32 * 1024 * 1024),
-};
+mod preview;
+
+const PDF_USER_AGENT: &str = concat!("Dactyl/", env!("CARGO_PKG_VERSION"));
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(45);
 const PDF_OPEN_ERROR: i32 = 1;
 // pdfinfo treats an end page above its page count as the last physical page.
 const ALL_PDF_PAGES: &str = "2147483647";
 const PDF_PAGE_BREAK: char = '\x0c';
 
-struct DownloadBudget {
-    timeout: Duration,
-    max_bytes: Option<u64>,
-}
-
 #[derive(Clone, Debug)]
 pub struct PdfCache {
     directory: PathBuf,
+    previews: preview::StagedPreviews,
 }
 
 impl PdfCache {
     pub fn new(directory: PathBuf) -> Self {
-        Self { directory }
+        Self {
+            directory,
+            previews: preview::StagedPreviews::default(),
+        }
     }
 
     pub fn open(&self, id: &PaperId, url: &str) -> io::Result<PdfDocument> {
@@ -63,21 +58,6 @@ impl PdfCache {
         repair: bool,
         download_started: impl FnOnce(),
     ) -> io::Result<PdfDocument> {
-        self.open_with_budget(id, url, repair, READER_DOWNLOAD, download_started)
-    }
-
-    pub(crate) fn open_for_preview(&self, id: &PaperId, url: &str) -> io::Result<PdfDocument> {
-        self.open_with_budget(id, url, false, PREVIEW_DOWNLOAD, || {})
-    }
-
-    fn open_with_budget(
-        &self,
-        id: &PaperId,
-        url: &str,
-        repair: bool,
-        budget: DownloadBudget,
-        download_started: impl FnOnce(),
-    ) -> io::Result<PdfDocument> {
         let (path, corrupt_digest) = match self.plan_open(id, repair)? {
             OpenPlan::Cached(document) => return Ok(document),
             OpenPlan::Download {
@@ -87,7 +67,7 @@ impl PdfCache {
         };
 
         download_started();
-        let (staged, dimensions) = self.stage_download(id, url, budget)?;
+        let (staged, dimensions) = self.stage_download(id, url)?;
         if let Some(digest) = corrupt_digest {
             return replace_corrupt_pdf(path, &digest, staged, dimensions);
         }
@@ -95,9 +75,13 @@ impl PdfCache {
         publish_new_pdf(path, staged, dimensions)
     }
 
-    fn plan_open(&self, id: &PaperId, repair: bool) -> io::Result<OpenPlan> {
+    fn cached_path(&self, id: &PaperId) -> io::Result<PathBuf> {
         let filename = format!("{}.pdf", paper_files::file_stem(id)?);
-        let path = self.directory.join(filename);
+        Ok(self.directory.join(filename))
+    }
+
+    fn plan_open(&self, id: &PaperId, repair: bool) -> io::Result<OpenPlan> {
+        let path = self.cached_path(id)?;
         let corrupt_digest = if path.try_exists()? {
             match read_cached_pdf(path.clone())? {
                 CachedPdf::Ready(document) => return Ok(OpenPlan::Cached(document)),
@@ -105,6 +89,12 @@ impl PdfCache {
                 CachedPdf::Corrupt { error, .. } => return Err(error),
             }
         } else {
+            if let Some(staged) = self.previews.take(id)
+                && let Some(document) = open_staged_preview(path.clone(), &staged)?
+            {
+                return Ok(OpenPlan::Cached(document));
+            }
+
             None
         };
 
@@ -118,13 +108,12 @@ impl PdfCache {
         &self,
         id: &PaperId,
         url: &str,
-        budget: DownloadBudget,
     ) -> io::Result<(NamedTempFile, Vec<PageDimensions>)> {
         fs::create_dir_all(&self.directory)?;
         let mut staged = NamedTempFile::new_in(&self.directory)?;
 
         let url = versioned_url(id, url)?;
-        download(url, &mut staged, budget)?;
+        download(url, &mut staged)?;
 
         let dimensions = read_page_dimensions(staged.path())?;
         staged.as_file().sync_all()?;
@@ -237,8 +226,12 @@ fn read_page_dimensions(path: &Path) -> io::Result<Vec<PageDimensions>> {
     }
 
     let information = String::from_utf8_lossy(&output.stdout);
-    parse_dimensions(&information)
-        .ok_or_else(|| io::Error::other("Could not determine PDF page dimensions"))
+    parse_dimensions(&information).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Could not determine PDF page dimensions",
+        )
+    })
 }
 
 fn parse_dimensions(information: &str) -> Option<Vec<PageDimensions>> {
@@ -349,12 +342,40 @@ fn publish_new_pdf(
     staged: NamedTempFile,
     dimensions: Vec<PageDimensions>,
 ) -> io::Result<PdfDocument> {
-    match staged.persist_noclobber(&path) {
+    let publication = staged
+        .persist_noclobber(&path)
+        .map(|_| ())
+        .map_err(|error| error.error);
+
+    resolve_publication(path, dimensions, publication)
+}
+
+fn open_staged_preview(path: PathBuf, staged: &TempPath) -> io::Result<Option<PdfDocument>> {
+    let dimensions = match read_page_dimensions(staged) {
+        Ok(dimensions) => dimensions,
+        // The first page can draw even when later pages are invalid. Fetch a fresh copy.
+        Err(error) if error.kind() == io::ErrorKind::InvalidData => return Ok(None),
+        Err(error) => return Err(error),
+    };
+
+    fs::File::open(staged)?.sync_all()?;
+    // The staged path can still be in use by a raster job. Publish without moving it.
+    let publication = fs::hard_link(staged, &path);
+
+    resolve_publication(path, dimensions, publication).map(Some)
+}
+
+fn resolve_publication(
+    path: PathBuf,
+    dimensions: Vec<PageDimensions>,
+    publication: io::Result<()>,
+) -> io::Result<PdfDocument> {
+    match publication {
         Ok(_) => Ok(PdfDocument::new(path, dimensions)),
-        Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => {
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
             read_cached_pdf(path)?.into_result()
         }
-        Err(error) => Err(error.error),
+        Err(error) => Err(error),
     }
 }
 
@@ -431,10 +452,10 @@ fn versioned_url(id: &PaperId, source: &str) -> io::Result<Url> {
     Ok(id.pin_arxiv_pdf_url(url))
 }
 
-fn download(url: Url, staged: &mut NamedTempFile, budget: DownloadBudget) -> io::Result<()> {
+fn download(url: Url, staged: &mut NamedTempFile) -> io::Result<()> {
     let client = Client::builder()
-        .user_agent(concat!("Dactyl/", env!("CARGO_PKG_VERSION")))
-        .timeout(budget.timeout)
+        .user_agent(PDF_USER_AGENT)
+        .timeout(DOWNLOAD_TIMEOUT)
         .build()
         .map_err(download_error)?;
 
@@ -443,18 +464,7 @@ fn download(url: Url, staged: &mut NamedTempFile, budget: DownloadBudget) -> io:
         .send()
         .and_then(|response| response.error_for_status())
         .map_err(download_error)?;
-
-    if let Some(limit) = budget.max_bytes {
-        if response
-            .content_length()
-            .is_some_and(|length| length > limit)
-            || io::copy(&mut response.take(limit + 1), staged)? > limit
-        {
-            return Err(io::Error::other("PDF exceeds the preview download limit"));
-        }
-    } else {
-        response.copy_to(staged).map_err(download_error)?;
-    }
+    response.copy_to(staged).map_err(download_error)?;
 
     Ok(())
 }
@@ -533,6 +543,34 @@ mod tests {
 
         let dimensions = parse_dimensions(report).unwrap();
         assert!((dimensions[0].height_over_width - 2.0).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn a_staged_preview_with_invalid_later_pages_can_be_downloaded_again() {
+        use crate::pdf::preview::PreviewPdf;
+
+        let mut pdf = include_bytes!("../tests/fixtures/continuous-pages.pdf").to_vec();
+        let page_box = b"/MediaBox [0 0 320 160]";
+        let page_box_start = pdf
+            .windows(page_box.len())
+            .position(|bytes| bytes == page_box)
+            .expect("fixture second page MediaBox");
+        // Keep PDF object offsets intact while making the second page invalid.
+        pdf[page_box_start..page_box_start + page_box.len()]
+            .copy_from_slice(b"/MediaBox [0 0   0 160]");
+
+        let directory = tempfile::tempdir().unwrap();
+        let cache = PdfCache::new(directory.path().into());
+        let id = PaperId::new("2501.01234", NonZeroU32::MIN);
+        let mut staged = NamedTempFile::new_in(directory.path()).unwrap();
+        staged.write_all(&pdf).unwrap();
+        let staged = PreviewPdf::Staged(Arc::new(staged.into_temp_path()));
+        let staged_path = staged.path().to_owned();
+        cache.keep_preview(id.clone(), staged);
+
+        assert!(cache.open_cached(&id, false).unwrap().is_none());
+        assert!(!cache.cached_path(&id).unwrap().exists());
+        assert!(!staged_path.exists());
     }
 
     #[test]

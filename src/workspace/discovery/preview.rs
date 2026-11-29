@@ -6,7 +6,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, TryRecvError},
     },
-    thread,
+    thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
 
@@ -41,6 +41,7 @@ struct Job {
     key: Key,
     result: Receiver<io::Result<Thumbnail>>,
     cancelled: Arc<AtomicBool>,
+    worker: Option<JoinHandle<()>>,
 }
 
 pub(in crate::workspace) enum Status {
@@ -102,6 +103,12 @@ impl Preview {
             .as_ref()
             .is_none_or(|request| request.key != key)
         {
+            if let Some(job) = &self.job
+                && job.key != key
+            {
+                job.cancel();
+            }
+
             // A later selection can retry after a temporary error or after the reader cached the PDF.
             if self.cached.peek(&key).is_some_and(Option::is_none) {
                 self.cached.pop(&key);
@@ -125,6 +132,9 @@ impl Preview {
 
     pub(in crate::workspace) fn hide(&mut self) {
         self.desired = None;
+        if let Some(job) = &self.job {
+            job.cancel();
+        }
     }
 
     pub(in crate::workspace) fn poll(&mut self, now: Instant) -> bool {
@@ -159,7 +169,12 @@ impl Preview {
             Err(TryRecvError::Disconnected) => None,
         };
         let key = job.key.clone();
+        let interrupted = thumbnail.is_none() && job.cancelled.load(Ordering::Relaxed);
         self.job = None;
+        if interrupted {
+            return false;
+        }
+
         let selected = self
             .desired
             .as_ref()
@@ -210,27 +225,47 @@ impl Job {
         let cancelled = Arc::new(AtomicBool::new(false));
         let worker_cancelled = Arc::clone(&cancelled);
         let source = key.clone();
-        thread::Builder::new()
+        let worker = thread::Builder::new()
             .name("discover-preview".into())
             .spawn(move || {
-                let thumbnail = cache
-                    .open_for_preview(&source.paper, &url)
-                    .and_then(|document| {
-                        renderer.render(document.path(), source.bounds, &worker_cancelled)
-                    });
-                let _ = sender.send(thumbnail);
+                let output = load_thumbnail(&cache, &renderer, source, &url, &worker_cancelled);
+                let _ = sender.send(output);
             })?;
 
         Ok(Self {
             key,
             result,
             cancelled,
+            worker: Some(worker),
         })
+    }
+
+    fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Relaxed);
     }
 }
 
 impl Drop for Job {
     fn drop(&mut self) {
-        self.cancelled.store(true, Ordering::Relaxed);
+        self.cancel();
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
     }
+}
+
+fn load_thumbnail(
+    cache: &PdfCache,
+    renderer: &ThumbnailRenderer,
+    key: Key,
+    url: &str,
+    cancelled: &AtomicBool,
+) -> io::Result<Thumbnail> {
+    let pdf = cache.preview_pdf(&key.paper, url, cancelled)?;
+    let thumbnail = renderer.render(pdf.path(), key.bounds, cancelled)?;
+    if !cancelled.load(Ordering::Relaxed) {
+        cache.keep_preview(key.paper, pdf);
+    }
+
+    Ok(thumbnail)
 }

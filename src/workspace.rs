@@ -172,6 +172,7 @@ impl Workspace {
         }
 
         self.discover_open = false;
+        self.discovery.preview.get_mut().hide();
         self.return_to_discover = return_to_discover;
         self.assistant.select_paper(None);
         self.graphics.get_mut().clear();
