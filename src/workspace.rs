@@ -100,16 +100,18 @@ impl Workspace {
     }
 
     pub fn with_profile(library_dir: PathBuf, cache_dir: PathBuf) -> io::Result<Self> {
+        let assistant = Assistant::with_profile(library_dir.join("assistant/provider.json"));
         Ok(Self {
             dashboard: library::Dashboard::new(Library::new(library_dir))?,
             pdf_loads: Some(PdfLoads::new(PdfCache::new(cache_dir))),
+            assistant,
             ..Self::default()
         })
     }
 
     /// Substitute a transport for an isolated profile or deterministic session.
     pub fn with_assistant_transport(mut self, transport: impl AssistantTransport) -> Self {
-        self.assistant = Assistant::new(transport);
+        self.assistant.set_transport(transport);
 
         self
     }
@@ -243,6 +245,15 @@ impl Workspace {
     pub fn draw(&self, frame: &mut Frame) {
         self.screen.set(frame.area());
         view::draw(frame, self);
+    }
+
+    pub fn accepts_provider_paste(&self) -> bool {
+        self.assistant.accepts_provider_paste()
+    }
+
+    pub fn handle_provider_paste(&mut self, text: String) -> bool {
+        self.assistant
+            .handle_provider_dialog(crossterm::event::Event::Paste(text), self.screen.get())
     }
 
     fn overlay_open(&self) -> bool {

@@ -9,7 +9,7 @@ use crate::theme;
 
 const RESERVED_COMPOSER_ROWS: u16 = 4;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) enum Command {
     Login,
     Logout,
