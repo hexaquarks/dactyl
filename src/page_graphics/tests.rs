@@ -1,8 +1,7 @@
 use std::{
-    io::Write,
     num::NonZeroUsize,
     path::Path,
-    sync::atomic::AtomicBool,
+    sync::{Arc, atomic::AtomicBool},
     thread,
     time::{Duration, Instant},
 };
@@ -26,6 +25,7 @@ use crate::{
 use super::{GraphicsStatus, PageGraphics, layout::DocumentLayout, raster, worker::PageSource};
 
 const FIXTURE: &[u8] = include_bytes!("../../tests/fixtures/continuous-pages.pdf");
+const RETENTION_FIXTURE: &[u8] = include_bytes!("../../tests/fixtures/raster-retention.pdf");
 const VIEWPORT: Rect = Rect::new(0, 0, 20, 6);
 const WAIT_FOR_RASTER: Duration = Duration::from_secs(5);
 const POLL_INTERVAL: Duration = Duration::from_millis(5);
@@ -197,7 +197,6 @@ fn cold_target_keeps_the_last_view_until_ready_and_switching_clears_it() {
 
     wait_for_frame(&mut terminal, &mut graphics, &second.document, last_page);
     assert_eq!(graphics.displayed_position().unwrap().page, 3);
-    assert!(graphics.rasters.len() <= super::RASTER_CACHE_PAGES.get());
 }
 
 struct Fixture {
@@ -206,19 +205,126 @@ struct Fixture {
 }
 
 fn load_fixture() -> Fixture {
+    load_pdf(FIXTURE)
+}
+
+fn load_pdf(bytes: &[u8]) -> Fixture {
     let directory = tempfile::tempdir().unwrap();
     let id = PaperId::new("2501.01234", std::num::NonZeroU32::MIN);
     let path = directory.path().join(format!("{id}.pdf"));
-    std::fs::File::create(path)
-        .unwrap()
-        .write_all(FIXTURE)
-        .unwrap();
+    std::fs::write(path, bytes).unwrap();
     let cache = PdfCache::new(directory.path().to_owned());
     let document = cache.open(&id, "offline").unwrap();
 
     Fixture {
         _directory: directory,
         document,
+    }
+}
+
+#[test]
+fn source_rasters_survive_neighbor_prefetch_and_new_widths() {
+    let pdf = load_pdf(RETENTION_FIXTURE);
+    let mut terminal = new_terminal();
+    let mut graphics = PageGraphics::for_test();
+
+    let first_slice = 2;
+    let second_slice = 3;
+    let cell = graphics.backend.cell();
+    let layout = DocumentLayout::new(VIEWPORT.as_size(), cell, pdf.document.dimensions());
+    let page_rows = u32::from(layout.key(first_slice).unwrap().cells.height);
+    let position = ReadingPosition {
+        page: first_slice,
+        pdf_scroll_row: page_rows - 2,
+        pdf_scroll_page_rows: page_rows,
+    };
+
+    settle_viewport(
+        &mut terminal,
+        &mut graphics,
+        &pdf.document,
+        VIEWPORT,
+        position,
+    );
+    assert_eq!(graphics.displayed.as_ref().unwrap().slices.len(), 2);
+
+    let first_source = graphics
+        .rasters
+        .get(&first_slice)
+        .expect("first visible raster")
+        .clone();
+    let second_source = graphics
+        .rasters
+        .get(&second_slice)
+        .expect("second visible raster")
+        .clone();
+    let seam_rasters = 4;
+    assert_eq!(graphics.rasters.len(), seam_rasters);
+
+    for width in (VIEWPORT.width / 2..VIEWPORT.width).rev() {
+        let area = Rect { width, ..VIEWPORT };
+        settle_viewport(&mut terminal, &mut graphics, &pdf.document, area, position);
+
+        assert_eq!(graphics.displayed.as_ref().unwrap().slices.len(), 2);
+        assert!(Arc::ptr_eq(
+            &first_source,
+            graphics.rasters.get(&first_slice).unwrap()
+        ));
+        assert!(Arc::ptr_eq(
+            &second_source,
+            graphics.rasters.get(&second_slice).unwrap()
+        ));
+        assert_eq!(graphics.rasters.len(), seam_rasters);
+    }
+
+    for page in 1..=pdf.document.page_count() {
+        let position = ReadingPosition {
+            page,
+            ..ReadingPosition::default()
+        };
+        settle_viewport(
+            &mut terminal,
+            &mut graphics,
+            &pdf.document,
+            VIEWPORT,
+            position,
+        );
+
+        let displayed = graphics.displayed.as_ref().unwrap();
+        let neighbors = 2;
+        let max_rasters = displayed.slices.len() + neighbors + super::PREPARED_HISTORY_PAGES;
+        assert!(graphics.rasters.len() <= max_rasters);
+    }
+}
+
+fn settle_viewport(
+    terminal: &mut Terminal<TestBackend>,
+    graphics: &mut PageGraphics,
+    document: &PdfDocument,
+    area: Rect,
+    position: ReadingPosition,
+) {
+    let deadline = Instant::now() + WAIT_FOR_RASTER;
+
+    loop {
+        terminal
+            .draw(|frame| {
+                graphics.draw(frame, area, document, position);
+            })
+            .unwrap();
+
+        let layout = graphics.layout.as_ref().unwrap();
+        let desired = layout.viewport(position);
+        let candidates = graphics.candidate_pages(layout, &desired);
+        if candidates.iter().all(|key| graphics.prepared.contains(key)) {
+            return;
+        }
+
+        assert!(
+            Instant::now() < deadline,
+            "Timed out preparing viewport and neighbors"
+        );
+        thread::sleep(POLL_INTERVAL);
     }
 }
 
