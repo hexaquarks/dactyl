@@ -92,6 +92,37 @@ fn shift_tab_reverses_focus_without_changing_the_destination() {
 }
 
 #[test]
+fn three_rows_keep_destinations_and_keyboard_hints_visible() {
+    const SHORT_ROWS: u16 = 3;
+
+    let mut workspace = Workspace::default();
+    let navigation = render(&workspace, COMPACT_COLUMNS, SHORT_ROWS);
+
+    assert!(navigation.contains("▸ Dashboard"), "{navigation}");
+    assert!(navigation.contains("Discover"), "{navigation}");
+    assert!(navigation.contains("↑↓"), "{navigation}");
+    assert!(navigation.contains("Tab"), "{navigation}");
+    assert!(navigation.contains("Quit"), "{navigation}");
+
+    press(&mut workspace, KeyCode::Down);
+    let navigation = render(&workspace, COMPACT_COLUMNS, SHORT_ROWS);
+
+    assert!(navigation.contains("▸ Discover"), "{navigation}");
+
+    press(&mut workspace, KeyCode::Tab);
+    let results = render(&workspace, COMPACT_COLUMNS, SHORT_ROWS);
+
+    assert!(results.contains("Results"), "{results}");
+    assert!(results.contains("Shift+Tab"), "{results}");
+
+    let back_tab = KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT);
+    assert_eq!(workspace.handle_key(back_tab), ControlFlow::Continue(()));
+    let navigation = render(&workspace, COMPACT_COLUMNS, SHORT_ROWS);
+
+    assert!(navigation.contains("▸ Discover"), "{navigation}");
+}
+
+#[test]
 fn key_release_does_not_move_focus() {
     let mut workspace = Workspace::default();
     let release = KeyEvent::new_with_kind(KeyCode::Tab, KeyModifiers::NONE, KeyEventKind::Release);

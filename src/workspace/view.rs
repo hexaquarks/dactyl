@@ -16,6 +16,7 @@ const WIDE_LAYOUT_WIDTH: u16 =
     NAVIGATION_WIDTH + MIN_CONTENT_WIDTH + ASSISTANT_WIDTH + 2 * PANE_GAP;
 const MIN_BORDERED_WIDTH: u16 = 16;
 const MIN_BORDERED_HEIGHT: u16 = 4;
+const NAVIGATION_ROWS: u16 = 2;
 const STATUS_HEIGHT: u16 = 1;
 
 const BACKGROUND: Color = Color::Rgb(17, 19, 24);
@@ -34,7 +35,7 @@ pub(super) fn draw(frame: &mut Frame, workspace: &Workspace) {
 
     frame.render_widget(Block::new().bg(BACKGROUND).fg(TEXT), area);
 
-    let (body, status) = if area.height > MIN_BORDERED_HEIGHT {
+    let (body, status) = if area.height >= NAVIGATION_ROWS + STATUS_HEIGHT {
         let [body, status] =
             Layout::vertical([Constraint::Fill(1), Constraint::Length(STATUS_HEIGHT)]).areas(area);
         (body, status)
@@ -77,8 +78,15 @@ fn draw_pane(frame: &mut Frame, area: Rect, workspace: &Workspace, pane: Focus) 
         Focus::Assistant => "Assistant",
     };
 
-    let focused = pane == workspace.focus;
     if area.width < MIN_BORDERED_WIDTH || area.height < MIN_BORDERED_HEIGHT {
+        if pane == Focus::Navigation
+            && area.height >= NAVIGATION_ROWS
+            && area.width >= MIN_BORDERED_WIDTH
+        {
+            draw_navigation(frame, area, workspace.destination);
+            return;
+        }
+
         let label = if pane == Focus::Navigation {
             workspace.destination.label()
         } else {
@@ -89,6 +97,7 @@ fn draw_pane(frame: &mut Frame, area: Rect, workspace: &Workspace, pane: Focus) 
         return;
     }
 
+    let focused = pane == workspace.focus;
     let title_color = if focused { ACCENT } else { TEXT };
     let border_color = if focused { ACCENT } else { DIVIDER };
     let border = Block::bordered()
