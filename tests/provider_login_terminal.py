@@ -136,6 +136,26 @@ def test_slash_login(binary, directory):
         press("Enter", "Enter", "Enter")
         expect_screen("Connected to ChatGPT / Codex with gpt-6.2-sol")
         assert browser_log.read_text() == "fixture-browser-login\n"
+        press("Escape")
+        expect_screen("No paper open", absent=("Connected to",))
+        press("C-x", "p", "Enter")
+        expect_screen("Page 1 / 2", "GPT-6.2 Sol")
+
+        press("C-j")
+        type_text("/model")
+        press("Enter")
+        expect_screen("Choose a model", "› gpt-6.2-sol", "gpt-6.1-sol")
+        press("Down", "Enter")
+        expect_screen("Connected to ChatGPT / Codex with gpt-6.1-sol")
+        press("Escape")
+        expect_screen("gpt-6.1-sol", absent=("Connected to", "GPT-6.2 Sol"))
+
+        type_text("/log")
+        expect_screen(SELECTED_LOGIN, "/logout", absent=("/model",))
+        press("Enter")
+        expect_screen("Choose a provider", "OpenAI / ChatGPT", "Anthropic / Claude")
+        press("Escape")
+        expect_screen("gpt-6.1-sol", absent=("Choose a provider",))
     finally:
         tmux("kill-server", check=False)
 
