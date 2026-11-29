@@ -1,0 +1,236 @@
+use std::{
+    io,
+    num::{NonZeroU32, NonZeroUsize},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver, TryRecvError},
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+use lru::LruCache;
+use ratatui::{
+    Frame,
+    layout::{Rect, Size},
+};
+
+use crate::{
+    page_graphics::{Thumbnail, ThumbnailRenderer},
+    paper::{Paper, PaperId},
+    pdf::PdfCache,
+};
+
+const SELECTION_SETTLE_TIME: Duration = Duration::from_millis(220);
+const CACHED_PREVIEWS: NonZeroUsize = NonZeroUsize::new(8).unwrap();
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct Key {
+    paper: PaperId,
+    bounds: Size,
+}
+
+struct Request {
+    key: Key,
+    url: String,
+    selected_at: Instant,
+}
+
+struct Job {
+    key: Key,
+    result: Receiver<io::Result<Thumbnail>>,
+    cancelled: Arc<AtomicBool>,
+}
+
+pub(in crate::workspace) enum Status {
+    Loading,
+    Ready,
+    Unavailable,
+}
+
+pub(in crate::workspace) struct Preview {
+    pdfs: Option<PdfCache>,
+    renderer: ThumbnailRenderer,
+    desired: Option<Request>,
+    job: Option<Job>,
+    cached: LruCache<Key, Option<Thumbnail>>,
+    retired: Vec<NonZeroU32>,
+}
+
+impl Default for Preview {
+    fn default() -> Self {
+        Self {
+            pdfs: None,
+            renderer: ThumbnailRenderer::default(),
+            desired: None,
+            job: None,
+            cached: LruCache::new(CACHED_PREVIEWS),
+            retired: Vec::new(),
+        }
+    }
+}
+
+impl Preview {
+    pub(in crate::workspace) fn with_cache(cache: PdfCache) -> Self {
+        Self {
+            pdfs: Some(cache),
+            ..Self::default()
+        }
+    }
+
+    pub(in crate::workspace) fn set_renderer(&mut self, renderer: ThumbnailRenderer) {
+        self.renderer = renderer;
+    }
+
+    pub(in crate::workspace) fn draw(
+        &mut self,
+        frame: &mut Frame,
+        bounds: Rect,
+        paper: &Paper,
+    ) -> Status {
+        if self.pdfs.is_none() {
+            return Status::Unavailable;
+        }
+
+        let key = Key {
+            paper: paper.id.clone(),
+            bounds: bounds.as_size(),
+        };
+        if self
+            .desired
+            .as_ref()
+            .is_none_or(|request| request.key != key)
+        {
+            // A later selection can retry after a temporary error or after the reader cached the PDF.
+            if self.cached.peek(&key).is_some_and(Option::is_none) {
+                self.cached.pop(&key);
+            }
+            self.desired = Some(Request {
+                key: key.clone(),
+                url: paper.pdf_url.clone(),
+                selected_at: Instant::now(),
+            });
+        }
+
+        match self.cached.get_mut(&key) {
+            Some(Some(thumbnail)) => {
+                thumbnail.draw(frame, bounds);
+                Status::Ready
+            }
+            Some(None) => Status::Unavailable,
+            None => Status::Loading,
+        }
+    }
+
+    pub(in crate::workspace) fn hide(&mut self) {
+        self.desired = None;
+    }
+
+    pub(in crate::workspace) fn poll(&mut self, now: Instant) -> bool {
+        let refreshed = self.finish_job();
+        if self.job.is_none()
+            && let Some(request) = &self.desired
+            && now.saturating_duration_since(request.selected_at) >= SELECTION_SETTLE_TIME
+            && !self.cached.contains(&request.key)
+            && let Some(cache) = &self.pdfs
+        {
+            let key = request.key.clone();
+            match Job::spawn(cache.clone(), self.renderer.clone(), request) {
+                Ok(job) => self.job = Some(job),
+                Err(_) => {
+                    self.cache(key, None);
+                    return true;
+                }
+            }
+        }
+
+        refreshed
+    }
+
+    fn finish_job(&mut self) -> bool {
+        let Some(job) = &self.job else {
+            return false;
+        };
+
+        let thumbnail = match job.result.try_recv() {
+            Ok(result) => result.ok(),
+            Err(TryRecvError::Empty) => return false,
+            Err(TryRecvError::Disconnected) => None,
+        };
+        let key = job.key.clone();
+        self.job = None;
+        let selected = self
+            .desired
+            .as_ref()
+            .is_some_and(|request| request.key == key);
+        self.cache(key, thumbnail);
+
+        selected || !self.retired.is_empty()
+    }
+
+    fn cache(&mut self, key: Key, thumbnail: Option<Thumbnail>) {
+        if let Some((_, Some(evicted))) = self.cached.push(key, thumbnail)
+            && let Some(id) = evicted.uploaded_id()
+        {
+            self.retired.push(id);
+        }
+    }
+
+    pub(in crate::workspace) fn flush_retired(
+        &mut self,
+        writer: &mut impl io::Write,
+    ) -> io::Result<()> {
+        for id in self.retired.drain(..) {
+            self.renderer.delete(writer, id)?;
+        }
+
+        Ok(())
+    }
+
+    pub(in crate::workspace) fn shutdown(&mut self, writer: &mut impl io::Write) -> io::Result<()> {
+        self.hide();
+        self.job = None;
+        self.retired.extend(
+            self.cached
+                .iter()
+                .filter_map(|(_, cached)| cached.as_ref().and_then(Thumbnail::uploaded_id)),
+        );
+        self.cached.clear();
+
+        self.flush_retired(writer)
+    }
+}
+
+impl Job {
+    fn spawn(cache: PdfCache, renderer: ThumbnailRenderer, request: &Request) -> io::Result<Self> {
+        let key = request.key.clone();
+        let url = request.url.clone();
+        let (sender, result) = mpsc::channel();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let worker_cancelled = Arc::clone(&cancelled);
+        let source = key.clone();
+        thread::Builder::new()
+            .name("discover-preview".into())
+            .spawn(move || {
+                let thumbnail = cache
+                    .open_for_preview(&source.paper, &url)
+                    .and_then(|document| {
+                        renderer.render(document.path(), source.bounds, &worker_cancelled)
+                    });
+                let _ = sender.send(thumbnail);
+            })?;
+
+        Ok(Self {
+            key,
+            result,
+            cancelled,
+        })
+    }
+}
+
+impl Drop for Job {
+    fn drop(&mut self) {
+        self.cancelled.store(true, Ordering::Relaxed);
+    }
+}

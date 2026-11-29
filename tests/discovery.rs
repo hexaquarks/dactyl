@@ -718,7 +718,7 @@ fn blank_rows_after_scrolling_mixed_height_records_ignore_pointer_input() {
     let request = browse_galaxies(&mut workspace);
     complete_numbered_results(&mut workspace, request, 8, 3);
 
-    let mut terminal = Terminal::new(TestBackend::new(132, 33)).unwrap();
+    let mut terminal = Terminal::new(TestBackend::new(104, 33)).unwrap();
     terminal.draw(|frame| workspace.draw(frame)).unwrap();
 
     for _ in 0..4 {
@@ -750,7 +750,7 @@ fn blank_rows_after_scrolling_mixed_height_records_ignore_pointer_input() {
 }
 
 #[test]
-fn wide_picker_click_on_the_long_title_tail_previews_before_opening() {
+fn wide_picker_click_on_a_wrapped_title_previews_before_opening() {
     let original_title = "Historical survey of galaxies";
     let title = concat!(
         "Historical survey of galaxies with repeated observations of stellar populations ",
@@ -765,7 +765,7 @@ fn wide_picker_click_on_the_long_title_tail_previews_before_opening() {
     assert!(mouse_at(
         &mut workspace,
         &mut terminal,
-        "infrared spectroscopy",
+        "observations of stellar populations",
         LEFT_CLICK
     ));
 
@@ -775,10 +775,7 @@ fn wide_picker_click_on_the_long_title_tail_previews_before_opening() {
         picker.contains("› Historical survey of galaxies"),
         "{picker}"
     );
-    assert!(
-        picker.contains("An earlier study of galaxy populations."),
-        "{picker}"
-    );
+    assert!(picker.contains("An earlier study of galaxy"), "{picker}");
 
     assert!(mouse_at(
         &mut workspace,
@@ -932,4 +929,86 @@ fn paper_selection_keeps_metadata_muted_and_separates_records_when_there_is_room
     assert!(!send_mouse(&mut workspace, buffer.area, gap, LEFT_CLICK));
     let picker = render(&workspace, 132, 42);
     assert!(picker.contains("Papers  1 of 2"), "{picker}");
+}
+
+#[test]
+fn wide_discover_previews_the_cached_first_page_and_keeps_compact_results_readable() {
+    let profile = tempfile::tempdir().unwrap();
+    let cache = profile.path().join("pdf");
+    std::fs::create_dir_all(&cache).unwrap();
+    std::fs::write(cache.join("2501.01234v3.pdf"), PDF).unwrap();
+    let mut workspace = Workspace::with_profile(profile.path().join("library"), cache).unwrap();
+    let request = browse_galaxies(&mut workspace);
+    complete(&mut workspace, request, PAPERS);
+
+    wait_for_thumbnail(&mut workspace);
+    assert!(workspace.active_document().is_none());
+
+    press(&mut workspace, KeyCode::Down);
+    let next = render(&workspace, 132, 42);
+    assert!(next.contains("Historical survey of galaxies"), "{next}");
+    assert!(!next.contains(['▀', '▄']), "{next}");
+
+    press(&mut workspace, KeyCode::Up);
+    let revisited = render(&workspace, 132, 42);
+    assert!(
+        revisited.contains("PDF page 1") && revisited.contains(['▀', '▄']),
+        "{revisited}"
+    );
+
+    let compact = render(&workspace, 55, 15);
+    assert!(compact.contains("Galaxies & their neighbors"), "{compact}");
+    assert!(!compact.contains("PDF page 1"), "{compact}");
+    assert!(!compact.contains(['▀', '▄']), "{compact}");
+}
+
+#[test]
+fn confirming_a_downloaded_thumbnail_opens_the_same_cached_pdf() {
+    let profile = tempfile::tempdir().unwrap();
+    let cache = profile.path().join("pdf");
+    let mut workspace = Workspace::with_profile(profile.path().join("library"), cache).unwrap();
+
+    let versioned_path = "/pdf/astro-ph/9901234v2";
+    let (pdf_url, download) = serve_pdf(versioned_path);
+    let feed = PAPERS.replace("https://arxiv.org/pdf/astro-ph/9901234v2", &pdf_url);
+    let request = browse_galaxies(&mut workspace);
+    complete(&mut workspace, request, &feed);
+
+    // Visit the first result briefly, then settle on the second paper.
+    let _ = render(&workspace, 132, 42);
+    press(&mut workspace, KeyCode::Down);
+    wait_for_thumbnail(&mut workspace);
+    let request_line = download.join().unwrap();
+    assert_eq!(request_line.split_whitespace().nth(1), Some(versioned_path));
+    assert!(!profile.path().join("pdf/2501.01234v3.pdf").exists());
+
+    press(&mut workspace, KeyCode::Enter);
+    let deadline = Instant::now() + PDF_FIXTURE_TIMEOUT;
+    loop {
+        workspace.poll();
+        if let Some((paper, _, position)) = workspace.active_document() {
+            assert_eq!(paper.id.to_string(), "astro-ph/9901234v2");
+            assert_eq!(position.page, 1);
+            break;
+        }
+
+        assert!(Instant::now() < deadline, "{}", render(&workspace, 132, 42));
+        thread::sleep(WORKER_POLL_INTERVAL);
+    }
+}
+
+fn wait_for_thumbnail(workspace: &mut Workspace) {
+    let mut terminal = Terminal::new(TestBackend::new(132, 42)).unwrap();
+    let deadline = Instant::now() + PDF_FIXTURE_TIMEOUT;
+    loop {
+        workspace.poll();
+        terminal.draw(|frame| workspace.draw(frame)).unwrap();
+        let screen = terminal.backend().to_string();
+        if screen.contains("PDF page 1") && screen.contains(['▀', '▄']) {
+            return;
+        }
+
+        assert!(Instant::now() < deadline, "{screen}");
+        thread::sleep(WORKER_POLL_INTERVAL);
+    }
 }

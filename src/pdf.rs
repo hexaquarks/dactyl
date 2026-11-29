@@ -1,5 +1,5 @@
 use std::fs;
-use std::io::{self, BufReader, BufWriter, Write};
+use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::path::{self, Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, OnceLock};
@@ -12,11 +12,23 @@ use tempfile::NamedTempFile;
 use crate::paper::PaperId;
 use crate::paper_files;
 
-const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(45);
+const READER_DOWNLOAD: DownloadBudget = DownloadBudget {
+    timeout: Duration::from_secs(45),
+    max_bytes: None,
+};
+const PREVIEW_DOWNLOAD: DownloadBudget = DownloadBudget {
+    timeout: Duration::from_secs(8),
+    max_bytes: Some(32 * 1024 * 1024),
+};
 const PDF_OPEN_ERROR: i32 = 1;
 // pdfinfo treats an end page above its page count as the last physical page.
 const ALL_PDF_PAGES: &str = "2147483647";
 const PDF_PAGE_BREAK: char = '\x0c';
+
+struct DownloadBudget {
+    timeout: Duration,
+    max_bytes: Option<u64>,
+}
 
 #[derive(Clone, Debug)]
 pub struct PdfCache {
@@ -51,6 +63,21 @@ impl PdfCache {
         repair: bool,
         download_started: impl FnOnce(),
     ) -> io::Result<PdfDocument> {
+        self.open_with_budget(id, url, repair, READER_DOWNLOAD, download_started)
+    }
+
+    pub(crate) fn open_for_preview(&self, id: &PaperId, url: &str) -> io::Result<PdfDocument> {
+        self.open_with_budget(id, url, false, PREVIEW_DOWNLOAD, || {})
+    }
+
+    fn open_with_budget(
+        &self,
+        id: &PaperId,
+        url: &str,
+        repair: bool,
+        budget: DownloadBudget,
+        download_started: impl FnOnce(),
+    ) -> io::Result<PdfDocument> {
         let (path, corrupt_digest) = match self.plan_open(id, repair)? {
             OpenPlan::Cached(document) => return Ok(document),
             OpenPlan::Download {
@@ -60,7 +87,7 @@ impl PdfCache {
         };
 
         download_started();
-        let (staged, dimensions) = self.stage_download(id, url)?;
+        let (staged, dimensions) = self.stage_download(id, url, budget)?;
         if let Some(digest) = corrupt_digest {
             return replace_corrupt_pdf(path, &digest, staged, dimensions);
         }
@@ -91,12 +118,13 @@ impl PdfCache {
         &self,
         id: &PaperId,
         url: &str,
+        budget: DownloadBudget,
     ) -> io::Result<(NamedTempFile, Vec<PageDimensions>)> {
         fs::create_dir_all(&self.directory)?;
         let mut staged = NamedTempFile::new_in(&self.directory)?;
 
         let url = versioned_url(id, url)?;
-        download(url, &mut staged)?;
+        download(url, &mut staged, budget)?;
 
         let dimensions = read_page_dimensions(staged.path())?;
         staged.as_file().sync_all()?;
@@ -403,10 +431,10 @@ fn versioned_url(id: &PaperId, source: &str) -> io::Result<Url> {
     Ok(id.pin_arxiv_pdf_url(url))
 }
 
-fn download(url: Url, staged: &mut NamedTempFile) -> io::Result<()> {
+fn download(url: Url, staged: &mut NamedTempFile, budget: DownloadBudget) -> io::Result<()> {
     let client = Client::builder()
         .user_agent(concat!("Dactyl/", env!("CARGO_PKG_VERSION")))
-        .timeout(DOWNLOAD_TIMEOUT)
+        .timeout(budget.timeout)
         .build()
         .map_err(download_error)?;
 
@@ -415,7 +443,18 @@ fn download(url: Url, staged: &mut NamedTempFile) -> io::Result<()> {
         .send()
         .and_then(|response| response.error_for_status())
         .map_err(download_error)?;
-    response.copy_to(staged).map_err(download_error)?;
+
+    if let Some(limit) = budget.max_bytes {
+        if response
+            .content_length()
+            .is_some_and(|length| length > limit)
+            || io::copy(&mut response.take(limit + 1), staged)? > limit
+        {
+            return Err(io::Error::other("PDF exceeds the preview download limit"));
+        }
+    } else {
+        response.copy_to(staged).map_err(download_error)?;
+    }
 
     Ok(())
 }

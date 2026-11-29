@@ -15,10 +15,12 @@ use crate::{library::ReadingPosition, pdf::PdfDocument};
 mod layout;
 mod raster;
 mod terminal;
+mod thumbnail;
 mod worker;
 
 use layout::{DocumentLayout, PageKey, Viewport};
 use terminal::{GraphicsBackend, PreparedPage};
+pub(crate) use thumbnail::{Thumbnail, ThumbnailRenderer};
 use worker::RasterJob;
 
 // Retain a few recent prepared pages in addition to the pinned viewport and neighbors.
@@ -80,6 +82,10 @@ impl PageGraphics {
             tmux: false,
             compress: false,
         }))
+    }
+
+    pub(crate) fn thumbnail_renderer(&self) -> ThumbnailRenderer {
+        ThumbnailRenderer::new(&self.backend)
     }
 
     pub fn can_retry(&self) -> bool {
