@@ -1,0 +1,343 @@
+use std::cell::Cell;
+use std::collections::HashMap;
+use std::fmt;
+use std::sync::Arc;
+
+use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use tokio::runtime::{Builder, Runtime};
+use tokio::sync::oneshot::{self, Receiver, error::TryRecvError};
+use tokio::task::JoinHandle;
+
+use crate::paper::PaperId;
+
+use super::prompt::{
+    Action, AssistantPrompt, ExplanationLevel, MAX_QUESTION_BYTES, PaperEvidence, Turn,
+    build_prompt,
+};
+use super::provider::{Answer, AssistantError, AssistantTransport, Codex, render_answer};
+
+pub struct Assistant {
+    active_paper: Option<PaperId>,
+    conversations: HashMap<PaperId, Conversation>,
+    pending: Option<PendingReply>,
+    runtime: Option<Runtime>,
+    transport: Arc<dyn AssistantTransport>,
+}
+
+impl Default for Assistant {
+    fn default() -> Self {
+        Self::new(Codex::default())
+    }
+}
+
+impl Assistant {
+    pub fn new(transport: impl AssistantTransport) -> Self {
+        Self {
+            active_paper: None,
+            conversations: HashMap::new(),
+            pending: None,
+            runtime: None,
+            transport: Arc::new(transport),
+        }
+    }
+
+    pub fn select_paper(&mut self, paper: Option<&PaperId>) {
+        if self.active_paper.as_ref() == paper {
+            return;
+        }
+
+        self.cancel();
+        self.active_paper = paper.cloned();
+
+        if let Some(id) = paper {
+            self.conversations.entry(id.clone()).or_default();
+        }
+    }
+
+    /// Returns true when the assistant owns the key, including ordinary characters in its composer.
+    pub fn handle_key(&mut self, key: KeyEvent, paper: Option<PaperEvidence<'_>>) -> bool {
+        self.select_paper(paper.map(|paper| paper.id));
+
+        let Some(paper) = paper else {
+            return false;
+        };
+        if key.kind == KeyEventKind::Release {
+            return false;
+        }
+
+        match (key.code, key.modifiers) {
+            (KeyCode::Esc, KeyModifiers::NONE) if self.is_pending() => self.cancel(),
+            (KeyCode::Char('e'), KeyModifiers::CONTROL) => {
+                if key.kind == KeyEventKind::Press {
+                    self.request(paper, RequestKind::Explain);
+                }
+            }
+            (KeyCode::Enter, KeyModifiers::NONE) => {
+                if key.kind == KeyEventKind::Press {
+                    self.request(paper, RequestKind::Question);
+                }
+            }
+            (KeyCode::Left, KeyModifiers::NONE) => {
+                self.edit(|conversation| conversation.cycle_level(false))
+            }
+            (KeyCode::Right, KeyModifiers::NONE) => {
+                self.edit(|conversation| conversation.cycle_level(true))
+            }
+            (KeyCode::Up, KeyModifiers::NONE) => self.scroll(false),
+            (KeyCode::Down, KeyModifiers::NONE) => self.scroll(true),
+            (KeyCode::Backspace, KeyModifiers::NONE) => self.edit(|conversation| {
+                conversation.draft.pop();
+            }),
+            (KeyCode::Char(character), KeyModifiers::NONE | KeyModifiers::SHIFT) => {
+                self.edit(|conversation| conversation.push_character(character));
+            }
+            _ => return false,
+        }
+
+        true
+    }
+
+    pub fn is_pending(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    /// Apply a completed request and report whether the assistant needs to redraw.
+    pub fn poll(&mut self) -> bool {
+        let Some(pending) = &mut self.pending else {
+            return false;
+        };
+        let outcome = match pending.result.try_recv() {
+            Ok(result) => result.and_then(|answer| render_answer(answer, &pending.supplied_pages)),
+            Err(TryRecvError::Empty) => return false,
+            Err(TryRecvError::Closed) => Err(AssistantError::Unavailable),
+        };
+        let pending = self
+            .pending
+            .take()
+            .expect("the active request just completed");
+        let conversation = self
+            .conversations
+            .get_mut(&pending.paper_id)
+            .expect("request has a conversation");
+
+        match outcome {
+            Ok((answer, cited_pages)) => {
+                conversation.turns.push(Turn {
+                    question: pending.question.clone(),
+                    answer,
+                    cited_pages,
+                });
+                conversation.scroll.set(None);
+
+                if pending.kind == RequestKind::Question {
+                    conversation.draft.clear();
+                }
+            }
+            Err(error) => conversation.notice = Some(Notice::Failed(error)),
+        }
+
+        true
+    }
+
+    pub(super) fn conversation(&self) -> Option<&Conversation> {
+        self.active_paper
+            .as_ref()
+            .and_then(|id| self.conversations.get(id))
+    }
+
+    pub(super) fn turns(&self) -> &[Turn] {
+        self.conversation()
+            .map(|conversation| conversation.turns.as_slice())
+            .unwrap_or(&[])
+    }
+
+    pub(super) fn notice(&self) -> Option<Notice> {
+        self.conversation()
+            .and_then(|conversation| conversation.notice)
+    }
+
+    fn cancel(&mut self) {
+        if let Some(pending) = self.pending.take() {
+            let conversation = self
+                .conversations
+                .get_mut(&pending.paper_id)
+                .expect("request has a conversation");
+            conversation.notice = Some(Notice::Cancelled);
+        }
+    }
+
+    fn edit(&mut self, edit: impl FnOnce(&mut Conversation)) {
+        if self.is_pending() {
+            return;
+        }
+        if let Some(conversation) = self.conversation_mut() {
+            edit(conversation);
+        }
+    }
+
+    fn scroll(&mut self, down: bool) {
+        if let Some(conversation) = self.conversation_mut() {
+            let offset = conversation.scroll.get().unwrap_or_default();
+            let offset = if down {
+                offset.saturating_add(1)
+            } else {
+                offset.saturating_sub(1)
+            };
+
+            conversation.scroll.set(Some(offset));
+        }
+    }
+
+    fn request(&mut self, paper: PaperEvidence<'_>, kind: RequestKind) {
+        if self.is_pending() {
+            return;
+        }
+
+        let Some(conversation) = self.conversation_mut() else {
+            return;
+        };
+        let draft = conversation.draft.trim();
+        let action = match kind {
+            RequestKind::Explain => Action::Explain,
+            RequestKind::Question if draft.is_empty() => return,
+            RequestKind::Question => Action::Question(draft),
+        };
+        let level = conversation.level;
+
+        conversation.notice = None;
+        let Some(prompt) = build_prompt(paper, level, action, &conversation.turns) else {
+            conversation.notice = Some(Notice::NoEvidence);
+            return;
+        };
+        let question = match action {
+            Action::Question(question) => question.to_owned(),
+            Action::Explain => format!("Explain PDF p. {} ({})", paper.current_page, level.label()),
+        };
+
+        if let Err(error) = self.start(paper.id, kind, question, prompt) {
+            let conversation = self
+                .conversations
+                .get_mut(paper.id)
+                .expect("request has a conversation");
+            conversation.notice = Some(Notice::Failed(error));
+        }
+    }
+
+    fn start(
+        &mut self,
+        paper_id: &PaperId,
+        kind: RequestKind,
+        question: String,
+        prompt: AssistantPrompt,
+    ) -> Result<(), AssistantError> {
+        if self.runtime.is_none() {
+            let runtime = Builder::new_multi_thread()
+                .worker_threads(1)
+                .enable_all()
+                .build()
+                .map_err(|_| AssistantError::Unavailable)?;
+
+            self.runtime = Some(runtime);
+        }
+
+        let runtime = self
+            .runtime
+            .as_ref()
+            .expect("request runtime was initialized");
+        let transport = Arc::clone(&self.transport);
+        let supplied_pages = prompt.supplied_pages.clone();
+        let (sender, result) = oneshot::channel();
+
+        let job = runtime.spawn(async move {
+            let reply = transport.answer(&prompt).await;
+            let _ = sender.send(reply);
+        });
+
+        self.pending = Some(PendingReply {
+            paper_id: paper_id.clone(),
+            kind,
+            question,
+            supplied_pages,
+            job,
+            result,
+        });
+
+        Ok(())
+    }
+
+    fn conversation_mut(&mut self) -> Option<&mut Conversation> {
+        let id = self.active_paper.as_ref()?;
+
+        self.conversations.get_mut(id)
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Conversation {
+    pub level: ExplanationLevel,
+    pub draft: String,
+    pub scroll: Cell<Option<u16>>,
+    turns: Vec<Turn>,
+    notice: Option<Notice>,
+}
+
+impl Conversation {
+    fn push_character(&mut self, character: char) {
+        if self.draft.len() + character.len_utf8() <= MAX_QUESTION_BYTES && !character.is_control()
+        {
+            self.draft.push(character);
+        }
+    }
+
+    fn cycle_level(&mut self, next: bool) {
+        let levels = ExplanationLevel::ALL;
+        let current = levels
+            .iter()
+            .position(|level| *level == self.level)
+            .expect("known explanation level");
+        let step = if next { 1 } else { levels.len() - 1 };
+
+        self.level = levels[(current + step) % levels.len()];
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Notice {
+    Cancelled,
+    Failed(AssistantError),
+    NoEvidence,
+}
+
+impl fmt::Display for Notice {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Cancelled => formatter.write_str("Request cancelled."),
+            Self::Failed(error) => error.fmt(formatter),
+            Self::NoEvidence => {
+                formatter.write_str("Evidence limit. This PDF has no extractable text.")
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum RequestKind {
+    Explain,
+    Question,
+}
+
+struct PendingReply {
+    paper_id: PaperId,
+    kind: RequestKind,
+    question: String,
+    supplied_pages: Vec<usize>,
+    job: JoinHandle<()>,
+    result: Receiver<Result<Answer, AssistantError>>,
+}
+
+impl Drop for PendingReply {
+    fn drop(&mut self) {
+        // Each request owns its receiver. Cancelled work can never deliver to its replacement.
+        self.job.abort();
+    }
+}

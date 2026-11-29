@@ -267,6 +267,7 @@ dependencies = [
  "image",
  "kitty-graphics-protocol",
  "lru",
+ "nix",
  "rand 0.10.4",
  "ratatui",
  "ratatui-image",
@@ -279,6 +280,7 @@ dependencies = [
  "tempfile",
  "textwrap",
  "time",
+ "tokio",
 ]
 
 [[package]]
@@ -1038,6 +1040,18 @@ checksum = "bb85c154ba489f01b25c0d36ae69a87e4a1c73a72631fc6c0eb6dde34a73e44b"
 dependencies = [
  "num-traits",
  "pxfm",
+]
+
+[[package]]
+name = "nix"
+version = "0.31.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2bc81ce8148d3b4f3274da811f11cdd824ae661ee4ef732cdb229825cf5be7f7"
+dependencies = [
+ "bitflags",
+ "cfg-if",
+ "cfg_aliases",
+ "libc",
 ]
 
 [[package]]
@@ -2024,6 +2038,7 @@ dependencies = [
  "libc",
  "mio",
  "pin-project-lite",
+ "signal-hook-registry",
  "socket2",
  "windows-sys 0.61.2",
 ]
