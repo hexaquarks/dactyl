@@ -79,6 +79,9 @@ fn draw_wide(frame: &mut Frame, area: Rect, workspace: &Workspace) {
 }
 
 fn draw_pane(frame: &mut Frame, area: Rect, workspace: &Workspace, pane: Focus) {
+    let focused = pane == workspace.focus;
+    let active_assistant = pane == Focus::Assistant && workspace.active_document().is_some();
+
     let title = match pane {
         Focus::Navigation => "Dactyl",
         Focus::Content if workspace.reader.is_some() => reader::TITLE,
@@ -90,6 +93,11 @@ fn draw_pane(frame: &mut Frame, area: Rect, workspace: &Workspace, pane: Focus) 
     };
 
     if area.width < MIN_BORDERED_WIDTH || area.height < MIN_BORDERED_HEIGHT {
+        if active_assistant {
+            draw_assistant(frame, area, workspace, focused);
+            return;
+        }
+
         if pane == Focus::Content {
             workspace.graphics.borrow_mut().clear();
         }
@@ -112,7 +120,6 @@ fn draw_pane(frame: &mut Frame, area: Rect, workspace: &Workspace, pane: Focus) 
         return;
     }
 
-    let focused = pane == workspace.focus;
     let title_color = if focused { ACCENT } else { TEXT };
     let border_color = if focused { ACCENT } else { DIVIDER };
     let border = Block::bordered()
@@ -125,6 +132,11 @@ fn draw_pane(frame: &mut Frame, area: Rect, workspace: &Workspace, pane: Focus) 
         .padding(Padding::horizontal(1));
 
     let inner = border.inner(area);
+    if active_assistant && !workspace.assistant.feedback_fits(inner) {
+        draw_assistant(frame, area, workspace, focused);
+        return;
+    }
+
     frame.render_widget(border, area);
 
     match pane {
@@ -143,14 +155,19 @@ fn draw_pane(frame: &mut Frame, area: Rect, workspace: &Workspace, pane: Focus) 
                 discovery::view::draw_results(frame, inner, &workspace.discovery)
             }
         },
-        Focus::Assistant => {
-            let message = if workspace.reader.is_some() {
-                "No conversation"
-            } else {
-                "No paper open"
-            };
-            draw_empty_state(frame, inner, message);
-        }
+        Focus::Assistant => draw_assistant(frame, inner, workspace, focused),
+    }
+}
+
+fn draw_assistant(frame: &mut Frame, area: Rect, workspace: &Workspace, focused: bool) {
+    if let Some((_, _, position)) = workspace.active_document() {
+        workspace
+            .assistant
+            .draw(frame, area, Some(position.page), focused, ACCENT, MUTED);
+    } else if workspace.reader.is_some() {
+        draw_empty_state(frame, area, "Paper text is unavailable.");
+    } else {
+        draw_empty_state(frame, area, "No paper open");
     }
 }
 
@@ -253,7 +270,13 @@ fn bindings(workspace: &Workspace) -> Vec<(&'static str, &'static str)> {
         Focus::Assistant => {}
     }
 
-    hints.push(("q", "Quit"));
+    let quit_key = if workspace.focus == Focus::Assistant && workspace.active_document().is_some() {
+        "Ctrl+C"
+    } else {
+        "q"
+    };
+    hints.push((quit_key, "Quit"));
+
     hints
 }
 

@@ -1,4 +1,5 @@
 pub mod arxiv;
+pub mod assistant;
 pub mod library;
 mod page_graphics;
 pub mod paper;

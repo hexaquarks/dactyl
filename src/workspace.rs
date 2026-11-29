@@ -18,6 +18,7 @@ use directories::ProjectDirs;
 use ratatui::Frame;
 
 use crate::arxiv::{Completion, Request};
+use crate::assistant::{Assistant, AssistantTransport, PaperEvidence};
 use crate::library::{Library, ReadingPosition};
 use crate::page_graphics::PageGraphics;
 use crate::paper::Paper;
@@ -33,6 +34,7 @@ pub struct Workspace {
     reader: Option<reader::Reader>,
     pdf_loads: Option<PdfLoads>,
     graphics: RefCell<PageGraphics>,
+    assistant: Assistant,
 }
 
 impl Workspace {
@@ -54,6 +56,13 @@ impl Workspace {
         })
     }
 
+    /// Substitute a transport for an isolated profile or deterministic session.
+    pub fn with_assistant_transport(mut self, transport: impl AssistantTransport) -> Self {
+        self.assistant = Assistant::new(transport);
+
+        self
+    }
+
     /// Detect PDF graphics before entering the terminal event loop.
     pub fn detect_pdf_graphics(&mut self) {
         *self.graphics.get_mut() = PageGraphics::detect();
@@ -73,6 +82,7 @@ impl Workspace {
 
     /// Open a selected paper in the center pane. Escape returns to the current destination.
     pub fn open(&mut self, paper: Paper) {
+        self.assistant.select_paper(None);
         self.graphics.get_mut().clear();
         let mut reader = reader::Reader::new(paper);
         if let Some(loads) = &mut self.pdf_loads {
@@ -88,18 +98,30 @@ impl Workspace {
 
     /// The active paper, its cached PDF and text, and the current physical reading position.
     pub fn active_document(&self) -> Option<(&Paper, &PdfDocument, ReadingPosition)> {
-        let reader = self.reader.as_ref()?;
-
-        Some((&reader.paper, reader.document()?, reader.position))
+        self.reader.as_ref().and_then(ready_document)
     }
 
     /// Apply completed background work and report whether the terminal needs to redraw.
     pub fn poll(&mut self) -> bool {
         let dashboard_changed = self.dashboard.poll();
         let graphics_changed = self.graphics.get_mut().poll();
+        let reader_changed = self.poll_reader();
+        let paper = self
+            .reader
+            .as_ref()
+            .and_then(ready_document)
+            .map(|(paper, _, _)| &paper.id);
+
+        self.assistant.select_paper(paper);
+        let assistant_changed = self.assistant.poll();
+
+        dashboard_changed || reader_changed || graphics_changed || assistant_changed
+    }
+
+    fn poll_reader(&mut self) -> bool {
         // Wait for the saved position before presenting the document.
         if self.dashboard.is_loading() {
-            return dashboard_changed || graphics_changed;
+            return false;
         }
 
         let reader = self.reader.as_mut().filter(|reader| reader.is_loading());
@@ -115,7 +137,7 @@ impl Workspace {
             return true;
         }
 
-        dashboard_changed || graphics_changed
+        false
     }
 
     pub fn take_discovery_update(&mut self) -> Option<Request> {
@@ -145,6 +167,9 @@ impl Workspace {
 
         let discovering = self.destination == Destination::Discover && self.reader.is_none();
         if discovering && self.discovery.handle_input(key) {
+            return ControlFlow::Continue(());
+        }
+        if self.focus == Focus::Assistant && self.handle_assistant_key(key) {
             return ControlFlow::Continue(());
         }
 
@@ -190,9 +215,23 @@ impl Workspace {
     fn close_reader(&mut self) {
         self.reader = None;
         self.graphics.get_mut().clear();
+        self.assistant.select_paper(None);
+
         if let Some(loads) = &mut self.pdf_loads {
             loads.cancel_queued();
         }
+    }
+
+    fn handle_assistant_key(&mut self, key: KeyEvent) -> bool {
+        let document = self.reader.as_ref().and_then(ready_document);
+        let evidence = document.map(|(paper, document, position)| PaperEvidence {
+            id: &paper.id,
+            title: &paper.title,
+            current_page: position.page,
+            pages: document.pages(),
+        });
+
+        self.assistant.handle_key(key, evidence)
     }
 
     fn handle_discovery_key(&mut self, key: KeyCode) {
@@ -231,6 +270,10 @@ impl Workspace {
             self.open(paper);
         }
     }
+}
+
+fn ready_document(reader: &reader::Reader) -> Option<(&Paper, &PdfDocument, ReadingPosition)> {
+    Some((&reader.paper, reader.document()?, reader.position))
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]

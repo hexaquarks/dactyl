@@ -1,0 +1,336 @@
+use std::fs;
+use std::ops::ControlFlow;
+use std::sync::mpsc;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use dactyl::assistant::{
+    Answer, AnswerFuture, AssistantError, AssistantPrompt, AssistantTransport, Passage,
+};
+use dactyl::library::{Library, ReadingPosition};
+use dactyl::paper::{Paper, PaperId};
+use dactyl::workspace::Workspace;
+use ratatui::{Terminal, backend::TestBackend};
+use serde_json::{Value, json};
+use tempfile::TempDir;
+use time::OffsetDateTime;
+use tokio::sync::oneshot;
+
+const PHYSICAL_PAGES: &[u8] = include_bytes!("fixtures/physical-pages.pdf");
+const WAIT_FOR_WORKER: Duration = Duration::from_secs(5);
+
+#[test]
+fn assistant_shortcuts_use_the_loaded_pdf_and_all_five_skills() {
+    let profile = tempfile::tempdir().unwrap();
+    let paper = cached_paper(&profile, 1);
+
+    Library::new(profile.path().join("library"))
+        .save(paper, ReadingPosition::default())
+        .unwrap();
+    let (mut workspace, requests) = workspace(&profile);
+
+    wait_for(&mut workspace, |workspace| {
+        render(workspace, 120).contains("Synthetic reading paper")
+    });
+
+    press(&mut workspace, KeyCode::Tab);
+    press(&mut workspace, KeyCode::Down);
+    press(&mut workspace, KeyCode::Enter);
+    wait_for_document(&mut workspace);
+
+    press(&mut workspace, KeyCode::Right);
+    press(&mut workspace, KeyCode::Right);
+    assert_eq!(workspace.active_document().unwrap().2.page, 3);
+
+    press(&mut workspace, KeyCode::Tab);
+    press(&mut workspace, KeyCode::Left);
+    press(&mut workspace, KeyCode::Left);
+
+    let skills = [
+        ("Beginner", "everyday question"),
+        ("Novice", "worked example"),
+        ("Intermediate", "method, evidence, and assumptions"),
+        ("Advanced", "design choices"),
+        ("Expert", "alternative interpretations"),
+    ];
+
+    for (level, instruction) in skills {
+        assert!(render(&workspace, 40).contains(level));
+        explain(&mut workspace);
+        let request = requests.recv_timeout(WAIT_FOR_WORKER).unwrap();
+
+        assert_eq!(request.input["paper_version"], "2611.01234v1");
+        assert_eq!(request.input["task"], "explain_current_page");
+        assert_eq!(request.input["current_pdf_page"], 3);
+        assert_eq!(request.input["excerpts"][0]["pdf_page"], 3);
+        assert!(
+            request.input["excerpts"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("The third physical page follows a blank page.")
+        );
+        assert!(request.instructions.contains(instruction));
+
+        let answer = format!("{level} explains this page.");
+        request.reply.send(Ok(cited(&answer, 3))).unwrap();
+        wait_for(&mut workspace, |workspace| {
+            let screen = render(workspace, 40);
+
+            screen.contains(&answer) && screen.contains("[PDF p. 3]")
+        });
+        press(&mut workspace, KeyCode::Right);
+    }
+
+    for character in "j/k question about page 2".chars() {
+        press(&mut workspace, KeyCode::Char(character));
+    }
+    press(&mut workspace, KeyCode::Enter);
+
+    let request = requests.recv_timeout(WAIT_FOR_WORKER).unwrap();
+    assert_eq!(request.input["question"], "j/k question about page 2");
+    assert_eq!(
+        request.input["earlier_dialogue"].as_array().unwrap().len(),
+        3
+    );
+    assert_eq!(request.input["unavailable_requested_pages"], json!([2]));
+
+    let unsupported = Answer {
+        passages: Vec::new(),
+        evidence_limit: "PDF page 2 has no extractable text.".to_owned(),
+    };
+    request.reply.send(Ok(unsupported)).unwrap();
+
+    wait_for(&mut workspace, |workspace| {
+        render(workspace, 40).contains("Evidence limit")
+    });
+
+    let quit = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
+    assert_eq!(workspace.handle_key(quit), ControlFlow::Break(()));
+}
+
+#[test]
+fn opening_a_new_version_discards_an_unapplied_reply_for_the_old_version() {
+    let profile = tempfile::tempdir().unwrap();
+    let (mut workspace, requests) = workspace(&profile);
+    let original = cached_paper(&profile, 1);
+    let revision = cached_paper(&profile, 2);
+
+    workspace.open(original.clone());
+    wait_for_document(&mut workspace);
+    press(&mut workspace, KeyCode::Tab);
+    explain(&mut workspace);
+
+    let first = requests.recv_timeout(WAIT_FOR_WORKER).unwrap();
+    first
+        .reply
+        .send(Ok(cited("First version evidence.", 1)))
+        .unwrap();
+    wait_for(&mut workspace, |workspace| {
+        render(workspace, 40).contains("First version evidence.")
+    });
+
+    explain(&mut workspace);
+    let late = requests.recv_timeout(WAIT_FOR_WORKER).unwrap();
+    late.reply.send(Ok(cited("Stale answer.", 1))).unwrap();
+
+    workspace.open(revision);
+    wait_for_document(&mut workspace);
+    press(&mut workspace, KeyCode::Tab);
+    explain(&mut workspace);
+
+    let current = requests.recv_timeout(WAIT_FOR_WORKER).unwrap();
+    assert_eq!(current.input["paper_version"], "2611.01234v2");
+    assert_eq!(current.input["earlier_dialogue"], json!([]));
+    current
+        .reply
+        .send(Ok(cited("Revised evidence.", 1)))
+        .unwrap();
+    wait_for(&mut workspace, |workspace| {
+        render(workspace, 40).contains("Revised evidence.")
+    });
+
+    workspace.open(original);
+    wait_for_document(&mut workspace);
+    press(&mut workspace, KeyCode::Tab);
+    let screen = render(&workspace, 40);
+
+    assert!(screen.contains("First version evidence."));
+    assert!(!screen.contains("Stale answer."));
+    assert!(!screen.contains("Revised evidence."));
+}
+
+#[test]
+fn escape_in_the_assistant_cancels_the_request_and_keeps_the_pdf_open() {
+    let profile = tempfile::tempdir().unwrap();
+    let (mut workspace, requests) = workspace(&profile);
+    let paper = cached_paper(&profile, 1);
+
+    workspace.open(paper.clone());
+    wait_for_document(&mut workspace);
+    press(&mut workspace, KeyCode::Tab);
+    explain(&mut workspace);
+
+    let request = requests.recv_timeout(WAIT_FOR_WORKER).unwrap();
+    request
+        .reply
+        .send(Ok(cited("Cancelled answer.", 1)))
+        .unwrap();
+    press(&mut workspace, KeyCode::Esc);
+    workspace.poll();
+
+    let screen = render(&workspace, 40);
+    assert_eq!(workspace.active_document().unwrap().0.id, paper.id);
+    assert!(screen.contains("Request cancelled."));
+    assert!(!screen.contains("Cancelled answer."));
+}
+
+#[test]
+fn short_assistant_shows_the_question_draft_before_sending() {
+    let profile = tempfile::tempdir().unwrap();
+    let (mut workspace, _) = workspace(&profile);
+
+    workspace.open(cached_paper(&profile, 1));
+    wait_for_document(&mut workspace);
+    press(&mut workspace, KeyCode::Tab);
+    press(&mut workspace, KeyCode::Char('q'));
+
+    assert!(render_at(&workspace, 40, 5).contains("> q"));
+    assert!(render_at(&workspace, 40, 3).contains("> q"));
+}
+
+#[test]
+fn short_assistant_shows_complete_provider_recovery_guidance() {
+    let profile = tempfile::tempdir().unwrap();
+    let (mut workspace, requests) = workspace(&profile);
+
+    workspace.open(cached_paper(&profile, 1));
+    wait_for_document(&mut workspace);
+    press(&mut workspace, KeyCode::Tab);
+    explain(&mut workspace);
+    let request = requests.recv_timeout(WAIT_FOR_WORKER).unwrap();
+    request
+        .reply
+        .send(Err(AssistantError::CodexFailed))
+        .unwrap();
+
+    wait_for(&mut workspace, |workspace| {
+        render(workspace, 40).contains("retry.")
+    });
+    for height in 6..=12 {
+        let screen = render_at(&workspace, 40, height);
+
+        assert!(screen.contains("Codex could not answer."), "{screen}");
+        assert!(screen.contains("retry."), "height {height}: {screen}");
+        assert!(screen.contains("> Type a question"), "{screen}");
+    }
+}
+
+struct Request {
+    input: Value,
+    instructions: String,
+    reply: oneshot::Sender<Result<Answer, AssistantError>>,
+}
+
+struct FixtureTransport(mpsc::Sender<Request>);
+
+impl AssistantTransport for FixtureTransport {
+    fn answer<'a>(&'a self, prompt: &'a AssistantPrompt) -> AnswerFuture<'a> {
+        Box::pin(async move {
+            let (reply, response) = oneshot::channel();
+            let request = Request {
+                input: serde_json::from_str(&prompt.input).unwrap(),
+                instructions: prompt.instructions.clone(),
+                reply,
+            };
+            self.0.send(request).unwrap();
+
+            response.await.unwrap()
+        })
+    }
+}
+
+fn workspace(profile: &TempDir) -> (Workspace, mpsc::Receiver<Request>) {
+    let (sender, receiver) = mpsc::channel();
+    let root = profile.path();
+    let workspace = Workspace::with_profile(root.join("library"), root.join("cache"))
+        .unwrap()
+        .with_assistant_transport(FixtureTransport(sender));
+
+    (workspace, receiver)
+}
+
+fn cached_paper(profile: &TempDir, version: u32) -> Paper {
+    let id = PaperId::new("2611.01234", version.try_into().unwrap());
+    let cache = profile.path().join("cache");
+    fs::create_dir_all(&cache).unwrap();
+    fs::write(cache.join(format!("{id}.pdf")), PHYSICAL_PAGES).unwrap();
+
+    Paper {
+        id,
+        title: "Synthetic reading paper".into(),
+        authors: vec!["Fixture Author".into()],
+        summary: "This metadata abstract is not PDF evidence.".into(),
+        categories: vec!["astro-ph.GA".into()],
+        pdf_url: "offline".into(),
+        published_at: OffsetDateTime::UNIX_EPOCH,
+    }
+}
+
+fn press(workspace: &mut Workspace, code: KeyCode) {
+    let result = workspace.handle_key(KeyEvent::new(code, KeyModifiers::NONE));
+
+    assert_eq!(
+        result,
+        ControlFlow::Continue(()),
+        "unexpected exit for {code:?}"
+    );
+}
+
+fn explain(workspace: &mut Workspace) {
+    let event = KeyEvent::new(KeyCode::Char('e'), KeyModifiers::CONTROL);
+    assert_eq!(workspace.handle_key(event), ControlFlow::Continue(()));
+}
+
+fn cited(text: &str, page: usize) -> Answer {
+    Answer {
+        passages: vec![Passage {
+            text: text.to_owned(),
+            pages: vec![page],
+        }],
+        evidence_limit: String::new(),
+    }
+}
+
+fn render(workspace: &Workspace, width: u16) -> String {
+    render_at(workspace, width, 20)
+}
+
+fn render_at(workspace: &Workspace, width: u16, height: u16) -> String {
+    let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+    terminal.draw(|frame| workspace.draw(frame)).unwrap();
+
+    terminal.backend().to_string()
+}
+
+fn wait_for_document(workspace: &mut Workspace) {
+    wait_for(workspace, |workspace| workspace.active_document().is_some());
+}
+
+fn wait_for(workspace: &mut Workspace, ready: impl Fn(&Workspace) -> bool) {
+    let deadline = Instant::now() + WAIT_FOR_WORKER;
+
+    loop {
+        workspace.poll();
+
+        if ready(workspace) {
+            return;
+        }
+
+        assert!(
+            Instant::now() < deadline,
+            "workspace did not reach the expected state"
+        );
+        thread::sleep(Duration::from_millis(5));
+    }
+}
