@@ -322,13 +322,6 @@ impl Assistant {
             .is_some_and(|pending| pending.kind == RequestKind::Question)
     }
 
-    pub(crate) fn has_unsaved_conversations(&self) -> bool {
-        self.is_pending()
-            || self.conversations.values().any(|conversation| {
-                !conversation.draft.is_empty() || !conversation.turns.is_empty()
-            })
-    }
-
     /// Advance provider tasks and report whether the assistant needs to redraw.
     pub fn poll(&mut self) -> bool {
         self.poll_with_reply_updates(|_| {})
@@ -744,3 +737,5 @@ impl Drop for PendingReply {
 #[cfg(test)]
 #[path = "provider_login_tests.rs"]
 mod provider_login_tests;
+
+mod saved_chat;

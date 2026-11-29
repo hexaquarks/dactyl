@@ -268,6 +268,8 @@ fn corrupted_turns_are_not_returned_or_overwritten() {
     for broken in [
         "{".to_string(),
         SAVED_CONVERSATION.replace("[1, 3]", "[0, 3]"),
+        SAVED_CONVERSATION.replace("What does", r"\u001bWhat does"),
+        SAVED_CONVERSATION.replace("The measured signal", r"\u001bThe measured signal"),
     ] {
         fs::write(&path, &broken).unwrap();
 

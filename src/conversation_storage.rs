@@ -34,14 +34,50 @@ impl ConversationStorage {
         read_turns(&self.path(id)?, id)
     }
 
+    pub(crate) fn load_for_pdf(
+        &self,
+        id: &PaperId,
+        page_count: usize,
+    ) -> io::Result<Vec<CompletedTurn>> {
+        let turns = self.load(id)?;
+        let outside_pdf = turns
+            .iter()
+            .flat_map(|turn| &turn.cited_pages)
+            .any(|&page| page > page_count);
+
+        if outside_pdf {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "A saved citation is outside this PDF",
+            ));
+        }
+
+        Ok(turns)
+    }
+
     /// Checkpoint the full completed transcript after the library confirms the paper was saved.
     /// Identical or older snapshots are safe to retry. Reload after an AlreadyExists conflict.
     pub fn checkpoint(&self, id: &PaperId, turns: &[CompletedTurn]) -> io::Result<()> {
+        self.checkpoint_with_lock(id, turns, fs::File::lock)
+    }
+
+    pub(crate) fn try_checkpoint(&self, id: &PaperId, turns: &[CompletedTurn]) -> io::Result<()> {
+        self.checkpoint_with_lock(id, turns, |lock| lock.try_lock().map_err(Into::into))
+    }
+
+    fn checkpoint_with_lock(
+        &self,
+        id: &PaperId,
+        turns: &[CompletedTurn],
+        acquire: impl FnOnce(&fs::File) -> io::Result<()>,
+    ) -> io::Result<()> {
         let path = self.path(id)?;
         validate_turns(turns, io::ErrorKind::InvalidInput)?;
 
         // Hold the lock across the comparison and replacement so a concurrent writer can't lose turns.
-        let _lock = self.lock_writes()?;
+        let lock = self.open_lock()?;
+        acquire(&lock)?;
+
         let saved_turns = read_turns(&path, id)?;
 
         if saved_turns.starts_with(turns) {
@@ -63,17 +99,16 @@ impl ConversationStorage {
         Ok(self.directory.join(filename))
     }
 
-    fn lock_writes(&self) -> io::Result<fs::File> {
+    fn open_lock(&self) -> io::Result<fs::File> {
         fs::create_dir_all(&self.directory)?;
-        let lock = fs::File::options()
+        let path = self.directory.join(".lock");
+        check_regular_file(&path)?;
+
+        fs::File::options()
             .write(true)
             .create(true)
             .truncate(false)
-            .open(self.directory.join(".lock"))?;
-
-        lock.lock()?;
-
-        Ok(lock)
+            .open(path)
     }
 
     fn write_transcript(
@@ -105,6 +140,8 @@ struct Transcript {
 }
 
 fn read_turns(path: &Path, id: &PaperId) -> io::Result<Vec<CompletedTurn>> {
+    check_regular_file(path)?;
+
     let data = match fs::read(path) {
         Ok(data) => data,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -127,6 +164,18 @@ fn read_turns(path: &Path, id: &PaperId) -> io::Result<Vec<CompletedTurn>> {
     Ok(transcript.turns)
 }
 
+fn check_regular_file(path: &Path) -> io::Result<()> {
+    match fs::metadata(path) {
+        Ok(metadata) if metadata.is_file() => Ok(()),
+        Ok(_) => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Expected a regular conversation file",
+        )),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
 fn validate_turns(turns: &[CompletedTurn], error_kind: io::ErrorKind) -> io::Result<()> {
     for turn in turns {
         if turn.question.trim().is_empty() || turn.answer.trim().is_empty() {
@@ -135,6 +184,19 @@ fn validate_turns(turns: &[CompletedTurn], error_kind: io::ErrorKind) -> io::Res
                 "A completed turn must have a question and an answer",
             ));
         }
+
+        let unsafe_question = turn.question.chars().any(char::is_control);
+        let unsafe_answer = turn
+            .answer
+            .chars()
+            .any(|character| character != '\n' && character.is_control());
+        if unsafe_question || unsafe_answer {
+            return Err(io::Error::new(
+                error_kind,
+                "A completed turn contains terminal control characters",
+            ));
+        }
+
         if turn.cited_pages.contains(&0) {
             return Err(io::Error::new(
                 error_kind,

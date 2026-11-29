@@ -286,7 +286,11 @@ impl Workspace {
     }
 
     fn request_quit(&mut self) -> ControlFlow<()> {
-        if !self.assistant.has_unsaved_conversations() {
+        let has_unsaved_chat = self
+            .assistant
+            .has_unsaved_conversations(|id| self.dashboard.persisted_chat_turns(id));
+
+        if !has_unsaved_chat {
             self.confirm_quit();
             return if self.quit_confirmed {
                 ControlFlow::Break(())
