@@ -175,6 +175,13 @@ pub(super) fn draw(frame: &mut Frame, workspace: &Workspace) {
     draw_right_pane(frame, layout.chat, workspace);
     draw_status_bar(frame, &layout, workspace);
 
+    if workspace.focus == Focus::Assistant && !workspace.overlay_open() {
+        workspace
+            .assistant
+            .draw_command_suggestions(frame, pane_content(layout.chat));
+    }
+    workspace.assistant.draw_provider_dialog(frame);
+
     if workspace.discover_open {
         discovery::view::draw(frame, area, &workspace.discovery);
     }

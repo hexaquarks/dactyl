@@ -3,7 +3,8 @@ use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
 
-use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use ratatui::{Frame, layout::Rect};
 use tokio::runtime::{Builder, Runtime};
 use tokio::sync::oneshot::{self, Receiver, error::TryRecvError};
 use tokio::task::JoinHandle;
@@ -11,11 +12,15 @@ use unicode_segmentation::GraphemeCursor;
 
 use crate::paper::PaperId;
 
+use super::commands::Suggestions;
 use super::prompt::{
     Action, AssistantPrompt, ExplanationLevel, MAX_QUESTION_BYTES, PaperEvidence, Turn,
     build_prompt,
 };
 use super::provider::{Answer, AssistantError, AssistantTransport, Codex, render_answer};
+use super::provider_login::ProviderDialog;
+
+const MAX_IDLE_COMMAND_BYTES: usize = 32;
 
 pub struct Assistant {
     active_paper: Option<PaperId>,
@@ -23,6 +28,9 @@ pub struct Assistant {
     pending: Option<PendingReply>,
     runtime: Option<Runtime>,
     transport: Arc<dyn AssistantTransport>,
+    suggestions: Suggestions,
+    idle_command: String,
+    provider_dialog: Option<ProviderDialog>,
 }
 
 impl Default for Assistant {
@@ -39,6 +47,9 @@ impl Assistant {
             pending: None,
             runtime: None,
             transport: Arc::new(transport),
+            suggestions: Suggestions::default(),
+            idle_command: String::new(),
+            provider_dialog: None,
         }
     }
 
@@ -49,6 +60,7 @@ impl Assistant {
 
         self.cancel();
         self.active_paper = paper.cloned();
+        self.suggestions = Suggestions::default();
 
         if let Some(id) = paper {
             self.conversations.entry(id.clone()).or_default();
@@ -57,14 +69,17 @@ impl Assistant {
 
     /// Returns true when the assistant owns the key, including ordinary characters in its composer.
     pub fn handle_key(&mut self, key: KeyEvent, paper: Option<PaperEvidence<'_>>) -> bool {
-        self.select_paper(paper.map(|paper| paper.id));
-
-        let Some(paper) = paper else {
-            return false;
-        };
         if key.kind == KeyEventKind::Release {
             return false;
         }
+        self.select_paper(paper.map(|paper| paper.id));
+        if !self.is_pending() && self.handle_command(key) {
+            return true;
+        }
+
+        let Some(paper) = paper else {
+            return self.edit_idle_command(key);
+        };
 
         match (key.code, key.modifiers) {
             (KeyCode::Esc, KeyModifiers::NONE) if self.is_pending() => self.cancel(),
@@ -106,6 +121,109 @@ impl Assistant {
             }
             _ => return false,
         }
+
+        true
+    }
+
+    pub(crate) fn provider_dialog_open(&self) -> bool {
+        self.provider_dialog.is_some()
+    }
+
+    pub(crate) fn handle_provider_dialog(&mut self, event: Event, screen: Rect) -> bool {
+        let Some(dialog) = self.provider_dialog.as_mut() else {
+            return false;
+        };
+        if dialog.handle(event, screen) {
+            self.provider_dialog = None;
+        }
+
+        true
+    }
+
+    pub(crate) fn draw_provider_dialog(&self, frame: &mut Frame) {
+        if let Some(dialog) = &self.provider_dialog {
+            dialog.draw(frame);
+        }
+    }
+
+    pub(crate) fn draw_command_suggestions(&self, frame: &mut Frame, chat: Rect) {
+        if !self.is_pending() {
+            self.suggestions.draw(
+                frame,
+                chat,
+                self.command_draft(),
+                self.active_paper.is_none(),
+            );
+        }
+    }
+
+    fn command_draft(&self) -> &str {
+        self.conversation()
+            .map_or(self.idle_command.as_str(), |conversation| {
+                conversation.draft.as_str()
+            })
+    }
+
+    fn handle_command(&mut self, key: KeyEvent) -> bool {
+        if key.modifiers != KeyModifiers::NONE {
+            return false;
+        }
+
+        let draft = self.command_draft();
+        let is_command = draft.trim_start().starts_with('/');
+        let menu_open = self.suggestions.open(draft);
+        match key.code {
+            KeyCode::Up | KeyCode::Down if menu_open => {
+                let draft = draft.to_owned();
+                self.suggestions.advance(&draft, key.code == KeyCode::Down);
+            }
+            KeyCode::Esc if menu_open => self.suggestions.dismiss(),
+            KeyCode::Tab if menu_open => {
+                if let Some(command) = self.suggestions.selected(draft) {
+                    self.set_command_draft(command.name());
+                }
+            }
+            KeyCode::Enter if is_command && key.kind == KeyEventKind::Press => {
+                let command = self.suggestions.selected(draft);
+                self.set_command_draft("");
+                let dialog = match command {
+                    Some(command) => ProviderDialog::open(command),
+                    None => {
+                        ProviderDialog::message("Unknown command. Use /login, /logout, or /model.")
+                    }
+                };
+                self.provider_dialog = Some(dialog);
+            }
+            _ => return false,
+        }
+
+        true
+    }
+
+    fn set_command_draft(&mut self, draft: &str) {
+        if let Some(conversation) = self.conversation_mut() {
+            draft.clone_into(&mut conversation.draft);
+            conversation.caret = draft.len();
+        } else {
+            draft.clone_into(&mut self.idle_command);
+        }
+        self.suggestions = Suggestions::default();
+    }
+
+    fn edit_idle_command(&mut self, key: KeyEvent) -> bool {
+        match (key.code, key.modifiers) {
+            (KeyCode::Char(character), KeyModifiers::NONE | KeyModifiers::SHIFT)
+                if (character == '/' || !self.idle_command.is_empty())
+                    && self.idle_command.len() + character.len_utf8() <= MAX_IDLE_COMMAND_BYTES =>
+            {
+                self.idle_command.push(character);
+            }
+            (KeyCode::Backspace, KeyModifiers::NONE) if !self.idle_command.is_empty() => {
+                self.idle_command.pop();
+            }
+            _ => return false,
+        }
+        self.suggestions = Suggestions::default();
 
         true
     }
@@ -206,6 +324,7 @@ impl Assistant {
         if let Some(conversation) = self.conversation_mut() {
             edit(conversation);
         }
+        self.suggestions = Suggestions::default();
     }
 
     fn scroll(&mut self, down: bool) {

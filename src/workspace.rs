@@ -246,7 +246,10 @@ impl Workspace {
     }
 
     fn overlay_open(&self) -> bool {
-        self.discover_open || self.shortcuts.is_some() || self.quit_dialog.is_some()
+        self.discover_open
+            || self.shortcuts.is_some()
+            || self.quit_dialog.is_some()
+            || self.assistant.provider_dialog_open()
     }
 
     fn show_discovery(&mut self) {

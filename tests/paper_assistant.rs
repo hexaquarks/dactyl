@@ -21,6 +21,50 @@ const PHYSICAL_PAGES: &[u8] = include_bytes!("fixtures/physical-pages.pdf");
 const WAIT_FOR_WORKER: Duration = Duration::from_secs(5);
 
 #[test]
+fn login_opens_from_the_chat_composer_without_an_open_paper() {
+    let profile = tempfile::tempdir().unwrap();
+    let root = profile.path();
+    let mut workspace = Workspace::with_profile(root.join("library"), root.join("cache")).unwrap();
+
+    assert_eq!(
+        workspace.handle_key(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::CONTROL)),
+        ControlFlow::Continue(())
+    );
+    press(&mut workspace, KeyCode::Char('/'));
+    let all = render(&workspace, 120);
+    assert!(all.contains("› /login"), "{all}");
+    assert!(all.contains("/model"), "{all}");
+    assert!(all.contains("/logout"), "{all}");
+
+    for character in "log".chars() {
+        press(&mut workspace, KeyCode::Char(character));
+    }
+    let filtered = render(&workspace, 120);
+    assert!(filtered.contains("› /login"), "{filtered}");
+    assert!(filtered.contains("/logout"), "{filtered}");
+    assert!(!filtered.contains("/model"), "{filtered}");
+
+    press(&mut workspace, KeyCode::Down);
+    assert!(render(&workspace, 120).contains("› /logout"));
+    press(&mut workspace, KeyCode::Up);
+    press(&mut workspace, KeyCode::Enter);
+
+    let login = render(&workspace, 120);
+    assert!(login.contains("OpenAI / ChatGPT"), "{login}");
+    assert!(login.contains("Anthropic / Claude"), "{login}");
+
+    press(&mut workspace, KeyCode::Down);
+    press(&mut workspace, KeyCode::Enter);
+    let methods = render(&workspace, 120);
+    assert!(methods.contains("ANTHROPIC_API_KEY"), "{methods}");
+    assert!(methods.contains("Use the saved API key"), "{methods}");
+
+    press(&mut workspace, KeyCode::Esc);
+    assert!(!render(&workspace, 120).contains("ANTHROPIC_API_KEY"));
+    assert!(!root.join("library/assistant/provider.json").exists());
+}
+
+#[test]
 fn assistant_shortcuts_use_the_loaded_pdf_and_all_five_skills() {
     let profile = tempfile::tempdir().unwrap();
     let paper = cached_paper(&profile, 1);

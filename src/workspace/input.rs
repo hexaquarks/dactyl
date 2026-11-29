@@ -31,6 +31,12 @@ impl Workspace {
         if self.is_quit_shortcut(key) {
             return self.request_quit();
         }
+        if self
+            .assistant
+            .handle_provider_dialog(Event::Key(key), self.screen.get())
+        {
+            return ControlFlow::Continue(());
+        }
 
         if let Some(help) = self.shortcuts.as_mut() {
             if help.handle(Event::Key(key), self.screen.get()) {
@@ -167,6 +173,12 @@ impl Workspace {
 
         if self.quit_dialog.is_some() {
             self.handle_quit_dialog(Event::Mouse(mouse), screen);
+            return true;
+        }
+        if self
+            .assistant
+            .handle_provider_dialog(Event::Mouse(mouse), screen)
+        {
             return true;
         }
         if let Some(help) = self.shortcuts.as_mut() {
