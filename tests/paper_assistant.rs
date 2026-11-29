@@ -105,8 +105,14 @@ fn assistant_shortcuts_use_the_loaded_pdf_and_all_five_skills() {
         render(workspace, 40).contains("Evidence limit")
     });
 
-    let quit = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
-    assert_eq!(workspace.handle_key(quit), ControlFlow::Break(()));
+    let quit = KeyEvent::new(KeyCode::Char('q'), KeyModifiers::CONTROL);
+    assert_eq!(workspace.handle_key(quit), ControlFlow::Continue(()));
+    assert!(render(&workspace, 40).contains("Quit Dactyl?"));
+    press(&mut workspace, KeyCode::Right);
+    assert_eq!(
+        workspace.handle_key(KeyEvent::from(KeyCode::Enter)),
+        ControlFlow::Break(())
+    );
 }
 
 #[test]

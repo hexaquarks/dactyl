@@ -3,7 +3,9 @@ use ratatui::{
     layout::{Constraint, Layout, Position, Rect},
     style::{Color, Style},
     text::{Line, Span},
-    widgets::{Block, BorderType, Borders, List, ListItem, ListState, Padding, Paragraph, Wrap},
+    widgets::{
+        Block, BorderType, Borders, Clear, List, ListItem, ListState, Padding, Paragraph, Wrap,
+    },
 };
 
 use crate::{paper::Paper, taxonomy::Kind};
@@ -11,7 +13,6 @@ use crate::{paper::Paper, taxonomy::Kind};
 use super::{Discovery, Input, Pane, Results};
 use crate::workspace::view::{ACCENT, KEYCAP, MUTED, SELECTION, TEXT, draw_empty_state};
 
-const BACKDROP: Color = Color::Rgb(12, 14, 19);
 const SURFACE: Color = Color::Rgb(23, 26, 34);
 const RULE: Color = Color::Rgb(56, 65, 83);
 const MIN_BORDER_WIDTH: u16 = 24;
@@ -33,8 +34,6 @@ const MIN_DRAFT_COLUMNS: u16 = 6;
 const PROMPT_GAP: &str = "  ";
 
 pub(in crate::workspace) fn draw(frame: &mut Frame, screen: Rect, discovery: &Discovery) {
-    frame.render_widget(Block::new().style(Style::new().bg(BACKDROP)), screen);
-
     let dialog = dialog_rect(screen);
     let bordered = dialog.width >= MIN_BORDER_WIDTH && dialog.height >= MIN_BORDER_HEIGHT;
     let surface = Block::new().style(Style::new().fg(TEXT).bg(SURFACE));
@@ -55,6 +54,7 @@ pub(in crate::workspace) fn draw(frame: &mut Frame, screen: Rect, discovery: &Di
     };
 
     let inner = surface.inner(dialog);
+    frame.render_widget(Clear, dialog);
     frame.render_widget(surface, dialog);
 
     let body = draw_footer(frame, inner, discovery);

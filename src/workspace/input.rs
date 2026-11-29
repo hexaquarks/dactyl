@@ -1,0 +1,264 @@
+use std::ops::ControlFlow;
+
+use crossterm::event::{
+    Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
+use ratatui::layout::{Position, Rect};
+
+use super::{
+    Focus, Workspace,
+    keybindings::PrefixInput,
+    quit_dialog::{DialogAction, QuitDialog},
+    shortcut_help::ShortcutHelp,
+    sidebar, view,
+};
+
+impl Workspace {
+    pub fn handle_key(&mut self, key: KeyEvent) -> ControlFlow<()> {
+        if key.kind == KeyEventKind::Release {
+            return ControlFlow::Continue(());
+        }
+
+        self.pane_drag = None;
+        if self.quit_dialog.is_some() {
+            self.handle_quit_dialog(Event::Key(key), self.screen.get());
+            return if self.quit_confirmed {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            };
+        }
+        if self.is_quit_shortcut(key) {
+            return self.request_quit();
+        }
+
+        if let Some(help) = self.shortcuts.as_mut() {
+            if help.handle(Event::Key(key), self.screen.get()) {
+                self.shortcuts = None;
+            }
+            return ControlFlow::Continue(());
+        }
+        if self.discover_open {
+            self.handle_discovery_key(key);
+            return ControlFlow::Continue(());
+        }
+
+        match self.prefix.handle(key) {
+            PrefixInput::Pending => return ControlFlow::Continue(()),
+            PrefixInput::Action(KeyCode::Char('q')) => return self.request_quit(),
+            PrefixInput::Action(KeyCode::Char(command)) => {
+                self.handle_prefix_action(command, self.screen.get());
+                return ControlFlow::Continue(());
+            }
+            PrefixInput::Action(_) => return ControlFlow::Continue(()),
+            PrefixInput::Pass => {}
+        }
+
+        self.handle_pane_key(key);
+        ControlFlow::Continue(())
+    }
+
+    fn handle_pane_key(&mut self, key: KeyEvent) {
+        match (key.code, key.modifiers) {
+            (KeyCode::Char('d'), KeyModifiers::CONTROL) => self.show_discovery(),
+            (KeyCode::Char('t'), KeyModifiers::CONTROL) => self.toggle_treeview(),
+            (KeyCode::Char('j'), KeyModifiers::CONTROL) if self.focus != Focus::Assistant => {
+                self.focus_pane(Focus::Assistant);
+            }
+            _ if self.focus == Focus::Assistant && self.handle_assistant_key(key) => {}
+            (KeyCode::Tab, KeyModifiers::NONE) => self.cycle_pane(false),
+            (KeyCode::BackTab, _) | (KeyCode::Tab, KeyModifiers::SHIFT) => self.cycle_pane(true),
+            (KeyCode::Char('?'), KeyModifiers::NONE | KeyModifiers::SHIFT) => {
+                self.open_shortcut_help()
+            }
+            (KeyCode::Esc, KeyModifiers::NONE) if self.reader.is_some() => self.return_from_paper(),
+            (code, KeyModifiers::NONE) if self.focus == Focus::Navigation => {
+                self.handle_tree_key(code)
+            }
+            (code, KeyModifiers::NONE) if self.focus == Focus::Content => {
+                self.handle_content_key(code)
+            }
+            (
+                code @ (KeyCode::Left | KeyCode::Right | KeyCode::Up | KeyCode::Down),
+                KeyModifiers::ALT,
+            ) if self.focus == Focus::Content => self.handle_content_key(code),
+            _ => {}
+        }
+    }
+
+    fn handle_prefix_action(&mut self, command: char, screen: Rect) {
+        match command {
+            'h' | 'j' | 'k' | 'l' => self.select_directional_pane(command, screen),
+            'H' | 'J' | 'K' | 'L' => self.resize_directional_pane(command, screen),
+            'c' => self.cycle_pane(false),
+            'p' => self.focus_pane(Focus::Content),
+            't' => self.toggle_treeview(),
+            'r' => self.show_tree(),
+            // The wide workspace has one row of work panes, so both commands use the same zoom.
+            'z' | 'u' => self.toggle_workspace_expansion(),
+            '?' => self.open_shortcut_help(),
+            _ => {}
+        }
+    }
+
+    fn handle_tree_key(&mut self, code: KeyCode) {
+        if code == KeyCode::Char('r') && self.dashboard.can_retry() {
+            self.dashboard.handle_key(code);
+        } else if let Some(action) = self.sidebar.handle_key(code, &self.dashboard) {
+            self.apply_sidebar_action(action);
+        }
+    }
+
+    fn apply_sidebar_action(&mut self, action: sidebar::Action) {
+        match action {
+            sidebar::Action::Dashboard => {
+                self.close_reader();
+                self.return_to_discover = false;
+                self.focus_pane(Focus::Content);
+            }
+            sidebar::Action::Discover => self.show_discovery(),
+            sidebar::Action::OpenPaper(paper) => self.open(paper),
+        }
+    }
+
+    fn return_from_paper(&mut self) {
+        self.close_reader();
+        self.focus_pane(Focus::Content);
+
+        if std::mem::take(&mut self.return_to_discover) {
+            self.show_discovery();
+        }
+    }
+
+    fn open_shortcut_help(&mut self) {
+        self.graphics.get_mut().set_occluded(true);
+        self.shortcuts = Some(ShortcutHelp::default());
+    }
+
+    pub fn cancel_pending_input(&mut self) {
+        self.prefix.cancel();
+        self.pane_drag = None;
+    }
+
+    /// Route mouse events through the topmost dialog before the workspace. Returns whether to redraw.
+    pub fn handle_mouse(&mut self, mouse: MouseEvent, screen: Rect) -> bool {
+        let prefix_was_armed = self.prefix.armed;
+        self.prefix.cancel();
+
+        if self.quit_dialog.is_some() {
+            self.handle_quit_dialog(Event::Mouse(mouse), screen);
+            return true;
+        }
+        if let Some(help) = self.shortcuts.as_mut() {
+            if help.handle(Event::Mouse(mouse), screen) {
+                self.shortcuts = None;
+            }
+            return true;
+        }
+        if self.discover_open {
+            return self.handle_discover_mouse(mouse, screen);
+        }
+        if self.handle_pane_drag(mouse, screen) {
+            return true;
+        }
+
+        self.handle_workspace_mouse(mouse, screen) || prefix_was_armed
+    }
+
+    // The Discover port supplies its own hit testing when it lands on this shell.
+    fn handle_discover_mouse(&mut self, _mouse: MouseEvent, _screen: Rect) -> bool {
+        false
+    }
+
+    fn handle_workspace_mouse(&mut self, mouse: MouseEvent, screen: Rect) -> bool {
+        let layout = self.workspace_layout(screen);
+        let point = Position::new(mouse.column, mouse.row);
+        let pane = layout
+            .panes()
+            .into_iter()
+            .find(|(_, area)| area.contains(point));
+
+        if mouse.kind == MouseEventKind::Down(MouseButton::Left) {
+            if let Some(command) = view::status_command(&layout, self, point) {
+                self.handle_prefix_action(command, screen);
+                return true;
+            }
+            if let Some((focus, area)) = pane {
+                self.focus_pane(focus);
+                if focus == Focus::Navigation
+                    && self.sidebar.select_at(area, mouse.row, &self.dashboard)
+                    && let Some(action) = self.sidebar.activate(&self.dashboard)
+                {
+                    self.apply_sidebar_action(action);
+                }
+                return true;
+            }
+        }
+        if let Some((focus, _)) = pane {
+            return self.scroll_pane(focus, mouse.kind);
+        }
+        false
+    }
+
+    fn scroll_pane(&mut self, focus: Focus, mouse: MouseEventKind) -> bool {
+        let down = match mouse {
+            MouseEventKind::ScrollUp => false,
+            MouseEventKind::ScrollDown => true,
+            _ => return false,
+        };
+        let code = if down { KeyCode::Down } else { KeyCode::Up };
+        match focus {
+            Focus::Navigation => {
+                self.focus_pane(focus);
+                self.sidebar.move_selection(down, &self.dashboard);
+            }
+            Focus::Content => self.handle_content_key(code),
+            Focus::Assistant => {
+                self.handle_assistant_key(KeyEvent::from(code));
+            }
+        }
+        true
+    }
+
+    fn is_quit_shortcut(&self, key: KeyEvent) -> bool {
+        if (key.code, key.modifiers) == (KeyCode::Char('q'), KeyModifiers::CONTROL) {
+            return true;
+        }
+        if self.overlay_open() || self.focus == Focus::Assistant {
+            return false;
+        }
+        matches!(
+            (key.code, key.modifiers),
+            (KeyCode::Char('q'), KeyModifiers::NONE) | (KeyCode::Char('c'), KeyModifiers::CONTROL)
+        ) && !self.prefix.armed
+    }
+
+    fn request_quit(&mut self) -> ControlFlow<()> {
+        if !self.assistant.has_unsaved_conversations() {
+            self.quit_confirmed = true;
+            return ControlFlow::Break(());
+        }
+
+        self.prefix.cancel();
+        self.graphics.get_mut().set_occluded(true);
+        self.quit_dialog = Some(QuitDialog::default());
+        ControlFlow::Continue(())
+    }
+
+    fn handle_quit_dialog(&mut self, event: Event, screen: Rect) {
+        let dialog = self
+            .quit_dialog
+            .as_mut()
+            .expect("quit dialog owns this event");
+        match dialog.handle(event, screen) {
+            Some(DialogAction::Cancel) => self.quit_dialog = None,
+            Some(DialogAction::Submit) => self.quit_confirmed = true,
+            None => {}
+        }
+    }
+
+    /// Mouse and keyboard can both confirm a request to leave the event loop.
+    pub fn quit_confirmed(&self) -> bool {
+        self.quit_confirmed
+    }
+}

@@ -1,302 +1,443 @@
 use ratatui::{
     Frame,
-    layout::{Constraint, Layout, Rect},
-    style::{Color, Style, Stylize},
-    text::{Line, Span},
-    widgets::{Block, BorderType, Padding, Paragraph, Wrap},
+    layout::{Constraint, Layout, Margin, Position, Rect},
+    style::Style,
+    text::Line,
+    widgets::{Block, Borders, Paragraph, Wrap},
 };
 
-use super::{Focus, Navigation, Workspace, discovery, library, reader};
+use crate::theme;
 
-const NAVIGATION_WIDTH: u16 = 22;
-const MAX_NAVIGATION_WIDTH: u16 = 36;
-const MIN_CONTENT_WIDTH: u16 = 38;
-const ASSISTANT_WIDTH: u16 = 26;
-const PANE_GAP: u16 = 1;
-const WIDE_LAYOUT_WIDTH: u16 =
-    NAVIGATION_WIDTH + MIN_CONTENT_WIDTH + ASSISTANT_WIDTH + 2 * PANE_GAP;
-const MIN_BORDERED_WIDTH: u16 = 16;
-const MIN_BORDERED_HEIGHT: u16 = 4;
-const NAVIGATION_ROWS: u16 = 2;
+use super::{
+    Focus, Workspace, discovery,
+    keybindings::Prefix,
+    library,
+    pane_navigation::{MIN_CHAT_HEIGHT, MIN_PANE_WIDTH, MIN_UPPER_HEIGHT, PaneSizes},
+    reader,
+};
+
+// These aliases also serve the reader and picker while their ports are in progress.
+pub(super) use crate::theme::{ACCENT, KEYCAP, MUTED, SELECTION, TEXT};
+
+const MULTIPANE_WIDTH: u16 = 100;
+const MULTIPANE_HEIGHT: u16 = 20;
+const SIDEBAR_WIDTH: u16 = 24;
+const CHAT_PERCENT: u16 = 38;
+const UPPER_PERCENT: u16 = 55;
 const STATUS_HEIGHT: u16 = 1;
-const RETRY_HINT: (&str, &str) = ("r", "Retry");
 
-const BACKGROUND: Color = Color::Rgb(17, 19, 24);
-pub(super) const SELECTION: Color = Color::Rgb(31, 42, 61);
-const DIVIDER: Color = Color::Rgb(77, 87, 108);
-pub(super) const TEXT: Color = Color::Rgb(220, 225, 239);
-pub(super) const MUTED: Color = Color::Rgb(165, 175, 196);
-pub(super) const ACCENT: Color = Color::Rgb(146, 188, 255);
-pub(super) const KEYCAP: Color = Color::Rgb(39, 45, 58);
+#[derive(Default)]
+pub(super) struct WorkspaceLayout {
+    pub(super) tree: Rect,
+    pub(super) paper: Rect,
+    pub(super) chat: Rect,
+    status: Rect,
+}
+
+impl Workspace {
+    pub(super) fn workspace_layout(&self, area: Rect) -> WorkspaceLayout {
+        let mut layout =
+            WorkspaceLayout::with_sizes(area, self.tree_visible, self.focus, self.pane_sizes);
+        if let Some(focus) = self.zoom {
+            let workspace = [layout.paper, layout.chat]
+                .into_iter()
+                .filter(|pane| !pane.is_empty())
+                .reduce(Rect::union)
+                .unwrap_or_default();
+            layout.paper = Rect::default();
+            layout.chat = Rect::default();
+
+            match focus {
+                Focus::Content => layout.paper = workspace,
+                Focus::Assistant => layout.chat = workspace,
+                Focus::Navigation => {}
+            }
+        }
+
+        layout
+    }
+}
+
+impl WorkspaceLayout {
+    fn with_sizes(area: Rect, show_tree: bool, focus: Focus, sizes: PaneSizes) -> Self {
+        let status_height = if area.height > STATUS_HEIGHT {
+            STATUS_HEIGHT
+        } else {
+            0
+        };
+        let [body, status] =
+            Layout::vertical([Constraint::Min(0), Constraint::Length(status_height)]).areas(area);
+        let mut layout = Self {
+            status,
+            ..Self::default()
+        };
+
+        if body.height < MULTIPANE_HEIGHT {
+            layout.set_pane(focus, body);
+            return layout;
+        }
+
+        // Texo keeps chat below the focused upper workspace when columns do not fit.
+        if body.width < MULTIPANE_WIDTH {
+            let upper_height =
+                sizes
+                    .upper
+                    .map_or(Constraint::Percentage(UPPER_PERCENT), |height| {
+                        Constraint::Length(
+                            height.clamp(MIN_UPPER_HEIGHT, body.height - MIN_CHAT_HEIGHT),
+                        )
+                    });
+            let [upper, chat] =
+                Layout::vertical([upper_height, Constraint::Min(MIN_CHAT_HEIGHT)]).areas(body);
+            let upper_focus = if focus == Focus::Navigation {
+                Focus::Navigation
+            } else {
+                Focus::Content
+            };
+            layout.set_pane(upper_focus, upper);
+            layout.chat = chat;
+            return layout;
+        }
+
+        let visible_sidebar = sidebar_width(body.width, sizes);
+        let visible_content = body.width - visible_sidebar;
+        let chat_width = sizes
+            .chat
+            .unwrap_or_else(|| (u32::from(body.width) * u32::from(CHAT_PERCENT) / 100) as u16);
+        let (sidebar, chat) = if show_tree {
+            (visible_sidebar, chat_width)
+        } else {
+            (
+                0,
+                scale_pane_width(chat_width.min(visible_content), visible_content, body.width),
+            )
+        };
+        let chat = chat.clamp(MIN_PANE_WIDTH, body.width - sidebar - MIN_PANE_WIDTH);
+        [layout.tree, layout.paper, layout.chat] = Layout::horizontal([
+            Constraint::Length(sidebar),
+            Constraint::Min(MIN_PANE_WIDTH),
+            Constraint::Length(chat),
+        ])
+        .areas(body);
+        layout
+    }
+
+    pub(super) fn panes(&self) -> [(Focus, Rect); 3] {
+        [
+            (Focus::Navigation, self.tree),
+            (Focus::Content, self.paper),
+            (Focus::Assistant, self.chat),
+        ]
+    }
+
+    pub(super) fn pane(&self, focus: Focus) -> Rect {
+        match focus {
+            Focus::Navigation => self.tree,
+            Focus::Content => self.paper,
+            Focus::Assistant => self.chat,
+        }
+    }
+
+    fn set_pane(&mut self, focus: Focus, area: Rect) {
+        match focus {
+            Focus::Navigation => self.tree = area,
+            Focus::Content => self.paper = area,
+            Focus::Assistant => self.chat = area,
+        }
+    }
+}
+
+pub(super) fn sidebar_width(workspace_width: u16, sizes: PaneSizes) -> u16 {
+    sizes
+        .sidebar
+        .unwrap_or(SIDEBAR_WIDTH)
+        .clamp(MIN_PANE_WIDTH, workspace_width - 2 * MIN_PANE_WIDTH)
+}
+
+pub(super) fn scale_pane_width(width: u16, old_total: u16, new_total: u16) -> u16 {
+    let scaled = u32::from(width) * u32::from(new_total);
+    let rounded = (scaled + u32::from(old_total) / 2) / u32::from(old_total);
+    rounded as u16
+}
 
 pub(super) fn draw(frame: &mut Frame, workspace: &Workspace) {
     let area = frame.area();
-    if area.is_empty() {
-        workspace.graphics.borrow_mut().clear();
-        return;
-    }
+    let layout = workspace.workspace_layout(area);
+    frame.render_widget(Block::default().style(theme::text()), area);
+    workspace
+        .graphics
+        .borrow_mut()
+        .set_occluded(workspace.overlay_open() || layout.paper.is_empty());
+
+    workspace.sidebar.draw(
+        frame,
+        layout.tree,
+        &workspace.dashboard,
+        workspace.focus == Focus::Navigation,
+    );
+    draw_paper(frame, layout.paper, workspace);
+    draw_chat(frame, layout.chat, workspace);
+    draw_status_bar(frame, &layout, workspace);
 
     if workspace.discover_open {
         discovery::view::draw(frame, area, &workspace.discovery);
-        return;
     }
-
-    frame.render_widget(Block::new().bg(BACKGROUND).fg(TEXT), area);
-
-    let (body, status) = if area.height >= NAVIGATION_ROWS + STATUS_HEIGHT {
-        let [body, status] =
-            Layout::vertical([Constraint::Fill(1), Constraint::Length(STATUS_HEIGHT)]).areas(area);
-        (body, status)
-    } else {
-        (area, Rect::default())
-    };
-
-    let wide = body.width >= WIDE_LAYOUT_WIDTH && body.height >= MIN_BORDERED_HEIGHT;
-    if workspace.reader.is_none() || (!wide && workspace.focus != Focus::Content) {
-        workspace.graphics.borrow_mut().clear();
+    if let Some(help) = &workspace.shortcuts {
+        help.draw(frame);
     }
-
-    if wide {
-        draw_wide(frame, body, workspace);
-    } else {
-        draw_pane(frame, body, workspace, workspace.focus);
-    }
-
-    if !status.is_empty() {
-        draw_status(frame, status, workspace);
+    if let Some(dialog) = &workspace.quit_dialog {
+        dialog.draw(frame);
     }
 }
 
-fn draw_wide(frame: &mut Frame, area: Rect, workspace: &Workspace) {
-    let navigation_width = (area.width - MIN_CONTENT_WIDTH - ASSISTANT_WIDTH - 2 * PANE_GAP)
-        .clamp(NAVIGATION_WIDTH, MAX_NAVIGATION_WIDTH);
-    let [navigation, content, assistant] = Layout::horizontal([
-        Constraint::Length(navigation_width),
-        Constraint::Fill(1),
-        Constraint::Length(ASSISTANT_WIDTH),
-    ])
-    .spacing(PANE_GAP)
-    .areas(area);
-
-    draw_pane(frame, navigation, workspace, Focus::Navigation);
-    draw_pane(frame, content, workspace, Focus::Content);
-    draw_pane(frame, assistant, workspace, Focus::Assistant);
+pub(super) fn below_header(area: Rect, height: u16) -> Rect {
+    let height = height.min(area.height);
+    Rect {
+        y: area.y + height,
+        height: area.height - height,
+        ..area
+    }
 }
 
-fn draw_pane(frame: &mut Frame, area: Rect, workspace: &Workspace, pane: Focus) {
-    let focused = pane == workspace.focus;
-    let active_assistant = pane == Focus::Assistant && workspace.active_document().is_some();
+pub(super) fn pane_content(area: Rect) -> Rect {
+    if area.width < 3 || area.height < 3 {
+        return area;
+    }
+    Block::bordered().inner(area)
+}
 
-    let title = match pane {
-        Focus::Navigation => "Dactyl",
-        Focus::Content if workspace.reader.is_some() => reader::TITLE,
-        Focus::Content => library::TITLE,
-        Focus::Assistant => "Assistant",
-    };
-
-    if area.width < MIN_BORDERED_WIDTH || area.height < MIN_BORDERED_HEIGHT {
-        if active_assistant {
-            draw_assistant(frame, area, workspace, focused);
-            return;
-        }
-
-        if pane == Focus::Content {
-            workspace.graphics.borrow_mut().clear();
-        }
-
-        if pane == Focus::Navigation
-            && area.height >= NAVIGATION_ROWS
-            && area.width >= MIN_BORDERED_WIDTH
-        {
-            draw_navigation(frame, area, workspace);
-            return;
-        }
-
-        let label = if pane == Focus::Navigation {
-            workspace.navigation.label()
+fn draw_pane_border(frame: &mut Frame, area: Rect, focused: bool) -> Rect {
+    let body = pane_content(area);
+    if body != area {
+        let color = if focused {
+            theme::ACCENT
         } else {
-            title
+            theme::DIVIDER
         };
+        frame.render_widget(
+            Block::default()
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(color)),
+            area,
+        );
+    }
+    body
+}
 
-        frame.render_widget(Paragraph::new(label).fg(ACCENT), area);
+fn draw_paper(frame: &mut Frame, area: Rect, workspace: &Workspace) {
+    if area.is_empty() {
         return;
     }
 
-    let title_color = if focused { ACCENT } else { TEXT };
-    let border_color = if focused { ACCENT } else { DIVIDER };
-    let border = Block::bordered()
-        .border_type(BorderType::Rounded)
-        .border_style(Style::new().fg(border_color))
-        .title(Span::styled(
-            format!(" {title} "),
-            Style::new().fg(title_color).bold(),
-        ))
-        .padding(Padding::horizontal(1));
-
-    let inner = border.inner(area);
-    if active_assistant && !workspace.assistant.feedback_fits(inner) {
-        draw_assistant(frame, area, workspace, focused);
-        return;
-    }
-
-    frame.render_widget(border, area);
-
-    match pane {
-        Focus::Navigation => draw_navigation(frame, inner, workspace),
-        Focus::Content if let Some(reader) = &workspace.reader => {
-            reader.draw(
-                frame,
-                inner,
-                &workspace.dashboard,
-                &mut workspace.graphics.borrow_mut(),
-            );
-        }
-        Focus::Content => workspace.dashboard.draw(frame, inner),
-        Focus::Assistant => draw_assistant(frame, inner, workspace, focused),
+    let focused = workspace.focus == Focus::Content;
+    let inner = draw_pane_border(frame, area, focused);
+    if let Some(reader) = &workspace.reader {
+        let content = draw_title(frame, inner, reader::TITLE, focused);
+        reader.draw(
+            frame,
+            content,
+            &workspace.dashboard,
+            &mut workspace.graphics.borrow_mut(),
+        );
+    } else {
+        let content = draw_title(frame, inner, library::TITLE, focused);
+        workspace.dashboard.draw(frame, content);
     }
 }
 
-fn draw_assistant(frame: &mut Frame, area: Rect, workspace: &Workspace, focused: bool) {
-    if let Some((_, _, position)) = workspace.active_document() {
-        workspace
-            .assistant
-            .draw(frame, area, Some(position.page), focused, ACCENT, MUTED);
+fn draw_chat(frame: &mut Frame, area: Rect, workspace: &Workspace) {
+    if area.is_empty() {
+        return;
+    }
+
+    let focused = workspace.focus == Focus::Assistant;
+    let active_document = workspace.active_document();
+    let inner = pane_content(area);
+    let content = if active_document.is_some() && !workspace.assistant.feedback_fits(inner) {
+        area
+    } else {
+        let inner = draw_pane_border(frame, area, focused);
+        if active_document.is_some() && !workspace.assistant.feedback_fits(below_header(inner, 1)) {
+            inner
+        } else {
+            draw_title(frame, inner, "Assistant", focused)
+        }
+    };
+
+    if let Some((_, _, position)) = active_document {
+        workspace.assistant.draw(
+            frame,
+            content,
+            Some(position.page),
+            focused && !workspace.overlay_open(),
+            ACCENT,
+            MUTED,
+        );
     } else if workspace.reader.is_some() {
-        draw_empty_state(frame, area, "Paper text is unavailable.");
+        draw_empty_state(frame, content, "Paper text is unavailable.");
     } else {
-        draw_empty_state(frame, area, "No paper open");
+        draw_empty_state(frame, content, "No paper open");
     }
 }
 
-fn draw_navigation(frame: &mut Frame, area: Rect, workspace: &Workspace) {
-    let lines = [Navigation::Dashboard, Navigation::Discover].map(|item| {
-        let label = if item == workspace.navigation {
-            Span::styled(
-                format!(" ▸ {} ", item.label()),
-                Style::new().fg(ACCENT).bg(SELECTION).bold(),
-            )
-        } else {
-            Span::styled(format!("   {} ", item.label()), Style::new().fg(TEXT))
-        };
-
-        let mut line = Line::from(label);
-        if item == Navigation::Discover {
-            line.spans
-                .push(Span::styled(" Ctrl+D", Style::new().fg(MUTED)));
-        }
-
-        line
-    });
-
-    frame.render_widget(Paragraph::new(lines.to_vec()), area);
+fn draw_title(frame: &mut Frame, area: Rect, title: &str, focused: bool) -> Rect {
+    let padded = if usize::from(area.width) >= title.len() + 2 * usize::from(theme::PANEL_PADDING) {
+        area.inner(Margin::new(theme::PANEL_PADDING, 0))
+    } else {
+        area
+    };
+    let title_area = Rect {
+        height: padded.height.min(1),
+        ..padded
+    };
+    frame.render_widget(
+        Paragraph::new(title).style(theme::pane_title(focused)),
+        title_area,
+    );
+    below_header(area, title_area.height)
 }
 
 pub(super) fn draw_empty_state(frame: &mut Frame, area: Rect, message: &str) {
     frame.render_widget(
-        Paragraph::new(message).fg(MUTED).wrap(Wrap { trim: true }),
+        Paragraph::new(message)
+            .style(theme::muted())
+            .wrap(Wrap { trim: true }),
         area,
     );
 }
 
-fn draw_status(frame: &mut Frame, area: Rect, workspace: &Workspace) {
-    let mut hints = bindings(workspace);
+struct StatusBar {
+    areas: [Rect; 3],
+    tree: Line<'static>,
+    controls: Line<'static>,
+    message: Line<'static>,
+    help_width: u16,
+    focus_pdf: bool,
+}
 
-    let compact = shortcut_line(&hints);
-    let plain_hints = hints.iter().map(|(key, action)| format!("{key} {action}"));
-    let plain = Line::from(plain_hints.collect::<Vec<_>>().join("  "));
+impl StatusBar {
+    fn new(layout: &WorkspaceLayout, workspace: &Workspace) -> Self {
+        let area = layout.status;
+        let width = usize::from(area.width);
+        let prefix = Prefix::LABEL;
+        let help = format!("{prefix} ?");
+        let tree = format!("{prefix} t");
+        let tree_action = if workspace.tree_visible {
+            "Hide tree"
+        } else {
+            "Show tree"
+        };
+        let mut tree = theme::shortcuts(&[(&tree, tree_action)]);
+        tree.push_span("  ");
 
-    if let Some(tab) = hints.iter().position(|(key, _)| *key == "Tab") {
-        hints.insert(tab + 1, ("Shift+Tab", "Back"));
-    }
-    let full = shortcut_line(&hints);
-
-    let width = usize::from(area.width);
-    let line = if full.width() <= width {
-        full
-    } else if compact.width() <= width {
-        compact
-    } else if plain.width() <= width {
-        plain
-    } else {
-        let keys = hints.iter().map(|&(key, action)| {
-            if (key, action) == RETRY_HINT {
-                format!("{key} {action}")
+        let focus_pdf = layout.paper.is_empty() && workspace.reader.is_some();
+        let pdf = format!("{prefix} p");
+        let full_help = theme::shortcuts(&[(&help, "Shortcuts")]);
+        let short_help = theme::shortcuts(&[(&help, "Help")]);
+        let message = status_message(workspace);
+        let (mut controls, help_width) = if focus_pdf {
+            let both = theme::shortcuts(&[(&pdf, "PDF"), (&help, "Help")]);
+            let pdf_only = theme::shortcuts(&[(&pdf, "PDF")]);
+            if both.width() + message.width() > width {
+                (pdf_only, 0)
             } else {
-                key.to_owned()
+                (both, short_help.width())
             }
-        });
-        Line::from(keys.collect::<Vec<_>>().join("  "))
-    };
+        } else {
+            let full = theme::shortcuts(&[(prefix, "Prefix"), (&help, "Shortcuts")]);
+            if tree.width() + full.width() + message.width() <= width {
+                (full, full_help.width())
+            } else {
+                (short_help.clone(), short_help.width())
+            }
+        };
 
-    frame.render_widget(Paragraph::new(line), area);
-}
+        if tree.width() + controls.width() + message.width() > width {
+            tree = Line::default();
+        }
 
-fn bindings(workspace: &Workspace) -> Vec<(&'static str, &'static str)> {
-    let reader_can_retry = workspace.focus == Focus::Content
-        && workspace
-            .reader
-            .as_ref()
-            .is_some_and(|reader| reader.can_retry() || workspace.graphics.borrow().can_retry());
+        if workspace.prefix.armed
+            && let Some(key) = controls.spans.first_mut()
+        {
+            key.style = theme::text().fg(theme::BACKGROUND).bg(theme::ACCENT);
+        }
 
-    let mut hints = Vec::new();
-    if reader_can_retry {
-        hints.push(RETRY_HINT);
+        let areas = Layout::horizontal([
+            Constraint::Length(tree.width() as u16),
+            Constraint::Min(0),
+            Constraint::Length(controls.width().min(width) as u16),
+        ])
+        .areas(area);
+        Self {
+            areas,
+            tree,
+            controls,
+            message,
+            help_width: help_width as u16,
+            focus_pdf,
+        }
     }
 
-    hints.push(("Tab", "Focus"));
-    match workspace.focus {
-        Focus::Navigation => hints.push(("↑↓", "Navigate")),
-        Focus::Content => append_content_shortcuts(&mut hints, workspace),
-        Focus::Assistant => {}
-    }
-
-    if workspace.focus == Focus::Navigation && workspace.navigation == Navigation::Discover {
-        hints.push(("Enter", "Choose"));
-    } else if workspace.reader.is_some() {
-        hints.push(("Ctrl+D", "Discover"));
-    }
-
-    let quit_key = if workspace.focus == Focus::Assistant && workspace.active_document().is_some() {
-        "Ctrl+C"
-    } else {
-        "q"
-    };
-    hints.push((quit_key, "Quit"));
-
-    hints
-}
-
-fn append_content_shortcuts(hints: &mut Vec<(&'static str, &'static str)>, workspace: &Workspace) {
-    if let Some(reader) = &workspace.reader {
-        hints.push(("Esc", "Return"));
-        if reader.document().is_some() {
-            hints.extend([
-                ("←→", "Page"),
-                ("↑↓", "Scroll"),
-                ("s", "Save"),
-                ("p", "PDF path"),
-            ]);
-            if workspace.graphics.borrow().can_toggle() {
-                hints.push(("v", "PDF/Text"));
+    fn command_at(&self, point: Position) -> Option<char> {
+        let [tree, _, controls] = self.areas;
+        if tree.contains(point) {
+            return Some('t');
+        }
+        if controls.contains(point) {
+            if point.x >= controls.right().saturating_sub(self.help_width) {
+                return Some('?');
+            }
+            if self.focus_pdf {
+                return Some('p');
             }
         }
-    } else if workspace.dashboard.can_retry() {
-        hints.push(RETRY_HINT);
-    } else if workspace.dashboard.has_papers() {
-        hints.extend([("↑↓", "Select"), ("Enter", "Open")]);
+        None
     }
 }
 
-fn shortcut_line(bindings: &[(&str, &str)]) -> Line<'static> {
-    let mut spans = Vec::new();
-
-    for (key, action) in bindings {
-        spans.push(Span::styled(
-            format!(" {key} "),
-            Style::new().fg(TEXT).bg(KEYCAP),
-        ));
-        spans.push(Span::styled(format!(" {action}  "), Style::new().fg(MUTED)));
+fn status_message(workspace: &Workspace) -> Line<'static> {
+    let retry = match workspace.focus {
+        Focus::Navigation => workspace.dashboard.can_retry(),
+        Focus::Content => match &workspace.reader {
+            Some(reader) => reader.can_retry() || workspace.graphics.borrow().can_retry(),
+            None => workspace.dashboard.can_retry(),
+        },
+        Focus::Assistant => false,
+    };
+    if retry {
+        return theme::shortcuts(&[("r", "Retry")]);
     }
+    if workspace.focus == Focus::Content
+        && workspace.active_document().is_some()
+        && workspace.graphics.borrow().can_toggle()
+    {
+        return theme::shortcuts(&[("v", "PDF/Text")]);
+    }
+    Line::default()
+}
 
-    Line::from(spans)
+pub(super) fn status_command(
+    layout: &WorkspaceLayout,
+    workspace: &Workspace,
+    point: Position,
+) -> Option<char> {
+    StatusBar::new(layout, workspace).command_at(point)
+}
+
+fn draw_status_bar(frame: &mut Frame, layout: &WorkspaceLayout, workspace: &Workspace) {
+    let area = layout.status;
+    if area.is_empty() {
+        return;
+    }
+    let status = StatusBar::new(layout, workspace);
+    frame.render_widget(
+        Block::default().style(theme::muted().bg(theme::ELEVATED)),
+        area,
+    );
+    for (line, area) in [status.tree, status.message, status.controls]
+        .into_iter()
+        .zip(status.areas)
+    {
+        frame.render_widget(Paragraph::new(line).style(theme::muted()), area);
+    }
 }

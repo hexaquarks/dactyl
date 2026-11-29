@@ -1,0 +1,291 @@
+use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+use ratatui::layout::{Position, Rect};
+
+use super::{Focus, Workspace, view::WorkspaceLayout};
+
+pub(super) const MIN_PANE_WIDTH: u16 = 8;
+pub(super) const MIN_UPPER_HEIGHT: u16 = 3;
+pub(super) const MIN_CHAT_HEIGHT: u16 = 11;
+const PANE_RESIZE_CELLS: i32 = 10;
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct PaneSizes {
+    pub(super) sidebar: Option<u16>,
+    pub(super) chat: Option<u16>,
+    pub(super) upper: Option<u16>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Divider {
+    Sidebar,
+    ChatHorizontal,
+    ChatVertical,
+}
+
+#[derive(Clone, Copy)]
+struct Split {
+    divider: Divider,
+    before: Rect,
+    after: Rect,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct PaneDrag {
+    split: Split,
+    pointer_start: u16,
+    original_sizes: PaneSizes,
+}
+
+impl Workspace {
+    pub(super) fn focus_pane(&mut self, focus: Focus) {
+        if focus != self.focus {
+            self.zoom = None;
+            self.focus = focus;
+        }
+    }
+
+    pub(super) fn cycle_pane(&mut self, reverse: bool) {
+        let neighbor = |focus| {
+            if reverse {
+                Focus::previous(focus)
+            } else {
+                Focus::next(focus)
+            }
+        };
+        let mut focus = neighbor(self.focus);
+        if focus == Focus::Navigation && !self.tree_visible {
+            focus = neighbor(focus);
+        }
+        self.focus_pane(focus);
+    }
+
+    pub(super) fn show_tree(&mut self) {
+        self.tree_visible = true;
+        self.focus_pane(Focus::Navigation);
+    }
+
+    pub(super) fn toggle_treeview(&mut self) {
+        if !self.tree_visible {
+            self.show_tree();
+        } else {
+            self.tree_visible = false;
+            if self.focus == Focus::Navigation {
+                self.focus_pane(Focus::Content);
+            }
+        }
+    }
+
+    pub(super) fn select_directional_pane(&mut self, direction: char, area: Rect) {
+        self.zoom = None;
+        let layout = self.workspace_layout(area);
+        if let Some(focus) = neighboring_pane(&layout, self.focus, direction) {
+            self.focus_pane(focus);
+        }
+    }
+
+    pub(super) fn toggle_workspace_expansion(&mut self) {
+        if self.focus == Focus::Navigation {
+            return;
+        }
+
+        self.zoom = if self.zoom == Some(self.focus) {
+            None
+        } else {
+            Some(self.focus)
+        };
+    }
+
+    pub(super) fn resize_directional_pane(&mut self, direction: char, area: Rect) {
+        self.zoom = None;
+        let layout = self.workspace_layout(area);
+        let horizontal = matches!(direction, 'H' | 'L');
+        let current = layout.pane(self.focus);
+
+        // As in Texo, move the right/bottom divider first, or the opposite edge at the outside.
+        let split = splits(&layout)
+            .filter(|split| split.horizontal() == horizontal)
+            .filter(|split| current == split.before || current == split.after)
+            .min_by_key(|split| split.before != current);
+        if let Some(split) = split {
+            let forward = matches!(direction, 'L' | 'J');
+            let movement = if forward {
+                PANE_RESIZE_CELLS
+            } else {
+                -PANE_RESIZE_CELLS
+            };
+            self.resize_split(split, movement);
+        }
+    }
+
+    pub(super) fn handle_pane_drag(&mut self, mouse: MouseEvent, area: Rect) -> bool {
+        let position = Position::new(mouse.column, mouse.row);
+        if let Some(drag) = self.pane_drag.take()
+            && matches!(
+                mouse.kind,
+                MouseEventKind::Drag(MouseButton::Left) | MouseEventKind::Up(MouseButton::Left)
+            )
+        {
+            let pointer = drag.split.pointer(position);
+            let movement = i32::from(pointer) - i32::from(drag.pointer_start);
+            self.pane_sizes = drag.original_sizes;
+            self.resize_split(drag.split, movement);
+            if mouse.kind == MouseEventKind::Drag(MouseButton::Left) {
+                self.pane_drag = Some(drag);
+            }
+            return true;
+        }
+
+        if mouse.kind != MouseEventKind::Down(MouseButton::Left) {
+            return false;
+        }
+
+        let layout = self.workspace_layout(area);
+        let Some(split) = splits(&layout).find(|split| split.contains(position)) else {
+            return false;
+        };
+
+        self.pane_drag = Some(PaneDrag {
+            split,
+            pointer_start: split.pointer(position),
+            original_sizes: self.pane_sizes,
+        });
+        true
+    }
+
+    fn resize_split(&mut self, split: Split, movement: i32) {
+        let (before, after, minimum_before, minimum_after) = match split.divider {
+            Divider::Sidebar | Divider::ChatHorizontal => (
+                split.before.width,
+                split.after.width,
+                MIN_PANE_WIDTH,
+                MIN_PANE_WIDTH,
+            ),
+            Divider::ChatVertical => (
+                split.before.height,
+                split.after.height,
+                MIN_UPPER_HEIGHT,
+                MIN_CHAT_HEIGHT,
+            ),
+        };
+        let total = before + after;
+        let size = (i32::from(before) + movement)
+            .clamp(i32::from(minimum_before), i32::from(total - minimum_after))
+            as u16;
+        if size == before {
+            return;
+        }
+
+        match split.divider {
+            Divider::Sidebar => self.pane_sizes.sidebar = Some(size),
+            Divider::ChatHorizontal => {
+                let mut chat = total - size;
+                if !self.tree_visible {
+                    let visible_content =
+                        total - super::view::sidebar_width(total, self.pane_sizes);
+                    chat = super::view::scale_pane_width(chat, total, visible_content);
+                }
+                self.pane_sizes.chat = Some(chat);
+            }
+            Divider::ChatVertical => self.pane_sizes.upper = Some(size),
+        }
+    }
+}
+
+impl Split {
+    fn horizontal(self) -> bool {
+        self.divider != Divider::ChatVertical
+    }
+
+    fn pointer(self, position: Position) -> u16 {
+        if self.horizontal() {
+            position.x
+        } else {
+            position.y
+        }
+    }
+
+    fn contains(self, position: Position) -> bool {
+        // The two cells adjoining a split are drag handles in Texo.
+        if self.horizontal() {
+            let boundary = self.after.x;
+            position.x >= boundary - 1
+                && position.x <= boundary
+                && position.y >= self.before.y.max(self.after.y)
+                && position.y < self.before.bottom().min(self.after.bottom())
+        } else {
+            let boundary = self.after.y;
+            position.y >= boundary - 1
+                && position.y <= boundary
+                && position.x >= self.before.x.max(self.after.x)
+                && position.x < self.before.right().min(self.after.right())
+        }
+    }
+}
+
+fn splits(layout: &WorkspaceLayout) -> impl Iterator<Item = Split> {
+    let tree = layout.tree;
+    let paper = layout.paper;
+    let chat = layout.chat;
+    let workspace = if paper.is_empty() { chat } else { paper };
+    let upper = if paper.is_empty() { tree } else { paper };
+
+    [
+        Split {
+            divider: Divider::Sidebar,
+            before: tree,
+            after: workspace,
+        },
+        Split {
+            divider: Divider::ChatHorizontal,
+            before: paper,
+            after: chat,
+        },
+        Split {
+            divider: Divider::ChatVertical,
+            before: upper,
+            after: chat,
+        },
+    ]
+    .into_iter()
+    .filter(|split| {
+        let before = split.before;
+        let after = split.after;
+        if before.is_empty() || after.is_empty() {
+            return false;
+        }
+
+        if split.horizontal() {
+            before.right() == after.x
+                && before.y == after.y
+                && before.width + after.width >= 2 * MIN_PANE_WIDTH
+        } else {
+            before.bottom() == after.y
+                && before.x == after.x
+                && before.height + after.height >= MIN_UPPER_HEIGHT + MIN_CHAT_HEIGHT
+        }
+    })
+}
+
+fn neighboring_pane(layout: &WorkspaceLayout, focus: Focus, direction: char) -> Option<Focus> {
+    let current = layout.pane(focus);
+    if current.is_empty() {
+        return None;
+    }
+
+    layout.panes().into_iter().find_map(|(candidate, pane)| {
+        if candidate == focus || pane.is_empty() {
+            return None;
+        }
+
+        let overlaps_rows = pane.y < current.bottom() && current.y < pane.bottom();
+        let overlaps_columns = pane.x < current.right() && current.x < pane.right();
+        let adjacent = match direction {
+            'h' => pane.right() == current.x && overlaps_rows,
+            'l' => pane.x == current.right() && overlaps_rows,
+            'k' => pane.bottom() == current.y && overlaps_columns,
+            'j' => pane.y == current.bottom() && overlaps_columns,
+            _ => false,
+        };
+        adjacent.then_some(candidate)
+    })
+}

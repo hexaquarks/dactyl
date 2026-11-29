@@ -1,0 +1,213 @@
+use std::collections::HashSet;
+
+use crossterm::event::KeyCode;
+use ratatui::{
+    Frame,
+    layout::{Margin, Rect},
+    style::{Modifier, Style},
+    text::{Line, Span},
+    widgets::{List, ListItem, ListState, Paragraph},
+};
+
+use crate::{paper::Paper, theme};
+
+use super::{library::Dashboard, view::below_header};
+
+const CONTENT_INSET: u16 = 1;
+const HEADER_HEIGHT: u16 = 4;
+const SECTION_HEADER_GAP: u16 = 1;
+const ITEM_MARKER_WIDTH: u16 = 3;
+
+#[derive(Default)]
+pub(super) struct Sidebar {
+    selected: usize,
+    collapsed: HashSet<String>,
+}
+
+pub(super) enum Action {
+    Dashboard,
+    Discover,
+    OpenPaper(Paper),
+}
+
+#[derive(Clone, Copy)]
+enum Row<'a> {
+    Dashboard,
+    Discover,
+    Subject(&'a str),
+    Paper(&'a Paper),
+}
+
+impl Sidebar {
+    pub(super) fn handle_key(&mut self, key: KeyCode, dashboard: &Dashboard) -> Option<Action> {
+        match key {
+            KeyCode::Up | KeyCode::Char('k') => self.move_selection(false, dashboard),
+            KeyCode::Down | KeyCode::Char('j') => self.move_selection(true, dashboard),
+            KeyCode::Enter => return self.activate(dashboard),
+            KeyCode::Left | KeyCode::Right => {
+                if let Some(Row::Subject(subject)) =
+                    self.rows(dashboard).get(self.selected).copied()
+                {
+                    if key == KeyCode::Left {
+                        self.collapsed.insert(subject.to_owned());
+                    } else {
+                        self.collapsed.remove(subject);
+                    }
+                }
+            }
+            _ => {}
+        }
+        None
+    }
+
+    pub(super) fn move_selection(&mut self, down: bool, dashboard: &Dashboard) {
+        let last = self.rows(dashboard).len() - 1;
+        let current = self.selected.min(last);
+        self.selected = if down {
+            (current + 1).min(last)
+        } else {
+            current.saturating_sub(1)
+        };
+    }
+
+    pub(super) fn select_at(&mut self, area: Rect, row: u16, dashboard: &Dashboard) -> bool {
+        let (_, content) = areas(area);
+        if row < content.y || row >= content.bottom() {
+            return false;
+        }
+
+        let rows = self.rows(dashboard);
+        let offset = self.offset(rows.len(), content.height);
+        let index = offset + usize::from(row - content.y);
+        if index >= rows.len() {
+            return false;
+        }
+
+        self.selected = index;
+        true
+    }
+
+    pub(super) fn activate(&mut self, dashboard: &Dashboard) -> Option<Action> {
+        match self.rows(dashboard).get(self.selected).copied()? {
+            Row::Dashboard => Some(Action::Dashboard),
+            Row::Discover => Some(Action::Discover),
+            Row::Paper(paper) => Some(Action::OpenPaper(paper.clone())),
+            Row::Subject(subject) => {
+                if !self.collapsed.remove(subject) {
+                    self.collapsed.insert(subject.to_owned());
+                }
+                None
+            }
+        }
+    }
+
+    pub(super) fn draw(&self, frame: &mut Frame, area: Rect, dashboard: &Dashboard, focused: bool) {
+        if area.is_empty() {
+            return;
+        }
+        let (header, content) = areas(area);
+        frame.render_widget(
+            Paragraph::new(vec![
+                Line::styled(" dactyl", theme::pane_title(true)),
+                Line::default(),
+                Line::default(),
+                Line::styled("LIBRARY", theme::pane_title(focused)),
+            ]),
+            header,
+        );
+
+        let rows = self.rows(dashboard);
+        let selected = self.selected.min(rows.len() - 1);
+        let offset = self.offset(rows.len(), content.height);
+        let items = rows
+            .into_iter()
+            .map(|row| self.draw_row(row, content.width));
+        let mut state = ListState::default()
+            .with_selected(Some(selected))
+            .with_offset(offset);
+        frame.render_stateful_widget(
+            List::new(items).style(theme::text()).highlight_style(
+                Style::new()
+                    .bg(theme::SELECTION)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            content,
+            &mut state,
+        );
+    }
+
+    fn draw_row<'a>(&self, row: Row<'a>, width: u16) -> ListItem<'a> {
+        let (marker, title, style) = match row {
+            Row::Dashboard => ("   ", "Dashboard", Style::default()),
+            Row::Discover => ("   ", "Discover", Style::default()),
+            Row::Subject(subject) => {
+                let marker = if self.collapsed.contains(subject) {
+                    " ▸ "
+                } else {
+                    " ▾ "
+                };
+                (marker, subject, theme::pane_title(true))
+            }
+            Row::Paper(paper) => ("   ", paper.title.as_str(), Style::default()),
+        };
+        let label = sidebar_text(title, width.saturating_sub(ITEM_MARKER_WIDTH));
+        ListItem::new(Line::from(vec![
+            Span::styled(marker, style),
+            Span::styled(label, style),
+        ]))
+    }
+
+    fn rows<'a>(&self, dashboard: &'a Dashboard) -> Vec<Row<'a>> {
+        let mut rows = vec![Row::Dashboard, Row::Discover];
+        for (subject, papers) in dashboard.saved_by_subject() {
+            rows.push(Row::Subject(subject));
+            if !self.collapsed.contains(subject) {
+                rows.extend(papers.into_iter().map(|entry| Row::Paper(&entry.paper)));
+            }
+        }
+        rows
+    }
+
+    fn offset(&self, rows: usize, height: u16) -> usize {
+        let selected = self.selected.min(rows - 1);
+        (selected + 1).saturating_sub(usize::from(height))
+    }
+}
+
+fn areas(area: Rect) -> (Rect, Rect) {
+    let full_header = HEADER_HEIGHT + SECTION_HEADER_GAP;
+    if area.height < full_header + 3 {
+        return (Rect::default(), area);
+    }
+
+    let inner = area.inner(Margin::new(CONTENT_INSET, 1));
+    let header = Rect {
+        height: HEADER_HEIGHT,
+        ..inner
+    };
+    (header, below_header(inner, full_header))
+}
+
+fn sidebar_text(text: &str, width: u16) -> String {
+    let width = usize::from(width);
+    let span = Span::raw(text);
+    if span.width() <= width {
+        return text.into();
+    }
+    if width == 0 {
+        return String::new();
+    }
+
+    let mut result = String::new();
+    let mut used_width = 0;
+    for grapheme in span.styled_graphemes(Style::default()) {
+        let grapheme_width = Span::raw(grapheme.symbol).width();
+        if used_width + grapheme_width > width - 1 {
+            break;
+        }
+        result.push_str(grapheme.symbol);
+        used_width += grapheme_width;
+    }
+    result.push('…');
+    result
+}

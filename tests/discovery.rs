@@ -302,7 +302,7 @@ fn compact_picker_owns_tab_and_escape_cancels_only_the_draft() {
     press(&mut workspace, KeyCode::Tab);
     press(&mut workspace, KeyCode::Char('q'));
     press(&mut workspace, KeyCode::Esc);
-    assert!(render(&workspace, 55, 15).contains("Dactyl"));
+    assert!(render(&workspace, 55, 15).contains("dactyl"));
 
     open_shortcut(&mut workspace);
     let reopened = render(&workspace, 55, 15);
