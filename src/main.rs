@@ -25,6 +25,7 @@ use zeroize::Zeroize;
 
 const EVENT_POLL_INTERVAL: Duration = Duration::from_millis(50);
 const GRAPHICS_POLL_INTERVAL: Duration = Duration::from_millis(8);
+const ASSISTANT_REPLY_POLL_INTERVAL: Duration = Duration::from_millis(16);
 
 fn main() -> io::Result<()> {
     let shutdown_requested = Arc::new(AtomicBool::new(false));
@@ -102,6 +103,9 @@ fn run_events(
 
             let poll_interval = if workspace.pdf_graphics_pending() {
                 GRAPHICS_POLL_INTERVAL
+            } else if workspace.assistant_reply_pending() {
+                // Reply deltas arrive independently of terminal input.
+                ASSISTANT_REPLY_POLL_INTERVAL
             } else {
                 EVENT_POLL_INTERVAL
             };

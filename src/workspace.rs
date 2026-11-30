@@ -144,6 +144,10 @@ impl Workspace {
         self.graphics.borrow().is_pending()
     }
 
+    pub fn assistant_reply_pending(&self) -> bool {
+        self.assistant.is_pending()
+    }
+
     pub fn flush_pdf_graphics(&mut self, writer: &mut impl Write) -> io::Result<()> {
         self.graphics.get_mut().flush_retired(writer)?;
         self.discovery.preview.get_mut().flush_retired(writer)
