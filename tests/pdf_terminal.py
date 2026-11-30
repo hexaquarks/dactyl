@@ -24,11 +24,17 @@ SCROLL_STEPS = 8
 PROBE = b"\x1b[5n"
 KITTY_REPLY = b"\x1b_Gi=31;OK\x1b\\\x1b_Gi=32;OK\x1b\\\x1b[6;24;14t\x1b[0n"
 STATUS_REPLY = b"\x1b[0n"
+KITTY_WITHOUT_CELL_SIZE = KITTY_REPLY.replace(b"\x1b[6;24;14t", b"")
 KITTY_COMMAND = re.compile(rb"\x1b_G([^;]*);([A-Za-z0-9+/=]*)\x1b\\")
 KITTY_PLACEHOLDER = "\U0010EEEE".encode()
 FRAME_END = b"\x1b[?2026l"
 LEAVE_SCREEN = b"\x1b[?1049l"
 DOWN = b"\x1b[B"
+UP = b"\x1b[A"
+WHEEL_DOWN_PAPER = b"\x1b[<65;50;10M"
+WHEEL_UP_PAPER = b"\x1b[<64;50;10M"
+KITTY_COORDINATES = (ROOT / "src/page_graphics/kitty_diacritics.txt").read_text().rstrip()
+SEAM_ROW = 78
 FOCUS_PDF = b"\x18p"
 
 
@@ -57,16 +63,16 @@ ratatui = {{ version = "0.30.2", default-features = false, features = ["crosster
 signal-hook = {{ version = "0.3", default-features = false }}
 """)
     shutil.copyfile(ROOT / "Cargo.lock", directory / "Cargo.lock")
-    target = ROOT / "target"
+    target = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")).resolve()
     subprocess.run(
-        ["cargo", "build", "--offline", "--manifest-path", str(directory / "Cargo.toml"),
+        ["cargo", "build", "--release", "--offline", "--manifest-path", str(directory / "Cargo.toml"),
          "--target-dir", str(target)],
         check=True,
     )
-    return target / "debug" / "dactyl-pdf-terminal-fixture"
+    return target / "release" / "dactyl-pdf-terminal-fixture"
 
 
-def create_profile(directory, page=1, wrapped_line=0):
+def create_profile(directory, page=1, source="graphics-pages.pdf", scroll_row=0):
     (directory / "library").mkdir(parents=True)
     (directory / "pdf").mkdir()
     record = directory / "library" / f"{PAPER_ID}.json"
@@ -80,13 +86,13 @@ def create_profile(directory, page=1, wrapped_line=0):
             "pdf_url": "offline",
             "published_at": [1970, 1, 0, 0, 0, 0, 0, 0, 0],
         },
-        "position": {"page": page, "line": 0, "wrapped_line": wrapped_line},
+        "position": {"page": page, "pdf_scroll_row": scroll_row},
     }))
-    shutil.copyfile(ROOT / "tests/fixtures/graphics-pages.pdf", directory / "pdf" / f"{PAPER_ID}.pdf")
+    shutil.copyfile(ROOT / "tests/fixtures" / source, directory / "pdf" / f"{PAPER_ID}.pdf")
     return record
 
 
-def graphic(data, frame_end=FRAME_END):
+def graphics(data, frame_end=FRAME_END):
     chunks = []
     for command in KITTY_COMMAND.finditer(data):
         fields = dict(item.split(b"=", 1) for item in command[1].split(b",") if b"=" in item)
@@ -102,9 +108,13 @@ def graphic(data, frame_end=FRAME_END):
                 pixels = zlib.decompress(pixels)
 
             assert len(pixels) == int(header[b"s"]) * int(header[b"v"]) * 4
-            return pixels
+            yield header, pixels
+            chunks = []
 
-    return None
+
+def graphic(data, frame_end=FRAME_END):
+    image = next(graphics(data, frame_end), None)
+    return image[1] if image else None
 
 
 class Terminal:
@@ -148,7 +158,7 @@ def terminal_environment(term):
 
 
 @contextmanager
-def launch(binary, profile, rows=17, columns=108, herdr=False, shim=None):
+def launch(binary, profile, rows=17, columns=108, herdr=False, shim=None, reply=KITTY_REPLY):
     environment = terminal_environment("xterm-kitty")
     if herdr:
         environment.update(HERDR_PANE_ID="test:p1", TERM="xterm-256color", TERM_PROGRAM="herdr")
@@ -156,9 +166,8 @@ def launch(binary, profile, rows=17, columns=108, herdr=False, shim=None):
         environment["PATH"] = f"{shim}{os.pathsep}{environment['PATH']}"
 
     with run_in_pty([binary, profile], environment, rows, columns) as (terminal, process):
-        if not herdr:
-            terminal.wait(PROBE)
-            terminal.send(KITTY_REPLY)
+        terminal.wait(PROBE)
+        terminal.send(reply)
 
         start = terminal.wait(lambda data: b"PDF terminal fixture" in data and FRAME_END in data)
         assert PROBE not in start
@@ -202,63 +211,114 @@ def test_retry(binary, profile):
     wrapper.chmod(0o755)
 
     with launch(binary, profile, rows=8, columns=50, shim=shim) as terminal:
-        # Ratatui paints the keycap and the Retry label with separate ANSI styles.
-        failure = terminal.wait(
-            lambda data: b"PDF view unavailable" in data and b"Retry" in data and FRAME_END in data
-        )
-        assert b"29" in failure, failure
+        # The Retry keycap and label have separate ANSI styles.
+        terminal.wait(lambda data: b"Retry" in data and FRAME_END in data)
 
         terminal.send(b"r")
         retried = terminal.wait(graphic)
         assert b"Opening PDF" not in retried
 
-        terminal.send(b"v")
-        terminal.wait(b"Landscape page")
         terminal.quit()
 
 
+def kitty_row(row):
+    return KITTY_PLACEHOLDER + (KITTY_COORDINATES[row] + KITTY_COORDINATES[0]).encode()
+
+
+def viewport_frame(data):
+    return data.count(KITTY_PLACEHOLDER) > 20 and FRAME_END in data
+
+
 def test_resume(binary, profile):
-    record = create_profile(profile, wrapped_line=1)
+    record = create_profile(profile)
     with launch(binary, profile) as terminal:
-        first = terminal.image()
-        for _ in range(SCROLL_STEPS):
+        original = terminal.image()
+        for row in range(1, SCROLL_STEPS + 1):
             terminal.send(DOWN)
-            scrolled = terminal.image()
-        assert scrolled != first
+            frame = terminal.wait(lambda data: kitty_row(row) in data and viewport_frame(data))
+            assert graphic(frame) is None, "A warm scroll uploaded a replacement image"
         terminal.send(b"s")
         terminal.wait(FRAME_END)
         terminal.quit()
 
     position = json.loads(record.read_text())["position"]
-    assert position["wrapped_line"] == 1
-    assert position.get("pdf_scroll_row", 0) == SCROLL_STEPS, position
+    assert position["pdf_scroll_row"] == SCROLL_STEPS, position
+    assert position["pdf_scroll_page_rows"] > SCROLL_STEPS
 
     with launch(binary, profile) as terminal:
-        assert terminal.image() == scrolled
-        terminal.send(b"v")
-        terminal.wait(b"Portrait page")
-        terminal.send(b"v")
-        assert terminal.image() == scrolled
+        frame = terminal.wait(lambda data: kitty_row(SCROLL_STEPS) in data and graphic(data))
+        assert graphic(frame) == original
         terminal.quit()
 
 
-def test_herdr_opt_in(binary, profile):
-    create_profile(profile, page=2)
-    with launch(binary, profile, herdr=True) as terminal:
-        first = terminal.wait(b"Landscape page")
-        assert PROBE not in first and graphic(first) is None
+def test_native_seam_contains_both_image_only_pages(binary, profile):
+    # A 108-column compact paper pane fits page 1 into 83 rows at this font size.
+    create_profile(profile, source="continuous-pages.pdf", scroll_row=SEAM_ROW)
+    with launch(binary, profile) as terminal:
+        frame = terminal.wait(lambda data: len(list(graphics(data))) == 2)
+        (_, red), (_, green) = graphics(frame)
+        assert kitty_row(SEAM_ROW) in frame and kitty_row(0) in frame
 
-        terminal.send(b"v")
-        terminal.wait(PROBE)
-        terminal.send(STATUS_REPLY)
-        terminal.wait(b"Kitty graphics")
+        red_middle = len(red) // 8 * 4
+        green_middle = len(green) // 8 * 4
+        assert red[red_middle] > red[red_middle + 1]
+        assert green[green_middle + 1] > green[green_middle]
+        terminal.quit()
 
-        terminal.send(b"v")
-        terminal.wait(PROBE)
-        terminal.send(KITTY_REPLY)
+
+def test_wheel_advances_and_reverses_the_original_page(binary, profile):
+    create_profile(profile, source="continuous-pages.pdf")
+    with launch(binary, profile) as terminal:
         terminal.image()
-        terminal.send(b"v")
-        terminal.wait(b"Landscape page")
+        terminal.send(WHEEL_DOWN_PAPER)
+        moved = terminal.wait(lambda data: kitty_row(1) in data and viewport_frame(data))
+        assert graphic(moved) is None
+
+        terminal.send(WHEEL_UP_PAPER)
+        restored = terminal.wait(lambda data: kitty_row(0) in data and viewport_frame(data))
+        assert graphic(restored) is None
+        terminal.quit()
+
+
+def test_help_does_not_retire_or_reupload_displayed_pages(binary, profile):
+    create_profile(profile, source="continuous-pages.pdf")
+    with launch(binary, profile, rows=50, columns=160) as terminal:
+        terminal.image()
+        terminal.send(b"\x18z")
+        terminal.image()
+
+        terminal.send(b"\x18?")
+        overlay = terminal.wait(lambda data: b"Keybindings" in data and FRAME_END in data)
+        assert b"a=d" not in overlay
+        assert graphic(overlay) is None
+
+        terminal.send(b"\x1b")
+        restored = terminal.wait(viewport_frame)
+        assert graphic(restored) is None
+        terminal.quit()
+
+
+def test_herdr_uses_kitty_without_opt_in(binary, profile):
+    create_profile(profile, page=2)
+    with launch(binary, profile, herdr=True, reply=KITTY_WITHOUT_CELL_SIZE) as terminal:
+        pixels = terminal.image()
+        green = sum(g > r and g > b for r, g, b, _ in zip(*[iter(pixels)] * 4))
+        assert green > 100, "Expected the landscape figure's green pixels"
+        terminal.quit()
+
+
+def test_text_extraction_failure_keeps_the_raster_reader(binary, profile):
+    create_profile(profile)
+    shim = profile / "shim"
+    shim.mkdir()
+    wrapper = shim / "pdftotext"
+    wrapper.write_text("#!/bin/sh\nexit 29\n")
+    wrapper.chmod(0o755)
+
+    with launch(binary, profile, shim=shim, reply=STATUS_REPLY) as terminal:
+        frame = terminal.wait("▀".encode())
+        assert b"Portrait page" not in frame
+        assert graphic(frame) is None
         terminal.quit()
 
 
@@ -273,13 +333,18 @@ def test_tmux_passthrough(binary, profile):
     for inherited, setting in ((True, "all"), (False, "off")):
         base = ["tmux", "-L", f"dactyl-pdf-pty-{os.getpid()}-{setting}", "-f", str(config)]
         command = shlex.join([str(binary), str(profile)])
-        command += '; printf "\\nDACTYL_EXIT=%s\\n" "$?"; IFS= read -r unused'
+        command += '; printf "\nDACTYL_EXIT=%s\n" "$?"; IFS= read -r unused'
         if not inherited:
             command = 'tmux set-option -p -t "$TMUX_PANE" allow-passthrough off; ' + command
+
+        # Do not start Dactyl's one-shot capability query before the tmux client attaches.
+        command = 'printf "PTY attached\n"; IFS= read -r start; ' + command
 
         try:
             with run_in_pty([*base, "new-session", "-s", "graphics", command],
                             environment, rows=20, columns=108) as (terminal, process):
+                terminal.wait(b"PTY attached")
+                terminal.send(b"\r")
                 if inherited:
                     terminal.wait(PROBE)
                     terminal.send(KITTY_REPLY)
@@ -292,7 +357,7 @@ def test_tmux_passthrough(binary, profile):
                 if inherited:
                     terminal.wait(lambda data: graphic(data, frame_end=KITTY_PLACEHOLDER))
                 else:
-                    fallback = terminal.wait(b"Portrait page")
+                    fallback = terminal.wait("▀".encode())
                     assert graphic(fallback) is None
 
                 terminal.send(b"q")
@@ -345,7 +410,7 @@ def test_tmux_background_preserves_sibling_options(binary, profile):
         assert_tmux_passthrough(base, "all", inherited=True, pane=background)
 
         tmux("send-keys", "-t", background, "C-x", "p", "Enter")
-        wait_for_pane(background, "Portrait page")
+        wait_for_pane(background, "▀")
         tmux("send-keys", "-t", background, "q")
         wait_for_pane(background, "DACTYL_EXIT=0")
         assert_tmux_passthrough(base, "off", inherited=False, pane=foreground)
@@ -371,7 +436,10 @@ if __name__ == "__main__":
         directory = Path(temporary)
         runner = build_fixture_runner(directory)
         tmux_tests = (test_tmux_passthrough, test_tmux_background_preserves_sibling_options)
-        for test in (test_retry, test_resume, test_herdr_opt_in, *tmux_tests):
+        for test in (test_retry, test_resume, test_native_seam_contains_both_image_only_pages,
+                     test_wheel_advances_and_reverses_the_original_page,
+                     test_help_does_not_retire_or_reupload_displayed_pages, test_herdr_uses_kitty_without_opt_in,
+                     test_text_extraction_failure_keeps_the_raster_reader, *tmux_tests):
             if sys.argv[1:] and test.__name__ not in sys.argv[1:]:
                 continue
 

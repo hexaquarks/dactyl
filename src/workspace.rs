@@ -18,7 +18,7 @@ use std::cell::{Cell, RefCell};
 use std::io::{self, Write};
 use std::path::PathBuf;
 
-use crossterm::event::{KeyCode, KeyEvent};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use directories::ProjectDirs;
 use ratatui::{Frame, layout::Rect};
 
@@ -144,7 +144,7 @@ impl Workspace {
         self.focus_pane(Focus::Content);
     }
 
-    /// The active paper, its cached PDF and text, and the current physical reading position.
+    /// The active paper, its cached PDF, and the current physical reading position.
     pub fn active_document(&self) -> Option<(&Paper, &PdfDocument, ReadingPosition)> {
         self.reader.as_ref().and_then(ready_document)
     }
@@ -172,20 +172,25 @@ impl Workspace {
             return false;
         }
 
+        let Some(loads) = &mut self.pdf_loads else {
+            return false;
+        };
+
         let reader = self.reader.as_mut().filter(|reader| reader.is_loading());
         let selected = reader.as_ref().map(|reader| &reader.paper.id);
-        let outcome = self
-            .pdf_loads
-            .as_mut()
-            .and_then(|loads| loads.poll(selected));
+        let outcome = loads.poll(selected);
 
-        if let (Some(reader), Some(outcome)) = (reader, outcome) {
+        let Some(reader) = reader else {
+            return false;
+        };
+
+        if let Some(outcome) = outcome {
             let resume = self.dashboard.position(&reader.paper.id);
             reader.finish_open(outcome, resume);
             return true;
         }
 
-        false
+        reader.set_downloading(loads.is_downloading(&reader.paper.id))
     }
 
     pub fn take_discovery_update(&mut self) -> Option<Request> {
@@ -226,11 +231,20 @@ impl Workspace {
 
     fn handle_assistant_key(&mut self, key: KeyEvent) -> bool {
         let document = self.reader.as_ref().and_then(ready_document);
+        let displayed = self.graphics.get_mut().displayed_position();
+        let requests_evidence = matches!(
+            (key.code, key.modifiers),
+            (KeyCode::Enter, KeyModifiers::NONE) | (KeyCode::Char('e'), KeyModifiers::CONTROL)
+        );
         let evidence = document.map(|(paper, document, position)| PaperEvidence {
             id: &paper.id,
             title: &paper.title,
-            current_page: position.page,
-            pages: document.pages(),
+            current_page: displayed.unwrap_or(position).page,
+            pages: if requests_evidence {
+                document.pages()
+            } else {
+                &[]
+            },
         });
 
         self.assistant.handle_key(key, evidence)

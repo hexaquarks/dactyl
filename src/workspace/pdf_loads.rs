@@ -1,5 +1,9 @@
 use std::io;
-use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+    mpsc::{self, Receiver, TryRecvError},
+};
 use std::thread;
 
 use crate::paper::{Paper, PaperId};
@@ -36,6 +40,7 @@ enum LoadScope {
 struct LoadJob {
     request: LoadRequest,
     scope: LoadScope,
+    downloading: Arc<AtomicBool>,
     // A cache-only job returns None when opening the PDF needs a download.
     results: Receiver<io::Result<Option<PdfDocument>>>,
 }
@@ -103,6 +108,12 @@ impl PdfLoads {
         selected_result
     }
 
+    pub(super) fn is_downloading(&self, paper: &PaperId) -> bool {
+        self.active
+            .iter()
+            .any(|job| &job.request.id == paper && job.downloading.load(Ordering::Relaxed))
+    }
+
     fn start_queued(&mut self) {
         let Some(request) = &self.queued else {
             return;
@@ -136,22 +147,30 @@ impl PdfLoads {
         let worker = finished.clone();
         let cache = self.cache.clone();
         let job_request = request.clone();
+        let downloading = Arc::new(AtomicBool::new(false));
+        let worker_downloading = Arc::clone(&downloading);
 
         let spawn = thread::Builder::new()
             .name("paper-pdf".into())
             .spawn(move || {
-                let outcome = match (scope, request.mode) {
-                    (LoadScope::CacheOnly, mode) => {
-                        cache.open_cached(&request.id, matches!(mode, LoadMode::Retry))
-                    }
-                    (LoadScope::DownloadAllowed, LoadMode::Open) => {
-                        cache.open(&request.id, &request.url).map(Some)
-                    }
-                    (LoadScope::DownloadAllowed, LoadMode::Retry) => {
-                        cache.retry(&request.id, &request.url).map(Some)
+                let repair = matches!(request.mode, LoadMode::Retry);
+                let outcome = match scope {
+                    LoadScope::CacheOnly => cache.open_cached(&request.id, repair),
+                    LoadScope::DownloadAllowed => {
+                        let download_started = || worker_downloading.store(true, Ordering::Relaxed);
+                        cache
+                            .open_for_reader(&request.id, &request.url, repair, download_started)
+                            .map(Some)
                     }
                 };
-                let _ = worker.send(outcome);
+
+                // The reader can rasterize as soon as the original PDF is open.
+                let evidence = outcome.as_ref().ok().and_then(Option::as_ref).cloned();
+                if worker.send(outcome).is_ok()
+                    && let Some(document) = evidence
+                {
+                    document.pages();
+                }
             });
         if let Err(error) = spawn {
             let message = format!("Could not start the PDF reader: {error}");
@@ -161,6 +180,7 @@ impl PdfLoads {
         self.active.push(LoadJob {
             request: job_request,
             scope,
+            downloading,
             results,
         });
     }

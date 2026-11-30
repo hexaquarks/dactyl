@@ -6,14 +6,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use image::{
-    DynamicImage, ImageReader, Limits, Rgb, RgbImage,
-    imageops::{self, FilterType},
-};
-use ratatui::layout::Size;
-use ratatui_image::FontSize;
+use image::{DynamicImage, ImageReader, Limits};
 
-use super::PageSource;
+use super::worker::PageSource;
 
 pub(super) const MAX_IMAGE_EDGE_PIXELS: u32 = 1600;
 const POPPLER_ROUNDING_PIXELS: u32 = 1;
@@ -36,7 +31,6 @@ pub(super) fn render(source: &PageSource, cancelled: &AtomicBool) -> io::Result<
             &page,
             "-singlefile",
             "-cropbox",
-            "-png",
             "-scale-to",
         ])
         .arg(MAX_IMAGE_EDGE_PIXELS.to_string())
@@ -62,14 +56,16 @@ pub(super) fn render(source: &PageSource, cancelled: &AtomicBool) -> io::Result<
     limits.max_image_width = Some(max_decoded_edge);
     limits.max_image_height = Some(max_decoded_edge);
 
-    let mut png = ImageReader::open(output.with_extension("png")).map_err(|error| {
+    // Poppler's default PPM avoids compressing a temporary file that we immediately decode.
+    let mut reader = ImageReader::open(output.with_extension("ppm")).map_err(|error| {
         io::Error::new(
             error.kind(),
             format!("pdftoppm did not produce page {page}: {error}"),
         )
     })?;
-    png.limits(limits);
-    png.decode()
+    reader.limits(limits);
+    reader
+        .decode()
         .map_err(|error| io::Error::other(format!("Could not decode PDF page {page}: {error}")))
 }
 
@@ -120,81 +116,5 @@ impl Drop for RasterProcess {
         // Reap the subprocess on cancellation, timeout, or a failed status check.
         let _ = self.0.kill();
         let _ = self.0.wait();
-    }
-}
-
-pub(super) struct PageSlice {
-    pub(super) cells: Size,
-    pub(super) source_y: u32,
-    pub(super) source_height: u32,
-    pub(super) max_scroll_row: u32,
-    image_height: u32,
-}
-
-impl PageSlice {
-    pub(super) fn new(
-        source: Size,
-        area: Size,
-        cell: FontSize,
-        requested_row: u32,
-    ) -> Option<Self> {
-        if source.width == 0 || source.height == 0 || cell.width == 0 || cell.height == 0 {
-            return None;
-        }
-
-        let cell_width = u32::from(cell.width);
-        let cell_height = u32::from(cell.height);
-        let columns = u32::from(area.width).min(MAX_IMAGE_EDGE_PIXELS / cell_width);
-        let view_rows = u32::from(area.height).min(MAX_IMAGE_EDGE_PIXELS / cell_height);
-        if columns == 0 || view_rows == 0 {
-            return None;
-        }
-
-        let source_width = u32::from(source.width);
-        let source_height = u32::from(source.height);
-        let image_width = columns * cell_width;
-        let page_height = (source_height * image_width).div_ceil(source_width);
-        let view_height = view_rows * cell_height;
-        let max_offset = page_height.saturating_sub(view_height);
-
-        let max_scroll_row = max_offset.div_ceil(cell_height);
-        let scroll_row = requested_row.min(max_scroll_row);
-        // Clamp the last scroll step to the bottom edge even when it falls midway through a cell.
-        let offset = (scroll_row * cell_height).min(max_offset);
-        let image_height = (page_height - offset).min(view_height);
-
-        // Map the viewport back to the raster and include every pixel touching its bounds.
-        let source_y = offset * source_width / image_width;
-        let source_end = ((offset + image_height) * source_width)
-            .div_ceil(image_width)
-            .min(source_height);
-
-        let rows = image_height.div_ceil(cell_height);
-        Some(Self {
-            cells: Size::new(columns as u16, rows as u16),
-            source_y,
-            source_height: source_end - source_y,
-            max_scroll_row,
-            image_height,
-        })
-    }
-
-    pub(super) fn image(&self, source: &DynamicImage, cell: FontSize) -> DynamicImage {
-        let width = u32::from(self.cells.width) * u32::from(cell.width);
-        let height = u32::from(self.cells.height) * u32::from(cell.height);
-
-        let visible = source
-            .crop_imm(0, self.source_y, source.width(), self.source_height)
-            .resize_exact(width, self.image_height, FilterType::Triangle)
-            .into_rgb8();
-
-        if visible.height() == height {
-            return DynamicImage::ImageRgb8(visible);
-        }
-
-        // Complete the partial bottom cell with paper background to preserve the aspect ratio.
-        let mut aligned = RgbImage::from_pixel(width, height, Rgb([255; 3]));
-        imageops::replace(&mut aligned, &visible, 0, 0);
-        DynamicImage::ImageRgb8(aligned)
     }
 }

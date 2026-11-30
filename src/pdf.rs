@@ -1,7 +1,8 @@
 use std::fs;
 use std::io::{self, BufReader, BufWriter, Write};
-use std::path::{Path, PathBuf};
+use std::path::{self, Path, PathBuf};
 use std::process::Command;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use reqwest::{Url, blocking::Client};
@@ -13,6 +14,8 @@ use crate::paper_files;
 
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(45);
 const PDF_OPEN_ERROR: i32 = 1;
+// pdfinfo treats an end page above its page count as the last physical page.
+const ALL_PDF_PAGES: &str = "2147483647";
 const PDF_PAGE_BREAK: char = '\x0c';
 
 #[derive(Clone, Debug)]
@@ -26,11 +29,7 @@ impl PdfCache {
     }
 
     pub fn open(&self, id: &PaperId, url: &str) -> io::Result<PdfDocument> {
-        self.load(id, url, false)
-    }
-
-    pub(crate) fn retry(&self, id: &PaperId, url: &str) -> io::Result<PdfDocument> {
-        self.load(id, url, true)
+        self.open_for_reader(id, url, false, || {})
     }
 
     /// Read the local PDF, or report that opening it would require a download.
@@ -45,7 +44,13 @@ impl PdfCache {
         }
     }
 
-    fn load(&self, id: &PaperId, url: &str, repair: bool) -> io::Result<PdfDocument> {
+    pub(crate) fn open_for_reader(
+        &self,
+        id: &PaperId,
+        url: &str,
+        repair: bool,
+        download_started: impl FnOnce(),
+    ) -> io::Result<PdfDocument> {
         let (path, corrupt_digest) = match self.plan_open(id, repair)? {
             OpenPlan::Cached(document) => return Ok(document),
             OpenPlan::Download {
@@ -54,12 +59,13 @@ impl PdfCache {
             } => (path, corrupt_digest),
         };
 
-        let (staged, text) = self.stage_download(id, url)?;
+        download_started();
+        let (staged, dimensions) = self.stage_download(id, url)?;
         if let Some(digest) = corrupt_digest {
-            return replace_corrupt_pdf(path, &digest, staged, text);
+            return replace_corrupt_pdf(path, &digest, staged, dimensions);
         }
 
-        publish_new_pdf(path, staged, text)
+        publish_new_pdf(path, staged, dimensions)
     }
 
     fn plan_open(&self, id: &PaperId, repair: bool) -> io::Result<OpenPlan> {
@@ -85,20 +91,17 @@ impl PdfCache {
         &self,
         id: &PaperId,
         url: &str,
-    ) -> io::Result<(NamedTempFile, ExtractedText)> {
+    ) -> io::Result<(NamedTempFile, Vec<PageDimensions>)> {
         fs::create_dir_all(&self.directory)?;
         let mut staged = NamedTempFile::new_in(&self.directory)?;
 
         let url = versioned_url(id, url)?;
         download(url, &mut staged)?;
 
-        let text = ExtractedText {
-            pages: extract_text(staged.path())?,
-            pdf_digest: pdf_digest(staged.path())?,
-        };
+        let dimensions = read_page_dimensions(staged.path())?;
         staged.as_file().sync_all()?;
 
-        Ok((staged, text))
+        Ok((staged, dimensions))
     }
 }
 
@@ -110,21 +113,161 @@ enum OpenPlan {
     },
 }
 
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct PdfDocument {
     path: PathBuf,
-    pages: Vec<String>,
+    dimensions: Arc<[PageDimensions]>,
+    evidence: Arc<OnceLock<Vec<String>>>,
 }
 
 impl PdfDocument {
+    fn new(path: PathBuf, dimensions: Vec<PageDimensions>) -> Self {
+        Self {
+            path,
+            dimensions: dimensions.into(),
+            evidence: Arc::default(),
+        }
+    }
+
     pub fn path(&self) -> &Path {
         &self.path
     }
 
-    /// Entries are in physical PDF order, including pages with no extractable text.
-    pub fn pages(&self) -> &[String] {
-        &self.pages
+    pub fn page_count(&self) -> usize {
+        self.dimensions.len()
     }
+
+    pub(crate) fn dimensions(&self) -> &[PageDimensions] {
+        &self.dimensions
+    }
+
+    /// Assistant evidence in physical page order. Empty pages keep their original index.
+    pub fn pages(&self) -> &[String] {
+        self.evidence
+            .get_or_init(|| self.load_evidence().unwrap_or_default())
+    }
+
+    fn load_evidence(&self) -> io::Result<Vec<String>> {
+        let pdf_digest = pdf_digest(&self.path)?;
+        if let Some(text) = ExtractedText::read(&self.path)
+            && text.pdf_digest == pdf_digest
+            && text.pages.len() == self.page_count()
+        {
+            return Ok(text.pages);
+        }
+
+        let mut pages = extract_text(&self.path)?;
+        pages.resize(self.page_count(), String::new());
+        let text = ExtractedText { pdf_digest, pages };
+
+        // A missing or damaged sidecar never affects the original PDF.
+        let _ = text.write(&self.path);
+
+        Ok(text.pages)
+    }
+}
+
+impl PartialEq for PdfDocument {
+    fn eq(&self, other: &Self) -> bool {
+        self.path == other.path && self.dimensions == other.dimensions
+    }
+}
+
+impl Eq for PdfDocument {}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct PageDimensions {
+    pub(crate) height_over_width: f64,
+}
+
+fn read_page_dimensions(path: &Path) -> io::Result<Vec<PageDimensions>> {
+    let output = Command::new("pdfinfo")
+        .env("LC_ALL", "C")
+        .args(["-f", "1", "-l", ALL_PDF_PAGES, "-box"])
+        .arg(path::absolute(path)?)
+        .output()
+        .map_err(|error| io::Error::other(format!("Could not run Poppler pdfinfo: {error}")))?;
+
+    if !output.status.success() {
+        let details = String::from_utf8_lossy(&output.stderr);
+        let reason = details.lines().next().unwrap_or("pdfinfo failed");
+        // Open errors can also mean a password or inaccessible file. Only repair syntax failures.
+        let corrupt = output.status.code() == Some(PDF_OPEN_ERROR)
+            && details
+                .lines()
+                .any(|line| line.starts_with("Syntax Error:"));
+        let kind = if corrupt {
+            io::ErrorKind::InvalidData
+        } else {
+            io::ErrorKind::Other
+        };
+
+        return Err(io::Error::new(
+            kind,
+            format!("Could not open PDF: {reason}"),
+        ));
+    }
+
+    let information = String::from_utf8_lossy(&output.stdout);
+    parse_dimensions(&information)
+        .ok_or_else(|| io::Error::other("Could not determine PDF page dimensions"))
+}
+
+fn parse_dimensions(information: &str) -> Option<Vec<PageDimensions>> {
+    let count: usize = information
+        .lines()
+        .find_map(|line| line.strip_prefix("Pages:"))?
+        .trim()
+        .parse()
+        .ok()?;
+    if count == 0 {
+        return None;
+    }
+
+    let mut rotations = vec![false; count];
+    let mut crop_boxes = vec![None; count];
+    for line in information.lines() {
+        let Some((attribute, values)) = line.split_once(':') else {
+            continue;
+        };
+        let mut words = attribute.split_whitespace();
+        if words.next() != Some("Page") {
+            continue;
+        }
+
+        let index = words.next()?.parse::<usize>().ok()?.checked_sub(1)?;
+        match words.next() {
+            Some("rot") => {
+                let rotation: i16 = values.trim().parse().ok()?;
+                *rotations.get_mut(index)? = rotation.rem_euclid(180) == 90;
+            }
+            Some("CropBox") => {
+                *crop_boxes.get_mut(index)? = crop_box_ratio(values);
+            }
+            _ => {}
+        }
+    }
+
+    crop_boxes
+        .into_iter()
+        .zip(rotations)
+        .map(|(ratio, rotated)| {
+            let ratio = ratio?;
+            let height_over_width = if rotated { ratio.recip() } else { ratio };
+            Some(PageDimensions { height_over_width })
+        })
+        .collect()
+}
+
+fn crop_box_ratio(values: &str) -> Option<f64> {
+    let mut coordinates = values.split_whitespace();
+    let mut coordinate = || coordinates.next()?.parse::<f64>().ok();
+    let (left, bottom, right, top) = (coordinate()?, coordinate()?, coordinate()?, coordinate()?);
+    let width = right - left;
+    let height = top - bottom;
+    let ratio = height / width;
+
+    (width > 0.0 && height > 0.0 && ratio.is_finite() && ratio > 0.0).then_some(ratio)
 }
 
 enum CachedPdf {
@@ -142,44 +285,24 @@ impl CachedPdf {
 }
 
 fn read_cached_pdf(path: PathBuf) -> io::Result<CachedPdf> {
-    let digest = pdf_digest(&path)?;
-    if let Some(text) = ExtractedText::read(&path)
-        && text.pdf_digest == digest
-        && !text.pages.is_empty()
-    {
-        return Ok(CachedPdf::Ready(PdfDocument {
-            path,
-            pages: text.pages,
-        }));
-    }
+    match read_page_dimensions(&path) {
+        Ok(dimensions) => Ok(CachedPdf::Ready(PdfDocument::new(path, dimensions))),
+        Err(error) if error.kind() == io::ErrorKind::InvalidData => {
+            let digest = pdf_digest(&path)?;
 
-    match extract_text(&path) {
-        Ok(pages) => {
-            let text = ExtractedText {
-                pdf_digest: digest,
-                pages,
-            };
-            Ok(CachedPdf::Ready(text.into_document(path)))
+            Ok(CachedPdf::Corrupt { digest, error })
         }
-        Err(error) => {
-            let kind = error.kind();
-            let error = io::Error::new(kind, format!("{error} (cached PDF: {})", path.display()));
-            if kind == io::ErrorKind::InvalidData {
-                Ok(CachedPdf::Corrupt { digest, error })
-            } else {
-                Err(error)
-            }
-        }
+        Err(error) => Err(error),
     }
 }
 
 fn publish_new_pdf(
     path: PathBuf,
     staged: NamedTempFile,
-    text: ExtractedText,
+    dimensions: Vec<PageDimensions>,
 ) -> io::Result<PdfDocument> {
     match staged.persist_noclobber(&path) {
-        Ok(_) => Ok(text.into_document(path)),
+        Ok(_) => Ok(PdfDocument::new(path, dimensions)),
         Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => {
             read_cached_pdf(path)?.into_result()
         }
@@ -191,7 +314,7 @@ fn replace_corrupt_pdf(
     path: PathBuf,
     corrupt_digest: &str,
     staged: NamedTempFile,
-    text: ExtractedText,
+    dimensions: Vec<PageDimensions>,
 ) -> io::Result<PdfDocument> {
     let lock = fs::File::options()
         .write(true)
@@ -204,11 +327,11 @@ fn replace_corrupt_pdf(
     match pdf_digest(&path) {
         Ok(digest) if digest == corrupt_digest => {
             staged.persist(&path).map_err(|error| error.error)?;
-            Ok(text.into_document(path))
+            Ok(PdfDocument::new(path, dimensions))
         }
         Ok(_) => read_cached_pdf(path)?.into_result(),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            publish_new_pdf(path, staged, text)
+            publish_new_pdf(path, staged, dimensions)
         }
         Err(error) => Err(error),
     }
@@ -225,16 +348,6 @@ impl ExtractedText {
         let cached = fs::File::open(pdf_path.with_extension("text.json")).ok()?;
 
         serde_json::from_reader(BufReader::new(cached)).ok()
-    }
-
-    fn into_document(self, path: PathBuf) -> PdfDocument {
-        // The sidecar is derived. It can be missing or damaged while the PDF is still readable.
-        let _ = self.write(&path);
-
-        PdfDocument {
-            path,
-            pages: self.pages,
-        }
     }
 
     fn write(&self, pdf_path: &Path) -> io::Result<()> {
@@ -307,24 +420,7 @@ fn extract_text(path: &Path) -> io::Result<Vec<String>> {
         })?;
 
     if !output.status.success() {
-        let details = String::from_utf8_lossy(&output.stderr);
-        let reason = details.lines().find(|line| !line.trim().is_empty());
-        let reason = reason.unwrap_or("pdftotext exited unsuccessfully");
-        // An open error can also mean a password or inaccessible file. Require a syntax
-        // diagnostic before letting Retry replace the original.
-        let has_syntax_error = details
-            .lines()
-            .any(|line| line.starts_with("Syntax Error:"));
-        let invalid_pdf = output.status.code() == Some(PDF_OPEN_ERROR) && has_syntax_error;
-        let kind = if invalid_pdf {
-            io::ErrorKind::InvalidData
-        } else {
-            io::ErrorKind::Other
-        };
-        return Err(io::Error::new(
-            kind,
-            format!("Could not extract PDF text: {reason}"),
-        ));
+        return Err(io::Error::other("Could not extract PDF text"));
     }
 
     let text = String::from_utf8(output.stdout).map_err(io::Error::other)?;

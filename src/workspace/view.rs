@@ -246,9 +246,14 @@ fn draw_chat(frame: &mut Frame, area: Rect, workspace: &Workspace) {
     }
 
     let focused = workspace.focus == Focus::Assistant;
-    let current_page = workspace
-        .active_document()
-        .map(|(_, _, position)| position.page);
+    let current_page = workspace.active_document().map(|(_, _, requested)| {
+        workspace
+            .graphics
+            .borrow()
+            .displayed_position()
+            .unwrap_or(requested)
+            .page
+    });
     let inner = if workspace.assistant.feedback_fits(pane_content(area)) {
         draw_pane_border(frame, area, focused)
     } else {

@@ -12,7 +12,7 @@ use tempfile::TempDir;
 use time::OffsetDateTime;
 
 const PDF: &[u8] = include_bytes!("fixtures/physical-pages.pdf");
-const PAGE_ONE: &str = "An original fixture for the Dactyl PDF reader.";
+const PAGE_ONE: &str = "Page 1 / 3";
 const WAIT_FOR_WORKER: Duration = Duration::from_secs(5);
 const POLL_INTERVAL: Duration = Duration::from_millis(5);
 const SCREEN_WIDTH: u16 = 120;
@@ -26,21 +26,21 @@ fn reader_keys_turn_pages_scroll_and_return_to_the_dashboard() {
 
     wait_for_screen(&mut workspace, PAGE_ONE);
     let ready = render(&workspace);
-    assert!(ready.contains("PDF current"));
+    assert!(ready.contains("2501.01234v1"));
     assert!(ready.contains(" Save  s "));
-    assert!(ready.contains(" PDF path  p "));
+    assert!(!ready.contains(" PDF path  p "));
 
     press(&mut workspace, KeyCode::Down);
-    assert_eq!(workspace.active_document().unwrap().2.line, 1);
-    assert!(!render(&workspace).contains(PAGE_ONE));
+    assert_eq!(workspace.active_document().unwrap().2.pdf_scroll_row, 1);
+    assert!(render(&workspace).contains(PAGE_ONE));
 
     press(&mut workspace, KeyCode::Right);
+    wait_for_screen(&mut workspace, "Page 2 / 3");
     let screen = render(&workspace);
-    assert!(screen.contains("Page 2 / 3"));
-    assert!(screen.contains("no extractable text"));
+    assert!(!screen.contains("extractable text"));
 
     press(&mut workspace, KeyCode::PageDown);
-    assert!(render(&workspace).contains("The third physical page"));
+    wait_for_screen(&mut workspace, "Page 3 / 3");
 
     press(&mut workspace, KeyCode::Esc);
     assert!(render(&workspace).contains("No saved papers"));
@@ -69,39 +69,25 @@ fn dashboard_reopens_the_saved_version_offline_with_page_and_scroll_position() {
 
     let saved = Library::new(profile.library_dir()).load().unwrap();
     assert_eq!(saved.entries().len(), 1);
-    assert_eq!(
-        saved.position(&first.id),
-        Some(ReadingPosition {
-            page: 1,
-            line: 2,
-            wrapped_line: 0,
-            pdf_scroll_row: 0,
-        })
-    );
+    let position = saved.position(&first.id).unwrap();
+    assert_eq!(position.page, 1);
+    assert_eq!(position.pdf_scroll_row, 2);
+    assert!(position.pdf_scroll_page_rows > position.pdf_scroll_row);
 
     let mut restarted = profile.workspace();
     wait_for_screen(&mut restarted, "Galaxy paper");
     press(&mut restarted, KeyCode::Tab);
     press(&mut restarted, KeyCode::Down);
     press(&mut restarted, KeyCode::Enter);
-    wait_for_screen(&mut restarted, "Reading-order body line 02.");
+    wait_for_screen(&mut restarted, PAGE_ONE);
 
-    let (paper, _, position) = restarted.active_document().unwrap();
+    let (paper, _, restored) = restarted.active_document().unwrap();
     assert_eq!(paper.id, first.id);
-    assert_eq!(
-        position,
-        ReadingPosition {
-            page: 1,
-            line: 2,
-            wrapped_line: 0,
-            pdf_scroll_row: 0,
-        }
-    );
-    assert!(!render(&restarted).contains("Reading-order body line 01."));
+    assert_eq!(restored, position);
 }
 
 #[test]
-fn the_reader_can_retry_a_failed_open_and_displays_the_cached_path() {
+fn the_reader_can_retry_a_failed_open_with_the_cached_pdf() {
     let profile = TestProfile::new();
     let mut workspace = profile.workspace();
     let mut paper = profile.paper("Unavailable paper", 1);
@@ -112,10 +98,30 @@ fn the_reader_can_retry_a_failed_open_and_displays_the_cached_path() {
     fs::write(profile.cache_dir().join("2501.02345v1.pdf"), PDF).unwrap();
     press(&mut workspace, KeyCode::Char('r'));
     wait_for_screen(&mut workspace, PAGE_ONE);
+    assert_eq!(
+        workspace.active_document().unwrap().0.id,
+        PaperId::new("2501.02345", NonZeroU32::MIN)
+    );
+}
 
-    press(&mut workspace, KeyCode::Char('p'));
-    let screen = render(&workspace);
-    assert!(screen.contains("2501.02345v1.pdf"));
+#[test]
+fn vertical_scroll_crosses_physical_pages_and_reverses_at_the_document_edges() {
+    let profile = TestProfile::new();
+    let mut workspace = profile.workspace();
+    workspace.open(profile.paper("Galaxy paper", 1));
+    wait_for_screen(&mut workspace, PAGE_ONE);
+
+    for _ in 0..200 {
+        press(&mut workspace, KeyCode::Down);
+    }
+    assert_eq!(workspace.active_document().unwrap().2.page, 3);
+
+    for _ in 0..200 {
+        press(&mut workspace, KeyCode::Up);
+    }
+    let position = workspace.active_document().unwrap().2;
+    assert_eq!(position.page, 1);
+    assert_eq!(position.pdf_scroll_row, 0);
 }
 
 #[test]
@@ -126,31 +132,15 @@ fn compact_reader_keeps_page_controls_and_can_return_to_dashboard() {
     wait_for_screen(&mut workspace, PAGE_ONE);
 
     press(&mut workspace, KeyCode::Right);
+    wait_for_screen(&mut workspace, "Page 2 / 3");
     let compact = render_at(&workspace, 40, 12);
     assert!(compact.contains("Page 2 / 3"));
-    assert!(compact.contains("no extractable text"));
+    assert!(!compact.contains("extractable text"));
     assert!(compact.contains("Save"));
 
     press(&mut workspace, KeyCode::Esc);
     let dashboard = render_at(&workspace, 40, 12);
     assert!(dashboard.contains("No saved papers"));
-}
-
-#[test]
-fn narrow_reader_scrolls_through_wrapped_text_before_advancing_a_source_line() {
-    let profile = TestProfile::new();
-    let mut workspace = profile.workspace();
-    workspace.open(profile.paper("Galaxy paper", 1));
-    wait_for_screen(&mut workspace, PAGE_ONE);
-
-    let initial = render_at(&workspace, 16, 7);
-    assert!(initial.contains("An original"));
-
-    press(&mut workspace, KeyCode::Down);
-    let scrolled = render_at(&workspace, 16, 7);
-    assert!(!scrolled.contains("An original"));
-    assert!(scrolled.contains("fixture for"));
-    assert_eq!(workspace.active_document().unwrap().2.line, 0);
 }
 
 #[test]
@@ -245,6 +235,22 @@ fn wait_for_screen(workspace: &mut Workspace, expected: &str) {
 }
 
 #[test]
+fn a_held_download_shows_progress_until_original_pixels_arrive() {
+    let profile = TestProfile::new();
+    let server = PdfServer::new();
+    let mut workspace = profile.workspace();
+    let paper = seed_uncached_paper(&profile, &server, 1);
+
+    workspace.open(paper);
+    let (_, connection) = server.accept();
+    wait_for_screen(&mut workspace, "Downloading PDF");
+
+    respond_pdf(connection, PDF);
+    wait_for_screen(&mut workspace, PAGE_ONE);
+    assert!(!render(&workspace).contains("Downloading PDF"));
+}
+
+#[test]
 fn a_slow_download_cannot_replace_a_newer_open_paper() {
     let profile = TestProfile::new();
     let mut workspace = profile.workspace();
@@ -261,9 +267,8 @@ fn a_slow_download_cannot_replace_a_newer_open_paper() {
 
     respond_pdf(connection, PDF);
 
-    let text_cache = slow_cache.with_extension("text.json");
     let deadline = Instant::now() + WAIT_FOR_WORKER;
-    while !text_cache.exists() {
+    while !slow_cache.exists() {
         assert!(
             Instant::now() < deadline,
             "Closing the paper stalled the PDF download"
@@ -271,7 +276,7 @@ fn a_slow_download_cannot_replace_a_newer_open_paper() {
         thread::sleep(POLL_INTERVAL);
     }
 
-    // The worker posts the completion after publishing its text cache.
+    // Give the superseded worker time to finish opening its cached PDF.
     let completion_window = Instant::now() + Duration::from_millis(50);
     while Instant::now() < completion_window {
         workspace.poll();
@@ -294,13 +299,13 @@ fn retry_replaces_a_corrupt_cached_pdf_only_after_validating_the_download() {
     fs::write(&original, corrupt).unwrap();
 
     workspace.open(paper);
-    wait_for_screen(&mut workspace, "Could not extract PDF text");
+    wait_for_screen(&mut workspace, "Could not open PDF");
     server.assert_no_request();
 
     press(&mut workspace, KeyCode::Char('r'));
     let (_, connection) = server.accept();
     respond_pdf(connection, b"This replacement is invalid");
-    wait_for_screen(&mut workspace, "Could not extract PDF text");
+    wait_for_screen(&mut workspace, "Could not open PDF");
     assert_eq!(fs::read(&original).unwrap(), corrupt);
 
     press(&mut workspace, KeyCode::Char('r'));
@@ -322,7 +327,7 @@ fn a_pending_repair_preserves_a_valid_copy_published_in_the_meantime() {
     fs::write(&original, b"Corrupt PDF").unwrap();
 
     workspace.open(paper);
-    wait_for_screen(&mut workspace, "Could not extract PDF text");
+    wait_for_screen(&mut workspace, "Could not open PDF");
     press(&mut workspace, KeyCode::Char('r'));
     let (_, connection) = server.accept();
 
@@ -428,7 +433,7 @@ fn a_six_row_reader_keeps_space_for_body_and_open_errors() {
 
     let ready = render_at(&workspace, 42, 6);
     assert!(ready.contains("Page 1 / 3"));
-    assert!(ready.contains("An original fixture"));
+    assert!(!ready.contains("An original fixture"));
 
     let unavailable = profile.paper(long_title, 2);
     fs::remove_file(profile.cache_dir().join(format!("{}.pdf", unavailable.id))).unwrap();

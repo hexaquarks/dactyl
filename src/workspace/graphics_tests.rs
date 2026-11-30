@@ -41,12 +41,10 @@ fn discovery_opens_pdf_graphics_and_restores_the_selected_result() {
     assert!(first.contains("Page 1 / 2"));
 
     press(&mut workspace, KeyCode::Right);
-    let flipped = render(&workspace);
-    assert!(flipped.contains("Page 2 / 2"));
-    assert!(!flipped.contains(IMAGE_CELL));
-
-    let second = wait_for_pdf(&mut workspace);
-    assert!(second.contains("Page 2 / 2"));
+    let second = wait_for_frame(&mut workspace, |frame| {
+        frame.contains(IMAGE_CELL) && frame.contains("Page 2 / 2")
+    });
+    assert!(!second.contains("Landscape page"));
 
     let shortcut = KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL);
     let _ = workspace.handle_key(shortcut);
@@ -55,46 +53,31 @@ fn discovery_opens_pdf_graphics_and_restores_the_selected_result() {
         picker.contains("Discover") && picker.contains("Categories"),
         "{picker}"
     );
-    assert!(!picker.contains(IMAGE_CELL));
-    assert!(!picker.contains("Assistant"));
     let mut terminal_commands = Vec::new();
     workspace
         .flush_pdf_graphics(&mut terminal_commands)
         .unwrap();
-    assert!(
-        String::from_utf8(terminal_commands)
-            .unwrap()
-            .contains("a=d")
-    );
+    assert!(terminal_commands.is_empty());
     assert_eq!(workspace.active_document().unwrap().2.page, 2);
 
     press(&mut workspace, KeyCode::Tab);
     press(&mut workspace, KeyCode::Left);
     press(&mut workspace, KeyCode::Char('v'));
     let isolated = render(&workspace);
-    assert!(!isolated.contains(IMAGE_CELL));
+    assert!(isolated.contains("Discover"));
     assert_eq!(workspace.active_document().unwrap().2.page, 2);
 
     press(&mut workspace, KeyCode::Esc);
     assert!(wait_for_pdf(&mut workspace).contains("Page 2 / 2"));
 
-    press(&mut workspace, KeyCode::Char('v'));
-    let text = render(&workspace);
-    assert!(text.contains("Landscape page"));
-    assert!(!text.contains(IMAGE_CELL));
-
-    press(&mut workspace, KeyCode::Char('v'));
-    assert!(wait_for_pdf(&mut workspace).contains("Page 2 / 2"));
-
-    press(&mut workspace, KeyCode::Char('v'));
-    fs::remove_file(cached_pdf).unwrap();
-    press(&mut workspace, KeyCode::Char('v'));
-
-    let fallback = wait_for_frame(&mut workspace, |frame| {
-        frame.contains("PDF view unavailable")
-    });
-    assert!(fallback.contains("Landscape page"));
-    assert!(!fallback.contains(IMAGE_CELL));
+    for key in ['v', 'p'] {
+        press(&mut workspace, KeyCode::Char(key));
+        let frame = render(&workspace);
+        assert!(frame.contains(IMAGE_CELL));
+        assert!(!frame.contains("Landscape page"));
+        assert!(!frame.contains("PDF/Text"));
+        assert!(!frame.contains("Cached PDF"));
+    }
 
     press(&mut workspace, KeyCode::Esc);
     let results = render(&workspace);

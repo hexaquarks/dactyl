@@ -149,6 +149,7 @@ fn reopening_an_unchanged_pdf_reuses_its_extracted_text() {
     let opened = cache.open(&id, &url).unwrap();
     server.join().unwrap();
 
+    assert_eq!(opened.pages().len(), 3);
     let sidecar = opened.path().with_extension("text.json");
     let past = std::time::SystemTime::UNIX_EPOCH;
     fs::File::open(&sidecar)
@@ -159,7 +160,7 @@ fn reopening_an_unchanged_pdf_reuses_its_extracted_text() {
     let restarted = PdfCache::new(profile.path().to_path_buf());
     let reopened = restarted.open(&id, "offline").unwrap();
 
-    assert_eq!(opened, reopened);
+    assert_eq!(opened.pages(), reopened.pages());
     assert_eq!(fs::metadata(sidecar).unwrap().modified().unwrap(), past);
 }
 
@@ -180,7 +181,7 @@ fn a_changed_pdf_never_reuses_text_even_with_the_same_size_and_timestamp() {
         .unwrap();
 
     let error = cache.open(&id, "offline").unwrap_err();
-    assert!(error.to_string().contains("Could not extract PDF text"));
+    assert!(error.to_string().contains("Could not open PDF"));
 }
 
 #[test]
@@ -192,11 +193,12 @@ fn a_damaged_text_cache_is_rebuilt_from_the_pdf_offline() {
     let opened = cache.open(&id, &url).unwrap();
     server.join().unwrap();
 
+    assert_eq!(opened.pages().len(), 3);
     let sidecar = opened.path().with_extension("text.json");
     fs::write(&sidecar, b"{damaged").unwrap();
 
     let reopened = cache.open(&id, "offline").unwrap();
 
-    assert_eq!(opened, reopened);
+    assert_eq!(opened.pages(), reopened.pages());
     assert!(serde_json::from_slice::<serde_json::Value>(&fs::read(sidecar).unwrap()).is_ok());
 }
