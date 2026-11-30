@@ -16,7 +16,7 @@ use super::{
 
 impl Workspace {
     pub fn accepts_paste(&self) -> bool {
-        self.accepts_provider_paste() || self.chat_owns_paste()
+        self.accepts_provider_paste() || self.paper_pane_owns_paste()
     }
 
     pub fn accepts_provider_paste(&self) -> bool {
@@ -30,9 +30,14 @@ impl Workspace {
                 .handle_provider_dialog(Event::Paste(text), self.screen.get());
         }
 
-        if self.chat_owns_paste() {
+        if self.paper_pane_owns_paste() {
             self.cancel_pending_input();
-            self.assistant.paste_into_draft(&text);
+            if self.notes.visible {
+                self.notes.handle_paste(&text);
+            } else {
+                self.assistant.paste_into_draft(&text);
+            }
+
             return true;
         }
 
@@ -41,11 +46,11 @@ impl Workspace {
         false
     }
 
-    fn chat_owns_paste(&self) -> bool {
+    fn paper_pane_owns_paste(&self) -> bool {
         self.focus == Focus::Assistant
-            && !self.notes.visible
             && !self.overlay_open()
             && self.active_document().is_some()
+            && (!self.notes.visible || self.notes.has_editor())
     }
 
     pub fn handle_key(&mut self, key: KeyEvent) -> ControlFlow<()> {

@@ -41,6 +41,84 @@ fn autosave_writes_markdown_beside_the_pdf_after_a_pause() {
 }
 
 #[test]
+fn markdown_paste_autosaves_at_the_caret_as_one_edit() {
+    let profile = Profile::new();
+    let notes = profile.notes_path(1);
+    fs::write(&notes, "# Existing suffix").unwrap();
+    let mut workspace = profile.workspace();
+    open(&mut workspace, profile.paper(1));
+    toggle_notes(&mut workspace);
+    press(&mut workspace, KeyCode::Right);
+    press(&mut workspace, KeyCode::Right);
+
+    // Terminals can send LF, CRLF, or CR for a clipboard line break.
+    let clipboard = "Café review\r\n\r\tIndented λ note\n\n- Check page 2\r\n\r\n";
+    let expected = "# Café review\n\n\tIndented λ note\n\n- Check page 2\n\nExisting suffix";
+    assert!(workspace.accepts_paste());
+    assert!(workspace.handle_paste(clipboard.into()));
+    press_control(&mut workspace, 'u');
+    let after_undo = screen(&workspace);
+    assert!(!after_undo.contains("Café review"));
+    assert!(after_undo.contains("# Existing suffix"));
+    press_control(&mut workspace, 'r');
+
+    assert_eq!(fs::read(&notes).unwrap(), b"# Existing suffix");
+    wait_for(&mut workspace, |_| {
+        fs::read(&notes).unwrap() == expected.as_bytes()
+    });
+}
+
+#[test]
+fn notes_paste_requires_a_loaded_editor_with_focus_and_no_overlay() {
+    let profile = Profile::new();
+    let mut workspace = profile.workspace();
+    toggle_notes(&mut workspace);
+    assert!(!workspace.accepts_paste());
+
+    let notes = profile.notes_path(1);
+    fs::write(&notes, [0xff]).unwrap();
+    open(&mut workspace, profile.paper(1));
+    press_control(&mut workspace, 'j');
+    assert!(screen(&workspace).contains("Could not load notes"));
+    assert!(!workspace.accepts_paste());
+
+    fs::remove_file(&notes).unwrap();
+    press_control(&mut workspace, 's');
+    assert!(workspace.accepts_paste());
+
+    press(&mut workspace, KeyCode::Tab);
+    assert!(!workspace.accepts_paste());
+    assert!(!workspace.handle_paste("Paste outside Notes".into()));
+
+    press_control(&mut workspace, 'j');
+    press_control(&mut workspace, 'x');
+    press(&mut workspace, KeyCode::Char('?'));
+    assert!(screen(&workspace).contains("Keybindings"));
+    assert!(!workspace.accepts_paste());
+    assert!(!workspace.handle_paste("Paste under Help".into()));
+
+    press(&mut workspace, KeyCode::Esc);
+    assert!(workspace.accepts_paste());
+    workspace.flush_pending_notes().unwrap();
+    assert!(!notes.exists());
+}
+
+#[test]
+fn markdown_paste_discards_non_markdown_control_characters() {
+    let profile = Profile::new();
+    let mut workspace = profile.workspace();
+    open(&mut workspace, profile.paper(1));
+    toggle_notes(&mut workspace);
+
+    let clipboard = "# Observations\n\tλ\x1b\x07\u{009b}\x00\x7f note\n";
+    assert!(workspace.handle_paste(clipboard.into()));
+    press_control(&mut workspace, 's');
+
+    let saved = fs::read(profile.notes_path(1)).unwrap();
+    assert_eq!(saved, "# Observations\n\tλ note\n".as_bytes());
+}
+
+#[test]
 fn switching_versions_and_quitting_flush_pending_edits_for_an_offline_restart() {
     let profile = Profile::new();
     let first = profile.paper(1);
@@ -350,6 +428,13 @@ fn toggle_notes(workspace: &mut Workspace) {
 
 fn control(character: char) -> KeyEvent {
     KeyEvent::new(KeyCode::Char(character), KeyModifiers::CONTROL)
+}
+
+fn press_control(workspace: &mut Workspace, character: char) {
+    assert_eq!(
+        workspace.handle_key(control(character)),
+        ControlFlow::Continue(())
+    );
 }
 
 fn press(workspace: &mut Workspace, key: KeyCode) {
