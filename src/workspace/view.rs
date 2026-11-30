@@ -273,7 +273,7 @@ fn draw_paper(frame: &mut Frame, layout: &WorkspaceLayout, workspace: &Workspace
         );
     } else {
         let content = draw_title(frame, inner, library::TITLE, focused);
-        workspace.dashboard.draw(frame, content);
+        workspace.dashboard.draw(frame, content, focused);
     }
 }
 

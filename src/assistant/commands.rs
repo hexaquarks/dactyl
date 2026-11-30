@@ -1,11 +1,17 @@
+use std::cell::RefCell;
+
+use crossterm::event::{MouseEvent, MouseEventKind};
 use ratatui::{
     Frame,
-    layout::Rect,
+    layout::{Position, Rect},
     text::Line,
     widgets::{Clear, Paragraph},
 };
 
-use crate::theme;
+use crate::{
+    scrollbar::{ListRows, ListScroll, Scroll, clamp_selection},
+    theme,
+};
 
 const RESERVED_COMPOSER_ROWS: u16 = 4;
 
@@ -40,6 +46,7 @@ impl Command {
 pub(super) struct Suggestions {
     selected: usize,
     dismissed: bool,
+    scroll: RefCell<ListScroll>,
 }
 
 impl Suggestions {
@@ -85,18 +92,44 @@ impl Suggestions {
         self.dismissed = true;
     }
 
+    pub(super) fn cancel_drag(&mut self) {
+        self.scroll.get_mut().cancel_drag();
+    }
+
+    pub(super) fn mouse(&mut self, mouse: MouseEvent, chat: Rect, draft: &str, idle: bool) -> bool {
+        if !self.open(draft) {
+            self.cancel_drag();
+            return false;
+        }
+
+        if let Some(update) = self.scroll.get_mut().mouse(mouse) {
+            if let Scroll::To(window) = update {
+                self.selected = clamp_selection(self.selected, &window);
+            }
+            return true;
+        }
+
+        let point = Position::new(mouse.column, mouse.row);
+        let area = suggestion_area(chat, Self::matching(draft).len(), idle);
+        if !area.contains(point) {
+            return false;
+        }
+        match mouse.kind {
+            MouseEventKind::ScrollUp => self.advance(draft, false),
+            MouseEventKind::ScrollDown => self.advance(draft, true),
+            _ => return false,
+        }
+        true
+    }
+
     pub(super) fn draw(&self, frame: &mut Frame, chat: Rect, draft: &str, idle: bool) {
+        let mut scroll = self.scroll.borrow_mut();
+        scroll.clear_geometry();
         if chat.is_empty() {
             return;
         }
 
         let choices = Self::matching(draft);
-        let reserved = if idle {
-            1
-        } else {
-            RESERVED_COMPOSER_ROWS.min(chat.height / 2)
-        };
-
         if idle && !draft.is_empty() {
             let input = Rect::new(chat.x, chat.bottom() - 1, chat.width, 1);
             frame.render_widget(
@@ -108,20 +141,16 @@ impl Suggestions {
             return;
         }
 
-        let visible = (choices.len() as u16).min(chat.height.saturating_sub(reserved));
+        let area = suggestion_area(chat, choices.len(), idle);
         let selected = self.selected.min(choices.len() - 1);
-        let start = selected.saturating_sub(usize::from(visible.saturating_sub(1)));
-        let area = Rect::new(
-            chat.x,
-            chat.bottom() - reserved - visible,
-            chat.width,
-            visible,
-        );
+        let heights = ListRows::single_lines(choices.len(), area.height);
+        let window = scroll.visible(&heights, Some(selected));
 
         let rows: Vec<_> = choices
             .iter()
             .enumerate()
-            .skip(start)
+            .skip(window.start)
+            .take(window.len())
             .map(|(index, choice)| {
                 let active = index == selected;
                 let marker = if active { "›" } else { " " };
@@ -139,6 +168,26 @@ impl Suggestions {
             .collect();
 
         frame.render_widget(Clear, area);
-        frame.render_widget(Paragraph::new(rows).style(theme::dialog()), area);
+        frame.render_widget(
+            Paragraph::new(rows).style(theme::dialog()),
+            heights.body(area),
+        );
+        scroll.draw(frame, area, heights, window.start, true);
     }
+}
+
+fn suggestion_area(chat: Rect, choices: usize, idle: bool) -> Rect {
+    let reserved = if idle {
+        chat.height.min(1)
+    } else {
+        RESERVED_COMPOSER_ROWS.min(chat.height / 2)
+    };
+    let visible = (choices as u16).min(chat.height - reserved);
+
+    Rect::new(
+        chat.x,
+        chat.bottom() - reserved - visible,
+        chat.width,
+        visible,
+    )
 }

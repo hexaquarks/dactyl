@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEvent};
 use ratatui::{Frame, layout::Rect};
 use tokio::runtime::{Builder, Runtime};
 use tokio::sync::oneshot::{self, Receiver, error::TryRecvError};
@@ -222,6 +222,23 @@ impl Assistant {
                 self.command_draft(),
                 self.active_paper.is_none(),
             );
+        }
+    }
+
+    pub(crate) fn handle_command_mouse(&mut self, mouse: MouseEvent, chat: Rect) -> bool {
+        if self.is_pending() || !self.suggestions.open(self.command_draft()) {
+            return false;
+        }
+
+        let draft = self.command_draft().to_owned();
+        self.suggestions
+            .mouse(mouse, chat, &draft, self.active_paper.is_none())
+    }
+
+    pub(crate) fn cancel_list_drag(&mut self) {
+        self.suggestions.cancel_drag();
+        if let Some(dialog) = &mut self.provider_dialog {
+            dialog.cancel_drag();
         }
     }
 

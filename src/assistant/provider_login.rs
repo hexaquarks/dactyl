@@ -1,8 +1,9 @@
+use std::cell::RefCell;
 use std::future::Future;
 use std::sync::Arc;
 
 use crossterm::event::{
-    Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind,
+    Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 use ratatui::layout::{Position, Rect};
 use secrecy::SecretString;
@@ -11,6 +12,8 @@ use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 use zeroize::{Zeroize, Zeroizing};
+
+use crate::scrollbar::{ListScroll, Scroll, clamp_selection};
 
 use super::commands::Command;
 use super::provider::{AssistantError, DEFAULT_CODEX_MODEL};
@@ -86,6 +89,7 @@ pub(super) struct ProviderDialog {
     key_rejected: bool,
     models: Vec<String>,
     selected: usize,
+    scroll: RefCell<ListScroll>,
     message: String,
     job: Option<LoginJob>,
 }
@@ -118,6 +122,7 @@ impl ProviderDialog {
             key_rejected: false,
             models: Vec::new(),
             selected: 0,
+            scroll: RefCell::default(),
             message: String::new(),
             job: None,
         }
@@ -129,6 +134,10 @@ impl ProviderDialog {
             message: message.into(),
             ..Self::new()
         }
+    }
+
+    pub(super) fn cancel_drag(&mut self) {
+        self.scroll.get_mut().cancel_drag();
     }
 
     pub(super) fn accepts_key_paste(&self) -> bool {
@@ -189,39 +198,50 @@ impl ProviderDialog {
             Event::Key(key) if key.kind != KeyEventKind::Release => {
                 self.handle_key(key, settings, runtime)
             }
-            Event::Mouse(mouse) => match mouse.kind {
-                MouseEventKind::ScrollUp => {
-                    self.advance(false);
-                    false
-                }
-                MouseEventKind::ScrollDown => {
-                    self.advance(true);
-                    false
-                }
-                MouseEventKind::Down(MouseButton::Left) => {
-                    let (_, body) = self.layout(screen);
-                    let point = Position::new(mouse.column, mouse.row);
-                    if self.step == Step::Message {
-                        return self.close_button(body).contains(point);
-                    }
-
-                    let body = self.choice_area(body);
-                    if !body.contains(point) {
-                        return false;
-                    }
-
-                    let selection =
-                        self.first_visible(body.height) + usize::from(mouse.row - body.y);
-                    if selection >= self.choices().len() {
-                        return false;
-                    }
-                    self.selected = selection;
-                    self.activate(settings, runtime)
-                }
-                _ => false,
-            },
+            Event::Mouse(mouse) => self.handle_mouse(mouse, screen, settings, runtime),
             _ => false,
         }
+    }
+
+    fn handle_mouse(
+        &mut self,
+        mouse: MouseEvent,
+        screen: Rect,
+        settings: &ProviderSettings,
+        runtime: &Runtime,
+    ) -> bool {
+        if let Some(update) = self.scroll.get_mut().mouse(mouse) {
+            if let Scroll::To(window) = update {
+                self.selected = clamp_selection(self.selected, &window);
+            }
+            return false;
+        }
+
+        match mouse.kind {
+            MouseEventKind::ScrollUp => self.advance(false),
+            MouseEventKind::ScrollDown => self.advance(true),
+            MouseEventKind::Down(MouseButton::Left) => {
+                let (_, body) = self.layout(screen);
+                let position = Position::new(mouse.column, mouse.row);
+                if self.step == Step::Message {
+                    return self.close_button(body).contains(position);
+                }
+
+                let area = self.choice_area(body);
+                if !area.contains(position) {
+                    return false;
+                }
+
+                let window = self.choice_window(area, self.choices().len());
+                let selection = window.start + usize::from(mouse.row - area.y);
+                if window.contains(&selection) {
+                    self.selected = selection;
+                    return self.activate(settings, runtime);
+                }
+            }
+            _ => {}
+        }
+        false
     }
 
     fn handle_key(
@@ -230,6 +250,7 @@ impl ProviderDialog {
         settings: &ProviderSettings,
         runtime: &Runtime,
     ) -> bool {
+        self.scroll.get_mut().cancel_drag();
         if key.code == KeyCode::Esc
             || (key.code == KeyCode::Char('c') && key.modifiers == KeyModifiers::CONTROL)
         {
@@ -340,6 +361,8 @@ impl ProviderDialog {
     }
 
     fn activate(&mut self, settings: &ProviderSettings, runtime: &Runtime) -> bool {
+        *self.scroll.get_mut() = ListScroll::default();
+
         match self.step {
             Step::ChooseProvider => {
                 self.provider = if self.selected == 0 {

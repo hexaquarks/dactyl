@@ -1,5 +1,3 @@
-use std::ops::Range;
-
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
@@ -11,7 +9,7 @@ use ratatui::{
 };
 
 use crate::{
-    arxiv::Feed, math::render_prose, paper::Paper, taxonomy::Kind, theme,
+    arxiv::Feed, math::render_prose, paper::Paper, scrollbar::ListRows, taxonomy::Kind, theme,
     workspace::view::draw_empty_state,
 };
 
@@ -177,23 +175,34 @@ fn draw_tree(
 
     let anchor = tree.cursor.or(discovery.subject);
     let cursor = anchor.and_then(|index| visible.iter().position(|&node| node == index));
-    let items = visible.into_iter().map(|index| {
-        let item = tree_item(
-            discovery,
-            index,
-            filter,
-            body,
-            active && tree.cursor == Some(index),
-        );
-        Choice::new(index, item, 0)
-    });
+    let items = |area| {
+        visible
+            .iter()
+            .map(|&index| {
+                let selected = active && tree.cursor == Some(index);
+                Choice::new(
+                    index,
+                    tree_item(discovery, index, filter, area, selected),
+                    0,
+                )
+            })
+            .collect()
+    };
 
     let mut list = List::default();
     if active {
         list = list.highlight_style(Style::new().bg(theme::SELECTION));
     }
 
-    draw_choices(frame, body, items, cursor, list, &mut hits.categories);
+    draw_choices(
+        frame,
+        body,
+        items,
+        cursor,
+        list,
+        &mut hits.categories,
+        active,
+    );
     for &(row, index) in &hits.categories.choices {
         let column = category_indent(discovery, index) as u16;
         if tree.node(index).kind == Kind::Subject && column + CATEGORY_MARKER_WIDTH <= row.width {
@@ -625,16 +634,20 @@ fn draw_papers(
         LIST_TITLE_ROWS
     };
 
-    let items = papers.iter().enumerate().map(|(index, paper)| {
-        let item = paper_item(
-            paper,
-            list,
-            gap,
-            title_limit,
-            active && index == discovery.result_cursor,
-        );
-        Choice::new(index, item, gap)
-    });
+    let items = |area| {
+        papers
+            .iter()
+            .enumerate()
+            .map(|(index, paper)| {
+                let selected = active && index == discovery.result_cursor;
+                Choice::new(
+                    index,
+                    paper_item(paper, area, gap, title_limit, selected),
+                    gap,
+                )
+            })
+            .collect()
+    };
 
     let paper_list = paper_choice_list(active);
     draw_choices(
@@ -644,6 +657,7 @@ fn draw_papers(
         Some(discovery.result_cursor),
         paper_list,
         panel,
+        active,
     );
 
     thumbnail
@@ -776,92 +790,61 @@ impl<'a> Choice<'a> {
 fn draw_choices<'a>(
     frame: &mut Frame,
     area: Rect,
-    choices: impl IntoIterator<Item = Choice<'a>>,
+    choices: impl Fn(Rect) -> Vec<Choice<'a>>,
     cursor: Option<usize>,
     list: List<'a>,
     panel: &mut Panel,
+    focused: bool,
 ) {
     if area.is_empty() {
         return;
     }
 
-    let (items, rows): (Vec<_>, Vec<_>) = choices
-        .into_iter()
-        .map(|choice| {
-            let row = ChoiceRows {
-                index: choice.index,
-                height: choice.item.height() as u16,
-                gap: choice.gap,
-            };
-            (choice.item, row)
-        })
-        .unzip();
-    let visible = visible_choice_range(&rows, panel.offset, cursor, area.height);
+    let mut choices_at_width = choices(area);
+    let mut rows = choice_rows(&choices_at_width, area.height);
+    let body = rows.body(area);
+    if body != area {
+        choices_at_width = choices(body);
+        rows = choice_rows(&choices_at_width, area.height);
+    }
+
+    let visible = panel.scroll.visible(&rows, cursor);
     let selection = cursor
         .filter(|index| visible.contains(index))
         .map(|index| index - visible.start);
     let mut state = ListState::default().with_selected(selection);
-    let items = items.into_iter().skip(visible.start).take(visible.len());
-    frame.render_stateful_widget(list.items(items), area, &mut state);
-    panel.offset = visible.start;
+    panel
+        .items
+        .extend(choices_at_width.iter().map(|choice| choice.index));
 
     // The widget and pointer targets use the same complete records.
-    let mut y = area.y;
-    for row in &rows[visible] {
-        let choice = Rect::new(area.x, y, area.width, row.height - row.gap);
-        panel.choices.push((choice, row.index));
+    let mut y = body.y;
+    let mut gaps = Vec::new();
+    let items = choices_at_width
+        .into_iter()
+        .skip(visible.start)
+        .take(visible.len())
+        .map(|choice| {
+            let height = choice.item.height() as u16;
+            let hit = Rect::new(body.x, y, body.width, height - choice.gap);
+            panel.choices.push((hit, choice.index));
+            if choice.gap > 0 {
+                gaps.push(Rect::new(body.x, hit.bottom(), body.width, choice.gap));
+            }
+            y += height;
+            choice.item
+        });
+    frame.render_stateful_widget(list.items(items), body, &mut state);
 
-        if row.gap > 0 {
-            // The gap belongs to neither record, including when a record is selected.
-            let space = Rect::new(area.x, choice.bottom(), area.width, row.gap);
-            frame.render_widget(Block::default().style(theme::dialog()), space);
-        }
-        y += row.height;
+    // Keep gaps unhighlighted when the adjacent paper is selected.
+    for gap in gaps {
+        frame.render_widget(Block::default().style(theme::dialog()), gap);
     }
+    panel.scroll.draw(frame, area, rows, visible.start, focused);
 }
 
-struct ChoiceRows {
-    index: usize,
-    height: u16,
-    gap: u16,
-}
-
-fn visible_choice_range(
-    rows: &[ChoiceRows],
-    offset: usize,
-    cursor: Option<usize>,
-    capacity: u16,
-) -> Range<usize> {
-    // When the list grows, bring earlier rows back instead of leaving space at the end.
-    let last_offset = rows.len() - fitting_rows(rows.iter().rev(), capacity);
-    let mut start = offset.min(last_offset);
-    if let Some(index) = cursor {
-        start = start.min(index);
-    }
-
-    let end = start + fitting_rows(rows[start..].iter(), capacity);
-    if let Some(index) = cursor.filter(|&index| index >= end && index < rows.len()) {
-        // Scroll just far enough to reveal a selection below the current window.
-        let end = index + 1;
-        let count = fitting_rows(rows[start..end].iter().rev(), capacity);
-        return end - count..end;
-    }
-
-    start..end
-}
-
-fn fitting_rows<'a>(rows: impl IntoIterator<Item = &'a ChoiceRows>, capacity: u16) -> usize {
-    let mut remaining = capacity;
-    let mut count = 0;
-    for row in rows {
-        let Some(unused) = remaining.checked_sub(row.height) else {
-            break;
-        };
-        remaining = unused;
-        count += 1;
-    }
-
-    count
+fn choice_rows(choices: &[Choice<'_>], height: u16) -> ListRows {
+    ListRows::new(choices.iter().map(|choice| choice.item.height()), height)
 }
 
 fn paper_item(

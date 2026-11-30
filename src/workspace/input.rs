@@ -74,6 +74,7 @@ impl Workspace {
 
         self.pane_drag = None;
         self.graphics.get_mut().end_drag();
+        self.cancel_list_drags();
         if self.confirmation.is_some() {
             self.handle_confirmation(Event::Key(key), self.screen.get());
             return if self.quit_confirmed {
@@ -241,6 +242,17 @@ impl Workspace {
         self.prefix.cancel();
         self.pane_drag = None;
         self.graphics.get_mut().end_drag();
+        self.cancel_list_drags();
+    }
+
+    fn cancel_list_drags(&mut self) {
+        self.sidebar.scroll.get_mut().cancel_drag();
+        self.dashboard.scroll.get_mut().cancel_drag();
+        self.discovery.cancel_drag();
+        self.assistant.cancel_list_drag();
+        if let Some(help) = &mut self.shortcuts {
+            help.cancel_drag();
+        }
     }
 
     /// Route mouse events through the topmost dialog before the workspace. Returns whether to redraw.
@@ -267,6 +279,9 @@ impl Workspace {
         if self.discover_open {
             return self.handle_discover_mouse(mouse, screen);
         }
+        if self.handle_list_mouse(mouse, screen) {
+            return true;
+        }
         if self.handle_pane_drag(mouse, screen) {
             self.graphics.get_mut().end_drag();
             return true;
@@ -275,6 +290,30 @@ impl Workspace {
         self.handle_pdf_drag(mouse)
             || self.handle_workspace_mouse(mouse, screen)
             || prefix_was_armed
+    }
+
+    fn handle_list_mouse(&mut self, mouse: MouseEvent, screen: Rect) -> bool {
+        if self.screen.get() != screen {
+            self.cancel_list_drags();
+            return false;
+        }
+
+        let layout = self.workspace_layout(screen);
+        if !layout.tree.is_empty() && self.sidebar.scroll_mouse(mouse) {
+            self.focus_pane(Focus::Navigation);
+            return true;
+        }
+        if self.reader.is_none() && !layout.paper.is_empty() && self.dashboard.scroll_mouse(mouse) {
+            self.focus_pane(Focus::Content);
+            return true;
+        }
+        if self.focus.get() == Focus::Assistant && !self.notes.visible && !layout.chat.is_empty() {
+            return self
+                .assistant
+                .handle_command_mouse(mouse, view::pane_content(layout.chat));
+        }
+
+        false
     }
 
     fn handle_pdf_drag(&mut self, mouse: MouseEvent) -> bool {

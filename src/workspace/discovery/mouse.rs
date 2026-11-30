@@ -1,6 +1,8 @@
 use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::{Position, Rect};
 
+use crate::scrollbar::{ListScroll, Scroll};
+
 use super::{Pane, tree::CategoryList};
 
 pub(super) enum Target {
@@ -51,6 +53,29 @@ impl HitAreas {
         }
     }
 
+    pub(super) fn scrollbar(&mut self, mouse: MouseEvent, screen: Rect) -> Option<(Pane, Scroll)> {
+        if self.screen != screen {
+            self.cancel_drag();
+            return None;
+        }
+
+        self.categories
+            .scroll
+            .mouse(mouse)
+            .map(|scroll| (Pane::Categories, scroll))
+            .or_else(|| {
+                self.papers
+                    .scroll
+                    .mouse(mouse)
+                    .map(|scroll| (Pane::Papers, scroll))
+            })
+    }
+
+    pub(super) fn cancel_drag(&mut self) {
+        self.categories.scroll.cancel_drag();
+        self.papers.scroll.cancel_drag();
+    }
+
     fn click(&self, position: Position) -> Option<Target> {
         let [cancel, primary] = self.buttons;
         if cancel.contains(position) {
@@ -95,7 +120,9 @@ impl HitAreas {
 
         self.panels()
             .into_iter()
-            .find(|(_, panel)| panel.choice_at(position).is_some())
+            .find(|(_, panel)| {
+                panel.scroll.on_track(position) || panel.choice_at(position).is_some()
+            })
             .map(|(pane, _)| Target::Scroll(pane))
     }
 
@@ -112,8 +139,9 @@ pub(super) struct Panel {
     pub(super) field: Rect,
     pub(super) feed: Rect,
     pub(super) date: Rect,
-    pub(super) offset: usize,
+    pub(super) scroll: ListScroll,
     pub(super) choices: Vec<(Rect, usize)>,
+    pub(super) items: Vec<usize>,
 }
 
 impl Panel {
@@ -122,6 +150,8 @@ impl Panel {
         self.feed = Rect::default();
         self.date = Rect::default();
         self.choices.clear();
+        self.items.clear();
+        self.scroll.clear_geometry();
     }
 
     fn choice_at(&self, position: Position) -> Option<usize> {
