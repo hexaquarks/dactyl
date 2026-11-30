@@ -33,6 +33,7 @@ const BINDINGS: &[(&str, &str, &str)] = &[
     ("Panes", "prefix+t", "Toggle tree"),
     ("Panes", "prefix+r", "Focus library tree"),
     ("Panes", "prefix+p", "Focus PDF preview"),
+    ("Panes", "Ctrl+J", "Focus chat or notes"),
     (
         "Panes",
         "prefix+m",

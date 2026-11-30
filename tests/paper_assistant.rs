@@ -88,6 +88,9 @@ fn assistant_shortcuts_use_the_loaded_pdf_and_all_five_skills() {
     assert_eq!(workspace.active_document().unwrap().2.page, 3);
 
     press(&mut workspace, KeyCode::Tab);
+    let initial = render_at(&workspace, 60, 20);
+    assert!(!initial.contains("Intermediate"), "{initial}");
+
     press(&mut workspace, KeyCode::Left);
     press(&mut workspace, KeyCode::Left);
 
@@ -100,6 +103,12 @@ fn assistant_shortcuts_use_the_loaded_pdf_and_all_five_skills() {
     ];
 
     for (level, instruction) in skills {
+        for (width, height) in [(60, 20), (120, 36)] {
+            let screen = render_at(&workspace, width, height);
+            let status = screen.lines().find(|line| line.contains("GPT-6.2 Sol"));
+            assert!(status.is_some_and(|line| line.contains(level)), "{screen}");
+        }
+
         explain(&mut workspace);
         let request = requests.recv_timeout(WAIT_FOR_WORKER).unwrap();
 

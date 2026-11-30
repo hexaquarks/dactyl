@@ -515,7 +515,7 @@ impl Assistant {
             RequestKind::Question if draft.trim().is_empty() => return,
             RequestKind::Question => Action::Question(draft),
         };
-        let level = conversation.level;
+        let level = conversation.selected_level.unwrap_or_default();
 
         conversation.notice = None;
         let history = if allows_history {
@@ -620,7 +620,7 @@ impl Assistant {
 
 #[derive(Default)]
 pub(super) struct Conversation {
-    pub level: ExplanationLevel,
+    pub selected_level: Option<ExplanationLevel>,
     pub draft: String,
     pub caret: usize,
     pub draft_top_row: Cell<usize>,
@@ -699,13 +699,14 @@ impl Conversation {
 
     fn cycle_level(&mut self, next: bool) {
         let levels = ExplanationLevel::ALL;
+        let current_level = self.selected_level.unwrap_or_default();
         let current = levels
             .iter()
-            .position(|level| *level == self.level)
+            .position(|level| *level == current_level)
             .expect("known explanation level");
         let step = if next { 1 } else { levels.len() - 1 };
 
-        self.level = levels[(current + step) % levels.len()];
+        self.selected_level = Some(levels[(current + step) % levels.len()]);
     }
 }
 
