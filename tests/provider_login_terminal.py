@@ -7,6 +7,7 @@ import shlex
 import subprocess
 import tempfile
 import time
+from uuid import UUID
 
 from pdf_terminal import TIMEOUT, build_fixture_runner, create_profile, terminal_environment
 
@@ -16,12 +17,15 @@ SELECTED_LOGOUT = "› /logout"
 CODEX_STATUS = "Logged in using ChatGPT"
 
 
-def fake_codex(directory):
+def fake_codex(directory, codex_home):
     executable = directory / "codex"
-    browser_log = directory / "codex-browser-login"
+    browser_log = codex_home / "codex-browser-login"
+    (codex_home / "existing-login").touch()
     executable.write_text(
         "#!/bin/sh\n"
+        f"test \"$CODEX_HOME\" = {shlex.quote(str(codex_home))} || exit 1\n"
         "if [ \"$*\" = 'login status' ]; then\n"
+        "    test -f \"$CODEX_HOME/existing-login\" || exit 1\n"
         f"    printf '%s\\n' '{CODEX_STATUS}' >&2\n"
         "    exit 0\n"
         "fi\n"
@@ -40,13 +44,17 @@ def test_slash_login(binary, directory):
     create_profile(profile)
     socket = directory / "terminal.sock"
     environment = terminal_environment("xterm-256color")
+    home = directory / "home"
+    codex_home = home / ".codex"
+    codex_home.mkdir(parents=True)
+    environment.update(HOME=str(home), CODEX_HOME=str(codex_home))
     for name in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "CODEX_API_KEY"):
         environment.pop(name, None)
     for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
         environment[name] = "http://127.0.0.1:9"
     environment.pop("NO_PROXY", None)
     environment.pop("no_proxy", None)
-    browser_log = fake_codex(directory)
+    browser_log = fake_codex(directory, codex_home)
     environment["PATH"] = os.pathsep.join([str(directory), environment["PATH"]])
 
     def tmux(*arguments, check=True):
@@ -106,6 +114,8 @@ def test_slash_login(binary, directory):
         expect_screen("Connected to ChatGPT / Codex with gpt-6.2-sol")
         preferences_path = profile / "library" / "assistant" / "provider.json"
         preferences = json.loads(preferences_path.read_text())
+        initial_revision = preferences.pop("credential_revision")
+        assert UUID(initial_revision).version == 4
         assert preferences == {
             "provider": "codex",
             "model": "gpt-6.2-sol",
@@ -118,7 +128,9 @@ def test_slash_login(binary, directory):
         expect_screen("Choose a model", "› gpt-6.2-sol", "gpt-6.1-sol")
         press("Down", "Enter")
         expect_screen("Connected to ChatGPT / Codex with gpt-6.1-sol")
-        assert json.loads(preferences_path.read_text())["model"] == "gpt-6.1-sol"
+        preferences = json.loads(preferences_path.read_text())
+        assert preferences["model"] == "gpt-6.1-sol"
+        assert preferences["credential_revision"] == initial_revision
         press("Escape")
 
         type_text("/login")
@@ -136,6 +148,8 @@ def test_slash_login(binary, directory):
         press("Enter", "Enter", "Enter")
         expect_screen("Connected to ChatGPT / Codex with gpt-6.2-sol")
         assert browser_log.read_text() == "fixture-browser-login\n"
+        browser_revision = json.loads(preferences_path.read_text())["credential_revision"]
+        assert UUID(browser_revision).version == 4 and browser_revision != initial_revision
         press("Escape")
         expect_screen("No paper open", absent=("Connected to",))
         press("C-x", "p", "Enter")

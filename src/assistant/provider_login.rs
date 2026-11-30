@@ -365,9 +365,21 @@ impl ProviderDialog {
 
     fn start_models(&mut self, settings: &ProviderSettings, runtime: &Runtime) {
         self.message.clear();
+        self.step = Step::LoadingModels;
+        let backends = settings.backends.clone();
+
+        if self.command == Command::Model {
+            let profile = settings.profile.clone();
+            let path = settings.path.clone();
+            self.job = Some(LoginJob::spawn(runtime, async move {
+                let models = backends.active_models(profile?, path).await?;
+                Ok(Outcome::Models(models))
+            }));
+            return;
+        }
+
         let provider = self.provider;
         let source = self.method.source();
-        let backends = settings.backends.clone();
         let entered =
             (self.method == Method::NewKey).then(|| SecretString::from(self.key.to_string()));
 
@@ -379,11 +391,10 @@ impl ProviderDialog {
                 }
                 None => resolve_key(provider, source, backends.store, backends.environment).await?,
             };
-            let models = backends.api.models(provider, &key).await?;
+            let models = backends.api.models(provider, &key, || Ok(None)).await?;
 
             Ok(Outcome::Models(models))
         }));
-        self.step = Step::LoadingModels;
     }
 
     fn choose_models(&mut self, models: Vec<String>, settings: &ProviderSettings) {
@@ -405,29 +416,23 @@ impl ProviderDialog {
         };
         let mut profile = Profile::new(self.provider, model);
         profile.key_source = self.method.source();
-        profile.credential_revision = if self.command == Command::Login
-            && profile.key_source == KeySource::Saved
-            && profile.provider.key_variable().is_some()
-        {
-            Some(Uuid::new_v4())
-        } else {
-            settings
-                .profile
-                .as_ref()
-                .ok()
-                .filter(|active| {
-                    active.provider == profile.provider && active.key_source == profile.key_source
-                })
-                .and_then(|active| active.credential_revision)
-        };
 
         self.save(profile, settings, runtime);
     }
 
-    fn save(&mut self, profile: Profile, settings: &ProviderSettings, runtime: &Runtime) {
+    fn save(&mut self, mut profile: Profile, settings: &ProviderSettings, runtime: &Runtime) {
+        let previous = settings.profile.clone();
+        profile.credential_revision = match self.command {
+            Command::Login => Some(Uuid::new_v4()),
+            Command::Model => previous
+                .as_ref()
+                .ok()
+                .and_then(|active| active.credential_revision),
+            Command::Logout => None,
+        };
+
         let path = settings.path.clone();
         let store = Arc::clone(&settings.backends.store);
-        let previous = settings.profile.clone();
         let command = self.command;
         let entered =
             (self.method == Method::NewKey).then(|| SecretString::from(self.key.to_string()));
