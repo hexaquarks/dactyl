@@ -68,7 +68,7 @@ const BINDINGS: &[(&str, &str, &str)] = &[
         "↑ or Ctrl+P",
         "Select previous item",
     ),
-    ("Notes", "Ctrl+S", "Save notes now or retry"),
+    ("Notes", "e / p", "Edit in Neovim / Preview in Glow"),
 ];
 
 #[derive(Default)]

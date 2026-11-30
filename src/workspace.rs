@@ -34,6 +34,7 @@ use crate::pdf::{PdfCache, PdfDocument};
 use confirmation::Confirmation;
 use keybindings::Prefix;
 use notes::Notes;
+pub use notes::{NotesRequest, NotesTool};
 use pane_navigation::PaneDrag;
 use pane_sizes::PaneSizes;
 use pdf_loads::{LoadMode, PdfLoads};
@@ -175,10 +176,7 @@ impl Workspace {
     }
 
     fn open_paper(&mut self, paper: Paper, return_to_discover: bool) {
-        if !self.prepare_paper_change() {
-            return;
-        }
-
+        self.notes.detach();
         self.discover_open = false;
         self.discovery.preview.get_mut().hide();
         self.return_to_discover = return_to_discover;
@@ -198,19 +196,12 @@ impl Workspace {
         self.focus_pane(Focus::Content);
     }
 
-    /// Persist edits before quitting or shutting down the terminal.
-    pub fn flush_pending_notes(&mut self) -> io::Result<()> {
-        self.notes.flush()
+    pub fn take_notes_request(&mut self) -> Option<NotesRequest> {
+        self.notes.take_request()
     }
 
-    fn prepare_paper_change(&mut self) -> bool {
-        if self.flush_pending_notes().is_err() {
-            self.discover_open = false;
-            return false;
-        }
-
-        self.notes.detach();
-        true
+    pub fn finish_notes_request(&mut self, result: io::Result<()>) {
+        self.notes.finish(result);
     }
 
     /// The active paper, its cached PDF, and the current physical reading position.
@@ -234,14 +225,12 @@ impl Workspace {
             self.load_reader_chat(reader_changed);
         }
         let assistant_changed = self.poll_assistant();
-        let notes_changed = self.notes.poll(now);
 
         dashboard_changed
             || preview_changed
             || reader_changed
             || graphics_changed
             || assistant_changed
-            || notes_changed
     }
 
     fn poll_library(&mut self) -> bool {
@@ -364,11 +353,8 @@ impl Workspace {
         self.discover_open = true;
     }
 
-    fn close_reader(&mut self) -> bool {
-        if !self.prepare_paper_change() {
-            return false;
-        }
-
+    fn close_reader(&mut self) {
+        self.notes.detach();
         self.reader = None;
         self.last_work_pane = Focus::Content;
         self.zoom = None;
@@ -378,8 +364,6 @@ impl Workspace {
         if let Some(loads) = &mut self.pdf_loads {
             loads.cancel_queued();
         }
-
-        true
     }
 
     fn attach_notes(&mut self) {

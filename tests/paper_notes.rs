@@ -1,15 +1,14 @@
-use std::fs;
 use std::ops::ControlFlow;
 use std::path::PathBuf;
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
+use std::{fs, io};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use dactyl::assistant::{Answer, AnswerFuture, AssistantPrompt, AssistantTransport, Passage};
-use dactyl::library::{Library, ReadingPosition};
 use dactyl::paper::{Paper, PaperId};
-use dactyl::workspace::Workspace;
+use dactyl::workspace::{NotesTool, Workspace};
 use ratatui::{Terminal, backend::TestBackend};
 use tempfile::TempDir;
 use time::OffsetDateTime;
@@ -19,260 +18,80 @@ const PDF: &[u8] = include_bytes!("fixtures/physical-pages.pdf");
 const TIMEOUT: Duration = Duration::from_secs(5);
 
 #[test]
-fn autosave_writes_markdown_beside_the_pdf_after_a_pause() {
+fn notes_offer_tools_only_for_the_open_paper_and_keep_chat_paste_private() {
     let profile = Profile::new();
     let mut workspace = profile.workspace();
+    toggle_notes(&mut workspace);
+    press(&mut workspace, KeyCode::Char('e'));
+    assert!(!screen(&workspace).contains("Markdown notes"));
+    assert!(workspace.take_notes_request().is_none());
+
     open(&mut workspace, profile.paper(1));
+    toggle_notes(&mut workspace);
+    let view = screen(&workspace);
+    assert!(view.contains("Neovim"), "{view}");
+    assert!(view.contains("Glow"), "{view}");
+    assert!(!workspace.handle_paste("Private notes".into()));
+    assert!(workspace.take_notes_request().is_none());
 
     toggle_notes(&mut workspace);
-    assert!(screen(&workspace).contains("Markdown notes"));
-    type_text(&mut workspace, "# Observations\n\n- λ is small\n");
-
-    workspace.poll();
-    let notes = profile.notes_path(1);
-    assert!(!notes.exists(), "the first edit was saved immediately");
-
-    wait_for(&mut workspace, |_| notes.exists());
-    assert_eq!(
-        fs::read_to_string(notes).unwrap(),
-        "# Observations\n\n- λ is small\n"
-    );
-    assert_eq!(fs::read(profile.pdf_path(1)).unwrap(), PDF);
+    assert!(!screen(&workspace).contains("Private notes"));
+    assert!(!profile.notes_path(1).exists());
 }
 
 #[test]
-fn markdown_paste_autosaves_at_the_caret_as_one_edit() {
+fn note_tools_receive_the_open_paper_version_and_require_notes_focus() {
     let profile = Profile::new();
-    let notes = profile.notes_path(1);
-    fs::write(&notes, "# Existing suffix").unwrap();
     let mut workspace = profile.workspace();
     open(&mut workspace, profile.paper(1));
     toggle_notes(&mut workspace);
-    press(&mut workspace, KeyCode::Right);
-    press(&mut workspace, KeyCode::Right);
 
-    // Terminals can send LF, CRLF, or CR for a clipboard line break.
-    let clipboard = "Café review\r\n\r\tIndented λ note\n\n- Check page 2\r\n\r\n";
-    let expected = "# Café review\n\n\tIndented λ note\n\n- Check page 2\n\nExisting suffix";
-    assert!(workspace.accepts_paste());
-    assert!(workspace.handle_paste(clipboard.into()));
-    press_control(&mut workspace, 'u');
-    let after_undo = screen(&workspace);
-    assert!(!after_undo.contains("Café review"));
-    assert!(after_undo.contains("# Existing suffix"));
-    press_control(&mut workspace, 'r');
+    press(&mut workspace, KeyCode::Char('e'));
+    let request = workspace.take_notes_request().unwrap();
+    assert!(matches!(request.tool, NotesTool::Edit));
+    assert_eq!(request.path, profile.notes_path(1));
 
-    assert_eq!(fs::read(&notes).unwrap(), b"# Existing suffix");
-    wait_for(&mut workspace, |_| {
-        fs::read(&notes).unwrap() == expected.as_bytes()
-    });
-}
-
-#[test]
-fn notes_paste_requires_a_loaded_editor_with_focus_and_no_overlay() {
-    let profile = Profile::new();
-    let mut workspace = profile.workspace();
-    toggle_notes(&mut workspace);
-    assert!(!workspace.accepts_paste());
-
-    let notes = profile.notes_path(1);
-    fs::write(&notes, [0xff]).unwrap();
-    open(&mut workspace, profile.paper(1));
-    toggle_notes(&mut workspace);
-    assert!(screen(&workspace).contains("Could not load notes"));
-    assert!(!workspace.accepts_paste());
-
-    fs::remove_file(&notes).unwrap();
-    press_control(&mut workspace, 's');
-    assert!(workspace.accepts_paste());
-
-    press(&mut workspace, KeyCode::Tab);
-    assert!(!workspace.accepts_paste());
-    assert!(!workspace.handle_paste("Paste outside Notes".into()));
-
+    open(&mut workspace, profile.paper(2));
     press_control(&mut workspace, 'j');
+    press(&mut workspace, KeyCode::Char('p'));
+    let request = workspace.take_notes_request().unwrap();
+    assert!(matches!(request.tool, NotesTool::Preview));
+    assert_eq!(request.path, profile.notes_path(2));
+
     press_control(&mut workspace, 'x');
     press(&mut workspace, KeyCode::Char('?'));
-    assert!(screen(&workspace).contains("Keybindings"));
-    assert!(!workspace.accepts_paste());
-    assert!(!workspace.handle_paste("Paste under Help".into()));
-
-    press(&mut workspace, KeyCode::Esc);
-    assert!(workspace.accepts_paste());
-    workspace.flush_pending_notes().unwrap();
-    assert!(!notes.exists());
+    press(&mut workspace, KeyCode::Char('e'));
+    assert!(workspace.take_notes_request().is_none());
 }
 
 #[test]
-fn markdown_paste_discards_non_markdown_control_characters() {
+fn a_short_notes_pane_can_scroll_to_the_end_of_recovery_feedback() {
     let profile = Profile::new();
     let mut workspace = profile.workspace();
     open(&mut workspace, profile.paper(1));
     toggle_notes(&mut workspace);
 
-    let clipboard = "# Observations\n\tλ\x1b\x07\u{009b}\x00\x7f note\n";
-    assert!(workspace.handle_paste(clipboard.into()));
-    press_control(&mut workspace, 's');
+    let feedback = [
+        "Could not save notes",
+        "Notes changed on disk",
+        "Draft kept at",
+        "/temporary/profile/",
+        "pdf/",
+        ".dactyl-notes-test/",
+        "draft.notes.md",
+    ];
+    workspace.finish_notes_request(Err(io::Error::other(feedback.join("\n"))));
 
-    let saved = fs::read(profile.notes_path(1)).unwrap();
-    assert_eq!(saved, "# Observations\n\tλ note\n".as_bytes());
-}
+    let initial = screen_at(&workspace, 48, 12);
+    assert!(initial.contains("Could not save notes"), "{initial}");
+    assert!(!initial.contains("draft.notes.md"), "{initial}");
 
-#[test]
-fn switching_versions_and_quitting_flush_pending_edits_for_an_offline_restart() {
-    let profile = Profile::new();
-    let first = profile.paper(1);
-    let second = profile.paper(2);
-    let library = Library::new(profile.library_dir());
-    library
-        .save(first.clone(), ReadingPosition::default())
-        .unwrap();
-    library
-        .save(second.clone(), ReadingPosition::default())
-        .unwrap();
-    let mut workspace = profile.workspace();
-    open(&mut workspace, first.clone());
+    for _ in &feedback {
+        press(&mut workspace, KeyCode::Down);
+    }
 
-    toggle_notes(&mut workspace);
-    type_text(&mut workspace, "Version one");
-    workspace.open(second.clone());
-    assert_eq!(
-        fs::read_to_string(profile.notes_path(1)).unwrap(),
-        "Version one"
-    );
-
-    wait_for_document(&mut workspace, &second.id);
-    assert!(!screen(&workspace).contains("Version one"));
-    press(&mut workspace, KeyCode::Tab);
-    type_text(&mut workspace, "Version two");
-    toggle_notes(&mut workspace);
-    assert_eq!(workspace.handle_key(control('q')), ControlFlow::Break(()));
-    assert_eq!(
-        fs::read_to_string(profile.notes_path(2)).unwrap(),
-        "Version two"
-    );
-    drop(workspace);
-
-    let mut restarted = profile.workspace();
-    wait_for(&mut restarted, |workspace| {
-        screen(workspace).contains("astro-ph/0601001v1")
-    });
-    press(&mut restarted, KeyCode::Tab);
-    press(&mut restarted, KeyCode::Enter);
-    wait_for_document(&mut restarted, &first.id);
-
-    toggle_notes(&mut restarted);
-    assert!(screen(&restarted).contains("Version one"));
-    assert!(!screen(&restarted).contains("Version two"));
-
-    open(&mut restarted, second);
-    assert!(screen(&restarted).contains("Version two"));
-    assert!(!screen(&restarted).contains("Version one"));
-}
-
-#[test]
-fn returning_to_the_library_flushes_pending_notes() {
-    let profile = Profile::new();
-    let mut workspace = profile.workspace();
-    open(&mut workspace, profile.paper(1));
-
-    toggle_notes(&mut workspace);
-    type_text(&mut workspace, "Keep this on return");
-    press(&mut workspace, KeyCode::Esc);
-
-    assert!(workspace.active_document().is_none());
-    assert_eq!(
-        fs::read_to_string(profile.notes_path(1)).unwrap(),
-        "Keep this on return"
-    );
-}
-
-#[test]
-fn a_write_failure_keeps_edits_and_blocks_leaving_until_they_can_be_saved() {
-    let profile = Profile::new();
-    let first = profile.paper(1);
-    let second = profile.paper(2);
-    let mut workspace = profile.workspace();
-    open(&mut workspace, first.clone());
-
-    toggle_notes(&mut workspace);
-    type_text(&mut workspace, "Keep this draft");
-    let notes = profile.notes_path(1);
-    fs::create_dir(&notes).unwrap();
-    wait_for(&mut workspace, |workspace| {
-        screen(workspace).contains("Could not save notes")
-    });
-
-    workspace.open(second.clone());
-    assert_eq!(workspace.active_document().unwrap().0.id, first.id);
-    assert_eq!(
-        workspace.handle_key(control('q')),
-        ControlFlow::Continue(())
-    );
-    assert!(screen(&workspace).contains("Keep this draft"));
-    assert!(screen(&workspace).contains("Could not save notes"));
-
-    fs::remove_dir(&notes).unwrap();
-    assert_eq!(
-        workspace.handle_key(control('s')),
-        ControlFlow::Continue(())
-    );
-    assert_eq!(fs::read_to_string(notes).unwrap(), "Keep this draft");
-    assert!(!screen(&workspace).contains("Could not save notes"));
-    open(&mut workspace, second);
-}
-
-#[test]
-fn unreadable_notes_are_preserved_until_the_read_can_be_retried() {
-    let profile = Profile::new();
-    let paper = profile.paper(1);
-    let path = profile.notes_path(1);
-    let invalid_utf8 = [0xff];
-    fs::write(&path, invalid_utf8).unwrap();
-    let mut workspace = profile.workspace();
-    open(&mut workspace, paper);
-
-    toggle_notes(&mut workspace);
-    assert!(screen(&workspace).contains("Could not load notes"));
-    type_text(&mut workspace, "Would overwrite existing content");
-    assert_eq!(
-        workspace.handle_key(control('s')),
-        ControlFlow::Continue(())
-    );
-    assert_eq!(fs::read(&path).unwrap(), invalid_utf8);
-
-    fs::write(&path, "Recovered original").unwrap();
-    assert_eq!(
-        workspace.handle_key(control('s')),
-        ControlFlow::Continue(())
-    );
-    assert!(screen(&workspace).contains("Recovered original"));
-}
-
-#[test]
-fn a_second_workspace_does_not_overwrite_notes_saved_by_the_first() {
-    let profile = Profile::new();
-    let paper = profile.paper(1);
-    let path = profile.notes_path(1);
-    let mut first = profile.workspace();
-    let mut second = profile.workspace();
-    open(&mut first, paper.clone());
-    open(&mut second, paper);
-    toggle_notes(&mut first);
-    toggle_notes(&mut second);
-
-    type_text(&mut first, "First workspace");
-    assert_eq!(first.handle_key(control('s')), ControlFlow::Continue(()));
-    type_text(&mut second, "B");
-    assert_eq!(second.handle_key(control('s')), ControlFlow::Continue(()));
-
-    assert_eq!(fs::read_to_string(&path).unwrap(), "First workspace");
-    let feedback = screen(&second);
-    assert!(feedback.contains("notes changed on disk"), "{feedback}");
-
-    press(&mut second, KeyCode::Backspace);
-    assert_eq!(second.handle_key(control('q')), ControlFlow::Break(()));
-    assert_eq!(fs::read_to_string(path).unwrap(), "First workspace");
+    let scrolled = screen_at(&workspace, 48, 12);
+    assert!(scrolled.contains("draft.notes.md"), "{scrolled}");
 }
 
 #[test]
@@ -287,10 +106,8 @@ fn toggling_notes_preserves_the_chat_draft_and_a_reply_that_finishes_while_hidde
     type_text(&mut workspace, "Existing question");
 
     toggle_notes(&mut workspace);
-    type_text(&mut workspace, "Private notes");
     toggle_notes(&mut workspace);
     assert!(screen(&workspace).contains("Existing question"));
-    assert!(!screen(&workspace).contains("Private notes"));
 
     press(&mut workspace, KeyCode::Enter);
     let (question, reply) = replies.recv_timeout(TIMEOUT).unwrap();
@@ -306,8 +123,8 @@ fn toggling_notes_preserves_the_chat_draft_and_a_reply_that_finishes_while_hidde
             evidence_limit: String::new(),
         })
         .unwrap();
-    wait_for(&mut workspace, |_| profile.notes_path(1).exists());
-    assert!(screen(&workspace).contains("Private notes"));
+    workspace.poll();
+    assert!(screen(&workspace).contains("Markdown notes"));
     assert!(!screen(&workspace).contains("Reply while hidden"));
 
     toggle_notes(&mut workspace);
@@ -413,7 +230,11 @@ fn wait_for(workspace: &mut Workspace, is_ready: impl Fn(&Workspace) -> bool) {
 }
 
 fn screen(workspace: &Workspace) -> String {
-    let mut terminal = Terminal::new(TestBackend::new(120, 28)).unwrap();
+    screen_at(workspace, 120, 28)
+}
+
+fn screen_at(workspace: &Workspace, columns: u16, rows: u16) -> String {
+    let mut terminal = Terminal::new(TestBackend::new(columns, rows)).unwrap();
     terminal.draw(|frame| workspace.draw(frame)).unwrap();
 
     terminal.backend().to_string()

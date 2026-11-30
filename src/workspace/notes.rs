@@ -1,288 +1,137 @@
-use std::cell::RefCell;
-use std::fs::{self, OpenOptions, TryLockError};
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent};
-use ratatui::{Frame, layout::Rect, style::Style};
-use ratatui_textarea::{TextArea, WrapMode};
-use tempfile::NamedTempFile;
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::{
+    Frame,
+    layout::Rect,
+    widgets::{Paragraph, Wrap},
+};
 
 use crate::theme;
 
-use super::view::draw_empty_state;
-
-const AUTOSAVE_DELAY: Duration = Duration::from_millis(350);
 const SIDECAR_EXTENSION: &str = "notes.md";
-const WRITE_LOCK_FILE: &str = ".notes.lock";
+
+#[derive(Clone, Copy)]
+pub enum NotesTool {
+    Edit,
+    Preview,
+}
+
+pub struct NotesRequest {
+    pub tool: NotesTool,
+    pub path: PathBuf,
+}
 
 #[derive(Default)]
 pub(super) struct Notes {
     pub(super) visible: bool,
-    draft: Option<Draft>,
-}
-
-struct Draft {
-    path: PathBuf,
-    editor: io::Result<Editor>,
-    save: SaveState,
-}
-
-struct Editor {
-    widget: RefCell<TextArea<'static>>,
-    saved_text: Option<String>,
-}
-
-enum SaveState {
-    Clean,
-    Pending(Instant),
-    Failed(io::Error),
+    path: Option<PathBuf>,
+    request: Option<NotesRequest>,
+    error: Option<String>,
+    error_scroll: u16,
 }
 
 impl Notes {
     pub(super) fn attach(&mut self, pdf_path: &Path) {
-        if !self.visible || self.draft.is_some() {
-            return;
-        }
-
-        let path = pdf_path.with_extension(SIDECAR_EXTENSION);
-        let editor = read_editor(&path);
-        self.draft = Some(Draft {
-            path,
-            editor,
-            save: SaveState::Clean,
-        });
+        self.path = Some(pdf_path.with_extension(SIDECAR_EXTENSION));
     }
 
     pub(super) fn detach(&mut self) {
-        self.draft = None;
+        self.path = None;
+        self.request = None;
+        self.error = None;
+        self.error_scroll = 0;
     }
 
-    pub(super) fn has_editor(&self) -> bool {
-        self.draft
-            .as_ref()
-            .is_some_and(|draft| draft.editor.is_ok())
-    }
-
-    pub(super) fn handle_paste(&mut self, text: &str) {
-        let Some(draft) = &mut self.draft else {
-            return;
-        };
-        let Ok(editor) = &mut draft.editor else {
-            return;
-        };
-
-        let markdown = clipboard_markdown(text);
-        if !markdown.is_empty() && editor.widget.get_mut().insert_str(markdown) {
-            draft.save = SaveState::Pending(Instant::now() + AUTOSAVE_DELAY);
-        }
-    }
-
-    pub(super) fn handle_key(&mut self, key: KeyEvent) -> bool {
-        if matches!(key.code, KeyCode::Tab | KeyCode::BackTab | KeyCode::Esc) {
+    pub(super) fn handle_key(&mut self, key: KeyEvent, area: Rect) -> bool {
+        if key.modifiers != KeyModifiers::NONE {
             return false;
         }
 
-        if let Some(draft) = &mut self.draft {
-            if (key.code, key.modifiers) == (KeyCode::Char('s'), KeyModifiers::CONTROL) {
-                if draft.editor.is_err() {
-                    draft.editor = read_editor(&draft.path);
-                } else {
-                    let _ = draft.flush();
-                }
-            } else if let Ok(editor) = &mut draft.editor
-                && editor.widget.get_mut().input(key)
-            {
-                draft.save = SaveState::Pending(Instant::now() + AUTOSAVE_DELAY);
-            }
+        match key.code {
+            KeyCode::Char('e') => self.request(NotesTool::Edit),
+            KeyCode::Char('p') => self.request(NotesTool::Preview),
+            KeyCode::Up => return self.scroll(area, false),
+            KeyCode::Down => return self.scroll(area, true),
+            _ => return false,
         }
 
         true
     }
 
-    pub(super) fn scroll(&mut self, mouse: MouseEvent) {
-        if let Some(draft) = &mut self.draft
-            && let Ok(editor) = &mut draft.editor
-        {
-            editor.widget.get_mut().input(mouse);
+    pub(super) fn request(&mut self, tool: NotesTool) {
+        if let Some(path) = &self.path {
+            self.error = None;
+            self.request = Some(NotesRequest {
+                tool,
+                path: path.clone(),
+            });
         }
     }
 
-    pub(super) fn poll(&mut self, now: Instant) -> bool {
-        let Some(draft) = &mut self.draft else {
+    pub(super) fn take_request(&mut self) -> Option<NotesRequest> {
+        self.request.take()
+    }
+
+    pub(super) fn finish(&mut self, result: io::Result<()>) {
+        self.error = result.err().map(|error| error.to_string());
+        self.error_scroll = 0;
+    }
+
+    pub(super) fn scroll(&mut self, area: Rect, down: bool) -> bool {
+        let [_, _, feedback] = super::view::notes_rows(area);
+        let Some((_, max_scroll)) = self.feedback(feedback) else {
             return false;
         };
-        if !matches!(draft.save, SaveState::Pending(deadline) if now >= deadline) {
-            return false;
-        }
-
-        let _ = draft.flush();
-        true
-    }
-
-    pub(super) fn flush(&mut self) -> io::Result<()> {
-        if let Some(draft) = &mut self.draft {
-            draft.flush()?;
-        }
-
-        Ok(())
-    }
-
-    pub(super) fn error(&self) -> Option<String> {
-        let draft = self.draft.as_ref()?;
-        if let SaveState::Failed(error) = &draft.save {
-            return Some(save_error(error));
-        }
-        if self.visible
-            && let Err(error) = &draft.editor
-        {
-            return Some(format!("Could not load notes: {error}"));
-        }
-
-        None
-    }
-
-    pub(super) fn draw(&self, frame: &mut Frame, area: Rect, focused: bool) {
-        let Some(draft) = &self.draft else {
-            draw_empty_state(frame, area, "Open a paper to edit notes");
-            return;
-        };
-        let Ok(editor) = &draft.editor else {
-            return;
-        };
-
-        let mut widget = editor.widget.borrow_mut();
-        let cursor = if focused {
-            Style::default().fg(theme::BACKGROUND).bg(theme::ACCENT)
+        let current = self.error_scroll.min(max_scroll);
+        self.error_scroll = if down {
+            current.saturating_add(1).min(max_scroll)
         } else {
-            Style::default()
+            current.saturating_sub(1)
         };
-        widget.set_cursor_style(cursor);
-        frame.render_widget(&*widget, area);
+
+        current != self.error_scroll
     }
-}
 
-impl Draft {
-    fn flush(&mut self) -> io::Result<()> {
-        if matches!(self.save, SaveState::Clean) {
-            return Ok(());
+    pub(super) fn draw(&self, frame: &mut Frame, area: Rect) {
+        if self.path.is_none() {
+            super::view::draw_empty_state(frame, area, "Open a paper to edit notes");
+            return;
         }
 
-        let editor = self
-            .editor
-            .as_mut()
-            .expect("only a loaded editor can be dirty");
-        let text = editor.widget.get_mut().lines().join("\n");
-        let saved_text = editor.saved_text.as_deref();
-        if text == saved_text.unwrap_or_default() {
-            self.save = SaveState::Clean;
-            return Ok(());
+        let [edit, preview, feedback] = super::view::notes_rows(area);
+        let actions = [
+            (edit, "e", "Edit in Neovim", "Edit"),
+            (preview, "p", "Preview in Glow", "Preview"),
+        ];
+        for (row, key, name, short_name) in actions {
+            let full = theme::shortcuts(&[(key, name)]);
+            let label = if full.width() <= usize::from(row.width) {
+                full
+            } else {
+                theme::shortcuts(&[(key, short_name)])
+            };
+
+            frame.render_widget(Paragraph::new(label), row);
         }
 
-        if let Err(error) = write_sidecar(&self.path, &text, saved_text) {
-            let result = io::Error::new(error.kind(), save_error(&error));
-            self.save = SaveState::Failed(error);
-            return Err(result);
-        }
-
-        editor.saved_text = Some(text);
-        self.save = SaveState::Clean;
-        Ok(())
-    }
-}
-
-fn clipboard_markdown(text: &str) -> String {
-    let mut markdown = String::with_capacity(text.len());
-    let mut characters = text.chars().peekable();
-
-    while let Some(character) = characters.next() {
-        match character {
-            // Some terminals send clipboard line breaks as CR. The editor stores LF.
-            '\r' => {
-                characters.next_if_eq(&'\n');
-                markdown.push('\n');
-            }
-            '\n' | '\t' => markdown.push(character),
-            character if !character.is_control() => markdown.push(character),
-            _ => {}
+        if let Some((message, max_scroll)) = self.feedback(feedback) {
+            frame.render_widget(
+                message.scroll((self.error_scroll.min(max_scroll), 0)),
+                feedback,
+            );
         }
     }
 
-    markdown
-}
+    fn feedback(&self, area: Rect) -> Option<(Paragraph<'_>, u16)> {
+        let error = self.error.as_deref()?;
+        let message = Paragraph::new(error)
+            .style(theme::text().fg(theme::ERROR))
+            .wrap(Wrap { trim: true });
+        let rows = u16::try_from(message.line_count(area.width)).unwrap_or(u16::MAX);
+        let max_scroll = rows.saturating_sub(area.height);
 
-fn read_editor(path: &Path) -> io::Result<Editor> {
-    let saved_text = read_sidecar(path)?;
-    let text = saved_text.as_deref().unwrap_or_default();
-    // Keep empty lines, including the final newline, when reopening a Markdown file.
-    let lines = text.split('\n').map(str::to_owned).collect();
-    let mut widget = TextArea::new(lines);
-    widget.set_style(theme::text());
-    widget.set_cursor_line_style(Style::default());
-    widget.set_wrap_mode(WrapMode::WordOrGlyph);
-
-    Ok(Editor {
-        widget: RefCell::new(widget),
-        saved_text,
-    })
-}
-
-fn read_sidecar(path: &Path) -> io::Result<Option<String>> {
-    match fs::read_to_string(path) {
-        Ok(text) => Ok(Some(text)),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error),
+        Some((message, max_scroll))
     }
-}
-
-fn write_sidecar(path: &Path, text: &str, saved_text: Option<&str>) -> io::Result<()> {
-    let lock = OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(path.with_file_name(WRITE_LOCK_FILE))?;
-
-    // Hold the lock through replacement, but never wait for it on the UI thread.
-    lock.try_lock().map_err(|error| match error {
-        TryLockError::WouldBlock => io::Error::new(
-            io::ErrorKind::WouldBlock,
-            "notes are locked by another process",
-        ),
-        TryLockError::Error(error) => error,
-    })?;
-
-    let result = replace_sidecar_if_unchanged(path, text, saved_text);
-
-    // A child starting during a save can still hold a copy of this file descriptor.
-    // Release the lock as soon as the save finishes, even if that copy is still open.
-    let unlocked = lock.unlock();
-    result.and(unlocked)
-}
-
-fn replace_sidecar_if_unchanged(
-    path: &Path,
-    text: &str,
-    saved_text: Option<&str>,
-) -> io::Result<()> {
-    let current_text = read_sidecar(path)?;
-    if current_text.as_deref() == Some(text) {
-        return Ok(());
-    }
-    if current_text.as_deref() != saved_text {
-        return Err(io::Error::other("notes changed on disk"));
-    }
-
-    let directory = path.parent().expect("the PDF cache path has a parent");
-    let mut staged = NamedTempFile::new_in(directory)?;
-
-    staged.write_all(text.as_bytes())?;
-    staged.as_file().sync_all()?;
-    staged.persist(path).map_err(|error| error.error)?;
-
-    Ok(())
-}
-
-fn save_error(error: &io::Error) -> String {
-    format!("Could not save notes: {error}")
 }
