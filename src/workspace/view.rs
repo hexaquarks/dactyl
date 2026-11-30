@@ -2,7 +2,7 @@ use ratatui::{
     Frame,
     layout::{Constraint, Layout, Margin, Position, Rect},
     style::Style,
-    text::Line,
+    text::{Line, Span},
     widgets::{Block, Borders, Paragraph, Wrap},
 };
 
@@ -192,13 +192,13 @@ pub(super) fn draw(frame: &mut Frame, workspace: &Workspace) {
     workspace.assistant.draw_provider_dialog(frame);
 
     if workspace.discover_open {
-        let thumbnail_visible = workspace.shortcuts.is_none() && workspace.quit_dialog.is_none();
+        let thumbnail_visible = workspace.shortcuts.is_none() && workspace.confirmation.is_none();
         discovery::view::draw(frame, area, &workspace.discovery, thumbnail_visible);
     }
     if let Some(help) = &workspace.shortcuts {
         help.draw(frame);
     }
-    if let Some(dialog) = &workspace.quit_dialog {
+    if let Some(dialog) = &workspace.confirmation {
         dialog.draw(frame);
     }
 }
@@ -333,7 +333,13 @@ pub(super) fn draw_empty_state(frame: &mut Frame, area: Rect, message: &str) {
     );
 }
 
+pub(super) enum StatusCommand {
+    Prefix(char),
+    Remove,
+}
+
 struct StatusBar {
+    remove_width: u16,
     areas: [Rect; 3],
     tree: Line<'static>,
     controls: Line<'static>,
@@ -361,14 +367,8 @@ impl StatusBar {
         let pdf = format!("{prefix} p");
         let full_help = theme::shortcuts(&[(&help, "Shortcuts")]);
         let short_help = theme::shortcuts(&[(&help, "Help")]);
-        let notes_error = workspace.notes.error();
-        let error_needs_space = notes_error
-            .as_ref()
-            .is_some_and(|error| Line::from(error.as_str()).width() + short_help.width() > width);
-        let message = notes_error.map_or_else(
-            || status_message(workspace),
-            |error| Line::styled(error, Style::default().fg(theme::ERROR)),
-        );
+        let (message, remove_width, has_error) = status_message(workspace);
+        let error_needs_space = has_error && message.width() + short_help.width() > width;
 
         let (mut controls, help_width) = if error_needs_space {
             (Line::default(), 0)
@@ -408,6 +408,7 @@ impl StatusBar {
         Self {
             areas,
             tree,
+            remove_width,
             controls,
             message,
             help_width: help_width as u16,
@@ -415,24 +416,51 @@ impl StatusBar {
         }
     }
 
-    fn command_at(&self, point: Position) -> Option<char> {
-        let [tree, _, controls] = self.areas;
+    fn command_at(&self, point: Position) -> Option<StatusCommand> {
+        let [tree, message, controls] = self.areas;
+        if message.contains(point) && point.x - message.x < self.remove_width {
+            return Some(StatusCommand::Remove);
+        }
         if tree.contains(point) {
-            return Some('t');
+            return Some(StatusCommand::Prefix('t'));
         }
         if controls.contains(point) {
             if point.x >= controls.right().saturating_sub(self.help_width) {
-                return Some('?');
+                return Some(StatusCommand::Prefix('?'));
             }
             if self.focus_pdf {
-                return Some('p');
+                return Some(StatusCommand::Prefix('p'));
             }
         }
         None
     }
 }
 
-fn status_message(workspace: &Workspace) -> Line<'static> {
+fn status_message(workspace: &Workspace) -> (Line<'static>, u16, bool) {
+    let mut message = Line::default();
+    if !workspace.overlay_open() && workspace.selected_library_paper().is_some() {
+        message = theme::shortcuts(&[("Del", "Remove")]);
+    }
+    let remove_width = message.width() as u16;
+
+    let in_library = workspace.focus.get() == Focus::Navigation
+        || (workspace.focus.get() == Focus::Content && workspace.reader.is_none());
+    let error = workspace.notes.error().or_else(|| {
+        if in_library {
+            workspace.dashboard.removal_error.clone()
+        } else {
+            None
+        }
+    });
+
+    if let Some(error) = error {
+        if remove_width > 0 {
+            message.push_span("  ");
+        }
+        message.push_span(Span::styled(error, Style::default().fg(theme::ERROR)));
+        return (message, remove_width, true);
+    }
+
     let retry = match workspace.focus.get() {
         Focus::Navigation => workspace.dashboard.can_retry(),
         Focus::Content => match &workspace.reader {
@@ -442,16 +470,18 @@ fn status_message(workspace: &Workspace) -> Line<'static> {
         Focus::Assistant => false,
     };
     if retry {
-        return theme::shortcuts(&[("r", "Retry")]);
+        message
+            .spans
+            .extend(theme::shortcuts(&[("r", "Retry")]).spans);
     }
-    Line::default()
+    (message, remove_width, false)
 }
 
 pub(super) fn status_command(
     layout: &WorkspaceLayout,
     workspace: &Workspace,
     point: Position,
-) -> Option<char> {
+) -> Option<StatusCommand> {
     StatusBar::new(layout, workspace).command_at(point)
 }
 

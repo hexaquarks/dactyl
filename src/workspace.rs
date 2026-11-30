@@ -1,3 +1,4 @@
+mod confirmation;
 mod discovery;
 mod input;
 mod keybindings;
@@ -6,7 +7,6 @@ mod library_worker;
 mod notes;
 mod pane_navigation;
 mod pdf_loads;
-mod quit_dialog;
 mod reader;
 mod shortcut_help;
 mod sidebar;
@@ -30,11 +30,11 @@ use crate::library::ReadingPosition;
 use crate::page_graphics::PageGraphics;
 use crate::paper::{Paper, PaperId};
 use crate::pdf::{PdfCache, PdfDocument};
+use confirmation::Confirmation;
 use keybindings::Prefix;
 use notes::Notes;
 use pane_navigation::{PaneDrag, PaneSizes};
 use pdf_loads::{LoadMode, PdfLoads};
-use quit_dialog::QuitDialog;
 use shortcut_help::ShortcutHelp;
 use sidebar::Sidebar;
 
@@ -47,7 +47,7 @@ pub struct Workspace {
     zoom: Option<Focus>,
     prefix: Prefix,
     shortcuts: Option<ShortcutHelp>,
-    quit_dialog: Option<QuitDialog>,
+    confirmation: Option<Confirmation>,
     quit_confirmed: bool,
     discover_open: bool,
     return_to_discover: bool,
@@ -73,7 +73,7 @@ impl Default for Workspace {
             zoom: None,
             prefix: Prefix::default(),
             shortcuts: None,
-            quit_dialog: None,
+            confirmation: None,
             quit_confirmed: false,
             discover_open: false,
             return_to_discover: false,
@@ -239,7 +239,7 @@ impl Workspace {
 
     fn poll_library(&mut self) -> bool {
         let mut restored_papers = Vec::new();
-        let changed = self.dashboard.poll(|id, turns| {
+        let changed = self.dashboard.poll(&mut self.sidebar, |id, turns| {
             self.assistant.restore_chat(&id, turns);
             restored_papers.push(id);
         });
@@ -346,7 +346,7 @@ impl Workspace {
     fn overlay_open(&self) -> bool {
         self.discover_open
             || self.shortcuts.is_some()
-            || self.quit_dialog.is_some()
+            || self.confirmation.is_some()
             || self.assistant.provider_dialog_open()
     }
 

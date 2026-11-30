@@ -6,10 +6,12 @@ use crossterm::event::{
 use ratatui::layout::{Position, Rect};
 use zeroize::Zeroize;
 
+use crate::paper::Paper;
+
 use super::{
     Focus, Workspace,
+    confirmation::{Confirmation, ConfirmedAction, DialogAction},
     keybindings::PrefixInput,
-    quit_dialog::{DialogAction, QuitDialog},
     shortcut_help::ShortcutHelp,
     sidebar, view,
 };
@@ -24,7 +26,7 @@ impl Workspace {
     }
 
     pub fn accepts_provider_paste(&self) -> bool {
-        self.quit_dialog.is_none() && self.assistant.accepts_provider_paste()
+        self.confirmation.is_none() && self.assistant.accepts_provider_paste()
     }
 
     pub fn handle_paste(&mut self, mut text: String) -> bool {
@@ -63,8 +65,8 @@ impl Workspace {
         }
 
         self.pane_drag = None;
-        if self.quit_dialog.is_some() {
-            self.handle_quit_dialog(Event::Key(key), self.screen.get());
+        if self.confirmation.is_some() {
+            self.handle_confirmation(Event::Key(key), self.screen.get());
             return if self.quit_confirmed {
                 ControlFlow::Break(())
             } else {
@@ -115,6 +117,7 @@ impl Workspace {
                 self.focus_pane(Focus::Assistant);
             }
             _ if self.focus.get() == Focus::Assistant && self.handle_right_pane_key(key) => {}
+            (KeyCode::Delete, KeyModifiers::NONE) => self.confirm_library_removal(),
             (KeyCode::Tab, KeyModifiers::NONE) => self.cycle_pane(false),
             (KeyCode::BackTab, _) | (KeyCode::Tab, KeyModifiers::SHIFT) => self.cycle_pane(true),
             (KeyCode::Char('?'), KeyModifiers::NONE | KeyModifiers::SHIFT) => {
@@ -135,6 +138,22 @@ impl Workspace {
                 KeyModifiers::ALT,
             ) if self.focus.get() == Focus::Content => self.handle_content_key(code),
             _ => {}
+        }
+    }
+
+    pub(super) fn selected_library_paper(&self) -> Option<&Paper> {
+        match self.focus.get() {
+            Focus::Navigation => self.sidebar.selected_paper(&self.dashboard),
+            Focus::Content if self.reader.is_none() => self.dashboard.selected_paper(),
+            _ => None,
+        }
+        .filter(|paper| self.dashboard.can_remove(&paper.id))
+    }
+
+    fn confirm_library_removal(&mut self) {
+        if let Some(paper) = self.selected_library_paper() {
+            self.confirmation = Some(Confirmation::remove(paper));
+            self.graphics.get_mut().set_occluded(true);
         }
     }
 
@@ -217,8 +236,8 @@ impl Workspace {
         let prefix_was_armed = self.prefix.armed;
         self.prefix.cancel();
 
-        if self.quit_dialog.is_some() {
-            self.handle_quit_dialog(Event::Mouse(mouse), screen);
+        if self.confirmation.is_some() {
+            self.handle_confirmation(Event::Mouse(mouse), screen);
             return true;
         }
         if self
@@ -259,7 +278,12 @@ impl Workspace {
 
         if mouse.kind == MouseEventKind::Down(MouseButton::Left) {
             if let Some(command) = view::status_command(&layout, self, point) {
-                self.handle_prefix_action(command, screen);
+                match command {
+                    view::StatusCommand::Prefix(command) => {
+                        self.handle_prefix_action(command, screen)
+                    }
+                    view::StatusCommand::Remove => self.confirm_library_removal(),
+                }
                 return true;
             }
             if let Some((focus, area)) = pane {
@@ -355,12 +379,12 @@ impl Workspace {
 
         self.prefix.cancel();
         self.graphics.get_mut().set_occluded(true);
-        self.quit_dialog = Some(QuitDialog::default());
+        self.confirmation = Some(Confirmation::quit());
         ControlFlow::Continue(())
     }
 
     fn confirm_quit(&mut self) {
-        self.quit_dialog = None;
+        self.confirmation = None;
         self.quit_confirmed = self.flush_pending_notes().is_ok();
         if !self.quit_confirmed {
             self.discover_open = false;
@@ -368,14 +392,20 @@ impl Workspace {
         }
     }
 
-    fn handle_quit_dialog(&mut self, event: Event, screen: Rect) {
+    fn handle_confirmation(&mut self, event: Event, screen: Rect) {
         let dialog = self
-            .quit_dialog
+            .confirmation
             .as_mut()
-            .expect("quit dialog owns this event");
+            .expect("confirmation owns this event");
         match dialog.handle(event, screen) {
-            Some(DialogAction::Cancel) => self.quit_dialog = None,
-            Some(DialogAction::Submit) => self.confirm_quit(),
+            Some(DialogAction::Cancel) => self.confirmation = None,
+            Some(DialogAction::Submit) => {
+                let confirmed = self.confirmation.take().expect("confirmation is open");
+                match confirmed.into_action() {
+                    ConfirmedAction::Quit => self.confirm_quit(),
+                    ConfirmedAction::Remove(id) => self.dashboard.remove(id),
+                }
+            }
             None => {}
         }
     }

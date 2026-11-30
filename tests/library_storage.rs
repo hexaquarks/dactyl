@@ -73,6 +73,30 @@ fn positions_survive_restart_and_are_isolated_by_version() {
 }
 
 #[test]
+fn removing_a_version_protects_a_record_with_the_wrong_identity() {
+    let profile = tempdir().unwrap();
+    let library = Library::new(profile.path().to_path_buf());
+    let first = paper(NonZeroU32::MIN, &["astro-ph.GA"]);
+    let second = paper(NonZeroU32::new(2).unwrap(), &["astro-ph.GA"]);
+    library
+        .save(second.clone(), ReadingPosition::default())
+        .unwrap();
+
+    let original = profile.path().join(format!("{}.json", second.id));
+    let misplaced = profile.path().join(format!("{}.json", first.id));
+    fs::rename(original, &misplaced).unwrap();
+    let contents = fs::read(&misplaced).unwrap();
+
+    let error = library.remove(&first.id).unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+    assert_eq!(fs::read(&misplaced).unwrap(), contents);
+
+    let saved = library.load().unwrap();
+    assert!(saved.entries().is_empty());
+    assert_eq!(saved.unreadable_records(), 1);
+}
+
+#[test]
 fn recording_position_does_not_save_an_unsaved_version() {
     let profile = tempdir().unwrap();
     let library = Library::new(profile.path().to_path_buf());
