@@ -1,6 +1,7 @@
 // Adapted from Texo 0.4.0 chat_view.rs and chat_transcript.rs. See LICENSE.
 
 mod markdown;
+mod math;
 
 use std::ops::Range;
 
@@ -8,7 +9,7 @@ use ratatui::{
     Frame,
     buffer::CellWidth,
     layout::{Constraint, Layout, Margin, Position, Rect},
-    style::{Color, Style},
+    style::{Color, Modifier, Style},
     text::{Line, Span},
     widgets::{Block, Padding, Paragraph, Wrap},
 };
@@ -30,6 +31,10 @@ const INPUT_VERTICAL_PADDING: u16 = 1;
 const MIN_PADDED_COMPOSER_WIDTH: u16 = 38;
 const MIN_PADDED_CHAT_HEIGHT: u16 = 15;
 const MIN_HISTORY_ROWS: u16 = 6;
+// Reserve a separator, an answer heading, its blank line, and the first body row.
+const PENDING_REPLY_ROWS: usize = 4;
+const PDF_CITATION_PREFIX: &str = "[PDF p. ";
+const EVIDENCE_LIMIT_HEADING: &str = "Evidence limit";
 
 impl Assistant {
     pub fn draw(
@@ -70,28 +75,18 @@ impl Assistant {
         let spare_rows = remaining.saturating_sub(heading_height + model_height);
         let padded = inner.width >= MIN_PADDED_COMPOSER_WIDTH && spare_rows > MIN_HISTORY_ROWS;
 
-        let hints = chat_hints(
-            conversation.level.label(),
-            inner.width,
-            focused,
-            self.is_pending(),
-            !conversation.draft.is_empty(),
-        );
-        let hints_height = hints.len().min(usize::from(spare_rows.saturating_sub(1))) as u16;
-        let padding = if padded && spare_rows > MIN_HISTORY_ROWS + hints_height {
+        let padding = if padded && spare_rows >= MIN_HISTORY_ROWS + INPUT_VERTICAL_PADDING * 2 {
             INPUT_VERTICAL_PADDING
         } else {
             0
         };
-        let header_gap =
-            u16::from(padded && spare_rows > MIN_HISTORY_ROWS + hints_height + padding * 2);
+        let header_gap = u16::from(padded && spare_rows > MIN_HISTORY_ROWS + padding * 2);
 
-        let [heading, _, history, feedback_area, controls, input, model] = Layout::vertical([
+        let [heading, _, history, feedback_area, input, model] = Layout::vertical([
             Constraint::Length(heading_height),
             Constraint::Length(header_gap),
             Constraint::Fill(1),
             Constraint::Length(feedback_height),
-            Constraint::Length(hints_height),
             Constraint::Length(COMPOSER_ROWS + padding * 2),
             Constraint::Length(model_height),
         ])
@@ -103,11 +98,10 @@ impl Assistant {
             history,
             conversation,
             self.turns(),
-            self.pending_question(),
+            self.pending_question().map(|question| (question, None)),
             !padded,
         );
         frame.render_widget(feedback, feedback_area);
-        frame.render_widget(Paragraph::new(hints), controls);
 
         let (draft, caret) = if self.is_question_pending() && !history.is_empty() {
             ("", 0)
@@ -188,55 +182,15 @@ fn draw_heading(frame: &mut Frame, area: Rect, focused: bool, page: Option<usize
     }
 }
 
-fn chat_hints(
-    level: &str,
-    width: u16,
-    focused: bool,
-    pending: bool,
-    typing: bool,
-) -> Vec<Line<'static>> {
-    let level_and_name = format!("Level: {level}");
-    if !focused || pending {
-        return vec![Line::styled(level_and_name, theme::muted())];
-    }
-
-    let level_key = if typing { "Alt+←→" } else { "←→" };
-    let full_level = theme::shortcuts(&[(level_key, &level_and_name)]);
-    let level = if full_level.width() <= usize::from(width) {
-        full_level
-    } else {
-        theme::shortcuts(&[(level_key, level)])
-    };
-
-    let mut explain = level.clone();
-    explain.push_span("  ");
-    explain.extend(theme::shortcuts(&[("Ctrl+E", "Explain")]).spans);
-    let full_ask_and_read = theme::shortcuts(&[("Enter", "Ask"), ("↑↓", "Read")]);
-    let ask_and_read = if full_ask_and_read.width() <= usize::from(width) {
-        full_ask_and_read
-    } else {
-        Line::styled("Enter Ask  ↑↓ Read", theme::muted())
-    };
-    if explain.width() <= usize::from(width) {
-        vec![explain, ask_and_read]
-    } else {
-        vec![
-            level,
-            theme::shortcuts(&[("Ctrl+E", "Explain")]),
-            ask_and_read,
-        ]
-    }
-}
-
 fn draw_transcript(
     frame: &mut Frame,
     area: Rect,
     conversation: &Conversation,
     turns: &[Turn],
-    pending_question: Option<&str>,
+    pending: Option<(&str, Option<&str>)>,
     compact: bool,
 ) {
-    if area.is_empty() || (turns.is_empty() && pending_question.is_none()) {
+    if area.is_empty() || (turns.is_empty() && pending.is_none()) {
         return;
     }
 
@@ -244,28 +198,42 @@ fn draw_transcript(
         .saturating_sub(CONTINUATION.len() + 1)
         .max(1);
     let mut rows = Vec::new();
-    let mut latest_turn = 0;
+    let mut default_offset = 0;
 
     for turn in turns {
-        latest_turn = rows.len();
-        rows.extend(transcript_rows(turn, width, compact));
+        default_offset = rows.len();
+        rows.extend(prompt_rows(&turn.question, width, compact));
+        append_reply_rows(&mut rows, Reply::Complete(turn), width);
         rows.push(Line::default());
     }
 
-    if let Some(question) = pending_question {
-        latest_turn = rows.len();
+    let height = usize::from(area.height);
+    if let Some((question, partial_answer)) = pending {
+        let question_start = rows.len();
         rows.extend(prompt_rows(question, width, compact));
+
+        // Keep as much previous history visible as will fit above the first reply lines.
+        let reserved_end = rows.len() + PENDING_REPLY_ROWS;
+        default_offset = reserved_end.saturating_sub(height).min(question_start);
+
+        if let Some(source) = partial_answer {
+            append_reply_rows(&mut rows, Reply::Partial(source), width);
+        }
     } else {
         rows.pop();
     }
 
     // Open each new turn at its beginning so long replies can be read in order.
-    let last_offset = rows.len().saturating_sub(usize::from(area.height));
+    let mut last_offset = rows.len().saturating_sub(height);
+    if pending.is_some() {
+        last_offset = last_offset.max(default_offset);
+    }
+
     let offset = conversation
         .scroll
         .get()
         .map(usize::from)
-        .unwrap_or(latest_turn);
+        .unwrap_or(default_offset);
     let offset = offset.min(last_offset).min(usize::from(u16::MAX));
 
     conversation.scroll.set(Some(offset as u16));
@@ -276,15 +244,20 @@ fn draw_transcript(
     }
 }
 
-fn transcript_rows(turn: &Turn, width: usize, compact: bool) -> Vec<Line<'static>> {
-    let mut rows = prompt_rows(&turn.question, width, compact);
-    rows.push(Line::default());
+enum Reply<'a> {
+    Complete(&'a Turn),
+    Partial(&'a str),
+}
 
-    let answer = answer_rows(&turn.answer, width);
+fn append_reply_rows(rows: &mut Vec<Line<'static>>, reply: Reply<'_>, width: usize) {
+    let answer = answer_rows(reply, width);
+    if answer.is_empty() {
+        return;
+    }
+
+    rows.push(Line::default());
     let reply_marker = Span::styled(" • ", Style::new().fg(theme::GREEN));
     rows.extend(with_marker(answer, reply_marker, theme::text()));
-
-    rows
 }
 
 fn prompt_rows(question: &str, width: usize, compact: bool) -> Vec<Line<'static>> {
@@ -295,7 +268,7 @@ fn prompt_rows(question: &str, width: usize, compact: bool) -> Vec<Line<'static>
         rows.push(Line::styled("", prompt_style));
     }
 
-    let wrapped = wrap_text(question, width, &[]);
+    let wrapped = wrap_text(question, width, &[], &[]);
     rows.extend(with_marker(wrapped, Span::raw(" > "), prompt_style));
 
     if !compact {
@@ -321,33 +294,122 @@ fn with_marker<'a>(
     })
 }
 
-fn answer_rows(answer: &str, width: usize) -> Vec<Line<'static>> {
+fn answer_rows(reply: Reply<'_>, width: usize) -> Vec<Line<'static>> {
     let mut rows = Vec::new();
-    let mut provider_text = Vec::new();
+    let turn = match reply {
+        Reply::Complete(turn) => turn,
+        Reply::Partial(source) => {
+            let markdown = markdown::Markdown::parse_partial(source, width);
+            append_markdown_rows(&mut rows, source, markdown, width);
+            return rows;
+        }
+    };
 
     // Dactyl appends physical page citations after validation. Keep these rows outside
-    // Markdown, including when a provider leaves a fence open or supplies link references.
-    for line in answer.lines() {
-        if line.starts_with("[PDF p. ") {
-            append_markdown_rows(&mut rows, &provider_text.join("\n"), width);
-            provider_text.clear();
-            rows.extend(wrap_text(line, width, &[]));
-        } else if line == "Evidence limit" {
-            append_markdown_rows(&mut rows, &provider_text.join("\n"), width);
-            provider_text.clear();
-            rows.push(Line::styled("Evidence limit", theme::muted()));
-        } else {
-            provider_text.push(line);
-        }
-    }
-    append_markdown_rows(&mut rows, &provider_text.join("\n"), width);
+    // Markdown so a provider's open fence or reference definitions cannot absorb them.
+    let mut passage_start = 0;
+    let mut line_start = 0;
 
+    for line in turn.answer.split_inclusive('\n') {
+        let line_end = line_start + line.len();
+        let content = line.trim_end_matches('\n');
+
+        if is_validated_citation_row(content, &turn.cited_pages) {
+            let passage = turn.answer[passage_start..line_start].trim_end_matches('\n');
+            append_completed_markdown(&mut rows, passage, width);
+            let style = Style::new().fg(theme::ACCENT);
+            rows.extend(styled_plain_rows(content, width, style));
+            passage_start = line_end;
+        }
+
+        line_start = line_end;
+    }
+
+    append_answer_tail(&mut rows, &turn.answer[passage_start..], width);
     rows
 }
 
-fn append_markdown_rows(rows: &mut Vec<Line<'static>>, source: &str, width: usize) {
+fn is_validated_citation_row(mut line: &str, cited_pages: &[usize]) -> bool {
+    while let Some(citation) = line.strip_prefix(PDF_CITATION_PREFIX) {
+        let Some((number, rest)) = citation.split_once(']') else {
+            return false;
+        };
+        let Ok(page) = number.parse::<usize>() else {
+            return false;
+        };
+        if !cited_pages.contains(&page) {
+            return false;
+        }
+        if rest.is_empty() {
+            return true;
+        }
+
+        let Some(next_citation) = rest.strip_prefix(' ') else {
+            return false;
+        };
+        line = next_citation;
+    }
+
+    false
+}
+
+fn append_answer_tail(rows: &mut Vec<Line<'static>>, tail: &str, width: usize) {
+    let body = tail
+        .trim_start_matches('\n')
+        .strip_prefix(EVIDENCE_LIMIT_HEADING)
+        .and_then(|rest| rest.strip_prefix('\n'));
+    let Some(body) = body else {
+        append_completed_markdown(rows, tail, width);
+        return;
+    };
+
+    if !rows.is_empty() {
+        rows.push(Line::default());
+    }
+
+    let style = theme::muted().add_modifier(Modifier::BOLD);
+    rows.extend(styled_plain_rows(EVIDENCE_LIMIT_HEADING, width, style));
+    append_completed_markdown(rows, body, width);
+}
+
+fn styled_plain_rows(text: &str, width: usize, style: Style) -> Vec<Line<'static>> {
+    let span = markdown::StyledText {
+        bytes: 0..text.len(),
+        style,
+    };
+    wrap_text(text, width, &[span], &[])
+}
+
+fn append_completed_markdown(rows: &mut Vec<Line<'static>>, source: &str, width: usize) {
+    append_markdown_rows(
+        rows,
+        source,
+        markdown::Markdown::parse(source, width),
+        width,
+    );
+}
+
+fn append_markdown_rows(
+    rows: &mut Vec<Line<'static>>,
+    source: &str,
+    markdown: markdown::Markdown,
+    width: usize,
+) {
     let leading_gap = !rows.is_empty() && source.starts_with('\n');
-    let markdown = markdown::Markdown::parse(source);
+
+    // Markdown can decode brackets and remove emphasis around a reserved citation.
+    // Fall back to literal source and neutralize raw citation markers in partial text.
+    let raw_citation = has_inline_pdf_citation(source);
+    let markdown = if raw_citation || has_inline_pdf_citation(&markdown.text) {
+        let source = source.trim_start_matches('\n');
+        if raw_citation {
+            markdown::Markdown::literal(&source.replace('[', "［"))
+        } else {
+            markdown::Markdown::literal(source)
+        }
+    } else {
+        markdown
+    };
     if markdown.text.is_empty() {
         return;
     }
@@ -355,17 +417,20 @@ fn append_markdown_rows(rows: &mut Vec<Line<'static>>, source: &str, width: usiz
     if leading_gap {
         rows.push(Line::default());
     }
-
-    // Markdown can decode brackets and remove emphasis around a reserved citation.
-    // Display the literal provider text if formatting would produce that citation.
-    if has_inline_pdf_citation(&markdown.text) {
-        rows.extend(wrap_text(source.trim_start_matches('\n'), width, &[]));
-    } else {
-        rows.extend(wrap_text(&markdown.text, width, &markdown.styles));
-    }
+    rows.extend(wrap_text(
+        &markdown.text,
+        width,
+        &markdown.styles,
+        &markdown.fitted_row_starts,
+    ));
 }
 
-fn wrap_text(text: &str, width: usize, styles: &[markdown::StyledText]) -> Vec<Line<'static>> {
+fn wrap_text(
+    text: &str,
+    width: usize,
+    styles: &[markdown::StyledText],
+    fitted_row_starts: &[usize],
+) -> Vec<Line<'static>> {
     let mut rows = Vec::new();
     let mut line_start = 0;
     let options = textwrap::Options::new(width)
@@ -374,13 +439,23 @@ fn wrap_text(text: &str, width: usize, styles: &[markdown::StyledText]) -> Vec<L
 
     for physical_line in text.split_inclusive('\n') {
         let paragraph = physical_line.trim_end_matches('\n');
-        for bytes in paragraph_rows(paragraph, &options) {
+        if fitted_row_starts.binary_search(&line_start).is_ok() {
+            // Preserve math rows already fitted to the terminal's grapheme widths.
             rows.push(styled_row(
                 text,
                 styles,
-                line_start + bytes.start,
-                line_start + bytes.end,
+                line_start,
+                line_start + paragraph.len(),
             ));
+        } else {
+            for bytes in paragraph_rows(paragraph, &options) {
+                rows.push(styled_row(
+                    text,
+                    styles,
+                    line_start + bytes.start,
+                    line_start + bytes.end,
+                ));
+            }
         }
 
         line_start += physical_line.len();
@@ -531,3 +606,6 @@ fn wrapped(text: impl Into<ratatui::text::Text<'static>>) -> Paragraph<'static> 
 fn line_count(paragraph: &Paragraph<'_>, width: u16) -> u16 {
     u16::try_from(paragraph.line_count(width)).unwrap_or(u16::MAX)
 }
+
+#[cfg(test)]
+mod tests;

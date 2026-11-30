@@ -26,6 +26,8 @@ const GROUNDING: &str = concat!(
     "what cannot be established. If there is no usable evidence for the request, return zero passages and explain the ",
     "gap. If the current or explicitly requested pages lack text, say so when this affects the answer. An omitted page ",
     "or excerpt leaves the claim unresolved.\n",
+    "Use $...$ for inline LaTeX math, $$...$$ on separate lines for display math, ",
+    "and fenced mermaid blocks for diagrams supported by the excerpts.\n",
 );
 
 #[derive(Clone, Copy, Default, Eq, PartialEq)]

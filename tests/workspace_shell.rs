@@ -114,6 +114,33 @@ fn prefix_feedback_and_searchable_help_keep_the_workspace_underneath() {
 }
 
 #[test]
+fn keybindings_show_chat_level_and_transcript_controls() {
+    let mut workspace = Workspace::default();
+    draw(&workspace, COLUMNS, ROWS);
+    prefix(&mut workspace, '?');
+    press(&mut workspace, KeyCode::Char('/'));
+
+    for letter in "chat".chars() {
+        press(&mut workspace, KeyCode::Char(letter));
+    }
+    let help = text(&draw(&workspace, COLUMNS, ROWS));
+
+    for (keys, action) in [
+        ("←/→", "Change level with empty draft"),
+        ("Alt+←/→", "Change level while typing"),
+        ("↑/↓", "Scroll transcript"),
+        ("Enter", "Send question"),
+        ("Ctrl+E", "Explain current PDF page"),
+    ] {
+        assert!(
+            help.lines()
+                .any(|line| line.contains(keys) && line.contains(action)),
+            "{keys} {action}: {help}"
+        );
+    }
+}
+
+#[test]
 fn mouse_activates_the_pdf_toolbar_in_the_same_interior_as_rendering() {
     let profile = tempfile::tempdir().unwrap();
     let mut workspace = offline_workspace(profile.path());

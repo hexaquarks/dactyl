@@ -2,19 +2,25 @@
 
 use std::ops::Range;
 
+use super::math::{self, MathMode};
 use crate::theme;
-use pulldown_cmark::{CowStr, Event, Options, Parser, Tag, TagEnd};
-use ratatui::style::{Modifier, Style};
+use pulldown_cmark::{BlockQuoteKind, CodeBlockKind, CowStr, Event, Options, Parser, Tag, TagEnd};
+use ratatui::buffer::CellWidth;
+use ratatui::style::{Color, Modifier, Style};
 use unicode_segmentation::UnicodeSegmentation;
 
 const TAB_SPACES: &str = "    ";
 const LIST_INDENT: &str = "  ";
+const QUOTE_INDENT: &str = "│ ";
 const BLOCK_BREAKS: usize = 2;
+const MAX_MATH_BYTES: usize = 4_096;
 
 #[derive(Clone)]
 pub(super) struct Markdown {
     pub(super) text: String,
     pub(super) styles: Vec<StyledText>,
+    /// Byte offsets in `text` where a fitted display math row begins.
+    pub(super) fitted_row_starts: Vec<usize>,
 }
 
 #[derive(Clone)]
@@ -24,29 +30,56 @@ pub(super) struct StyledText {
 }
 
 impl Markdown {
-    pub(super) fn parse(source: &str) -> Self {
-        let mut renderer = Renderer::default();
-        let options =
-            Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS | Options::ENABLE_TABLES;
+    pub(super) fn parse(source: &str, width: usize) -> Self {
+        Self::parse_with_fences(source, width, false)
+    }
 
-        for event in Parser::new_ext(source, options) {
-            renderer.render(event);
+    pub(super) fn parse_partial(source: &str, width: usize) -> Self {
+        Self::parse_with_fences(source, width, true)
+    }
+
+    fn parse_with_fences(source: &str, width: usize, show_code_fences: bool) -> Self {
+        let mut renderer = Renderer {
+            source,
+            width,
+            show_code_fences,
+            ..Renderer::default()
+        };
+        let options = Options::ENABLE_STRIKETHROUGH
+            | Options::ENABLE_TASKLISTS
+            | Options::ENABLE_TABLES
+            | Options::ENABLE_GFM
+            | Options::ENABLE_MATH;
+
+        for (event, range) in Parser::new_ext(source, options).into_offset_iter() {
+            renderer.render(event, range);
         }
 
+        renderer.finish()
+    }
+
+    pub(super) fn literal(source: &str) -> Self {
+        let mut renderer = Renderer::default();
+        renderer.write(source);
         renderer.finish()
     }
 }
 
 #[derive(Default)]
 struct Renderer<'a> {
+    source: &'a str,
+    width: usize,
+    show_code_fences: bool,
     text: String,
     styles: Vec<StyledText>,
+    fitted_row_starts: Vec<usize>,
     style_stack: Vec<Style>,
     destinations: Vec<Destination<'a>>,
     lists: Vec<Option<u64>>,
-    quote_depth: usize,
+    quote_colors: Vec<Color>,
     pending_breaks: usize,
     table_cells: usize,
+    visible_fence: Option<VisibleFence<'a>>,
 }
 
 struct Destination<'a> {
@@ -54,16 +87,37 @@ struct Destination<'a> {
     label_start: usize,
 }
 
+struct VisibleFence<'a> {
+    opening: &'a str,
+    opening_markers: &'a str,
+    content_end: usize,
+    content: String,
+    is_mermaid: bool,
+}
+
 impl<'a> Renderer<'a> {
-    fn render(&mut self, event: Event<'a>) {
+    fn render(&mut self, event: Event<'a>, range: Range<usize>) {
         match event {
-            Event::Start(tag) => self.start(tag),
-            Event::End(tag) => self.end(tag),
-            Event::Text(text) | Event::Html(text) | Event::InlineHtml(text) => self.write(&text),
-            Event::Code(code) => {
-                self.push_style(code_style());
-                self.write(&code);
-                self.style_stack.pop();
+            Event::Start(tag) => self.start(tag, range),
+            Event::End(tag) => self.end(tag, range.end),
+            Event::Text(text) => {
+                if let Some(fence) = &mut self.visible_fence {
+                    fence.content_end = range.end;
+                    fence.content.push_str(&text);
+                } else {
+                    self.write(&text);
+                }
+            }
+            Event::Html(text) | Event::InlineHtml(text) => self.write(&text),
+            Event::Code(code) => self.write_styled(&code, code_style()),
+            Event::InlineMath(body) => self.write_math(&body, MathMode::Inline, range),
+            Event::DisplayMath(body) => {
+                let mode = if self.lists.is_empty() && self.quote_colors.is_empty() {
+                    MathMode::Display
+                } else {
+                    MathMode::NestedDisplay
+                };
+                self.write_math(&body, mode, range);
             }
             Event::SoftBreak | Event::HardBreak => self.write("\n"),
             Event::Rule => {
@@ -78,17 +132,14 @@ impl<'a> Renderer<'a> {
         }
     }
 
-    fn start(&mut self, tag: Tag<'a>) {
+    fn start(&mut self, tag: Tag<'a>, range: Range<usize>) {
         match tag {
-            Tag::Heading { .. } => self.push_style(Style::new().add_modifier(Modifier::BOLD)),
-            Tag::BlockQuote(_) => {
-                self.space_after_block();
-                self.quote_depth += 1;
+            Tag::Heading { .. } => {
+                let style = Style::new().fg(theme::ACCENT).add_modifier(Modifier::BOLD);
+                self.push_style(style);
             }
-            Tag::CodeBlock(_) => {
-                self.space_after_block();
-                self.push_style(code_style());
-            }
+            Tag::BlockQuote(kind) => self.start_quote(kind),
+            Tag::CodeBlock(kind) => self.start_code_block(kind, range),
             Tag::List(first) => {
                 if !self.lists.is_empty() && !self.text.is_empty() {
                     self.pending_breaks = 1;
@@ -116,7 +167,7 @@ impl<'a> Renderer<'a> {
         }
     }
 
-    fn end(&mut self, tag: TagEnd) {
+    fn end(&mut self, tag: TagEnd, offset: usize) {
         match tag {
             TagEnd::Heading(_) => {
                 self.style_stack.pop();
@@ -124,10 +175,11 @@ impl<'a> Renderer<'a> {
             }
             TagEnd::Paragraph | TagEnd::HtmlBlock | TagEnd::Table => self.space_after_block(),
             TagEnd::BlockQuote(_) => {
-                self.quote_depth -= 1;
+                self.quote_colors.pop();
                 self.space_after_block();
             }
             TagEnd::CodeBlock => {
+                self.finish_visible_fence(offset);
                 self.style_stack.pop();
                 self.space_after_block();
             }
@@ -149,6 +201,81 @@ impl<'a> Renderer<'a> {
                 self.pending_breaks = 1;
             }
             _ => {}
+        }
+    }
+
+    fn start_quote(&mut self, kind: Option<BlockQuoteKind>) {
+        self.space_after_block();
+        let Some(kind) = kind else {
+            self.quote_colors.push(theme::MUTED);
+            return;
+        };
+
+        let (label, color) = match kind {
+            BlockQuoteKind::Note => ("Note", theme::ACCENT),
+            BlockQuoteKind::Tip => ("Tip", theme::TEAL),
+            BlockQuoteKind::Important => ("Important", theme::LAVENDER),
+            BlockQuoteKind::Warning => ("Warning", theme::ERROR),
+            BlockQuoteKind::Caution => ("Caution", theme::ERROR),
+        };
+        self.quote_colors.push(color);
+        self.write_styled(label, Style::new().fg(color).add_modifier(Modifier::BOLD));
+        self.pending_breaks = 1;
+    }
+
+    fn start_code_block(&mut self, kind: CodeBlockKind<'a>, range: Range<usize>) {
+        self.space_after_block();
+        self.push_style(code_style());
+
+        let CodeBlockKind::Fenced(info) = kind else {
+            return;
+        };
+        let block = &self.source[range.clone()];
+        // Keep the source fence visible for diagrams and while a reply is growing.
+        let is_mermaid = info.split_whitespace().next() == Some("mermaid");
+        if !is_mermaid && !self.show_code_fences {
+            return;
+        }
+
+        let opening = block
+            .lines()
+            .next()
+            .expect("fenced code has an opening line");
+        let marker = opening.as_bytes()[0];
+        let marker_count = opening.bytes().take_while(|&byte| byte == marker).count();
+        self.visible_fence = Some(VisibleFence {
+            opening,
+            opening_markers: &opening[..marker_count],
+            content_end: range.start + opening.len(),
+            content: String::new(),
+            is_mermaid,
+        });
+    }
+
+    fn finish_visible_fence(&mut self, offset: usize) {
+        let Some(fence) = self.visible_fence.take() else {
+            return;
+        };
+
+        // CommonMark also ends an unfinished block at EOF. Look for real closing markers
+        // after its last text event so a partial delimiter remains part of the source.
+        let closing = fence.closing_marker(self.source, offset);
+        if fence.is_mermaid
+            && closing.is_some()
+            && let Ok(diagram) = codex_mermaid::render(&fence.content, self.block_width())
+        {
+            self.write(&diagram);
+            return;
+        }
+
+        self.write(fence.opening);
+        if !fence.content.is_empty() {
+            self.pending_breaks = 1;
+            self.write(&fence.content);
+        }
+        if let Some(closing) = closing {
+            self.pending_breaks = 1;
+            self.write(closing);
         }
     }
 
@@ -239,15 +366,86 @@ impl<'a> Renderer<'a> {
     }
 
     fn write_quote_prefix(&mut self) {
-        let prefix = "│ ".repeat(self.quote_depth);
-        self.append(&prefix);
+        for index in 0..self.quote_colors.len() {
+            let color = self.quote_colors[index];
+            self.push_style(Style::new().fg(color));
+            self.append(QUOTE_INDENT);
+            self.style_stack.pop();
+        }
+    }
+
+    fn write_styled(&mut self, text: &str, style: Style) {
+        self.push_style(style);
+        self.write(text);
+        self.style_stack.pop();
+    }
+
+    fn write_math(&mut self, body: &str, mode: MathMode, range: Range<usize>) {
+        let style = Style::new().fg(theme::TEAL);
+        let inline = mode == MathMode::Inline;
+        // A lone dollar beside the event can belong to an unfinished display opener or closer.
+        let complete_delimiters = !self.source[..range.start].ends_with('$')
+            && !self.source[range.end..].starts_with('$');
+
+        if complete_delimiters
+            && body.len() <= MAX_MATH_BYTES
+            && let Some(layout) = math::render(body, mode)
+        {
+            let width = layout
+                .required_width
+                .unwrap_or_else(|| math::display_width(&layout.text));
+            let available = self.block_width();
+
+            if width <= available && (!inline || !layout.text.contains('\n')) {
+                if inline {
+                    self.write_styled(&layout.text, style);
+                } else {
+                    self.write_display_math(&layout.text, (available - width) / 2, style);
+                }
+                return;
+            }
+        }
+
+        // The parser retains TeX escapes and strips surrounding quote or list markers.
+        let delimiter = if inline { "$" } else { "$$" };
+        let source = format!("{delimiter}{body}{delimiter}");
+        self.write_styled(&source, style);
+    }
+
+    fn write_display_math(&mut self, text: &str, left_padding: usize, style: Style) {
+        self.space_after_block();
+        self.flush_breaks();
+        let padding = " ".repeat(left_padding);
+
+        for (index, line) in text.lines().enumerate() {
+            if index > 0 {
+                self.append("\n");
+            }
+
+            let line = line.trim_end();
+            if line.is_empty() {
+                // Leave separators blank even inside quotes and lists.
+                continue;
+            }
+
+            self.fitted_row_starts.push(self.text.len());
+            self.write_styled(&format!("{padding}{line}"), style);
+        }
+
+        self.space_after_block();
+    }
+
+    fn block_width(&self) -> usize {
+        let quotes = self.quote_colors.len() * usize::from(QUOTE_INDENT.cell_width());
+        let indentation = self.lists.len() * LIST_INDENT.len();
+        self.width.saturating_sub(quotes + indentation)
     }
 
     fn write(&mut self, text: &str) {
         self.flush_breaks();
 
         for line in text.split_inclusive('\n') {
-            if line != "\n" {
+            if line != "\n" && line != "\r\n" {
                 self.write_prefix();
             }
 
@@ -259,7 +457,11 @@ impl<'a> Renderer<'a> {
                 }
 
                 self.append(&line[start..index]);
-                self.append(if character == '\t' { TAB_SPACES } else { "�" });
+                match character {
+                    '\t' => self.append(TAB_SPACES),
+                    '\r' if &line[index..] == "\r\n" => {}
+                    _ => self.append("�"),
+                }
                 start = index + character.len_utf8();
             }
             self.append(&line[start..]);
@@ -310,10 +512,29 @@ impl<'a> Renderer<'a> {
         Markdown {
             text: self.text,
             styles: self.styles,
+            fitted_row_starts: self.fitted_row_starts,
         }
     }
 }
 
 fn code_style() -> Style {
     Style::new().fg(theme::TEAL).bg(theme::ELEVATED)
+}
+
+impl VisibleFence<'_> {
+    fn closing_marker<'a>(&self, source: &'a str, block_end: usize) -> Option<&'a str> {
+        let suffix = source[self.content_end..block_end].trim_end();
+        let line = suffix.lines().last()?;
+        let marker = line.trim_start_matches([' ', '\t', '>']);
+
+        if marker.starts_with(self.opening_markers)
+            && marker
+                .bytes()
+                .all(|byte| byte == self.opening_markers.as_bytes()[0])
+        {
+            Some(marker)
+        } else {
+            None
+        }
+    }
 }

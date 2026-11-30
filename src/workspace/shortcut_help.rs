@@ -45,8 +45,11 @@ const BINDINGS: &[(&str, &str, &str)] = &[
     ("Paper", "↑/↓", "Scroll page"),
     ("Paper", "s", "Save paper"),
     ("Paper", "r / Esc", "Retry / return to results or library"),
-    ("Chat", "←/→ or ↑/↓", "Explanation level or scroll"),
-    ("Chat", "Enter / Ctrl+E", "Send question / explain page"),
+    ("Chat", "←/→", "Change level with empty draft"),
+    ("Chat", "Alt+←/→", "Change level while typing"),
+    ("Chat", "↑/↓", "Scroll transcript"),
+    ("Chat", "Enter", "Send question"),
+    ("Chat", "Ctrl+E", "Explain current PDF page"),
     ("Notes", "Ctrl+S", "Save notes now or retry"),
 ];
 

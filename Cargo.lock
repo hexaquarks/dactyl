@@ -365,6 +365,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "codex-mermaid"
+version = "0.172.0"
+source = "git+https://github.com/openai/codex.git?rev=3d86e43b075adeba2193ec5c22ac92f55afd82e6#3d86e43b075adeba2193ec5c22ac92f55afd82e6"
+dependencies = [
+ "unicode-width",
+]
+
+[[package]]
 name = "compact_str"
 version = "0.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -506,6 +514,7 @@ name = "dactyl"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "codex-mermaid",
  "crossterm",
  "directories",
  "image",
