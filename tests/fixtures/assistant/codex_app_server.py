@@ -47,6 +47,21 @@ def turn_reply(turn):
     respond(turn, turn={"id": TURN_ID, "status": "inProgress", "items": []})
     scope = {"threadId": THREAD_ID, "turnId": TURN_ID}
 
+    if (DIRECTORY / "rejected-session").exists():
+        notify(
+            "turn/completed",
+            threadId=THREAD_ID,
+            turn={
+                "id": TURN_ID,
+                "status": "failed",
+                "error": {
+                    "codexErrorInfo": {"httpConnectionFailed": {"httpStatusCode": 401}},
+                    "message": "private fixture detail",
+                },
+            },
+        )
+        return
+
     page = 3
     if prompt.startswith("{"):
         page = json.loads(prompt)["current_pdf_page"]

@@ -14,12 +14,14 @@ from pdf_terminal import PAPER_ID, ROOT, TIMEOUT, build_fixture_runner, create_p
 
 
 SCREEN_POLL_SECONDS = 0.05
+TERMINAL_ROWS = 24
 TITLE = "PDF terminal fixture"
 SECOND_TITLE = "Second paper version"
 QUESTION = "What did the detector see?"
 PARTIAL = "The fixture reports ten photons"
 CITATION = "[PDF p. 1]"
 WAITING = "Waiting for reply"
+NAVIGATION_QUESTION = "Can I browse while this is pending?"
 
 
 def add_second_version(profile, first_record):
@@ -98,7 +100,7 @@ def stream_in_terminal(binary, directory, capture_directory):
 
     try:
         launch = shlex.join([str(binary), str(profile)])
-        tmux("new-session", "-d", "-s", "stream", "-x", "132", "-y", "24", launch)
+        tmux("new-session", "-d", "-s", "stream", "-x", "132", "-y", str(TERMINAL_ROWS), launch)
         expect(TITLE, SECOND_TITLE)
         press("C-x", "p", "Enter")
         expect("Page 1 / 2", "GPT-6.2 Sol")
@@ -130,14 +132,40 @@ def stream_in_terminal(binary, directory, capture_directory):
         expect(f"{PARTIAL}.", CITATION, absent=(WAITING,))
         capture("finalized")
 
+        for question in (
+            "What was the method?",
+            "When did they measure it?",
+            "What could affect the result?",
+            "Was there a control?",
+        ):
+            type_text(question)
+            press("Enter")
+            expect(f"> {question}", CITATION, absent=(WAITING,))
+
         release.unlink()
-        type_text("What limits apply?")
+        type_text(NAVIGATION_QUESTION)
         press("Enter")
-        expect("What limits apply?", WAITING)
+        expect(NAVIGATION_QUESTION, WAITING, absent=(f"> {QUESTION}",))
+        # Two viewport heights reach the first turn even with blank lines between turns.
+        press(*(["Up"] * (2 * TERMINAL_ROWS)))
+        expect(f"> {QUESTION}", WAITING, absent=(NAVIGATION_QUESTION,))
+        capture("pending-history")
+
+        press("C-x", "p", "PageDown")
+        expect("Page 2 / 2", WAITING)
+        press("C-j", "Escape")
+        expect("Request cancelled.", f"› {NAVIGATION_QUESTION}", absent=(WAITING,))
+        capture("navigation-cancelled")
+
+        press("C-x", "p", "PageUp")
+        expect("Page 1 / 2")
+
+        press("C-j", "Enter")
+        expect(NAVIGATION_QUESTION, WAITING)
         press("C-x", "p", "Escape")
         expect(TITLE, SECOND_TITLE, absent=(PARTIAL, WAITING, CITATION))
         press("Down", "Enter")
-        expect("Page 1 / 2", SECOND_TITLE, absent=(PARTIAL, WAITING, CITATION, "What limits apply?"))
+        expect("Page 1 / 2", SECOND_TITLE, absent=(PARTIAL, WAITING, CITATION, NAVIGATION_QUESTION))
         release.touch()
         capture("switched")
     finally:
@@ -155,4 +183,4 @@ if __name__ == "__main__":
         directory = Path(temporary)
         stream_in_terminal(build_fixture_runner(directory), directory, args.capture_dir)
 
-    print("Detached PTY showed early Codex text, cancel and retry, citation validation, and paper isolation.")
+    print("Detached tmux verified Codex streaming, transcript navigation, focus, cancel, citations, and paper isolation.")

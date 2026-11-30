@@ -93,6 +93,22 @@ fn codex_withholds_the_paper_if_the_thread_has_an_active_mcp_server() {
 }
 
 #[test]
+fn codex_reports_a_rejected_chatgpt_session_without_exposing_provider_details() {
+    let fixture = CliFixture::app_server();
+    fs::write(fixture.path.join("rejected-session"), "").unwrap();
+
+    let error = runtime()
+        .block_on(fixture.codex().answer(&prompt()))
+        .unwrap_err();
+
+    assert_eq!(
+        error.to_string(),
+        "Codex sign-in rejected. In /login, choose Sign in with ChatGPT."
+    );
+    assert!(!error.to_string().contains("private fixture detail"));
+}
+
+#[test]
 fn an_api_only_login_does_not_start_exec() {
     let fixture = CliFixture::with_login(
         "Logged in using an API key - synthetic-fixture",
@@ -298,6 +314,7 @@ fn assert_cli_restrictions(fixture: &CliFixture) {
     let expected = [
         "approval_policy=\"never\"",
         "sandbox_mode=\"read-only\"",
+        "openai_base_url=\"https://chatgpt.com/backend-api/codex\"",
         "web_search=\"disabled\"",
         "otel.log_user_prompt=false",
         "otel.exporter=\"none\"",
