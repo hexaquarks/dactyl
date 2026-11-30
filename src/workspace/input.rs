@@ -65,6 +65,7 @@ impl Workspace {
         }
 
         self.pane_drag = None;
+        self.graphics.get_mut().end_drag();
         if self.confirmation.is_some() {
             self.handle_confirmation(Event::Key(key), self.screen.get());
             return if self.quit_confirmed {
@@ -230,6 +231,7 @@ impl Workspace {
     pub fn cancel_pending_input(&mut self) {
         self.prefix.cancel();
         self.pane_drag = None;
+        self.graphics.get_mut().end_drag();
     }
 
     /// Route mouse events through the topmost dialog before the workspace. Returns whether to redraw.
@@ -257,10 +259,40 @@ impl Workspace {
             return self.handle_discover_mouse(mouse, screen);
         }
         if self.handle_pane_drag(mouse, screen) {
+            self.graphics.get_mut().end_drag();
             return true;
         }
 
-        self.handle_workspace_mouse(mouse, screen) || prefix_was_armed
+        self.handle_pdf_drag(mouse)
+            || self.handle_workspace_mouse(mouse, screen)
+            || prefix_was_armed
+    }
+
+    fn handle_pdf_drag(&mut self, mouse: MouseEvent) -> bool {
+        let graphics = self.graphics.get_mut();
+        let released = match mouse.kind {
+            MouseEventKind::Drag(MouseButton::Left) => false,
+            MouseEventKind::Up(MouseButton::Left) => true,
+            _ => {
+                graphics.end_drag();
+                return false;
+            }
+        };
+
+        let Some(reader) = &mut self.reader else {
+            return false;
+        };
+        let point = Position::new(mouse.column, mouse.row);
+        let position = graphics.drag_to(point);
+        if released {
+            graphics.end_drag();
+        }
+
+        if let Some(position) = position {
+            reader.position = position;
+            return true;
+        }
+        false
     }
 
     fn handle_discover_mouse(&mut self, mouse: MouseEvent, screen: Rect) -> bool {
@@ -319,6 +351,8 @@ impl Workspace {
                 let key = reader.toolbar_key(content, point.x, point.y, &self.graphics.borrow());
                 if let Some(key) = key {
                     self.handle_content_key(key);
+                } else {
+                    self.graphics.get_mut().begin_drag(point);
                 }
             }
             Focus::Assistant => {
@@ -342,7 +376,16 @@ impl Workspace {
                 self.focus_pane(focus);
                 self.sidebar.move_selection(down, &self.dashboard);
             }
-            Focus::Content => self.handle_content_key(code),
+            Focus::Content => {
+                if mouse.modifiers.contains(KeyModifiers::CONTROL)
+                    && let Some(reader) = &mut self.reader
+                {
+                    let point = Position::new(mouse.column, mouse.row);
+                    return reader.zoom_at(self.graphics.get_mut(), point, !down);
+                }
+
+                self.handle_content_key(code);
+            }
             Focus::Assistant if self.notes.visible => self.notes.scroll(mouse),
             Focus::Assistant => {
                 self.handle_assistant_key(KeyEvent::from(code));

@@ -5,8 +5,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ratatui::{Terminal, backend::TestBackend};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use ratatui::{
+    Terminal,
+    backend::TestBackend,
+    layout::{Position, Rect},
+};
 use time::OffsetDateTime;
 
 use super::Workspace;
@@ -96,6 +100,64 @@ fn paper_zoom_steps_keep_the_current_page_and_fit_returns_to_its_top() {
     let position = workspace.active_document().unwrap().2;
     assert_eq!(position.page, 2);
     assert_eq!(position.pdf_scroll_row, 0);
+}
+
+#[test]
+fn pointer_zoom_and_drag_start_only_on_displayed_pdf_cells() {
+    let (_profile, mut workspace, _) = open_graphics_fixture();
+    wait_for_pdf(&mut workspace);
+
+    let mut terminal = Terminal::new(TestBackend::new(WIDTH, HEIGHT)).unwrap();
+    terminal.draw(|frame| workspace.draw(frame)).unwrap();
+    let buffer = terminal.backend().buffer();
+    let first_image = buffer
+        .area
+        .positions()
+        .find(|&point| buffer[point].symbol().contains(IMAGE_CELL))
+        .unwrap();
+    let point = Position::new(first_image.x + 12, first_image.y + 5);
+    let header = Position::new(point.x, first_image.y - 1);
+
+    let wheel = MouseEventKind::ScrollUp;
+    mouse(&mut workspace, header, wheel, KeyModifiers::CONTROL);
+    assert!(render(&workspace).contains("100%"));
+
+    mouse(&mut workspace, point, wheel, KeyModifiers::CONTROL);
+    wait_for_frame(&mut workspace, |frame| frame.contains("120%"));
+    let anchored = workspace.active_document().unwrap().2;
+    assert!(anchored.pdf_scroll_row > 0);
+
+    let press = MouseEventKind::Down(MouseButton::Left);
+    let drag = MouseEventKind::Drag(MouseButton::Left);
+    let release = MouseEventKind::Up(MouseButton::Left);
+    let moved = Position::new(point.x - 2, point.y - 2);
+
+    mouse(&mut workspace, header, press, KeyModifiers::NONE);
+    mouse(&mut workspace, moved, drag, KeyModifiers::NONE);
+    assert_eq!(workspace.active_document().unwrap().2, anchored);
+
+    mouse(&mut workspace, point, press, KeyModifiers::NONE);
+    mouse(&mut workspace, moved, release, KeyModifiers::NONE);
+    let panned = workspace.active_document().unwrap().2;
+    assert_eq!(panned.pdf_scroll_row, anchored.pdf_scroll_row + 2);
+
+    mouse(&mut workspace, point, drag, KeyModifiers::NONE);
+    assert_eq!(workspace.active_document().unwrap().2, panned);
+}
+
+fn mouse(
+    workspace: &mut Workspace,
+    point: Position,
+    kind: MouseEventKind,
+    modifiers: KeyModifiers,
+) {
+    let event = MouseEvent {
+        kind,
+        column: point.x,
+        row: point.y,
+        modifiers,
+    };
+    workspace.handle_mouse(event, Rect::new(0, 0, WIDTH, HEIGHT));
 }
 
 fn open_graphics_fixture() -> (tempfile::TempDir, Workspace, PaperId) {

@@ -10,7 +10,7 @@ use image::DynamicImage;
 use lru::LruCache;
 use ratatui::{
     Frame,
-    layout::{Rect, Size},
+    layout::{Position, Rect, Size},
 };
 
 use crate::{library::ReadingPosition, pdf::PdfDocument};
@@ -21,14 +21,14 @@ mod terminal;
 mod thumbnail;
 mod worker;
 
-use layout::{DocumentLayout, PageKey, Viewport, Zoom};
+use layout::{DocumentLayout, PageDrag, PageHit, PageKey, Viewport, Zoom};
 use terminal::{GraphicsBackend, PreparedPage};
 pub(crate) use thumbnail::{Thumbnail, ThumbnailRenderer};
 use worker::RasterJob;
 
 // Retain a few recent prepared pages in addition to the pinned viewport and neighbors.
 const PREPARED_HISTORY_PAGES: usize = 2;
-const PAN_STEP_COLUMNS: i16 = 4;
+const PAN_STEP_COLUMNS: i32 = 4;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum GraphicsStatus {
@@ -43,6 +43,9 @@ pub struct PageGraphics {
     path: Option<PathBuf>,
     layout: Option<DocumentLayout>,
     displayed: Option<Viewport>,
+    painted_area: Rect,
+    drag: Option<PageDrag>,
+    wheel_anchor: Option<(Position, PageHit)>,
     rasters: HashMap<usize, Arc<DynamicImage>>,
     prepared: LruCache<PageKey, PreparedPage>,
     failed: HashSet<PageKey>,
@@ -70,6 +73,9 @@ impl PageGraphics {
             path: None,
             layout: None,
             displayed: None,
+            painted_area: Rect::ZERO,
+            drag: None,
+            wheel_anchor: None,
             rasters: HashMap::new(),
             prepared: LruCache::unbounded(),
             failed: HashSet::new(),
@@ -138,6 +144,52 @@ impl PageGraphics {
         anchor
     }
 
+    pub(crate) fn zoom_at(
+        &mut self,
+        document: &PdfDocument,
+        point: Position,
+        increase: bool,
+    ) -> Option<ReadingPosition> {
+        let hit = self.displayed.as_ref()?.hit(self.painted_area, point)?;
+        let layout = self.layout.as_ref()?;
+        let zoom = layout.step_zoom(hit.key.page, increase);
+        if zoom == layout.zoom {
+            return None;
+        }
+
+        // Repeated ticks should keep the same source point, even when each
+        // individual step rounds to a terminal cell. A clamped edge can expose a new point.
+        let anchor = match self.wheel_anchor {
+            Some((previous, anchor)) if previous == point && anchor.still_under(hit) => anchor,
+            _ => hit,
+        };
+        self.wheel_anchor = Some((point, anchor));
+
+        self.reflow(document, layout.area, hit.key.page, zoom);
+        let pointer = Position::new(point.x - self.painted_area.x, point.y - self.painted_area.y);
+        Some(self.layout.as_mut()?.anchor_at(anchor, pointer))
+    }
+
+    pub(crate) fn begin_drag(&mut self, point: Position) {
+        let (Some(view), Some(layout)) = (&self.displayed, &self.layout) else {
+            return;
+        };
+
+        // Capture the painted slice even while a new scale is preparing. A click
+        // only takes ownership. The reading position changes on the first motion.
+        self.drag = view
+            .hit(self.painted_area, point)
+            .and_then(|hit| layout.begin_drag(hit, self.painted_area, point));
+    }
+
+    pub(crate) fn drag_to(&mut self, point: Position) -> Option<ReadingPosition> {
+        self.layout.as_mut()?.drag_to(self.drag.as_mut()?, point)
+    }
+
+    pub(crate) fn end_drag(&mut self) {
+        self.drag = None;
+    }
+
     pub(crate) fn fit_page(&mut self, document: &PdfDocument, page: usize) {
         if let Some(layout) = &self.layout {
             self.reflow(document, layout.area, page, Zoom::FitPage);
@@ -170,6 +222,9 @@ impl PageGraphics {
         self.path = None;
         self.layout = None;
         self.displayed = None;
+        self.wheel_anchor = None;
+        self.painted_area = Rect::ZERO;
+        self.end_drag();
         self.retry();
         self.rasters.clear();
 
@@ -187,6 +242,10 @@ impl PageGraphics {
 
     pub(crate) fn set_occluded(&mut self, occluded: bool) {
         self.occluded = occluded;
+        if occluded {
+            self.painted_area = Rect::ZERO;
+            self.end_drag();
+        }
     }
 
     /// Draw all visible page slices together. A cold page never partially replaces a frame.
@@ -197,6 +256,11 @@ impl PageGraphics {
         document: &PdfDocument,
         position: ReadingPosition,
     ) -> GraphicsStatus {
+        if area != self.painted_area {
+            self.end_drag();
+        }
+        self.painted_area = Rect::ZERO;
+
         if area.is_empty() {
             return GraphicsStatus::Pdf;
         }
@@ -231,6 +295,7 @@ impl PageGraphics {
         self.keep_pages(&candidates);
 
         if self.can_retry {
+            self.end_drag();
             return GraphicsStatus::Failed;
         }
 
@@ -252,6 +317,9 @@ impl PageGraphics {
             }
         }
 
+        if !self.occluded {
+            self.painted_area = area;
+        }
         GraphicsStatus::Pdf
     }
 
