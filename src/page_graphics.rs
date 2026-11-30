@@ -8,7 +8,10 @@ use std::{
 
 use image::DynamicImage;
 use lru::LruCache;
-use ratatui::{Frame, layout::Rect};
+use ratatui::{
+    Frame,
+    layout::{Rect, Size},
+};
 
 use crate::{library::ReadingPosition, pdf::PdfDocument};
 
@@ -18,13 +21,14 @@ mod terminal;
 mod thumbnail;
 mod worker;
 
-use layout::{DocumentLayout, PageKey, Viewport};
+use layout::{DocumentLayout, PageKey, Viewport, Zoom};
 use terminal::{GraphicsBackend, PreparedPage};
 pub(crate) use thumbnail::{Thumbnail, ThumbnailRenderer};
 use worker::RasterJob;
 
 // Retain a few recent prepared pages in addition to the pinned viewport and neighbors.
 const PREPARED_HISTORY_PAGES: usize = 2;
+const PAN_STEP_COLUMNS: i16 = 4;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum GraphicsStatus {
@@ -107,6 +111,57 @@ impl PageGraphics {
         self.displayed.as_ref().map(|view| view.position)
     }
 
+    pub(crate) fn displayed_percent(&self) -> Option<u16> {
+        self.displayed.as_ref().map(|view| view.percent)
+    }
+
+    pub(crate) fn zoom(
+        &mut self,
+        document: &PdfDocument,
+        position: ReadingPosition,
+        increase: bool,
+    ) -> ReadingPosition {
+        let Some(layout) = &self.layout else {
+            return position;
+        };
+
+        // Older positions contain only a row. Give it a reference height
+        // before changing scale so it continues to point at the same content.
+        let anchor = if position.pdf_scroll_page_rows == 0 {
+            layout.scroll(position, 0)
+        } else {
+            position
+        };
+
+        let zoom = layout.step_zoom(anchor.page, increase);
+        self.reflow(document, layout.area, anchor.page, zoom);
+        anchor
+    }
+
+    pub(crate) fn fit_page(&mut self, document: &PdfDocument, page: usize) {
+        if let Some(layout) = &self.layout {
+            self.reflow(document, layout.area, page, Zoom::FitPage);
+            self.reset_pan();
+        }
+    }
+
+    pub(crate) fn pan(&mut self, page: usize, right: bool) {
+        if let Some(layout) = &mut self.layout {
+            let columns = if right {
+                PAN_STEP_COLUMNS
+            } else {
+                -PAN_STEP_COLUMNS
+            };
+            layout.pan(page, columns);
+        }
+    }
+
+    pub(crate) fn reset_pan(&mut self) {
+        if let Some(layout) = &mut self.layout {
+            layout.reset_pan();
+        }
+    }
+
     pub fn is_pending(&self) -> bool {
         self.job.is_some()
     }
@@ -152,7 +207,7 @@ impl PageGraphics {
             return self.paint_displayed(frame, area);
         }
 
-        self.update_layout(area, document);
+        self.update_layout(area, document, position.page);
         self.poll();
 
         let layout = self.layout.as_ref().expect("layout for the visible pane");
@@ -193,30 +248,49 @@ impl PageGraphics {
                 .get_mut(&slice.key)
                 .expect("displayed page retained");
             if !self.occluded || image.can_paint_behind_dialog() {
-                image.draw(frame, slice.area(area), slice.skip);
+                image.draw(frame, slice.area(area), slice.skip, slice.left);
             }
         }
 
         GraphicsStatus::Pdf
     }
 
-    fn update_layout(&mut self, area: Rect, document: &PdfDocument) {
+    fn update_layout(&mut self, area: Rect, document: &PdfDocument, page: usize) {
         if self.path.as_deref() != Some(document.path()) {
             self.clear();
             self.path = Some(document.path().to_owned());
         }
 
+        let zoom = self
+            .layout
+            .as_ref()
+            .map_or(Zoom::default(), |layout| layout.zoom);
+        self.reflow(document, area.as_size(), page, zoom);
+    }
+
+    fn reflow(&mut self, document: &PdfDocument, area: Size, page: usize, zoom: Zoom) {
         if self
             .layout
             .as_ref()
-            .is_none_or(|layout| layout.area != area.as_size())
+            .is_some_and(|layout| layout.area == area && layout.zoom == zoom)
         {
-            self.layout = Some(DocumentLayout::new(
-                area.as_size(),
-                self.backend.cell(),
-                document.dimensions(),
-            ));
+            return;
         }
+
+        let crop_in_worker = matches!(self.backend, GraphicsBackend::Fixed(_));
+        let mut layout = DocumentLayout::new(
+            area,
+            self.backend.cell(),
+            document.dimensions(),
+            zoom,
+            crop_in_worker,
+        );
+
+        if let Some(previous) = &self.layout {
+            layout.restore_pan(previous, page);
+        }
+
+        self.layout = Some(layout);
     }
 
     fn candidate_pages(&self, layout: &DocumentLayout, desired: &Viewport) -> Vec<PageKey> {

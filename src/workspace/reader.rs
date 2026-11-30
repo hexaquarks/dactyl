@@ -112,9 +112,22 @@ impl Reader {
         let page_count = document.page_count();
 
         match key {
+            KeyCode::Char('+' | '=' | '-') => {
+                self.position = graphics.zoom(document, previous, key != KeyCode::Char('-'));
+            }
+            KeyCode::Char('0') => {
+                graphics.fit_page(document, previous.page);
+                self.position = ReadingPosition {
+                    page: previous.page,
+                    ..ReadingPosition::default()
+                };
+            }
+            KeyCode::Char('[') => graphics.pan(previous.page, false),
+            KeyCode::Char(']') => graphics.pan(previous.page, true),
             KeyCode::Char('s') => return Some(Action::Save),
             KeyCode::Char('r') => graphics.retry(),
             KeyCode::Left | KeyCode::PageUp | KeyCode::Char('h') if previous.page > 1 => {
+                graphics.reset_pan();
                 self.position = ReadingPosition {
                     page: previous.page - 1,
                     ..ReadingPosition::default()
@@ -123,6 +136,7 @@ impl Reader {
             KeyCode::Right | KeyCode::PageDown | KeyCode::Char('l')
                 if previous.page < page_count =>
             {
+                graphics.reset_pan();
                 self.position = ReadingPosition {
                     page: previous.page + 1,
                     ..ReadingPosition::default()
@@ -215,8 +229,7 @@ impl Reader {
             }
         };
 
-        let position = graphics.displayed_position().unwrap_or(self.position);
-        self.draw_preview_title(frame, details, dashboard, position.page, status);
+        self.draw_preview_title(frame, details, dashboard, graphics, status);
         self.draw_toolbar(frame, toolbar, graphics);
     }
 
@@ -225,14 +238,19 @@ impl Reader {
         frame: &mut Frame,
         area: Rect,
         dashboard: &Dashboard,
-        page: usize,
+        graphics: &PageGraphics,
         status: GraphicsStatus,
     ) {
         let label = match (status, self.document()) {
             (GraphicsStatus::Failed, _) => "PDF failed".to_owned(),
             (GraphicsStatus::Loading, _) => "PDF".to_owned(),
             (GraphicsStatus::Pdf, Some(document)) => {
-                format!("Page {page} / {}", document.page_count())
+                let page = graphics.displayed_position().unwrap_or(self.position).page;
+                let count = document.page_count();
+                match graphics.displayed_percent() {
+                    Some(percent) => format!("Page {page} / {count}  {percent}%"),
+                    None => format!("Page {page} / {count}"),
+                }
             }
             (GraphicsStatus::Pdf, None) => return,
         };
