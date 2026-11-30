@@ -1,31 +1,26 @@
+use std::ops::Range;
+
 use ratatui::{
     Frame,
-    layout::{Constraint, Layout, Position, Rect},
-    style::{Color, Style},
+    layout::{Constraint, Layout, Rect},
+    style::{Modifier, Style},
     text::{Line, Span},
-    widgets::{
-        Block, BorderType, Borders, Clear, List, ListItem, ListState, Padding, Paragraph, Wrap,
-    },
+    widgets::{Block, HighlightSpacing, List, ListItem, ListState, Padding, Paragraph, Wrap},
 };
 
-use crate::{paper::Paper, taxonomy::Kind};
+use crate::{paper::Paper, taxonomy::Kind, theme, workspace::view::draw_empty_state};
 
-use super::{Discovery, Input, Pane, Results};
-use crate::workspace::view::{ACCENT, KEYCAP, MUTED, SELECTION, TEXT, draw_empty_state};
+use super::{
+    Discovery, Input, Pane, Results,
+    form::{FormLayout, draw_rule},
+    mouse::Panel,
+};
 
-const SURFACE: Color = Color::Rgb(23, 26, 34);
-const RULE: Color = Color::Rgb(56, 65, 83);
-const MIN_BORDER_WIDTH: u16 = 24;
-const MIN_BORDER_HEIGHT: u16 = 6;
-const MIN_SPLIT_WIDTH: u16 = 72;
-const MIN_SPLIT_HEIGHT: u16 = 6;
-const CATEGORY_COLUMNS: std::ops::RangeInclusive<u16> = 26..=38;
-const COLUMN_GUTTER: u16 = 5;
 const TREE_INDENT: usize = 2;
 const CURSOR_WIDTH: usize = 2;
 const CATEGORY_NAME_ROWS: usize = 2;
 const LIST_TITLE_ROWS: usize = 2;
-const MIN_SPACED_LIST_ROWS: usize = 8;
+const MIN_SPACED_LIST_ROWS: u16 = 8;
 const MIN_PREVIEW_BODY_ROWS: u16 = 9;
 const MAX_PREVIEW_ROWS: u16 = 6;
 const ABSTRACT_MEASURE: u16 = 76;
@@ -34,102 +29,68 @@ const MIN_DRAFT_COLUMNS: u16 = 6;
 const PROMPT_GAP: &str = "  ";
 
 pub(in crate::workspace) fn draw(frame: &mut Frame, screen: Rect, discovery: &Discovery) {
-    let dialog = dialog_rect(screen);
-    let bordered = dialog.width >= MIN_BORDER_WIDTH && dialog.height >= MIN_BORDER_HEIGHT;
-    let surface = Block::new().style(Style::new().fg(TEXT).bg(SURFACE));
-    let surface = if bordered {
-        let horizontal_padding = if dialog.width >= MIN_SPLIT_WIDTH {
-            2
-        } else {
-            1
-        };
-        surface
-            .borders(Borders::ALL)
-            .border_type(BorderType::Rounded)
-            .border_style(Style::new().fg(ACCENT))
-            .title(Span::styled(" Discover ", Style::new().fg(ACCENT).bold()))
-            .padding(Padding::horizontal(horizontal_padding))
-    } else {
-        surface
-    };
+    let layout = FormLayout::new(screen);
+    let pane = discovery.visible_pane();
+    let [categories, papers] = layout.content_areas(pane);
+    let split = !categories.is_empty() && !papers.is_empty();
+    let help = help_line(discovery, layout.help_width(), split);
+    layout.draw(frame, pane, help);
 
-    let inner = surface.inner(dialog);
-    frame.render_widget(Clear, dialog);
-    frame.render_widget(surface, dialog);
-
-    let body = draw_footer(frame, inner, discovery);
-    let body = if bordered {
-        body
-    } else {
-        let [title, body] =
-            Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(body);
-        let title_text = format!("Discover / {}", discovery.visible_pane().label());
-        frame.render_widget(
-            Line::styled(title_text, Style::new().fg(ACCENT).bold()),
-            title,
-        );
-        body
-    };
+    let (cancel, action) = button_labels(discovery);
+    let mut hits = discovery.hits.borrow_mut();
+    let buttons = layout.button_areas(action);
+    hits.reset(screen, buttons);
+    FormLayout::draw_buttons(frame, buttons, cancel, action);
 
     if let Some(scroll) = discovery.abstract_scroll.get()
         && let Some(paper) = discovery.selected_paper()
     {
-        let scroll = draw_abstract(frame, body, paper, scroll);
+        let (scroll, body) = draw_abstract(frame, layout.body, paper, scroll);
+        hits.abstract_body = body;
         discovery.abstract_scroll.set(Some(scroll));
         return;
     }
 
-    if body.width >= MIN_SPLIT_WIDTH && body.height >= MIN_SPLIT_HEIGHT {
-        draw_split(frame, body, discovery);
-    } else if bordered || body.height > 0 {
-        match discovery.visible_pane() {
-            Pane::Categories => draw_tree(frame, body, discovery, bordered),
-            Pane::Papers => draw_results(frame, body, discovery, bordered),
+    let show_heading = !layout.compact_title();
+    draw_tree(
+        frame,
+        categories,
+        discovery,
+        show_heading,
+        &mut hits.categories,
+    );
+    draw_results(frame, papers, discovery, show_heading, &mut hits.papers);
+}
+
+fn button_labels(discovery: &Discovery) -> (&'static str, Option<&'static str>) {
+    if discovery.abstract_scroll.get().is_some() {
+        return ("Back", None);
+    }
+    if discovery.input.is_some() {
+        return ("Cancel", Some("Apply"));
+    }
+    if discovery.pane == Pane::Categories && discovery.tree.cursor.is_some() {
+        return ("Cancel", Some("Choose"));
+    }
+    if discovery.pane == Pane::Papers {
+        if discovery.selected_paper().is_some() {
+            return ("Cancel", Some("Open"));
+        }
+        if discovery.can_retry() {
+            return ("Cancel", Some("Retry"));
         }
     }
+
+    ("Cancel", None)
 }
 
-fn dialog_rect(screen: Rect) -> Rect {
-    let columns = match screen.width {
-        0..=47 => 0,
-        48..=75 => 2,
-        _ => (screen.width / 16).clamp(4, 10),
-    };
-    let rows = match screen.height {
-        0..=11 => 0,
-        12..=29 => 1,
-        _ => (screen.height / 14).min(3),
-    };
-
-    Rect::new(
-        screen.x + columns,
-        screen.y + rows,
-        screen.width - columns * 2,
-        screen.height - rows * 2,
-    )
-}
-
-fn draw_split(frame: &mut Frame, area: Rect, discovery: &Discovery) {
-    let category_width = (area.width / 3).clamp(*CATEGORY_COLUMNS.start(), *CATEGORY_COLUMNS.end());
-    let [categories, gutter, papers] = Layout::horizontal([
-        Constraint::Length(category_width),
-        Constraint::Length(COLUMN_GUTTER),
-        Constraint::Fill(1),
-    ])
-    .areas(area);
-
-    let rule = Rect::new(gutter.x + gutter.width / 2, gutter.y, 1, gutter.height);
-    frame.render_widget(
-        Block::new()
-            .borders(Borders::LEFT)
-            .border_style(Style::new().fg(RULE)),
-        rule,
-    );
-    draw_tree(frame, categories, discovery, true);
-    draw_results(frame, papers, discovery, true);
-}
-
-fn draw_tree(frame: &mut Frame, area: Rect, discovery: &Discovery, show_heading: bool) {
+fn draw_tree(
+    frame: &mut Frame,
+    area: Rect,
+    discovery: &Discovery,
+    show_heading: bool,
+    panel: &mut Panel,
+) {
     if area.is_empty() {
         return;
     }
@@ -142,7 +103,8 @@ fn draw_tree(frame: &mut Frame, area: Rect, discovery: &Discovery, show_heading:
     };
     let active = discovery.pane == Pane::Categories && discovery.input.is_none();
     let heading = show_heading.then(|| category_heading(discovery, area.width, active));
-    let body = draw_heading(frame, area, heading, "Filter", filter, editing);
+    let [body, field] = draw_heading(frame, area, heading, "Filter", filter, editing);
+    panel.field = field;
 
     let visible = tree.visible(filter);
     if visible.is_empty() {
@@ -153,16 +115,16 @@ fn draw_tree(frame: &mut Frame, area: Rect, discovery: &Discovery, show_heading:
     let anchor = tree.cursor.or(discovery.subject);
     let cursor = anchor.and_then(|index| visible.iter().position(|&node| node == index));
     let items = visible.into_iter().map(|index| {
-        tree_item(
+        let item = tree_item(
             discovery,
             index,
             filter,
             body,
             active && tree.cursor == Some(index),
-        )
+        );
+        Choice::new(index, item, 0)
     });
-    let mut state = ListState::default().with_selected(cursor);
-    frame.render_stateful_widget(List::new(items), body, &mut state);
+    draw_choices(frame, body, items, cursor, active, panel);
 }
 
 fn tree_item(
@@ -174,26 +136,23 @@ fn tree_item(
 ) -> ListItem<'static> {
     let tree = &discovery.tree;
     let node = tree.node(index);
-    let selected = discovery.subject == Some(index);
     let branch = match node.kind {
         Kind::Subject => "  ",
         _ if !filter.trim().is_empty() || tree.is_expanded(index) => "▾ ",
         _ => "▸ ",
     };
     let indent = " ".repeat(tree.depth(index) * TREE_INDENT);
-    let marker = if active { "› " } else { "  " };
-    let prefix = format!("{marker}{indent}{branch}");
-
+    let prefix = format!("{indent}{branch}");
     let style = if active {
-        Style::new().fg(ACCENT).bg(SELECTION).bold()
-    } else if selected {
-        Style::new().fg(ACCENT)
+        theme::dialog_title().add_modifier(Modifier::BOLD)
+    } else if discovery.subject == Some(index) {
+        theme::dialog_title()
     } else {
-        Style::new().fg(TEXT)
+        theme::dialog()
     };
 
     let prefix_width = Span::raw(&prefix).width();
-    let width = usize::from(area.width).saturating_sub(prefix_width);
+    let width = usize::from(area.width).saturating_sub(prefix_width + CURSOR_WIDTH);
     if width == 0 {
         return ListItem::new(Line::styled(prefix, style));
     }
@@ -215,7 +174,13 @@ fn tree_item(
     ListItem::new(lines)
 }
 
-fn draw_results(frame: &mut Frame, area: Rect, discovery: &Discovery, show_heading: bool) {
+fn draw_results(
+    frame: &mut Frame,
+    area: Rect,
+    discovery: &Discovery,
+    show_heading: bool,
+    panel: &mut Panel,
+) {
     if area.is_empty() {
         return;
     }
@@ -231,30 +196,36 @@ fn draw_results(frame: &mut Frame, area: Rect, discovery: &Discovery, show_headi
     } else {
         "Query".to_owned()
     };
-    let body = draw_heading(frame, area, heading, &prompt, query, editing);
-    let body = if !editing && body.height > 2 {
+    let [body, field] = draw_heading(frame, area, heading, &prompt, query, editing);
+    panel.field = field;
+    let body = if !editing && body.height > 3 {
         draw_scope(frame, body, discovery)
     } else {
         body
     };
 
     match &discovery.results {
-        Results::Idle => {
-            draw_empty_state(frame, body, "Choose a category or press / to search arXiv.")
-        }
+        Results::Idle => draw_empty_state(frame, body, "No papers loaded"),
         Results::Loading => draw_empty_state(frame, body, "Loading papers…"),
         Results::Loaded(papers) if papers.is_empty() => {
             draw_empty_state(frame, body, "No papers found")
         }
-        Results::Loaded(papers) => draw_papers(frame, body, discovery, papers),
+        Results::Loaded(papers) => draw_papers(frame, body, discovery, papers, panel),
         Results::Failed(reason) => {
-            draw_empty_state(frame, body, &format!("Could not load papers\n{reason}"));
+            let message = vec![
+                Line::styled("Could not load papers", Style::new().fg(theme::ERROR)),
+                Line::styled(reason.as_str(), theme::muted()),
+            ];
+            frame.render_widget(Paragraph::new(message).wrap(Wrap { trim: true }), body);
         }
     }
 }
 
 fn section_title(pane: Pane) -> Line<'static> {
-    Line::from(Span::styled(pane.label(), Style::new().fg(TEXT).bold()))
+    Line::from(Span::styled(
+        pane.label(),
+        theme::muted().add_modifier(Modifier::BOLD),
+    ))
 }
 
 fn category_heading(discovery: &Discovery, width: u16, active: bool) -> Line<'static> {
@@ -286,7 +257,7 @@ fn papers_heading(discovery: &Discovery, width: u16) -> Line<'static> {
 }
 
 fn append_heading_detail(heading: &mut Line<'static>, detail: &str, width: u16) {
-    let detail = Span::styled(format!("  {detail}"), Style::new().fg(MUTED));
+    let detail = Span::styled(format!("  {detail}"), theme::muted());
     if heading.width() + detail.width() <= usize::from(width) {
         heading.spans.push(detail);
     }
@@ -299,9 +270,13 @@ fn draw_heading(
     prompt: &str,
     value: &str,
     editing: bool,
-) -> Rect {
-    let heading_rows = u16::from(title.is_some());
-    let input_rows = u16::from(editing || (!value.is_empty() && area.height >= 5));
+) -> [Rect; 2] {
+    let heading_rows = u16::from(title.is_some() || area.height > 1);
+    let input_rows = if editing && area.height >= 8 {
+        3
+    } else {
+        u16::from(editing || (!value.is_empty() && area.height >= 6))
+    };
     let [heading, input, body] = Layout::vertical([
         Constraint::Length(heading_rows),
         Constraint::Length(input_rows),
@@ -316,7 +291,7 @@ fn draw_heading(
         draw_input(frame, input, prompt, value, editing);
     }
 
-    body
+    [body, input]
 }
 
 fn search_prompt(discovery: &Discovery, width: u16) -> String {
@@ -332,21 +307,42 @@ fn search_prompt(discovery: &Discovery, width: u16) -> String {
 }
 
 fn draw_input(frame: &mut Frame, area: Rect, prompt: &str, value: &str, editing: bool) {
+    if area.height >= 3 {
+        // Match the bordered Texo form field while retaining Discover's inline scope.
+        let field = Block::bordered()
+            .style(theme::dialog().bg(theme::SELECTION))
+            .border_style(theme::dialog_title())
+            .padding(Padding::horizontal(1));
+        let content = field.inner(area);
+        frame.render_widget(field, area);
+        draw_input_line(frame, content, prompt, value, editing);
+    } else {
+        draw_input_line(frame, area, prompt, value, editing);
+    }
+}
+
+// Discover has an append-only draft. Match the Texo field styles without a second input model.
+fn draw_input_line(frame: &mut Frame, area: Rect, prompt: &str, value: &str, editing: bool) {
+    if area.is_empty() {
+        return;
+    }
+
     let prompt_width = usize::from(area.width.saturating_sub(MIN_DRAFT_COLUMNS));
     let label = truncate(&format!("{prompt}{PROMPT_GAP}"), prompt_width);
-    let label = Span::styled(label, Style::new().fg(MUTED));
+    let label = Span::styled(label, theme::muted());
     let [label_area, draft] = Layout::horizontal([
         Constraint::Length(label.width() as u16),
         Constraint::Fill(1),
     ])
     .areas(area);
+    let style = if editing {
+        theme::dialog().bg(theme::SELECTION)
+    } else {
+        theme::muted()
+    };
+    frame.render_widget(Block::default().style(style), area);
     frame.render_widget(label, label_area);
 
-    let style = if editing {
-        Style::new().fg(ACCENT)
-    } else {
-        Style::new().fg(MUTED)
-    };
     let line = Line::styled(value, style);
     let length = u16::try_from(line.width()).unwrap_or(u16::MAX);
     let last_column = draft.width.saturating_sub(1);
@@ -357,8 +353,12 @@ fn draw_input(frame: &mut Frame, area: Rect, prompt: &str, value: &str, editing:
     };
 
     frame.render_widget(Paragraph::new(line).scroll((0, offset)), draft);
-    if editing {
-        frame.set_cursor_position(Position::new(draft.x + length.min(last_column), draft.y));
+    if editing && !draft.is_empty() {
+        let caret = Rect::new(draft.x + length.min(last_column), draft.y, 1, 1);
+        frame.render_widget(
+            Block::default().style(Style::new().bg(theme::ACCENT)),
+            caret,
+        );
     }
 }
 
@@ -375,17 +375,27 @@ fn draw_scope(frame: &mut Frame, area: Rect, discovery: &Discovery) -> Rect {
     } else {
         "Search"
     };
-    let gap = u16::from(area.height >= 7);
+    let text = format!("{mode} / {scope}");
+    let lines = Paragraph::new(text.as_str())
+        .style(theme::muted())
+        .wrap(Wrap { trim: true });
+    let scope_rows = lines.line_count(area.width).min(2) as u16;
+    let gap = u16::from(area.height >= 12);
     let [context, body] =
-        Layout::vertical([Constraint::Length(1 + gap), Constraint::Fill(1)]).areas(area);
+        Layout::vertical([Constraint::Length(scope_rows + gap), Constraint::Fill(1)]).areas(area);
 
-    let label = truncate(&format!("{mode} / {scope}"), usize::from(area.width));
-    frame.render_widget(Line::styled(label, Style::new().fg(MUTED)), context);
+    frame.render_widget(lines, context);
 
     body
 }
 
-fn draw_papers(frame: &mut Frame, area: Rect, discovery: &Discovery, papers: &[Paper]) {
+fn draw_papers(
+    frame: &mut Frame,
+    area: Rect,
+    discovery: &Discovery,
+    papers: &[Paper],
+    panel: &mut Panel,
+) {
     if area.is_empty() {
         return;
     }
@@ -399,44 +409,159 @@ fn draw_papers(frame: &mut Frame, area: Rect, discovery: &Discovery, papers: &[P
         Layout::vertical([Constraint::Fill(1), Constraint::Length(preview_height)]).areas(area);
 
     let active = discovery.pane == Pane::Papers && discovery.input.is_none();
-    let items = papers
-        .iter()
-        .enumerate()
-        .map(|(index, paper)| paper_item(paper, list, active && index == discovery.result_cursor));
-    let mut state = ListState::default().with_selected(Some(discovery.result_cursor));
-    frame.render_stateful_widget(List::new(items), list, &mut state);
+    let gap = u16::from(list.height >= MIN_SPACED_LIST_ROWS);
+    let items = papers.iter().enumerate().map(|(index, paper)| {
+        let item = paper_item(paper, list, gap, active && index == discovery.result_cursor);
+        Choice::new(index, item, gap)
+    });
+    draw_choices(
+        frame,
+        list,
+        items,
+        Some(discovery.result_cursor),
+        active,
+        panel,
+    );
 
     if let Some(paper) = discovery.selected_paper().filter(|_| !preview.is_empty()) {
         draw_preview(frame, preview, paper);
     }
 }
 
-fn paper_item(paper: &Paper, area: Rect, active: bool) -> ListItem<'static> {
+struct Choice<'a> {
+    index: usize,
+    item: ListItem<'a>,
+    gap: u16,
+}
+
+impl<'a> Choice<'a> {
+    fn new(index: usize, item: ListItem<'a>, gap: u16) -> Self {
+        Self { index, item, gap }
+    }
+}
+
+fn draw_choices<'a>(
+    frame: &mut Frame,
+    area: Rect,
+    choices: impl IntoIterator<Item = Choice<'a>>,
+    cursor: Option<usize>,
+    active: bool,
+    panel: &mut Panel,
+) {
+    if area.is_empty() {
+        return;
+    }
+
+    let (items, rows): (Vec<_>, Vec<_>) = choices
+        .into_iter()
+        .map(|choice| {
+            let row = ChoiceRows {
+                index: choice.index,
+                height: choice.item.height() as u16,
+                gap: choice.gap,
+            };
+            (choice.item, row)
+        })
+        .unzip();
+    let visible = visible_choice_range(&rows, panel.offset, cursor, area.height);
+    let selection = cursor
+        .filter(|index| visible.contains(index))
+        .map(|index| index - visible.start);
+    let mut state = ListState::default().with_selected(selection);
+    let items = items.into_iter().skip(visible.start).take(visible.len());
+    let mut list = List::new(items).highlight_spacing(HighlightSpacing::Always);
+    if active {
+        let marker = Line::styled(
+            "› ",
+            theme::dialog_title()
+                .bg(theme::SELECTION)
+                .add_modifier(Modifier::BOLD),
+        );
+        list = list
+            .highlight_symbol(marker)
+            .highlight_style(Style::new().bg(theme::SELECTION));
+    } else {
+        // Reserve the same marker columns while switching panes.
+        list = list.highlight_symbol("  ");
+    }
+
+    frame.render_stateful_widget(list, area, &mut state);
+    panel.offset = visible.start;
+
+    // The widget and pointer targets use the same complete records.
+    let mut y = area.y;
+    for row in &rows[visible] {
+        let choice = Rect::new(area.x, y, area.width, row.height - row.gap);
+        panel.choices.push((choice, row.index));
+
+        if row.gap > 0 {
+            // The gap belongs to neither record, including when a record is selected.
+            let space = Rect::new(area.x, choice.bottom(), area.width, row.gap);
+            frame.render_widget(Block::default().style(theme::dialog()), space);
+        }
+        y += row.height;
+    }
+}
+
+struct ChoiceRows {
+    index: usize,
+    height: u16,
+    gap: u16,
+}
+
+fn visible_choice_range(
+    rows: &[ChoiceRows],
+    offset: usize,
+    cursor: Option<usize>,
+    capacity: u16,
+) -> Range<usize> {
+    // When the list grows, bring earlier rows back instead of leaving space at the end.
+    let last_offset = rows.len() - fitting_rows(rows.iter().rev(), capacity);
+    let mut start = offset.min(last_offset);
+    if let Some(index) = cursor {
+        start = start.min(index);
+    }
+
+    let end = start + fitting_rows(rows[start..].iter(), capacity);
+    if let Some(index) = cursor.filter(|&index| index >= end && index < rows.len()) {
+        // Scroll just far enough to reveal a selection below the current window.
+        let end = index + 1;
+        let count = fitting_rows(rows[start..end].iter().rev(), capacity);
+        return end - count..end;
+    }
+
+    start..end
+}
+
+fn fitting_rows<'a>(rows: impl IntoIterator<Item = &'a ChoiceRows>, capacity: u16) -> usize {
+    let mut remaining = capacity;
+    let mut count = 0;
+    for row in rows {
+        let Some(unused) = remaining.checked_sub(row.height) else {
+            break;
+        };
+        remaining = unused;
+        count += 1;
+    }
+
+    count
+}
+
+fn paper_item(paper: &Paper, area: Rect, gap: u16, active: bool) -> ListItem<'static> {
     let width = usize::from(area.width).saturating_sub(CURSOR_WIDTH);
     let available_rows = usize::from(area.height);
     let metadata_rows = usize::from(available_rows >= 2);
-    // In short lists, keep room for two full records before adding blank rows.
-    let gap = available_rows >= MIN_SPACED_LIST_ROWS;
     let title_rows = available_rows
         .saturating_sub(metadata_rows)
         .min(LIST_TITLE_ROWS);
     let title_style = if active {
-        Style::new().fg(TEXT).bg(SELECTION).bold()
+        theme::dialog_title().add_modifier(Modifier::BOLD)
     } else {
-        Style::new().fg(TEXT)
+        theme::dialog()
     };
-
     let mut lines: Vec<_> = wrapped_excerpt(&paper.title, width, title_rows)
         .into_iter()
-        .enumerate()
-        .map(|(index, title)| {
-            let marker = if active && index == 0 { "› " } else { "  " };
-            Line::from(vec![
-                Span::styled(marker, Style::new().fg(ACCENT)),
-                Span::raw(title),
-            ])
-            .style(title_style)
-        })
+        .map(|title| Line::styled(title, title_style))
         .collect();
 
     if metadata_rows > 0 {
@@ -450,14 +575,10 @@ fn paper_item(paper: &Paper, area: Rect, active: bool) -> ListItem<'static> {
             format!("{authors}{separator}{date}")
         };
 
-        let mut style = Style::new().fg(MUTED);
-        if active {
-            style = style.bg(SELECTION);
-        }
-        lines.push(Line::styled(format!("  {details}"), style));
+        lines.push(Line::styled(details, theme::muted()));
     }
 
-    if gap {
+    if gap > 0 {
         lines.push(Line::default());
     }
 
@@ -480,18 +601,21 @@ fn draw_preview(frame: &mut Frame, area: Rect, paper: &Paper) {
     } else {
         ("Abstract", &paper.summary)
     };
-    frame.render_widget(Line::styled(label, Style::new().fg(TEXT).bold()), heading);
+    frame.render_widget(
+        Line::styled(label, theme::muted().add_modifier(Modifier::BOLD)),
+        heading,
+    );
 
     let lines = wrapped_excerpt(text, width, capacity)
         .into_iter()
-        .map(|line| Line::styled(line, Style::new().fg(MUTED)))
+        .map(|line| Line::styled(line, theme::muted()))
         .collect::<Vec<_>>();
     frame.render_widget(Paragraph::new(lines), excerpt);
 }
 
-fn draw_abstract(frame: &mut Frame, mut area: Rect, paper: &Paper, scroll: u16) -> u16 {
+fn draw_abstract(frame: &mut Frame, mut area: Rect, paper: &Paper, scroll: u16) -> (u16, Rect) {
     if area.is_empty() {
-        return scroll;
+        return (scroll, area);
     }
 
     area.width = area.width.min(ABSTRACT_MEASURE);
@@ -511,7 +635,7 @@ fn draw_abstract(frame: &mut Frame, mut area: Rect, paper: &Paper, scroll: u16) 
     .areas(area);
 
     frame.render_widget(
-        Line::styled("Abstract", Style::new().fg(TEXT).bold()),
+        Line::styled("Abstract", theme::muted().add_modifier(Modifier::BOLD)),
         heading,
     );
     frame.render_widget(Paragraph::new(title.join("\n")), title_area);
@@ -522,7 +646,7 @@ fn draw_abstract(frame: &mut Frame, mut area: Rect, paper: &Paper, scroll: u16) 
         &paper.summary
     };
     let abstract_text = Paragraph::new(text)
-        .style(Style::new().fg(MUTED))
+        .style(theme::muted())
         .wrap(Wrap { trim: true });
 
     let last_line = abstract_text
@@ -531,121 +655,56 @@ fn draw_abstract(frame: &mut Frame, mut area: Rect, paper: &Paper, scroll: u16) 
     let scroll = scroll.min(u16::try_from(last_line).unwrap_or(u16::MAX));
     frame.render_widget(abstract_text.scroll((scroll, 0)), body);
 
-    scroll
-}
-
-fn draw_rule(frame: &mut Frame, area: Rect) {
-    frame.render_widget(
-        Block::new()
-            .borders(Borders::TOP)
-            .border_style(Style::new().fg(RULE)),
-        area,
-    );
-}
-
-fn draw_footer(frame: &mut Frame, area: Rect, discovery: &Discovery) -> Rect {
-    let (primary, mut secondary) = bindings(discovery);
-    let has_abstract_hint = secondary.first() == Some(&ABSTRACT_HINT);
-    let width = usize::from(area.width);
-    let plain = hint_line(&primary, false);
-
-    let mut all = primary.clone();
-    all.extend(secondary.iter().copied());
-    let full = hint_line(&all, true);
-    let fits_one_row = full.width() <= width;
-    let mut extra = hint_line(&secondary, false);
-    while extra.width() > width {
-        secondary.pop();
-        extra = hint_line(&secondary, false);
-    }
-
-    let extra_row = !fits_one_row && !secondary.is_empty() && area.height >= 10;
-    let main = if fits_one_row {
-        full
-    } else if has_abstract_hint && !extra_row {
-        short_paper_hints(width)
-    } else {
-        let styled = hint_line(&primary, true);
-        if styled.width() <= width {
-            styled
-        } else {
-            plain
-        }
-    };
-
-    let footer_rows = 1 + u16::from(extra_row);
-    let separator_rows = u16::from(area.height >= 12);
-    let [body, rule, footer] = Layout::vertical([
-        Constraint::Fill(1),
-        Constraint::Length(separator_rows),
-        Constraint::Length(footer_rows),
-    ])
-    .areas(area);
-
-    draw_rule(frame, rule);
-    let mut lines = vec![main];
-    if extra_row {
-        lines.push(extra);
-    }
-    frame.render_widget(Paragraph::new(lines), footer);
-
-    body
+    (scroll, body)
 }
 
 type Binding = (&'static str, &'static str);
 
 const ABSTRACT_HINT: Binding = ("a", "Abstract");
 const OPEN_HINT: Binding = ("Enter", "Open");
+const CLOSE_HINT: Binding = ("Esc", "Close");
+const BROWSE_HINT: Binding = ("j/k", "Browse");
 
-fn short_paper_hints(width: usize) -> Line<'static> {
-    let hints = [
-        OPEN_HINT,
-        ABSTRACT_HINT,
-        ("Esc", "Close"),
-        ("Tab", ""),
-        ("/", ""),
-    ];
-    let line = hint_line(&hints, false);
-    if line.width() <= width {
-        return line;
-    }
-
-    let hints = [OPEN_HINT, ABSTRACT_HINT, ("Esc", ""), ("Tab", "")];
-    hint_line(&hints, false)
-}
-
-fn bindings(discovery: &Discovery) -> (Vec<Binding>, Vec<Binding>) {
+fn help_line(discovery: &Discovery, width: usize, split: bool) -> Line<'static> {
     if discovery.abstract_scroll.get().is_some() {
-        return (vec![("Esc", "Papers"), ("↑↓", "Scroll")], vec![]);
+        return fit_shortcuts(&[("Esc", "Papers"), ("j/k", "Scroll")], &[], width);
     }
-
     if discovery.input.is_some() {
-        return (
-            vec![("Enter", "Apply"), ("Esc", "Cancel"), ("Ctrl+U", "Clear")],
-            vec![],
+        return fit_shortcuts(
+            &[("Enter", "Apply"), ("Esc", "Cancel")],
+            &[("Ctrl+U", "Clear")],
+            width,
         );
     }
 
     let pane = discovery.pane;
+    let tab = if split && pane == Pane::Papers {
+        ("Tab", "Side")
+    } else {
+        ("Tab", pane.other().label())
+    };
     let mut primary = Vec::new();
     if discovery.can_retry() {
         primary.push(("r", "Retry"));
     }
 
-    primary.push(("Tab", pane.other().label()));
-    let mut secondary = vec![("↑↓", "Move")];
+    let mut secondary = Vec::new();
     match pane {
         Pane::Categories => {
-            primary.push(("Enter", "Choose"));
-            primary.push(("f", "Filter"));
-            secondary.push(("/", "Search"));
+            primary.extend([tab, ("Enter", "Choose"), CLOSE_HINT]);
+            secondary.extend([("f", "Filter"), BROWSE_HINT, ("/", "Search")]);
         }
         Pane::Papers => {
             if discovery.selected_paper().is_some() {
-                primary.push(OPEN_HINT);
-                secondary.insert(0, ABSTRACT_HINT);
+                primary.extend([OPEN_HINT, ABSTRACT_HINT]);
             }
-            primary.push(("/", "Search"));
+            primary.extend([tab, CLOSE_HINT]);
+            let browse = if split && discovery.selected_paper().is_some() {
+                ("j/k", "")
+            } else {
+                BROWSE_HINT
+            };
+            secondary.extend([("/", "Search"), browse]);
             if discovery.subject.is_some() {
                 secondary.push(("g", "All arXiv"));
             }
@@ -654,27 +713,59 @@ fn bindings(discovery: &Discovery) -> (Vec<Binding>, Vec<Binding>) {
             }
         }
     }
-    primary.push(("Esc", "Close"));
 
-    (primary, secondary)
+    let line = fit_shortcuts(&primary, &secondary, width);
+    if line.width() > width && primary.contains(&ABSTRACT_HINT) {
+        return fit_shortcuts(
+            &[OPEN_HINT, ABSTRACT_HINT, ("Esc", ""), ("Tab", "")],
+            &[],
+            width,
+        );
+    }
+
+    line
 }
 
-fn hint_line(bindings: &[Binding], keycaps: bool) -> Line<'static> {
-    let mut spans = Vec::new();
+fn fit_shortcuts(primary: &[Binding], secondary: &[Binding], width: usize) -> Line<'static> {
+    let mut bindings = primary.to_vec();
+    for binding in secondary {
+        bindings.push(*binding);
+        let padded_fits = theme::shortcuts(&bindings).width() <= width;
+        let compact_fits = compact_shortcuts(&bindings, true).width() <= width;
+        if !padded_fits && !compact_fits {
+            bindings.pop();
+        }
+    }
 
+    let line = theme::shortcuts(&bindings);
+    if line.width() <= width {
+        return line;
+    }
+
+    let compact = compact_shortcuts(&bindings, true);
+    if compact.width() <= width {
+        compact
+    } else {
+        compact_shortcuts(primary, false)
+    }
+}
+
+fn compact_shortcuts(bindings: &[Binding], keycaps: bool) -> Line<'static> {
+    let mut spans = Vec::new();
     for (index, &(key, action)) in bindings.iter().enumerate() {
         if index > 0 {
-            spans.push(Span::raw("  "));
+            let gap = if keycaps { " " } else { "  " };
+            spans.push(Span::raw(gap));
         }
 
-        let key = if keycaps {
-            Span::styled(format!(" {key} "), Style::new().fg(TEXT).bg(KEYCAP))
+        if keycaps {
+            spans.push(theme::keycap(key));
+            spans.push(Span::styled(action, theme::muted()));
         } else {
-            Span::styled(key, Style::new().fg(TEXT).bold())
-        };
-        spans.push(key);
-        if !action.is_empty() {
-            spans.push(Span::styled(format!(" {action}"), Style::new().fg(MUTED)));
+            spans.push(Span::styled(key, Style::new().fg(theme::TEXT).bold()));
+            if !action.is_empty() {
+                spans.push(Span::styled(format!(" {action}"), theme::muted()));
+            }
         }
     }
 

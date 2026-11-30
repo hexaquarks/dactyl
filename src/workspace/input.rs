@@ -166,9 +166,10 @@ impl Workspace {
         self.handle_workspace_mouse(mouse, screen) || prefix_was_armed
     }
 
-    // The Discover port supplies its own hit testing when it lands on this shell.
-    fn handle_discover_mouse(&mut self, _mouse: MouseEvent, _screen: Rect) -> bool {
-        false
+    fn handle_discover_mouse(&mut self, mouse: MouseEvent, screen: Rect) -> bool {
+        let (redraw, action) = self.discovery.handle_mouse(mouse, screen);
+        self.apply_discovery_action(action);
+        redraw
     }
 
     fn handle_workspace_mouse(&mut self, mouse: MouseEvent, screen: Rect) -> bool {
