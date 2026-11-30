@@ -76,13 +76,36 @@ enum Results {
 }
 
 impl Discovery {
-    fn handle_input(&mut self, key: KeyEvent) -> bool {
-        let Some(input) = &mut self.input else {
+    fn draft_mut(&mut self) -> Option<&mut String> {
+        match self.input.as_mut()? {
+            Input::Filter(draft) | Input::Search(draft) => Some(draft),
+        }
+    }
+
+    pub(super) fn handle_paste(&mut self, text: &str) -> bool {
+        let Some(draft) = self.draft_mut() else {
             return false;
         };
 
-        let draft = match input {
-            Input::Filter(draft) | Input::Search(draft) => draft,
+        let mut characters = text.chars().peekable();
+        while let Some(character) = characters.next() {
+            if character == '\r' {
+                characters.next_if_eq(&'\n');
+            }
+
+            if character.is_whitespace() {
+                draft.push(' ');
+            } else if !character.is_control() {
+                draft.push(character);
+            }
+        }
+
+        true
+    }
+
+    fn handle_input(&mut self, key: KeyEvent) -> bool {
+        let Some(draft) = self.draft_mut() else {
+            return false;
         };
 
         match (key.code, key.modifiers) {
