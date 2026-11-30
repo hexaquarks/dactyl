@@ -20,7 +20,8 @@ use super::{
 };
 
 const TREE_INDENT: usize = 2;
-const CURSOR_WIDTH: usize = 2;
+const PAPER_CURSOR_WIDTH: usize = 2;
+const CATEGORY_CONTINUATION_INDENT: &str = "  ";
 const CATEGORY_NAME_ROWS: usize = 2;
 const LIST_TITLE_ROWS: usize = 2;
 const LIST_TITLE_ROWS_WITH_DETAILS: usize = 4;
@@ -165,7 +166,13 @@ fn draw_tree(
         );
         Choice::new(index, item, 0)
     });
-    draw_choices(frame, body, items, cursor, active, panel);
+
+    let mut list = List::default();
+    if active {
+        list = list.highlight_style(Style::new().bg(theme::SELECTION));
+    }
+
+    draw_choices(frame, body, items, cursor, list, panel);
 }
 
 fn tree_item(
@@ -193,13 +200,18 @@ fn tree_item(
     };
 
     let prefix_width = Span::raw(&prefix).width();
-    let width = usize::from(area.width).saturating_sub(prefix_width + CURSOR_WIDTH);
+    let width = usize::from(area.width).saturating_sub(prefix_width);
     if width == 0 {
         return ListItem::new(Line::styled(prefix, style));
     }
 
     let rows = usize::from(area.height).min(CATEGORY_NAME_ROWS);
-    let lines = wrapped_excerpt(node.name, width, rows)
+    let mut wrap = textwrap::Options::new(width);
+    if width > CATEGORY_CONTINUATION_INDENT.len() {
+        wrap = wrap.subsequent_indent(CATEGORY_CONTINUATION_INDENT);
+    }
+
+    let lines = wrapped_excerpt(node.name, wrap, rows)
         .into_iter()
         .enumerate()
         .map(|(row, name)| {
@@ -469,16 +481,38 @@ fn draw_papers(
         );
         Choice::new(index, item, gap)
     });
+
+    let paper_list = paper_choice_list(active);
     draw_choices(
         frame,
         list,
         items,
         Some(discovery.result_cursor),
-        active,
+        paper_list,
         panel,
     );
 
     thumbnail
+}
+
+fn paper_choice_list<'a>(active: bool) -> List<'a> {
+    let mut list = List::default().highlight_spacing(HighlightSpacing::Always);
+    if active {
+        let marker = Line::styled(
+            "› ",
+            theme::dialog_title()
+                .bg(theme::SELECTION)
+                .add_modifier(Modifier::BOLD),
+        );
+        list = list
+            .highlight_symbol(marker)
+            .highlight_style(Style::new().bg(theme::SELECTION));
+    } else {
+        // Reserve the same marker columns while switching panes.
+        list = list.highlight_symbol("  ");
+    }
+
+    list
 }
 
 fn draw_paper_layout(frame: &mut Frame, area: Rect, paper: &Paper) -> (Rect, Option<[Rect; 2]>) {
@@ -590,7 +624,7 @@ fn draw_choices<'a>(
     area: Rect,
     choices: impl IntoIterator<Item = Choice<'a>>,
     cursor: Option<usize>,
-    active: bool,
+    list: List<'a>,
     panel: &mut Panel,
 ) {
     if area.is_empty() {
@@ -614,23 +648,7 @@ fn draw_choices<'a>(
         .map(|index| index - visible.start);
     let mut state = ListState::default().with_selected(selection);
     let items = items.into_iter().skip(visible.start).take(visible.len());
-    let mut list = List::new(items).highlight_spacing(HighlightSpacing::Always);
-    if active {
-        let marker = Line::styled(
-            "› ",
-            theme::dialog_title()
-                .bg(theme::SELECTION)
-                .add_modifier(Modifier::BOLD),
-        );
-        list = list
-            .highlight_symbol(marker)
-            .highlight_style(Style::new().bg(theme::SELECTION));
-    } else {
-        // Reserve the same marker columns while switching panes.
-        list = list.highlight_symbol("  ");
-    }
-
-    frame.render_stateful_widget(list, area, &mut state);
+    frame.render_stateful_widget(list.items(items), area, &mut state);
     panel.offset = visible.start;
 
     // The widget and pointer targets use the same complete records.
@@ -699,7 +717,7 @@ fn paper_item(
     title_limit: usize,
     active: bool,
 ) -> ListItem<'static> {
-    let width = usize::from(area.width).saturating_sub(CURSOR_WIDTH);
+    let width = usize::from(area.width).saturating_sub(PAPER_CURSOR_WIDTH);
     let available_rows = usize::from(area.height);
     let metadata_rows = usize::from(available_rows >= 2);
     let title_rows = available_rows
@@ -932,12 +950,18 @@ fn author_label(paper: &Paper) -> String {
     }
 }
 
-fn wrapped_excerpt(text: &str, width: usize, rows: usize) -> Vec<String> {
+fn wrapped_excerpt<'a>(
+    text: &str,
+    options: impl Into<textwrap::Options<'a>>,
+    rows: usize,
+) -> Vec<String> {
+    let options = options.into();
+    let width = options.width;
     if width == 0 || rows == 0 {
         return Vec::new();
     }
 
-    let wrapped = textwrap::wrap(text, width);
+    let wrapped = textwrap::wrap(text, options);
     let mut lines: Vec<_> = wrapped.iter().take(rows).map(ToString::to_string).collect();
     if wrapped.len() > rows
         && let Some(last) = lines.last_mut()

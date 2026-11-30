@@ -806,6 +806,59 @@ fn vim_category_keys_expand_branches_and_return_to_the_parent() {
 }
 
 #[test]
+fn category_focus_uses_shading_and_one_expansion_marker() {
+    let mut workspace = Workspace::default();
+    open_shortcut(&mut workspace);
+
+    for (width, height) in [(110, 28), (55, 15)] {
+        let screen = render(&workspace, width, height);
+        assert!(screen.contains("▸ Computer Science"), "{screen}");
+        assert!(!screen.contains("› ▸"), "{screen}");
+    }
+
+    press(&mut workspace, KeyCode::Right);
+    let mut terminal = Terminal::new(TestBackend::new(110, 28)).unwrap();
+    terminal.draw(|frame| workspace.draw(frame)).unwrap();
+
+    let buffer = terminal.backend().buffer();
+    let branch = find_label(buffer, "▾ Computer Science");
+    assert_eq!(buffer[branch].bg, theme::SELECTION);
+    assert!(buffer[branch].modifier.contains(Modifier::BOLD));
+}
+
+#[test]
+fn wrapped_subject_continuation_is_indented_and_clicks_the_same_subject() {
+    let mut workspace = Workspace::default();
+    open_shortcut(&mut workspace);
+    press(&mut workspace, KeyCode::Right);
+
+    let mut terminal = Terminal::new(TestBackend::new(110, 28)).unwrap();
+    terminal.draw(|frame| workspace.draw(frame)).unwrap();
+    let buffer = terminal.backend().buffer();
+    let first_line = find_label(buffer, "Artificial");
+    let continuation = find_label(buffer, "Intelligence");
+
+    assert_eq!(continuation.y, first_line.y + 1);
+    assert!(continuation.x > first_line.x);
+    let clicked = send_mouse(&mut workspace, buffer.area, continuation, LEFT_CLICK);
+    assert!(clicked);
+
+    let request = workspace.take_discovery_update().unwrap();
+    assert_eq!(parameter(&request, "search_query"), "cat:cs.AI");
+
+    terminal.draw(|frame| workspace.draw(frame)).unwrap();
+    let buffer = terminal.backend().buffer();
+    assert_eq!(buffer[continuation].fg, theme::ACCENT);
+    assert_eq!(buffer[continuation].bg, theme::DIALOG_BACKGROUND);
+
+    press(&mut workspace, KeyCode::Tab);
+    terminal.draw(|frame| workspace.draw(frame)).unwrap();
+    let buffer = terminal.backend().buffer();
+    assert_eq!(buffer[first_line].bg, theme::SELECTION);
+    assert_eq!(buffer[continuation].bg, theme::SELECTION);
+}
+
+#[test]
 fn picker_mouse_activates_categories_and_ignores_clicks_through_the_modal() {
     let mut workspace = Workspace::default();
     let mut terminal = Terminal::new(TestBackend::new(132, 42)).unwrap();

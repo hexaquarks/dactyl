@@ -129,17 +129,17 @@ def exercise_selectors(screen, save):
 
 def exercise_discover_and_help(screen, save):
     screen.press("C-x", "n")
-    screen.expect("› ▸ Computer Science")
+    screen.expect("▸ Computer Science", absent=("› ▸",))
     screen.press("l", "j")
     screen.expect("Artificial", "Intelligence", "cs.AI")
     screen.press("h", "h")
-    screen.expect("› ▸ Computer Science", absent=("cs.AI",))
+    screen.expect("▸ Computer Science", absent=("› ▸", "cs.AI"))
 
     screen.press("f")
     screen.type_text(EDIT_TEXT)
     screen.expect(EDIT_TEXT)
     screen.press("Escape")
-    screen.expect("› ▸ Computer Science")
+    screen.expect("▸ Computer Science", absent=("› ▸",))
     screen.press("/")
     screen.type_text(EDIT_TEXT)
     screen.expect(EDIT_TEXT)
