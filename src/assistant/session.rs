@@ -1,6 +1,7 @@
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::fmt;
+use std::future::{Future, ready};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -24,7 +25,7 @@ use super::prompt::{
     build_prompt,
 };
 use super::provider::{
-    Answer, AssistantError, AssistantTransport, DEFAULT_CODEX_MODEL, render_answer,
+    AssistantError, AssistantTransport, DEFAULT_CODEX_MODEL, render_answer, render_grounded_answer,
 };
 use super::provider_login::{LoginPoll, ProviderDialog};
 use super::provider_profile::Provider;
@@ -345,31 +346,17 @@ impl Assistant {
     }
 
     pub(super) fn pending_answer(&self) -> Option<&str> {
-        let markdown = &self.pending.as_ref()?.markdown;
-
-        (!markdown.is_empty()).then_some(markdown)
+        self.pending.as_ref()?.reply.preview()
     }
 
     pub(super) fn thinking_step(&self) -> Option<u128> {
-        let thinking = self.pending.as_ref()?.thinking.as_ref()?;
-        Some(thinking.step)
+        self.pending.as_ref()?.reply.thinking_step()
     }
 
     pub(crate) fn advance_thinking(&mut self, now: Instant) -> bool {
-        let Some(thinking) = self
-            .pending
+        self.pending
             .as_mut()
-            .and_then(|pending| pending.thinking.as_mut())
-        else {
-            return false;
-        };
-
-        let elapsed = now.saturating_duration_since(thinking.started_at);
-        let step = elapsed.as_millis() / THINKING_FRAME_INTERVAL.as_millis();
-        let changed = step != thinking.step;
-        thinking.step = step;
-
-        changed
+            .is_some_and(|pending| pending.reply.advance_thinking(now))
     }
 
     pub(super) fn is_question_pending(&self) -> bool {
@@ -426,15 +413,14 @@ impl Assistant {
         let Some(pending) = &mut self.pending else {
             return;
         };
-        let outcome = match pending.result.try_recv() {
-            Ok(result) => result.and_then(|answer| render_answer(answer, &pending.supplied_pages)),
-            Err(TryRecvError::Empty) => {
-                if let Some(update) = pending.poll_preview() {
-                    self.reply_updates.push(update);
-                }
-                return;
+        let Some(outcome) = pending.reply.poll_result() else {
+            if let Some(markdown) = pending.reply.poll_preview() {
+                self.reply_updates.push(ReplyUpdate::Partial {
+                    paper_id: pending.paper_id.clone(),
+                    markdown: markdown.to_owned(),
+                });
             }
-            Err(TryRecvError::Closed) => Err(AssistantError::Unavailable),
+            return;
         };
         let pending = self
             .pending
@@ -596,6 +582,28 @@ impl Assistant {
         question: String,
         prompt: AssistantPrompt,
     ) -> Result<(), AssistantError> {
+        let provider = self
+            .providers
+            .profile
+            .as_ref()
+            .map_or(Provider::Codex, |profile| profile.provider);
+        let reply = self.start_answer(ready(Ok(prompt)))?;
+        self.pending = Some(PendingReply {
+            paper_id: paper_id.clone(),
+            provider,
+            kind,
+            question,
+            reply,
+            scrolled: false,
+        });
+
+        Ok(())
+    }
+
+    pub(super) fn start_answer(
+        &mut self,
+        prepare: impl Future<Output = Result<AssistantPrompt, AssistantError>> + Send + 'static,
+    ) -> Result<AnswerJob, AssistantError> {
         self.ensure_runtime()?;
         let runtime = self
             .runtime
@@ -604,31 +612,29 @@ impl Assistant {
         let transport = self.transport.clone();
         let backends = self.providers.backends.clone();
         let profile = self.providers.profile.clone();
-        let provider = profile
-            .as_ref()
-            .map_or(Provider::Codex, |profile| profile.provider);
         let path = self.providers.path.clone();
-        let supplied_pages = prompt.supplied_pages.clone();
         let (sender, result) = oneshot::channel();
         let (progress, streaming) = AnswerProgress::channel();
 
         let job = runtime.spawn(async move {
-            let reply = match transport {
-                Some(transport) => transport.answer_streaming(&prompt, progress).await,
-                None => match profile {
-                    Ok(profile) => backends.answer(profile, &prompt, path, progress).await,
-                    Err(error) => Err(error),
-                },
-            };
+            let reply = async {
+                let prompt = prepare.await?;
+                let answer = match transport {
+                    Some(transport) => transport.answer_streaming(&prompt, progress).await,
+                    None => backends.answer(profile?, &prompt, path, progress).await,
+                }?;
+
+                if prompt.supplied_pages.is_empty() {
+                    render_grounded_answer(answer, None)
+                } else {
+                    render_answer(answer, &prompt.supplied_pages)
+                }
+            }
+            .await;
             let _ = sender.send(reply);
         });
 
-        self.pending = Some(PendingReply {
-            paper_id: paper_id.clone(),
-            provider,
-            kind,
-            question,
-            supplied_pages,
+        Ok(AnswerJob {
             job,
             result,
             streaming: Some(streaming),
@@ -637,10 +643,7 @@ impl Assistant {
                 started_at: Instant::now(),
                 step: 0,
             }),
-            scrolled: false,
-        });
-
-        Ok(())
+        })
     }
 
     fn ensure_runtime(&mut self) -> Result<(), AssistantError> {
@@ -786,13 +789,18 @@ struct PendingReply {
     provider: Provider,
     kind: RequestKind,
     question: String,
-    supplied_pages: Vec<usize>,
+    reply: AnswerJob,
+    scrolled: bool,
+}
+
+type RenderedReply = Result<(String, Vec<usize>), AssistantError>;
+
+pub(super) struct AnswerJob {
     job: JoinHandle<()>,
-    result: Receiver<Result<Answer, AssistantError>>,
+    result: Receiver<RenderedReply>,
     streaming: Option<watch::Receiver<String>>,
     markdown: String,
     thinking: Option<Thinking>,
-    scrolled: bool,
 }
 
 struct Thinking {
@@ -800,8 +808,37 @@ struct Thinking {
     step: u128,
 }
 
-impl PendingReply {
-    fn poll_preview(&mut self) -> Option<ReplyUpdate> {
+impl AnswerJob {
+    pub(super) fn preview(&self) -> Option<&str> {
+        (!self.markdown.is_empty()).then_some(self.markdown.as_str())
+    }
+
+    pub(super) fn thinking_step(&self) -> Option<u128> {
+        Some(self.thinking.as_ref()?.step)
+    }
+
+    pub(super) fn advance_thinking(&mut self, now: Instant) -> bool {
+        let Some(thinking) = &mut self.thinking else {
+            return false;
+        };
+
+        let elapsed = now.saturating_duration_since(thinking.started_at);
+        let step = elapsed.as_millis() / THINKING_FRAME_INTERVAL.as_millis();
+        let changed = step != thinking.step;
+        thinking.step = step;
+
+        changed
+    }
+
+    pub(super) fn poll_result(&mut self) -> Option<RenderedReply> {
+        match self.result.try_recv() {
+            Ok(result) => Some(result),
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Closed) => Some(Err(AssistantError::Unavailable)),
+        }
+    }
+
+    pub(super) fn poll_preview(&mut self) -> Option<&str> {
         let streaming = self.streaming.as_mut()?;
         let changed = streaming.has_changed();
         if matches!(changed, Ok(false)) {
@@ -822,16 +859,12 @@ impl PendingReply {
         if self.thinking.is_some() && partial_reply_has_body(&markdown) {
             self.thinking = None;
         }
-        self.markdown.clone_from(&markdown);
-
-        Some(ReplyUpdate::Partial {
-            paper_id: self.paper_id.clone(),
-            markdown,
-        })
+        self.markdown = markdown;
+        Some(&self.markdown)
     }
 }
 
-impl Drop for PendingReply {
+impl Drop for AnswerJob {
     fn drop(&mut self) {
         // Each request owns its receiver. Cancelled work can never deliver to its replacement.
         self.job.abort();

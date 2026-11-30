@@ -123,10 +123,9 @@ impl Assistant {
     fn feedback(&self) -> Paragraph<'static> {
         if self.is_pending() {
             let mut label = if let Some(step) = self.thinking_step() {
-                let frame = (step % THINKING_FRAMES.len() as u128) as usize;
                 Line::from(vec![
                     Span::raw(" "),
-                    Span::styled(THINKING_FRAMES[frame], Style::new().fg(theme::ACCENT)),
+                    Span::styled(thinking_frame(step), Style::new().fg(theme::ACCENT)),
                     Span::styled(" Thinking  ", theme::muted()),
                 ])
             } else {
@@ -353,6 +352,23 @@ enum Reply<'a> {
     Partial(&'a str),
 }
 
+pub(super) fn thinking_frame(step: u128) -> &'static str {
+    let frame = (step % THINKING_FRAMES.len() as u128) as usize;
+
+    THINKING_FRAMES[frame]
+}
+
+pub(super) fn findings_rows(
+    text: &str,
+    cited_pages: Option<&[usize]>,
+    width: usize,
+) -> Vec<Line<'static>> {
+    match cited_pages {
+        Some(pages) => completed_answer_rows(text, pages, width),
+        None => answer_rows(Reply::Partial(text), width),
+    }
+}
+
 pub(super) fn partial_reply_has_body(source: &str) -> bool {
     // A one-cell width checks for body text without fitting it to a particular pane.
     let markdown = markdown::Markdown::parse_partial(source, 1);
@@ -411,27 +427,30 @@ fn with_marker<'a>(
 }
 
 fn answer_rows(reply: Reply<'_>, width: usize) -> Vec<Line<'static>> {
-    let mut rows = Vec::new();
-    let turn = match reply {
-        Reply::Complete(turn) => turn,
+    match reply {
+        Reply::Complete(turn) => completed_answer_rows(&turn.answer, &turn.cited_pages, width),
         Reply::Partial(source) => {
+            let mut rows = Vec::new();
             let markdown = markdown::Markdown::parse_partial(source, width);
             append_markdown_rows(&mut rows, source, markdown, width);
-            return rows;
+            rows
         }
-    };
+    }
+}
 
+fn completed_answer_rows(source: &str, cited_pages: &[usize], width: usize) -> Vec<Line<'static>> {
+    let mut rows = Vec::new();
     // Dactyl appends physical page citations after validation. Keep these rows outside
     // Markdown so a provider's open fence or reference definitions cannot absorb them.
     let mut passage_start = 0;
     let mut line_start = 0;
 
-    for line in turn.answer.split_inclusive('\n') {
+    for line in source.split_inclusive('\n') {
         let line_end = line_start + line.len();
         let content = line.trim_end_matches('\n');
 
-        if is_validated_citation_row(content, &turn.cited_pages) {
-            let passage = turn.answer[passage_start..line_start].trim_end_matches('\n');
+        if is_validated_citation_row(content, cited_pages) {
+            let passage = source[passage_start..line_start].trim_end_matches('\n');
             append_completed_markdown(&mut rows, passage, width);
             let style = Style::new().fg(theme::ACCENT);
             rows.extend(styled_plain_rows(content, width, style));
@@ -441,7 +460,7 @@ fn answer_rows(reply: Reply<'_>, width: usize) -> Vec<Line<'static>> {
         line_start = line_end;
     }
 
-    append_answer_tail(&mut rows, &turn.answer[passage_start..], width);
+    append_answer_tail(&mut rows, &source[passage_start..], width);
     rows
 }
 

@@ -117,6 +117,7 @@ pub enum AssistantError {
     CodexFailed,
     TimedOut,
     InvalidReply,
+    NoPaperEvidence,
     ContextTooLarge,
     Unavailable,
     ProviderDisconnected,
@@ -150,6 +151,9 @@ impl fmt::Display for AssistantError {
             Self::TimedOut => formatter.write_str("Codex timed out. Try again."),
             Self::InvalidReply => formatter
                 .write_str("The provider returned an invalid reply or page reference. Try again."),
+            Self::NoPaperEvidence => {
+                formatter.write_str("No abstract or readable PDF text is available.")
+            }
             Self::ContextTooLarge => {
                 formatter.write_str("The question and excerpts exceed the assistant context limit.")
             }
@@ -481,6 +485,13 @@ pub(super) fn render_answer(
     answer: Answer,
     supplied_pages: &[usize],
 ) -> Result<(String, Vec<usize>), AssistantError> {
+    render_grounded_answer(answer, Some(supplied_pages))
+}
+
+pub(super) fn render_grounded_answer(
+    answer: Answer,
+    supplied_pages: Option<&[usize]>,
+) -> Result<(String, Vec<usize>), AssistantError> {
     let mut paragraphs = Vec::new();
     let mut cited_pages = Vec::new();
 
@@ -489,12 +500,17 @@ pub(super) fn render_answer(
         let text = text.trim();
         let mut pages = passage.pages;
 
-        if text.is_empty()
-            || has_inline_pdf_citation(text)
-            || pages.is_empty()
-            || pages.iter().any(|page| !supplied_pages.contains(page))
-        {
+        let valid_pages = match supplied_pages {
+            Some(supplied) => !pages.is_empty() && pages.iter().all(|page| supplied.contains(page)),
+            None => pages.is_empty(),
+        };
+        if text.is_empty() || has_inline_pdf_citation(text) || !valid_pages {
             return Err(AssistantError::InvalidReply);
+        }
+
+        if supplied_pages.is_none() {
+            paragraphs.push(text.to_owned());
+            continue;
         }
 
         pages.sort_unstable();
