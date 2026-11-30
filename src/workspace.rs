@@ -40,7 +40,7 @@ use sidebar::Sidebar;
 
 pub struct Workspace {
     sidebar: Sidebar,
-    tree_visible: bool,
+    wide_tree_visible: bool,
     screen: Cell<Rect>,
     pane_sizes: PaneSizes,
     pane_drag: Option<PaneDrag>,
@@ -51,7 +51,8 @@ pub struct Workspace {
     quit_confirmed: bool,
     discover_open: bool,
     return_to_discover: bool,
-    focus: Focus,
+    focus: Cell<Focus>,
+    last_work_pane: Focus,
     dashboard: library::Dashboard,
     discovery: discovery::Discovery,
     reader: Option<reader::Reader>,
@@ -65,7 +66,7 @@ impl Default for Workspace {
     fn default() -> Self {
         Self {
             sidebar: Sidebar::default(),
-            tree_visible: true,
+            wide_tree_visible: true,
             screen: Cell::default(),
             pane_sizes: PaneSizes::default(),
             pane_drag: None,
@@ -76,7 +77,8 @@ impl Default for Workspace {
             quit_confirmed: false,
             discover_open: false,
             return_to_discover: false,
-            focus: Focus::default(),
+            focus: Cell::default(),
+            last_work_pane: Focus::Content,
             dashboard: library::Dashboard::default(),
             discovery: discovery::Discovery::default(),
             reader: None,
@@ -327,7 +329,17 @@ impl Workspace {
     }
 
     pub fn draw(&self, frame: &mut Frame) {
-        self.screen.set(frame.area());
+        let area = frame.area();
+        self.screen.set(area);
+
+        // A Library visit in compact mode can end by expanding to a hidden wide sidebar.
+        if view::fits_wide_panes(area)
+            && !self.wide_tree_visible
+            && self.focus.get() == Focus::Navigation
+        {
+            self.focus.set(self.last_work_pane);
+        }
+
         view::draw(frame, self);
     }
 
