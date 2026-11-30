@@ -17,7 +17,7 @@ const KEYCHAIN_SERVICE: &str = "dactyl.llm";
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub(super) enum Provider {
+pub enum Provider {
     Codex,
     OpenAi,
     Anthropic,

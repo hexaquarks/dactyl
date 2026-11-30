@@ -8,11 +8,14 @@ use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::{Frame, layout::Rect};
 use tokio::runtime::{Builder, Runtime};
 use tokio::sync::oneshot::{self, Receiver, error::TryRecvError};
+use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use unicode_segmentation::GraphemeCursor;
 
 use crate::paper::PaperId;
 
+use super::AnswerProgress;
+use super::answer_progress::preview_markdown;
 use super::commands::{Command, Suggestions};
 use super::prompt::{
     Action, AssistantPrompt, ExplanationLevel, MAX_QUESTION_BYTES, PaperEvidence, Turn,
@@ -27,11 +30,34 @@ use super::provider_settings::ProviderSettings;
 
 const MAX_IDLE_COMMAND_BYTES: usize = 32;
 
+/// Updates produced by a paper's request. Only a finalized turn belongs in saved conversation history.
+#[derive(Debug, PartialEq, Eq)]
+pub enum ReplyUpdate {
+    /// Replaces the current in-progress Markdown for this paper.
+    Partial {
+        paper_id: PaperId,
+        markdown: String,
+    },
+    Finalized {
+        paper_id: PaperId,
+        provider: Provider,
+        turn: crate::conversation_storage::CompletedTurn,
+    },
+    Cancelled {
+        paper_id: PaperId,
+    },
+    Failed {
+        paper_id: PaperId,
+        error: AssistantError,
+    },
+}
+
 #[derive(Default)]
 pub struct Assistant {
     active_paper: Option<PaperId>,
     conversations: HashMap<PaperId, Conversation>,
     pending: Option<PendingReply>,
+    reply_updates: Vec<ReplyUpdate>,
     runtime: Option<Runtime>,
     transport: Option<Arc<dyn AssistantTransport>>,
     providers: ProviderSettings,
@@ -284,6 +310,12 @@ impl Assistant {
             .map(|pending| pending.question.as_str())
     }
 
+    pub(super) fn pending_answer(&self) -> Option<&str> {
+        let markdown = &self.pending.as_ref()?.markdown;
+
+        (!markdown.is_empty()).then_some(markdown)
+    }
+
     pub(super) fn is_question_pending(&self) -> bool {
         self.pending
             .as_ref()
@@ -297,10 +329,20 @@ impl Assistant {
             })
     }
 
-    /// Apply a completed request and report whether the assistant needs to redraw.
+    /// Advance provider tasks and report whether the assistant needs to redraw.
     pub fn poll(&mut self) -> bool {
+        self.poll_with_reply_updates(|_| {})
+    }
+
+    /// Advance provider tasks and deliver reply updates in order.
+    pub fn poll_with_reply_updates(&mut self, mut on_update: impl FnMut(ReplyUpdate)) -> bool {
         let profile_changed = self.poll_provider_dialog();
-        let reply_changed = self.poll_reply();
+        self.poll_reply();
+
+        let reply_changed = !self.reply_updates.is_empty();
+        for update in self.reply_updates.drain(..) {
+            on_update(update);
+        }
 
         profile_changed || reply_changed
     }
@@ -327,13 +369,18 @@ impl Assistant {
         }
     }
 
-    fn poll_reply(&mut self) -> bool {
+    fn poll_reply(&mut self) {
         let Some(pending) = &mut self.pending else {
-            return false;
+            return;
         };
         let outcome = match pending.result.try_recv() {
             Ok(result) => result.and_then(|answer| render_answer(answer, &pending.supplied_pages)),
-            Err(TryRecvError::Empty) => return false,
+            Err(TryRecvError::Empty) => {
+                if let Some(update) = pending.poll_preview() {
+                    self.reply_updates.push(update);
+                }
+                return;
+            }
             Err(TryRecvError::Closed) => Err(AssistantError::Unavailable),
         };
         let pending = self
@@ -345,24 +392,36 @@ impl Assistant {
             .get_mut(&pending.paper_id)
             .expect("request has a conversation");
 
-        match outcome {
+        let paper_id = pending.paper_id.clone();
+        let update = match outcome {
             Ok((answer, cited_pages)) => {
-                conversation.turns.push(Turn {
+                let turn = Turn {
                     question: pending.question.clone(),
                     answer,
                     cited_pages,
-                });
-                conversation.scroll.set(None);
+                };
+                conversation.turns.push(turn.clone());
+                if !pending.scrolled {
+                    conversation.scroll.set(None);
+                }
 
                 if pending.kind == RequestKind::Question {
                     conversation.draft.clear();
                     conversation.caret = 0;
                 }
-            }
-            Err(error) => conversation.notice = Some(Notice::Failed(error)),
-        }
 
-        true
+                ReplyUpdate::Finalized {
+                    paper_id,
+                    provider: pending.provider,
+                    turn,
+                }
+            }
+            Err(error) => {
+                conversation.notice = Some(Notice::Failed(error));
+                ReplyUpdate::Failed { paper_id, error }
+            }
+        };
+        self.reply_updates.push(update);
     }
 
     pub(super) fn conversation(&self) -> Option<&Conversation> {
@@ -389,6 +448,9 @@ impl Assistant {
                 .get_mut(&pending.paper_id)
                 .expect("request has a conversation");
             conversation.notice = Some(Notice::Cancelled);
+            self.reply_updates.push(ReplyUpdate::Cancelled {
+                paper_id: pending.paper_id.clone(),
+            });
         }
     }
 
@@ -403,6 +465,10 @@ impl Assistant {
     }
 
     fn scroll(&mut self, down: bool) {
+        if let Some(pending) = &mut self.pending {
+            pending.scrolled = true;
+        }
+
         if let Some(conversation) = self.conversation_mut() {
             let offset = conversation.scroll.get().unwrap_or_default();
             let offset = if down {
@@ -460,7 +526,13 @@ impl Assistant {
 
         match result {
             Ok(()) => conversation.scroll.set(None),
-            Err(error) => conversation.notice = Some(Notice::Failed(error)),
+            Err(error) => {
+                conversation.notice = Some(Notice::Failed(error));
+                self.reply_updates.push(ReplyUpdate::Failed {
+                    paper_id: paper.id.clone(),
+                    error,
+                });
+            }
         }
     }
 
@@ -479,15 +551,19 @@ impl Assistant {
         let transport = self.transport.clone();
         let backends = self.providers.backends.clone();
         let profile = self.providers.profile.clone();
+        let provider = profile
+            .as_ref()
+            .map_or(Provider::Codex, |profile| profile.provider);
         let path = self.providers.path.clone();
         let supplied_pages = prompt.supplied_pages.clone();
         let (sender, result) = oneshot::channel();
+        let (progress, streaming) = AnswerProgress::channel();
 
         let job = runtime.spawn(async move {
             let reply = match transport {
-                Some(transport) => transport.answer(&prompt).await,
+                Some(transport) => transport.answer_streaming(&prompt, progress).await,
                 None => match profile {
-                    Ok(profile) => backends.answer(profile, &prompt, path).await,
+                    Ok(profile) => backends.answer(profile, &prompt, path, progress).await,
                     Err(error) => Err(error),
                 },
             };
@@ -496,11 +572,15 @@ impl Assistant {
 
         self.pending = Some(PendingReply {
             paper_id: paper_id.clone(),
+            provider,
             kind,
             question,
             supplied_pages,
             job,
             result,
+            streaming: Some(streaming),
+            markdown: String::new(),
+            scrolled: false,
         });
 
         Ok(())
@@ -616,11 +696,42 @@ enum RequestKind {
 
 struct PendingReply {
     paper_id: PaperId,
+    provider: Provider,
     kind: RequestKind,
     question: String,
     supplied_pages: Vec<usize>,
     job: JoinHandle<()>,
     result: Receiver<Result<Answer, AssistantError>>,
+    streaming: Option<watch::Receiver<String>>,
+    markdown: String,
+    scrolled: bool,
+}
+
+impl PendingReply {
+    fn poll_preview(&mut self) -> Option<ReplyUpdate> {
+        let streaming = self.streaming.as_mut()?;
+        let changed = streaming.has_changed();
+        if matches!(changed, Ok(false)) {
+            return None;
+        }
+
+        let markdown = preview_markdown(&streaming.borrow_and_update());
+        if changed.is_err() {
+            // A closed watch channel can still contain one unread snapshot.
+            self.streaming = None;
+        }
+
+        if markdown == self.markdown {
+            return None;
+        }
+
+        self.markdown.clone_from(&markdown);
+
+        Some(ReplyUpdate::Partial {
+            paper_id: self.paper_id.clone(),
+            markdown,
+        })
+    }
 }
 
 impl Drop for PendingReply {

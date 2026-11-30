@@ -9,8 +9,8 @@ use tokio::sync::oneshot;
 use crate::paper::PaperId;
 
 use super::{
-    Answer, AnswerFuture, Assistant, AssistantError, AssistantPrompt, AssistantTransport,
-    PaperEvidence, Passage,
+    Answer, AnswerFuture, AnswerProgress, Assistant, AssistantError, AssistantPrompt,
+    AssistantTransport, PaperEvidence, Passage, Provider, ReplyUpdate,
 };
 
 const FIXTURE_TIMEOUT: Duration = Duration::from_secs(3);
@@ -19,23 +19,234 @@ struct Request {
     input: Value,
     instructions: String,
     reply: oneshot::Sender<Result<Answer, AssistantError>>,
+    progress: Option<AnswerProgress>,
 }
 
 struct FakeTransport(mpsc::Sender<Request>);
 
 impl AssistantTransport for FakeTransport {
     fn answer<'a>(&'a self, prompt: &'a AssistantPrompt) -> AnswerFuture<'a> {
+        self.answer_request(prompt, None)
+    }
+
+    fn answer_streaming<'a>(
+        &'a self,
+        prompt: &'a AssistantPrompt,
+        progress: AnswerProgress,
+    ) -> AnswerFuture<'a> {
+        self.answer_request(prompt, Some(progress))
+    }
+}
+
+impl FakeTransport {
+    fn answer_request<'a>(
+        &'a self,
+        prompt: &'a AssistantPrompt,
+        progress: Option<AnswerProgress>,
+    ) -> AnswerFuture<'a> {
         Box::pin(async move {
             let (reply, response) = oneshot::channel();
             let request = Request {
                 input: serde_json::from_str(&prompt.input).unwrap(),
                 instructions: prompt.instructions.clone(),
                 reply,
+                progress,
             };
             self.0.send(request).unwrap();
 
             response.await.unwrap()
         })
+    }
+}
+
+#[test]
+fn a_pending_delta_renders_before_completion_and_disappears_on_switch() {
+    use ratatui::{Terminal, backend::TestBackend, style::Color};
+
+    let (mut assistant, requests) = fake_assistant();
+    let first = version(1);
+    let second = version(2);
+    let pages = ["A telescope detected photons.".to_owned()];
+    let mut terminal = Terminal::new(TestBackend::new(68, 24)).unwrap();
+    let mut updates = Vec::new();
+
+    let paper = evidence(&first, &pages, 1);
+    key(
+        &mut assistant,
+        paper,
+        KeyCode::Char('?'),
+        KeyModifiers::NONE,
+    );
+    key(&mut assistant, paper, KeyCode::Enter, KeyModifiers::NONE);
+    let held = requests.recv_timeout(FIXTURE_TIMEOUT).unwrap();
+    let progress = held.progress.unwrap();
+    progress
+        .push(r#"{"passages":[{"text":"A telescope saw 10 photons"#)
+        .unwrap();
+
+    assert!(assistant.poll_with_reply_updates(|update| updates.push(update)));
+    assert_eq!(
+        updates,
+        [ReplyUpdate::Partial {
+            paper_id: first.clone(),
+            markdown: "A telescope saw 10 photons".into(),
+        }]
+    );
+    terminal
+        .draw(|frame| {
+            assistant.draw(frame, frame.area(), Some(1), true, Color::Blue, Color::Gray);
+        })
+        .unwrap();
+    let screen = terminal.backend().to_string();
+    assert!(screen.contains("A telescope saw 10 photons"), "{screen}");
+    assert!(screen.contains("Waiting for reply"), "{screen}");
+    assert!(assistant.turns().is_empty());
+
+    updates.clear();
+    assistant.select_paper(Some(&second));
+    progress.push(" and this stale text").unwrap();
+    let _ = held.reply.send(Ok(supported("Stale completion.", 1)));
+
+    assert!(assistant.poll_with_reply_updates(|update| updates.push(update)));
+    assert_eq!(updates, [ReplyUpdate::Cancelled { paper_id: first }]);
+    assert_eq!(assistant.pending_answer(), None);
+    assert!(assistant.turns().is_empty());
+}
+
+#[test]
+fn finalizing_a_stream_preserves_the_readers_scroll_position() {
+    use ratatui::{Terminal, backend::TestBackend, style::Color};
+
+    let (mut assistant, requests) = fake_assistant();
+    let id = version(1);
+    let pages = ["A telescope detected photons.".to_owned()];
+    let paper = evidence(&id, &pages, 1);
+    let mut terminal = Terminal::new(TestBackend::new(68, 20)).unwrap();
+    key(
+        &mut assistant,
+        paper,
+        KeyCode::Char('?'),
+        KeyModifiers::NONE,
+    );
+    key(&mut assistant, paper, KeyCode::Enter, KeyModifiers::NONE);
+    let held = requests.recv_timeout(FIXTURE_TIMEOUT).unwrap();
+
+    let answer = "The telescope detected photons.\n\n".repeat(24);
+    let raw =
+        serde_json::json!({"passages": [{"text": &answer, "pages": [1]}], "evidence_limit": ""});
+    held.progress.unwrap().push(&raw.to_string()).unwrap();
+    assert!(assistant.poll());
+    terminal
+        .draw(|frame| {
+            assistant.draw(frame, frame.area(), Some(1), true, Color::Blue, Color::Gray);
+        })
+        .unwrap();
+
+    for _ in 0..3 {
+        key(&mut assistant, paper, KeyCode::Down, KeyModifiers::NONE);
+    }
+    let offset = assistant.conversation().unwrap().scroll.get();
+    assert_eq!(offset, Some(3));
+
+    held.reply.send(Ok(supported(&answer, 1))).unwrap();
+    finish(&mut assistant);
+
+    assert_eq!(assistant.conversation().unwrap().scroll.get(), offset);
+}
+
+#[test]
+fn lifecycle_reports_only_validated_turns_and_identifies_the_dispatch_provider() {
+    let (mut assistant, requests) = fake_assistant();
+    let id = version(1);
+    let pages = ["The paper sets a photon threshold.".to_owned()];
+    let paper = evidence(&id, &pages, 1);
+    let mut updates = Vec::new();
+
+    key(
+        &mut assistant,
+        paper,
+        KeyCode::Char('q'),
+        KeyModifiers::NONE,
+    );
+    key(&mut assistant, paper, KeyCode::Enter, KeyModifiers::NONE);
+    requests
+        .recv_timeout(FIXTURE_TIMEOUT)
+        .unwrap()
+        .reply
+        .send(Ok(supported("Fabricated reference.", 2)))
+        .unwrap();
+
+    finish_with_updates(&mut assistant, &mut updates);
+    assert_eq!(
+        updates.pop(),
+        Some(ReplyUpdate::Failed {
+            paper_id: id.clone(),
+            error: AssistantError::InvalidReply,
+        })
+    );
+    assert!(updates.is_empty());
+    assert!(assistant.turns().is_empty());
+
+    key(&mut assistant, paper, KeyCode::Enter, KeyModifiers::NONE);
+    requests
+        .recv_timeout(FIXTURE_TIMEOUT)
+        .unwrap()
+        .reply
+        .send(Ok(supported("**The threshold**", 1)))
+        .unwrap();
+
+    finish_with_updates(&mut assistant, &mut updates);
+    let [
+        ReplyUpdate::Finalized {
+            paper_id,
+            provider,
+            turn,
+        },
+    ] = updates.as_slice()
+    else {
+        panic!("expected one validated turn, got {updates:?}");
+    };
+    assert_eq!(paper_id, &id);
+    assert_eq!(*provider, Provider::Codex);
+    assert_eq!(turn.question, "q");
+    assert_eq!(turn.answer, "**The threshold**\n[PDF p. 1]");
+    assert_eq!(turn.cited_pages, [1]);
+    assert_eq!(assistant.turns(), std::slice::from_ref(turn));
+}
+
+#[test]
+fn a_switch_reports_cancellation_for_the_paper_that_owned_the_request() {
+    let (mut assistant, requests) = fake_assistant();
+    let old_id = version(1);
+    let new_id = version(2);
+    let pages = ["The paper sets a photon threshold.".to_owned()];
+    let paper = evidence(&old_id, &pages, 1);
+
+    key(
+        &mut assistant,
+        paper,
+        KeyCode::Char('q'),
+        KeyModifiers::NONE,
+    );
+    key(&mut assistant, paper, KeyCode::Enter, KeyModifiers::NONE);
+    let held = requests.recv_timeout(FIXTURE_TIMEOUT).unwrap();
+
+    assistant.select_paper(Some(&new_id));
+    let _ = held.reply.send(Ok(supported("Stale text.", 1)));
+    let mut updates = Vec::new();
+    assistant.poll_with_reply_updates(|update| updates.push(update));
+
+    assert_eq!(updates, [ReplyUpdate::Cancelled { paper_id: old_id }]);
+    assert!(assistant.turns().is_empty());
+    assert!(!assistant.is_pending());
+}
+
+fn finish_with_updates(assistant: &mut Assistant, updates: &mut Vec<ReplyUpdate>) {
+    let started = Instant::now();
+    while assistant.is_pending() {
+        assert!(started.elapsed() < FIXTURE_TIMEOUT);
+        assistant.poll_with_reply_updates(|update| updates.push(update));
+        thread::sleep(Duration::from_millis(5));
     }
 }
 
