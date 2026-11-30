@@ -6,6 +6,8 @@ use super::{Focus, PaneSizes, Workspace, view::WorkspaceLayout};
 pub(super) const MIN_PANE_WIDTH: u16 = 8;
 const MIN_UPPER_HEIGHT: u16 = 3;
 const PANE_BORDER_ROWS: u16 = 2;
+const PANE_BORDER_COLUMNS: u16 = 2;
+pub(super) const MIN_CHAT_WIDTH: u16 = crate::theme::PAPER_SIDE_SWITCH_WIDTH + PANE_BORDER_COLUMNS;
 pub(super) const MIN_CHAT_HEIGHT: u16 = 11;
 const PANE_RESIZE_CELLS: i32 = 10;
 
@@ -32,6 +34,10 @@ pub(super) struct PaneDrag {
 
 impl Workspace {
     pub(super) fn focus_pane(&mut self, focus: Focus) {
+        if focus == Focus::Assistant && self.active_document().is_none() {
+            return;
+        }
+
         let previous = self.focus.get();
         if focus == previous {
             return;
@@ -54,7 +60,9 @@ impl Workspace {
             }
         };
         let mut focus = neighbor(self.focus.get());
-        if focus == Focus::Navigation && !self.wide_tree_visible {
+        while (focus == Focus::Navigation && !self.wide_tree_visible)
+            || (focus == Focus::Assistant && self.active_document().is_none())
+        {
             focus = neighbor(focus);
         }
         self.focus_pane(focus);
@@ -102,7 +110,7 @@ impl Workspace {
     }
 
     pub(super) fn toggle_workspace_expansion(&mut self) {
-        if self.focus.get() == Focus::Navigation {
+        if self.focus.get() == Focus::Navigation || self.active_document().is_none() {
             return;
         }
 
@@ -190,11 +198,17 @@ impl Workspace {
 
     fn resize_split(&mut self, split: Split, movement: i32) {
         let (before, after, minimum_before, minimum_after) = match split.divider {
-            Divider::Sidebar | Divider::ChatHorizontal => (
+            Divider::Sidebar => (
                 split.before.width,
                 split.after.width,
                 MIN_PANE_WIDTH,
                 MIN_PANE_WIDTH,
+            ),
+            Divider::ChatHorizontal => (
+                split.before.width,
+                split.after.width,
+                MIN_PANE_WIDTH,
+                MIN_CHAT_WIDTH,
             ),
             Divider::ChatVertical => (
                 split.before.height,
@@ -220,7 +234,7 @@ impl Workspace {
                 let mut chat = total - size;
                 if !self.wide_tree_visible {
                     let visible_content =
-                        total - super::view::sidebar_width(total, self.pane_sizes);
+                        total - super::view::sidebar_width(total, self.pane_sizes, true);
                     chat = super::view::scale_pane_width(chat, total, visible_content);
                 }
                 self.pane_sizes.chat = Some(chat);

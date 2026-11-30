@@ -21,10 +21,13 @@ const PHYSICAL_PAGES: &[u8] = include_bytes!("fixtures/physical-pages.pdf");
 const WAIT_FOR_WORKER: Duration = Duration::from_secs(5);
 
 #[test]
-fn login_opens_from_the_chat_composer_without_an_open_paper() {
+fn login_opens_from_the_open_papers_chat_composer() {
     let profile = tempfile::tempdir().unwrap();
     let root = profile.path();
     let mut workspace = Workspace::with_profile(root.join("library"), root.join("cache")).unwrap();
+
+    workspace.open(cached_paper(&profile, 1));
+    wait_for_document(&mut workspace);
 
     assert_eq!(
         workspace.handle_key(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::CONTROL)),

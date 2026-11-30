@@ -263,19 +263,20 @@ fn feedback_capacity(area: Rect) -> u16 {
 }
 
 fn draw_heading(frame: &mut Frame, area: Rect, focused: bool, page: Option<usize>) {
-    frame.render_widget(
-        Paragraph::new(CHAT_TITLE).style(theme::pane_title(focused)),
-        area,
-    );
+    let Some(page) = page else {
+        frame.render_widget(Line::styled(CHAT_TITLE, theme::pane_title(focused)), area);
+        return;
+    };
 
-    if let Some(page) = page {
-        let context = Line::styled(format!("PDF {page}"), theme::muted());
-        if CHAT_TITLE.len() + 2 + context.width() <= usize::from(area.width) {
-            let width = context.width() as u16;
-            let context_area = Rect::new(area.right() - width, area.y, width, area.height);
-            frame.render_widget(context, context_area);
-        }
-    }
+    let context = Span::styled(format!("PDF {page}"), theme::muted());
+    theme::draw_paper_side_heading(
+        frame,
+        area,
+        CHAT_TITLE,
+        focused,
+        Some(context),
+        theme::NOTES_LABEL,
+    );
 }
 
 fn draw_transcript(

@@ -10,7 +10,7 @@ const COMPACT_COLUMNS: u16 = 42;
 const ROWS: u16 = 12;
 
 #[test]
-fn launch_displays_dashboard_with_all_three_panes() {
+fn launch_displays_the_library_and_dashboard_without_chat() {
     let workspace = Workspace::default();
 
     let screen = render(&workspace, WIDE_COLUMNS, WIDE_ROWS);
@@ -20,7 +20,7 @@ fn launch_displays_dashboard_with_all_three_panes() {
     assert!(screen.contains("Discover"));
     assert!(screen.contains("Saved papers"));
     assert!(screen.contains("No saved papers"));
-    assert!(screen.contains("dactyl / chat"));
+    assert!(!screen.contains("dactyl / chat"));
     assert!(!screen.contains("No results"));
 }
 
@@ -65,10 +65,6 @@ fn compact_layout_shows_each_focused_workspace_pane_in_order() {
     assert!(!dashboard.contains("dactyl / chat"));
 
     press(&mut workspace, KeyCode::Tab);
-    let assistant = render(&workspace, COMPACT_COLUMNS, ROWS);
-    assert!(assistant.contains("dactyl / chat"));
-
-    press(&mut workspace, KeyCode::Tab);
     let navigation = render(&workspace, COMPACT_COLUMNS, ROWS);
     assert!(navigation.contains("Dashboard"));
 }
@@ -78,10 +74,10 @@ fn shift_tab_reverses_workspace_focus() {
     let mut workspace = Workspace::default();
     let back_tab = KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT);
     assert_eq!(workspace.handle_key(back_tab), ControlFlow::Continue(()));
-    assert!(render(&workspace, COMPACT_COLUMNS, ROWS).contains("dactyl / chat"));
+    assert!(render(&workspace, COMPACT_COLUMNS, ROWS).contains("No saved papers"));
 
     assert_eq!(workspace.handle_key(back_tab), ControlFlow::Continue(()));
-    assert!(render(&workspace, COMPACT_COLUMNS, ROWS).contains("No saved papers"));
+    assert!(render(&workspace, COMPACT_COLUMNS, ROWS).contains("Discover"));
 }
 
 #[test]
@@ -152,7 +148,7 @@ fn tiny_terminal_still_shows_the_focused_pane() {
 
     let screen = render(&workspace, 12, 1);
 
-    assert!(screen.contains("dactyl"));
+    assert!(screen.contains("Dashboard"));
     let _ = render(&workspace, 1, 1);
 }
 

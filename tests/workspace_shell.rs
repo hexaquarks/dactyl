@@ -22,8 +22,155 @@ const WAIT_FOR_WORKER: Duration = Duration::from_secs(5);
 const WORKER_POLL_INTERVAL: Duration = Duration::from_millis(5);
 
 #[test]
-fn prefix_selects_adjacent_panes_and_zooms_only_the_work_area() {
+fn library_and_dashboard_reclaim_the_side_pane_and_reject_its_shortcuts() {
+    for (width, height) in [(COLUMNS, ROWS), (COMPACT_COLUMNS, ROWS), (42, 12)] {
+        let mut workspace = Workspace::default();
+        for pane in ['r', 'p'] {
+            prefix(&mut workspace, pane);
+            let original = draw(&workspace, width, height);
+            assert!(!text(&original).contains("dactyl / chat"));
+            if pane == 'p' || width == COLUMNS {
+                assert_eq!(original[(width - 1, height - 2)].symbol(), "┘");
+            }
+
+            let _ = workspace.handle_key(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::CONTROL));
+            prefix(&mut workspace, 'm');
+            assert_eq!(draw(&workspace, width, height), original);
+        }
+    }
+}
+
+#[test]
+fn reopening_the_paper_restores_its_notes_draft_and_split() {
+    for (width, height) in [(COLUMNS, ROWS), (COMPACT_COLUMNS, ROWS), (36, 15)] {
+        let profile = tempfile::tempdir().unwrap();
+        let mut workspace = offline_workspace(profile.path());
+        let paper = workspace.active_document().unwrap().0.clone();
+        draw(&workspace, width, height);
+        prefix(&mut workspace, if width == COLUMNS { 'H' } else { 'K' });
+        let focus_chat = KeyEvent::new(KeyCode::Char('j'), KeyModifiers::CONTROL);
+        let _ = workspace.handle_key(focus_chat);
+
+        assert!(workspace.handle_paste("A draft question".into()));
+        let chat = draw(&workspace, width, height);
+        assert_accented_switch(&chat, "Notes");
+
+        prefix(&mut workspace, 'm');
+        assert!(workspace.handle_paste("Observation".into()));
+        let notes = draw(&workspace, width, height);
+        assert_accented_switch(&notes, "Chat");
+        press(&mut workspace, KeyCode::Esc);
+
+        let dashboard = draw(&workspace, width, height);
+        assert!(text(&dashboard).contains("No saved papers"));
+        assert!(!text(&dashboard).contains("Observation"));
+
+        workspace.open(paper);
+        wait_for_worker(&mut workspace, |workspace| {
+            workspace.active_document().is_some()
+        });
+        let _ = workspace.handle_key(focus_chat);
+        let reopened = draw(&workspace, width, height);
+        assert!(text(&reopened).contains("Observation"));
+        assert_accented_switch(&reopened, "Chat");
+
+        prefix(&mut workspace, 'm');
+        let restored = draw(&workspace, width, height);
+        assert!(text(&restored).contains("A draft question"));
+        assert_accented_switch(&restored, "Notes");
+
+        if width == COLUMNS {
+            let divider = (SIDEBAR_WIDTH + 1..width)
+                .rfind(|&column| chat[(column, 0)].symbol() == "┌")
+                .expect("chat beside the paper");
+            assert_ne!(divider, CHAT_LEFT);
+            assert_eq!(restored[(divider, 0)].symbol(), "┌");
+        } else if width == COMPACT_COLUMNS {
+            assert_eq!(upper_pane_height(&restored), upper_pane_height(&chat));
+        }
+    }
+}
+
+#[test]
+fn the_switch_label_fits_after_shrinking_the_side_pane_to_its_limit() {
+    let profile = tempfile::tempdir().unwrap();
+    let mut workspace = offline_workspace(profile.path());
+    draw(&workspace, COLUMNS, ROWS);
+
+    for _ in 0..4 {
+        prefix(&mut workspace, 'L');
+    }
+
+    assert_accented_switch(&draw(&workspace, COLUMNS, ROWS), "Notes");
+    prefix(&mut workspace, 'm');
+    assert_accented_switch(&draw(&workspace, COLUMNS, ROWS), "Chat");
+}
+
+#[test]
+fn dashboard_zoom_does_not_hide_chat_when_opening_a_saved_paper() {
+    let profile = tempfile::tempdir().unwrap();
+    let mut workspace = offline_workspace(profile.path());
+    let paper = workspace.active_document().unwrap().0.clone();
+    Library::new(profile.path().join("library"))
+        .save(paper, Default::default())
+        .unwrap();
+
+    drop(workspace);
+    workspace = Workspace::with_profile(profile.path().join("library"), profile.path().join("pdf"))
+        .unwrap();
+    wait_for_worker(&mut workspace, |workspace| {
+        text(&draw(workspace, COLUMNS, ROWS)).contains("Parity fixture")
+    });
+
+    prefix(&mut workspace, 'p');
+    prefix(&mut workspace, 'z');
+    press(&mut workspace, KeyCode::Enter);
+    wait_for_worker(&mut workspace, |workspace| {
+        workspace.active_document().is_some()
+    });
+
+    assert_accented_switch(&draw(&workspace, COLUMNS, ROWS), "Notes");
+}
+
+#[test]
+fn dashboard_sidebar_resize_shows_its_saved_width_at_the_limit() {
     let mut workspace = Workspace::default();
+    draw(&workspace, COLUMNS, ROWS);
+
+    for _ in 0..9 {
+        prefix(&mut workspace, 'L');
+    }
+
+    let dashboard = draw(&workspace, COLUMNS, ROWS);
+    assert_eq!(dashboard[(COLUMNS - 8, 0)].symbol(), "┌");
+    let widened = draw(&workspace, COLUMNS + 10, ROWS);
+    assert_eq!(widened[(COLUMNS - 8, 0)].symbol(), "┌");
+}
+
+fn header_location(screen: &Buffer, destination: &str) -> (u16, u16) {
+    let shortcut = format!("Ctrl-x m {destination}");
+    text(screen)
+        .lines()
+        .enumerate()
+        .find_map(|(row, line)| {
+            let byte = line.find(&shortcut)?;
+            Some((line[..byte].chars().count() as u16, row as u16))
+        })
+        .expect("destination-labeled switch in pane heading")
+}
+
+fn assert_accented_switch(screen: &Buffer, destination: &str) {
+    let (column, row) = header_location(screen, destination);
+    for offset in 0.."Ctrl-x m".len() as u16 {
+        assert_eq!(screen[(column + offset, row)].fg, dactyl::theme::ACCENT);
+    }
+}
+
+#[test]
+fn prefix_selects_adjacent_panes_and_zooms_only_the_work_area() {
+    let profile = tempfile::tempdir().unwrap();
+    let mut workspace = offline_workspace(profile.path());
+    prefix(&mut workspace, 'r');
     let initial = draw(&workspace, COLUMNS, ROWS);
     assert_eq!(initial[(SIDEBAR_WIDTH, 0)].symbol(), "┌");
     assert_eq!(initial[(CHAT_LEFT, 0)].symbol(), "┌");
@@ -108,7 +255,9 @@ fn compact_tree_toggle_returns_to_the_open_page_and_preserves_the_wide_sidebar()
 
 #[test]
 fn compact_tree_returns_to_chat_even_when_the_footer_does_not_fit() {
-    let mut workspace = Workspace::default();
+    let profile = tempfile::tempdir().unwrap();
+    let mut workspace = offline_workspace(profile.path());
+    prefix(&mut workspace, 'r');
     draw(&workspace, COLUMNS, ROWS);
     prefix(&mut workspace, 't');
     prefix(&mut workspace, 'c');
@@ -136,30 +285,35 @@ fn compact_tree_returns_to_chat_even_when_the_footer_does_not_fit() {
 
 #[test]
 fn resize_moves_the_adjacent_divider_in_normal_and_compact_workspaces() {
-    let mut workspace = Workspace::default();
+    let profile = tempfile::tempdir().unwrap();
+    let mut workspace = offline_workspace(profile.path());
+    prefix(&mut workspace, 'r');
     draw(&workspace, COLUMNS, ROWS);
     prefix(&mut workspace, 'L');
     let resized = draw(&workspace, COLUMNS, ROWS);
     assert_eq!(resized[(SIDEBAR_WIDTH + 10, 0)].symbol(), "┌");
     assert_eq!(resized[(CHAT_LEFT, 0)].symbol(), "┌");
 
+    prefix(&mut workspace, 'p');
     let compact = draw(&workspace, COMPACT_COLUMNS, ROWS);
     assert_eq!(compact[(0, 15)].symbol(), "┌");
     prefix(&mut workspace, 'K');
     let resized = draw(&workspace, COMPACT_COLUMNS, ROWS);
-    assert_eq!(resized[(0, 5)].symbol(), "┌");
+    assert!(upper_pane_height(&resized) < upper_pane_height(&compact));
     prefix(&mut workspace, 'c');
     prefix(&mut workspace, 'p');
     let focused = draw(&workspace, COMPACT_COLUMNS, ROWS);
     assert_eq!(focused[(0, 0)].fg, dactyl::theme::ACCENT);
-    assert!(text(&focused).contains("No saved papers"));
+    assert!(text(&focused).contains("Parity fixture"));
 }
 
 #[test]
 fn profile_restores_wide_and_compact_dividers_and_resets_both() {
     let profile = tempfile::tempdir().unwrap();
     let open = || {
-        Workspace::with_profile(profile.path().join("library"), profile.path().join("pdf")).unwrap()
+        let mut workspace = offline_workspace(profile.path());
+        prefix(&mut workspace, 'r');
+        workspace
     };
     let compact = Rect::new(0, 0, COMPACT_COLUMNS, ROWS);
     let mut workspace = open();
@@ -178,6 +332,7 @@ fn profile_restores_wide_and_compact_dividers_and_resets_both() {
     let wide = draw(&restored, COLUMNS, ROWS);
     assert_eq!(wide[(SIDEBAR_WIDTH + 10, 0)].symbol(), "┌");
     assert_eq!(wide[(CHAT_LEFT - 10, 0)].symbol(), "┌");
+    prefix(&mut restored, 'p');
     assert_eq!(
         upper_pane_height(&draw(&restored, compact.width, compact.height)),
         upper - 4
@@ -186,7 +341,8 @@ fn profile_restores_wide_and_compact_dividers_and_resets_both() {
     prefix(&mut restored, '=');
     drop(restored);
 
-    let reset = open();
+    let mut reset = open();
+    prefix(&mut reset, 'p');
     let wide = draw(&reset, COLUMNS, ROWS);
     assert_eq!(wide[(SIDEBAR_WIDTH, 0)].symbol(), "┌");
     assert_eq!(wide[(CHAT_LEFT, 0)].symbol(), "┌");
@@ -261,27 +417,23 @@ fn compact_paper_resize_keeps_the_page_indicator_and_three_raster_rows() {
 }
 
 #[test]
-fn a_short_library_split_still_leaves_room_to_read_the_paper_above_chat() {
+fn compact_library_uses_the_full_height_and_restores_the_paper_split() {
     let profile = tempfile::tempdir().unwrap();
     let mut workspace = offline_workspace(profile.path());
     let (width, height) = (72, 24);
     draw(&workspace, width, height);
+    prefix(&mut workspace, 'K');
+    let upper = upper_pane_height(&draw(&workspace, width, height));
 
     prefix(&mut workspace, 't');
-    prefix(&mut workspace, 'K');
     let library = draw(&workspace, width, height);
-    assert_eq!(upper_pane_height(&library), 3);
+    assert!(text(&library).contains("Discover"));
+    assert!(!text(&library).contains("Ctrl-x m Notes"));
+    assert!(!text(&library).contains("┌"));
 
-    prefix(&mut workspace, 't');
-    wait_for_worker(&mut workspace, |workspace| {
-        text(&draw(workspace, width, height)).contains("Page 1 / 2")
-    });
-    prefix(&mut workspace, 'j');
     prefix(&mut workspace, 'K');
-    assert_readable_paper(&draw(&workspace, width, height));
-
     prefix(&mut workspace, 't');
-    assert_eq!(draw(&workspace, width, height), library);
+    assert_eq!(upper_pane_height(&draw(&workspace, width, height)), upper);
 }
 
 fn upper_pane_height(screen: &Buffer) -> u16 {
@@ -518,7 +670,7 @@ fn offline_workspace(profile: &Path) -> Workspace {
 
 fn offline_workspace_with_title(profile: &Path, title: &str) -> Workspace {
     let pdf = profile.join("pdf");
-    std::fs::create_dir(&pdf).unwrap();
+    std::fs::create_dir_all(&pdf).unwrap();
     let id = PaperId::new("2501.01234", NonZeroU32::MIN);
     std::fs::write(
         pdf.join(format!("{id}.pdf")),
@@ -588,7 +740,9 @@ fn text(buffer: &Buffer) -> String {
 
 #[test]
 fn mouse_focus_divider_and_picker_routing_follow_the_rendered_workspace() {
-    let mut workspace = Workspace::default();
+    let profile = tempfile::tempdir().unwrap();
+    let mut workspace = offline_workspace(profile.path());
+    prefix(&mut workspace, 'r');
     let screen = Rect::new(0, 0, COLUMNS, ROWS);
     let click = |kind, column, row| MouseEvent {
         kind,
@@ -651,7 +805,8 @@ fn prefix_right_replaces_the_library_with_paper_at_compact_sizes() {
 #[test]
 fn prefix_n_opens_discover_and_escape_restores_chat_focus() {
     for (width, height) in [(128, 38), (58, 28)] {
-        let mut workspace = Workspace::default();
+        let profile = tempfile::tempdir().unwrap();
+        let mut workspace = offline_workspace(profile.path());
         prefix(&mut workspace, 'p');
         prefix(&mut workspace, 'c');
         let chat = draw(&workspace, width, height);

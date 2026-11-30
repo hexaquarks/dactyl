@@ -12,7 +12,7 @@ use super::{
     Focus, PaneSizes, Workspace, discovery,
     keybindings::Prefix,
     library,
-    pane_navigation::{MIN_CHAT_HEIGHT, MIN_PANE_WIDTH, clamp_split_size},
+    pane_navigation::{MIN_CHAT_HEIGHT, MIN_CHAT_WIDTH, MIN_PANE_WIDTH, clamp_split_size},
 };
 
 const MULTIPANE_WIDTH: u16 = 100;
@@ -78,8 +78,14 @@ impl WorkspaceLayout {
             return layout;
         }
 
+        let paper_open = workspace.active_document().is_some();
         // Texo keeps chat below the focused upper workspace when columns do not fit.
         if !fits_wide_panes(area) {
+            if !paper_open || focus == Focus::Navigation {
+                layout.set_pane(focus, body);
+                return layout;
+            }
+
             let upper_height = match sizes.upper {
                 Some(height) => {
                     let height = clamp_split_size(
@@ -94,17 +100,23 @@ impl WorkspaceLayout {
             };
             let [upper, chat] =
                 Layout::vertical([upper_height, Constraint::Min(MIN_CHAT_HEIGHT)]).areas(body);
-            let upper_focus = if focus == Focus::Navigation {
-                Focus::Navigation
-            } else {
-                Focus::Content
-            };
-            layout.set_pane(upper_focus, upper);
+            layout.paper = upper;
             layout.chat = chat;
             return layout;
         }
 
-        let visible_sidebar = sidebar_width(body.width, sizes);
+        let visible_sidebar = sidebar_width(body.width, sizes, paper_open);
+        if !paper_open {
+            let sidebar = if workspace.wide_tree_visible {
+                visible_sidebar
+            } else {
+                0
+            };
+            [layout.tree, layout.paper] =
+                Layout::horizontal([Constraint::Length(sidebar), Constraint::Fill(1)]).areas(body);
+            return layout;
+        }
+
         let visible_content = body.width - visible_sidebar;
         let chat_width = sizes
             .chat
@@ -117,7 +129,7 @@ impl WorkspaceLayout {
                 scale_pane_width(chat_width.min(visible_content), visible_content, body.width),
             )
         };
-        let chat = chat.clamp(MIN_PANE_WIDTH, body.width - sidebar - MIN_PANE_WIDTH);
+        let chat = chat.clamp(MIN_CHAT_WIDTH, body.width - sidebar - MIN_PANE_WIDTH);
         [layout.tree, layout.paper, layout.chat] = Layout::horizontal([
             Constraint::Length(sidebar),
             Constraint::Min(MIN_PANE_WIDTH),
@@ -152,11 +164,13 @@ impl WorkspaceLayout {
     }
 }
 
-pub(super) fn sidebar_width(workspace_width: u16, sizes: PaneSizes) -> u16 {
+pub(super) fn sidebar_width(workspace_width: u16, sizes: PaneSizes, paper_open: bool) -> u16 {
+    let minimum_workspace = MIN_PANE_WIDTH + if paper_open { MIN_CHAT_WIDTH } else { 0 };
+
     sizes
         .sidebar
         .unwrap_or(SIDEBAR_WIDTH)
-        .clamp(MIN_PANE_WIDTH, workspace_width - 2 * MIN_PANE_WIDTH)
+        .clamp(MIN_PANE_WIDTH, workspace_width - minimum_workspace)
 }
 
 pub(super) fn scale_pane_width(width: u16, old_total: u16, new_total: u16) -> u16 {
@@ -184,7 +198,10 @@ pub(super) fn draw(frame: &mut Frame, workspace: &Workspace) {
     draw_right_pane(frame, layout.chat, workspace);
     draw_status_bar(frame, &layout, workspace);
 
-    if workspace.focus.get() == Focus::Assistant && !workspace.overlay_open() {
+    if workspace.focus.get() == Focus::Assistant
+        && !workspace.notes.visible
+        && !workspace.overlay_open()
+    {
         workspace
             .assistant
             .draw_command_suggestions(frame, pane_content(layout.chat));
@@ -268,7 +285,19 @@ fn draw_right_pane(frame: &mut Frame, area: Rect, workspace: &Workspace) {
     let focused = workspace.focus.get() == Focus::Assistant;
     if workspace.notes.visible {
         let inner = draw_pane_border(frame, area, focused);
-        let content = draw_title(frame, inner, "Markdown notes", focused);
+        let heading = Rect {
+            height: inner.height.min(1),
+            ..inner
+        };
+        theme::draw_paper_side_heading(
+            frame,
+            heading,
+            "Markdown notes",
+            focused,
+            None,
+            theme::CHAT_LABEL,
+        );
+        let content = below_header(inner, heading.height);
         workspace
             .notes
             .draw(frame, content, focused && !workspace.overlay_open());

@@ -1,4 +1,6 @@
 use ratatui::{
+    Frame,
+    layout::Rect,
     style::{Color, Style},
     text::{Line, Span},
 };
@@ -42,6 +44,56 @@ pub fn muted() -> Style {
 
 pub fn pane_title(focused: bool) -> Style {
     Style::default().fg(if focused { ACCENT } else { MUTED })
+}
+
+const PAPER_SIDE_SWITCH_KEY: &str = "Ctrl-x m";
+pub(crate) const CHAT_LABEL: &str = "Chat";
+pub(crate) const NOTES_LABEL: &str = "Notes";
+pub(crate) const PAPER_SIDE_SWITCH_WIDTH: u16 =
+    (PAPER_SIDE_SWITCH_KEY.len() + 1 + NOTES_LABEL.len()) as u16;
+
+/// Keep the destination visible when the pane is too narrow for the title and shortcut.
+pub(crate) fn draw_paper_side_heading(
+    frame: &mut Frame,
+    area: Rect,
+    title: &'static str,
+    focused: bool,
+    context: Option<Span<'_>>,
+    destination: &'static str,
+) {
+    let mut label = Line::styled(title, pane_title(focused));
+    let key = if PAPER_SIDE_SWITCH_KEY.len() + 1 + destination.len() <= usize::from(area.width) {
+        PAPER_SIDE_SWITCH_KEY
+    } else {
+        "^X m"
+    };
+    let switch = Line::from(vec![
+        Span::styled(key, Style::new().fg(ACCENT)),
+        Span::styled(format!(" {destination}"), text()),
+    ]);
+    if switch.width() > usize::from(area.width) {
+        frame.render_widget(label, area);
+        return;
+    }
+
+    let switch_width = switch.width() as u16;
+    let label_width = area.width.saturating_sub(switch_width + 1);
+    if let Some(context) = context
+        && label.width() + 2 + context.width() <= usize::from(label_width)
+    {
+        label.push_span("  ");
+        label.push_span(context);
+    }
+    if label.width() <= usize::from(label_width) {
+        frame.render_widget(label, area);
+    }
+
+    let switch_area = Rect {
+        x: area.right() - switch_width,
+        width: switch_width,
+        ..area
+    };
+    frame.render_widget(switch, switch_area);
 }
 
 pub fn keycap(key: &str) -> Span<'static> {
