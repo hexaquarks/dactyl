@@ -186,8 +186,8 @@ fn tree_item(
     let node = tree.node(index);
     let branch = match node.kind {
         Kind::Subject => "  ",
-        _ if !filter.trim().is_empty() || tree.is_expanded(index) => "▾ ",
-        _ => "▸ ",
+        _ if !filter.trim().is_empty() || tree.is_expanded(index) => "− ",
+        _ => "+ ",
     };
     let indent = " ".repeat(tree.depth(index) * TREE_INDENT);
     let prefix = format!("{indent}{branch}");

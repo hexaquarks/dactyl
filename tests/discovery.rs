@@ -793,7 +793,7 @@ fn vim_category_keys_expand_branches_and_return_to_the_parent() {
     open_shortcut(&mut workspace);
 
     let collapsed = render(&workspace, 55, 15);
-    assert!(collapsed.contains("▸ Computer Science"), "{collapsed}");
+    assert!(collapsed.contains("+ Computer Science"), "{collapsed}");
     press(&mut workspace, KeyCode::Char('l'));
     press(&mut workspace, KeyCode::Char('j'));
     let child = render(&workspace, 55, 15);
@@ -812,8 +812,9 @@ fn category_focus_uses_shading_and_one_expansion_marker() {
 
     for (width, height) in [(110, 28), (55, 15)] {
         let screen = render(&workspace, width, height);
-        assert!(screen.contains("▸ Computer Science"), "{screen}");
-        assert!(!screen.contains("› ▸"), "{screen}");
+        assert!(screen.contains("+ Computer Science"), "{screen}");
+        assert!(!screen.contains("› +"), "{screen}");
+        assert!(!screen.contains("▸ Computer Science"), "{screen}");
     }
 
     press(&mut workspace, KeyCode::Right);
@@ -821,7 +822,7 @@ fn category_focus_uses_shading_and_one_expansion_marker() {
     terminal.draw(|frame| workspace.draw(frame)).unwrap();
 
     let buffer = terminal.backend().buffer();
-    let branch = find_label(buffer, "▾ Computer Science");
+    let branch = find_label(buffer, "− Computer Science");
     assert_eq!(buffer[branch].bg, theme::SELECTION);
     assert!(buffer[branch].modifier.contains(Modifier::BOLD));
 }
@@ -856,6 +857,23 @@ fn wrapped_subject_continuation_is_indented_and_clicks_the_same_subject() {
     let buffer = terminal.backend().buffer();
     assert_eq!(buffer[first_line].bg, theme::SELECTION);
     assert_eq!(buffer[continuation].bg, theme::SELECTION);
+}
+
+#[test]
+fn narrow_category_markers_and_wrapped_subjects_keep_their_mouse_targets() {
+    let mut workspace = Workspace::default();
+    open_shortcut(&mut workspace);
+
+    let mut terminal = Terminal::new(TestBackend::new(24, 15)).unwrap();
+    assert!(mouse_at(&mut workspace, &mut terminal, "+ ", LEFT_CLICK));
+    assert!(mouse_at(&mut workspace, &mut terminal, "− ", LEFT_CLICK));
+    assert!(mouse_at(&mut workspace, &mut terminal, "+ ", LEFT_CLICK));
+
+    let clicked = mouse_at(&mut workspace, &mut terminal, "Intelligence", LEFT_CLICK);
+    assert!(clicked);
+
+    let request = workspace.take_discovery_update().unwrap();
+    assert_eq!(parameter(&request, "search_query"), "cat:cs.AI");
 }
 
 #[test]
