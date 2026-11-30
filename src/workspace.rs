@@ -25,10 +25,10 @@ use directories::ProjectDirs;
 use ratatui::{Frame, layout::Rect};
 
 use crate::arxiv::{Completion, Request};
-use crate::assistant::{Assistant, AssistantTransport, PaperEvidence};
-use crate::library::{Library, ReadingPosition};
+use crate::assistant::{Assistant, AssistantTransport, PaperEvidence, ReplyUpdate};
+use crate::library::ReadingPosition;
 use crate::page_graphics::PageGraphics;
-use crate::paper::Paper;
+use crate::paper::{Paper, PaperId};
 use crate::pdf::{PdfCache, PdfDocument};
 use keybindings::Prefix;
 use notes::Notes;
@@ -102,7 +102,7 @@ impl Workspace {
     pub fn with_profile(library_dir: PathBuf, cache_dir: PathBuf) -> io::Result<Self> {
         let assistant = Assistant::with_profile(library_dir.join("assistant/provider.json"));
         Ok(Self {
-            dashboard: library::Dashboard::new(Library::new(library_dir))?,
+            dashboard: library::Dashboard::new(library_dir)?,
             pdf_loads: Some(PdfLoads::new(PdfCache::new(cache_dir))),
             assistant,
             ..Self::default()
@@ -197,17 +197,14 @@ impl Workspace {
 
     /// Apply completed background work and report whether the terminal needs to redraw.
     pub fn poll(&mut self) -> bool {
-        let dashboard_changed = self.dashboard.poll();
+        let dashboard_changed = self.poll_library();
         let graphics_changed = self.graphics.get_mut().poll();
         let reader_changed = self.poll_reader();
-        let paper = self
-            .reader
-            .as_ref()
-            .and_then(ready_document)
-            .map(|(paper, _, _)| &paper.id);
 
-        self.assistant.select_paper(paper);
-        let assistant_changed = self.assistant.poll();
+        if dashboard_changed || reader_changed {
+            self.load_reader_chat(reader_changed);
+        }
+        let assistant_changed = self.poll_assistant();
         let notes_changed = self.notes.poll(Instant::now());
 
         dashboard_changed
@@ -215,6 +212,57 @@ impl Workspace {
             || graphics_changed
             || assistant_changed
             || notes_changed
+    }
+
+    fn poll_library(&mut self) -> bool {
+        let mut restored_papers = Vec::new();
+        let changed = self.dashboard.poll(|id, turns| {
+            self.assistant.restore_chat(&id, turns);
+            restored_papers.push(id);
+        });
+
+        // A reload can make previously conflicting local turns eligible to save again.
+        for id in restored_papers {
+            self.checkpoint_chat(&id);
+        }
+
+        changed
+    }
+
+    fn poll_assistant(&mut self) -> bool {
+        let paper = self
+            .reader
+            .as_ref()
+            .and_then(ready_document)
+            .map(|(paper, _, _)| &paper.id);
+
+        self.assistant.select_paper(paper);
+        let mut finalized_papers = Vec::new();
+        let changed = self.assistant.poll_with_reply_updates(|update| {
+            if let ReplyUpdate::Finalized { paper_id, .. } = update {
+                finalized_papers.push(paper_id);
+            }
+        });
+
+        for id in finalized_papers {
+            self.checkpoint_chat(&id);
+        }
+
+        changed
+    }
+
+    fn load_reader_chat(&mut self, refresh: bool) {
+        let Some((paper, document, _)) = self.reader.as_ref().and_then(ready_document) else {
+            return;
+        };
+
+        self.dashboard
+            .load_chat(&paper.id, document.page_count(), refresh);
+    }
+
+    fn checkpoint_chat(&mut self, id: &PaperId) {
+        self.dashboard
+            .checkpoint_chat(id, self.assistant.finalized_turns(id));
     }
 
     fn poll_reader(&mut self) -> bool {
@@ -355,12 +403,18 @@ impl Workspace {
         if let Some(reader) = &mut self.reader {
             match reader.handle_key(key, self.graphics.get_mut()) {
                 Some(reader::Action::Save) => {
+                    let id = reader.paper.id.clone();
                     let position = self
                         .graphics
                         .get_mut()
                         .displayed_position()
-                        .unwrap_or_else(|| self.dashboard.position(&reader.paper.id));
+                        .unwrap_or_else(|| self.dashboard.position(&id));
                     self.dashboard.save(reader.paper.clone(), position);
+
+                    if self.dashboard.chat_needs_reload(&id) {
+                        self.load_reader_chat(true);
+                    }
+                    self.checkpoint_chat(&id);
                 }
                 Some(reader::Action::Retry) => {
                     if let Some(loads) = &mut self.pdf_loads {

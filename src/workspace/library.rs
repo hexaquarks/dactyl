@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io;
+use std::path::PathBuf;
 
 use crossterm::event::KeyCode;
 use ratatui::{
@@ -10,6 +11,7 @@ use ratatui::{
     widgets::{List, ListItem, ListState},
 };
 
+use crate::conversation_storage::{CompletedTurn, ConversationStorage};
 use crate::library::{Library, ReadingPosition, SavedPaper, SavedPapers};
 use crate::paper::{Paper, PaperId};
 
@@ -31,6 +33,7 @@ pub(super) struct Dashboard {
     positions: HashMap<PaperId, ReadingPosition>,
     pending: HashSet<PaperId>,
     write_errors: HashMap<PaperId, WriteError>,
+    chat_checkpoints: HashMap<PaperId, ChatCheckpoint>,
 }
 
 pub(super) enum Action {
@@ -42,10 +45,45 @@ enum WriteError {
     Position(String),
 }
 
+#[derive(Default)]
+struct ChatCheckpoint {
+    loading: bool,
+    loaded: bool,
+    persisted_turns: usize,
+    error: Option<ChatError>,
+}
+
+enum ChatError {
+    Load(String),
+    Conflict(String),
+    Write(String),
+}
+
+impl ChatCheckpoint {
+    fn should_load(&self, refresh: bool) -> bool {
+        if self.loading {
+            return false;
+        }
+
+        let load_failed = matches!(self.error, Some(ChatError::Load(_)));
+
+        refresh || (!self.loaded && !load_failed)
+    }
+
+    fn needs_reload(&self) -> bool {
+        matches!(
+            self.error,
+            Some(ChatError::Load(_) | ChatError::Conflict(_))
+        )
+    }
+}
+
 impl Dashboard {
-    pub(super) fn new(library: Library) -> io::Result<Self> {
+    pub(super) fn new(directory: PathBuf) -> io::Result<Self> {
+        let chats = ConversationStorage::new(&directory);
+        let worker = LibraryWorker::start(Library::new(directory), chats)?;
         let mut dashboard = Self {
-            worker: Some(LibraryWorker::start(library)?),
+            worker: Some(worker),
             ..Self::default()
         };
         dashboard.load();
@@ -78,7 +116,10 @@ impl Dashboard {
         None
     }
 
-    pub(super) fn poll(&mut self) -> bool {
+    pub(super) fn poll(
+        &mut self,
+        mut on_chat_loaded: impl FnMut(PaperId, Vec<CompletedTurn>),
+    ) -> bool {
         let mut changed = false;
 
         while let Some(reply) = self
@@ -125,6 +166,12 @@ impl Dashboard {
                         self.write_errors.remove(&id);
                     }
                 }
+                Reply::ChatLoaded(id, result) => {
+                    if let Some(turns) = self.finish_chat_load(&id, result) {
+                        on_chat_loaded(id, turns);
+                    }
+                }
+                Reply::ChatCheckpointed(id, result) => self.finish_chat_checkpoint(id, result),
             }
 
             changed = true;
@@ -170,6 +217,104 @@ impl Dashboard {
         }
     }
 
+    pub(super) fn load_chat(&mut self, id: &PaperId, page_count: usize, refresh: bool) {
+        if self.saved.position(id).is_none() {
+            return;
+        }
+
+        let should_load = self
+            .chat_checkpoints
+            .get(id)
+            .is_none_or(|checkpoint| checkpoint.should_load(refresh));
+        if !should_load {
+            return;
+        }
+
+        let loading = self.send(Request::LoadChat(id.clone(), page_count));
+        let checkpoint = self.chat_checkpoints.entry(id.clone()).or_default();
+        checkpoint.loading = loading;
+
+        if !loading {
+            let message = format!("Could not load saved chat: {WORKER_UNAVAILABLE}");
+            checkpoint.error = Some(ChatError::Load(message));
+        }
+    }
+
+    pub(super) fn chat_needs_reload(&self, id: &PaperId) -> bool {
+        self.chat_checkpoints
+            .get(id)
+            .is_some_and(ChatCheckpoint::needs_reload)
+    }
+
+    fn finish_chat_load(
+        &mut self,
+        id: &PaperId,
+        result: io::Result<Vec<CompletedTurn>>,
+    ) -> Option<Vec<CompletedTurn>> {
+        let checkpoint = self.chat_checkpoints.entry(id.clone()).or_default();
+        checkpoint.loading = false;
+
+        match result {
+            Ok(turns) => {
+                checkpoint.loaded = true;
+                checkpoint.persisted_turns = turns.len();
+                checkpoint.error = None;
+                Some(turns)
+            }
+            Err(error) => {
+                let message = format!("Could not load saved chat: {error}");
+                checkpoint.error = Some(ChatError::Load(message));
+                None
+            }
+        }
+    }
+
+    fn finish_chat_checkpoint(&mut self, id: PaperId, result: io::Result<usize>) {
+        let checkpoint = self.chat_checkpoints.entry(id).or_default();
+
+        match result {
+            Ok(count) => {
+                checkpoint.persisted_turns = count.max(checkpoint.persisted_turns);
+                checkpoint.error = None;
+            }
+            Err(error) => {
+                let message = format!("Could not save chat: {error}");
+                checkpoint.error = if error.kind() == io::ErrorKind::AlreadyExists {
+                    Some(ChatError::Conflict(message))
+                } else {
+                    Some(ChatError::Write(message))
+                };
+            }
+        }
+    }
+
+    pub(super) fn persisted_chat_turns(&self, id: &PaperId) -> usize {
+        self.chat_checkpoints
+            .get(id)
+            .map_or(0, |checkpoint| checkpoint.persisted_turns)
+    }
+
+    pub(super) fn checkpoint_chat(&mut self, id: &PaperId, turns: &[CompletedTurn]) {
+        let saved_or_saving = self.saved.position(id).is_some() || self.pending.contains(id);
+        if !saved_or_saving || turns.len() <= self.persisted_chat_turns(id) {
+            return;
+        }
+
+        let waiting_for_history = self
+            .chat_checkpoints
+            .get(id)
+            .is_some_and(|checkpoint| checkpoint.loading || checkpoint.needs_reload());
+        if waiting_for_history {
+            return;
+        }
+
+        if !self.send(Request::CheckpointChat(id.clone(), turns.to_vec())) {
+            let message = format!("Could not save chat: {WORKER_UNAVAILABLE}");
+            let checkpoint = self.chat_checkpoints.entry(id.clone()).or_default();
+            checkpoint.error = Some(ChatError::Write(message));
+        }
+    }
+
     pub(super) fn update_position(&mut self, id: &PaperId, position: ReadingPosition) {
         if self.saved.position(id).is_none() && !self.pending.contains(id) {
             return;
@@ -194,8 +339,16 @@ impl Dashboard {
     }
 
     pub(super) fn write_error(&self, id: &PaperId) -> Option<&str> {
-        match self.write_errors.get(id)? {
-            WriteError::Save(message) | WriteError::Position(message) => Some(message),
+        if let Some(WriteError::Save(message) | WriteError::Position(message)) =
+            self.write_errors.get(id)
+        {
+            return Some(message);
+        }
+
+        match self.chat_checkpoints.get(id)?.error.as_ref()? {
+            ChatError::Load(message) | ChatError::Conflict(message) | ChatError::Write(message) => {
+                Some(message)
+            }
         }
     }
 

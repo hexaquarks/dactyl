@@ -168,6 +168,12 @@ impl Library {
         Ok(())
     }
 
+    pub(crate) fn is_saved(&self, id: &PaperId) -> io::Result<bool> {
+        let record = read_optional_record(&self.path(id)?)?;
+
+        Ok(record.is_some_and(|record| record.paper.id == *id))
+    }
+
     fn path(&self, id: &PaperId) -> io::Result<PathBuf> {
         let filename = format!("{}.json", paper_files::file_stem(id)?);
 
