@@ -1,5 +1,6 @@
 mod form;
 mod mouse;
+pub(super) mod preview;
 mod tree;
 pub(super) mod view;
 
@@ -29,6 +30,7 @@ pub(super) struct Discovery {
     result_cursor: usize,
     abstract_scroll: Cell<Option<u16>>,
     hits: RefCell<mouse::HitAreas>,
+    pub(super) preview: RefCell<preview::Preview>,
 }
 
 pub(super) enum Action {

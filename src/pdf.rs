@@ -7,11 +7,14 @@ use std::time::Duration;
 
 use reqwest::{Url, blocking::Client};
 use serde::{Deserialize, Serialize};
-use tempfile::NamedTempFile;
+use tempfile::{NamedTempFile, TempPath};
 
 use crate::paper::PaperId;
 use crate::paper_files;
 
+mod preview;
+
+const PDF_USER_AGENT: &str = concat!("Dactyl/", env!("CARGO_PKG_VERSION"));
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(45);
 const PDF_OPEN_ERROR: i32 = 1;
 // pdfinfo treats an end page above its page count as the last physical page.
@@ -21,11 +24,15 @@ const PDF_PAGE_BREAK: char = '\x0c';
 #[derive(Clone, Debug)]
 pub struct PdfCache {
     directory: PathBuf,
+    previews: preview::StagedPreviews,
 }
 
 impl PdfCache {
     pub fn new(directory: PathBuf) -> Self {
-        Self { directory }
+        Self {
+            directory,
+            previews: preview::StagedPreviews::default(),
+        }
     }
 
     pub fn open(&self, id: &PaperId, url: &str) -> io::Result<PdfDocument> {
@@ -68,9 +75,13 @@ impl PdfCache {
         publish_new_pdf(path, staged, dimensions)
     }
 
-    fn plan_open(&self, id: &PaperId, repair: bool) -> io::Result<OpenPlan> {
+    fn cached_path(&self, id: &PaperId) -> io::Result<PathBuf> {
         let filename = format!("{}.pdf", paper_files::file_stem(id)?);
-        let path = self.directory.join(filename);
+        Ok(self.directory.join(filename))
+    }
+
+    fn plan_open(&self, id: &PaperId, repair: bool) -> io::Result<OpenPlan> {
+        let path = self.cached_path(id)?;
         let corrupt_digest = if path.try_exists()? {
             match read_cached_pdf(path.clone())? {
                 CachedPdf::Ready(document) => return Ok(OpenPlan::Cached(document)),
@@ -78,6 +89,12 @@ impl PdfCache {
                 CachedPdf::Corrupt { error, .. } => return Err(error),
             }
         } else {
+            if let Some(staged) = self.previews.take(id)
+                && let Some(document) = open_staged_preview(path.clone(), &staged)?
+            {
+                return Ok(OpenPlan::Cached(document));
+            }
+
             None
         };
 
@@ -209,8 +226,12 @@ fn read_page_dimensions(path: &Path) -> io::Result<Vec<PageDimensions>> {
     }
 
     let information = String::from_utf8_lossy(&output.stdout);
-    parse_dimensions(&information)
-        .ok_or_else(|| io::Error::other("Could not determine PDF page dimensions"))
+    parse_dimensions(&information).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Could not determine PDF page dimensions",
+        )
+    })
 }
 
 fn parse_dimensions(information: &str) -> Option<Vec<PageDimensions>> {
@@ -321,12 +342,40 @@ fn publish_new_pdf(
     staged: NamedTempFile,
     dimensions: Vec<PageDimensions>,
 ) -> io::Result<PdfDocument> {
-    match staged.persist_noclobber(&path) {
+    let publication = staged
+        .persist_noclobber(&path)
+        .map(|_| ())
+        .map_err(|error| error.error);
+
+    resolve_publication(path, dimensions, publication)
+}
+
+fn open_staged_preview(path: PathBuf, staged: &TempPath) -> io::Result<Option<PdfDocument>> {
+    let dimensions = match read_page_dimensions(staged) {
+        Ok(dimensions) => dimensions,
+        // The first page can draw even when later pages are invalid. Fetch a fresh copy.
+        Err(error) if error.kind() == io::ErrorKind::InvalidData => return Ok(None),
+        Err(error) => return Err(error),
+    };
+
+    fs::File::open(staged)?.sync_all()?;
+    // The staged path can still be in use by a raster job. Publish without moving it.
+    let publication = fs::hard_link(staged, &path);
+
+    resolve_publication(path, dimensions, publication).map(Some)
+}
+
+fn resolve_publication(
+    path: PathBuf,
+    dimensions: Vec<PageDimensions>,
+    publication: io::Result<()>,
+) -> io::Result<PdfDocument> {
+    match publication {
         Ok(_) => Ok(PdfDocument::new(path, dimensions)),
-        Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => {
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
             read_cached_pdf(path)?.into_result()
         }
-        Err(error) => Err(error.error),
+        Err(error) => Err(error),
     }
 }
 
@@ -405,7 +454,7 @@ fn versioned_url(id: &PaperId, source: &str) -> io::Result<Url> {
 
 fn download(url: Url, staged: &mut NamedTempFile) -> io::Result<()> {
     let client = Client::builder()
-        .user_agent(concat!("Dactyl/", env!("CARGO_PKG_VERSION")))
+        .user_agent(PDF_USER_AGENT)
         .timeout(DOWNLOAD_TIMEOUT)
         .build()
         .map_err(download_error)?;
@@ -494,6 +543,34 @@ mod tests {
 
         let dimensions = parse_dimensions(report).unwrap();
         assert!((dimensions[0].height_over_width - 2.0).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn a_staged_preview_with_invalid_later_pages_can_be_downloaded_again() {
+        use crate::pdf::preview::PreviewPdf;
+
+        let mut pdf = include_bytes!("../tests/fixtures/continuous-pages.pdf").to_vec();
+        let page_box = b"/MediaBox [0 0 320 160]";
+        let page_box_start = pdf
+            .windows(page_box.len())
+            .position(|bytes| bytes == page_box)
+            .expect("fixture second page MediaBox");
+        // Keep PDF object offsets intact while making the second page invalid.
+        pdf[page_box_start..page_box_start + page_box.len()]
+            .copy_from_slice(b"/MediaBox [0 0   0 160]");
+
+        let directory = tempfile::tempdir().unwrap();
+        let cache = PdfCache::new(directory.path().into());
+        let id = PaperId::new("2501.01234", NonZeroU32::MIN);
+        let mut staged = NamedTempFile::new_in(directory.path()).unwrap();
+        staged.write_all(&pdf).unwrap();
+        let staged = PreviewPdf::Staged(Arc::new(staged.into_temp_path()));
+        let staged_path = staged.path().to_owned();
+        cache.keep_preview(id.clone(), staged);
+
+        assert!(cache.open_cached(&id, false).unwrap().is_none());
+        assert!(!cache.cached_path(&id).unwrap().exists());
+        assert!(!staged_path.exists());
     }
 
     #[test]

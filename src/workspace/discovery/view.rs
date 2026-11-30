@@ -5,7 +5,9 @@ use ratatui::{
     layout::{Constraint, Layout, Rect},
     style::{Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, HighlightSpacing, List, ListItem, ListState, Padding, Paragraph, Wrap},
+    widgets::{
+        Block, Borders, HighlightSpacing, List, ListItem, ListState, Padding, Paragraph, Wrap,
+    },
 };
 
 use crate::{paper::Paper, taxonomy::Kind, theme, workspace::view::draw_empty_state};
@@ -14,21 +16,34 @@ use super::{
     Discovery, Input, Pane, Results,
     form::{FormLayout, draw_rule},
     mouse::Panel,
+    preview::Status,
 };
 
 const TREE_INDENT: usize = 2;
 const CURSOR_WIDTH: usize = 2;
 const CATEGORY_NAME_ROWS: usize = 2;
 const LIST_TITLE_ROWS: usize = 2;
+const LIST_TITLE_ROWS_WITH_DETAILS: usize = 4;
 const MIN_SPACED_LIST_ROWS: u16 = 8;
 const MIN_PREVIEW_BODY_ROWS: u16 = 9;
 const MAX_PREVIEW_ROWS: u16 = 6;
+const DETAILS_WIDTH: u16 = 32;
+const DETAILS_GUTTER: u16 = 3;
+const MIN_PAPER_LIST_WIDTH: u16 = 39;
+const MIN_DETAILS_ROWS: u16 = 16;
+const MAX_THUMBNAIL_ROWS: u16 = 10;
+const MAX_DETAILS_TITLE_ROWS: usize = 3;
 const ABSTRACT_MEASURE: u16 = 76;
 const ABSTRACT_TITLE_ROWS: u16 = 3;
 const MIN_DRAFT_COLUMNS: u16 = 6;
 const PROMPT_GAP: &str = "  ";
 
-pub(in crate::workspace) fn draw(frame: &mut Frame, screen: Rect, discovery: &Discovery) {
+pub(in crate::workspace) fn draw(
+    frame: &mut Frame,
+    screen: Rect,
+    discovery: &Discovery,
+    thumbnail_visible: bool,
+) {
     let layout = FormLayout::new(screen);
     let pane = discovery.visible_pane();
     let [categories, papers] = layout.content_areas(pane);
@@ -42,12 +57,14 @@ pub(in crate::workspace) fn draw(frame: &mut Frame, screen: Rect, discovery: &Di
     hits.reset(screen, buttons);
     FormLayout::draw_buttons(frame, buttons, cancel, action);
 
+    let mut preview = discovery.preview.borrow_mut();
     if let Some(scroll) = discovery.abstract_scroll.get()
         && let Some(paper) = discovery.selected_paper()
     {
         let (scroll, body) = draw_abstract(frame, layout.body, paper, scroll);
         hits.abstract_body = body;
         discovery.abstract_scroll.set(Some(scroll));
+        preview.hide();
         return;
     }
 
@@ -59,7 +76,24 @@ pub(in crate::workspace) fn draw(frame: &mut Frame, screen: Rect, discovery: &Di
         show_heading,
         &mut hits.categories,
     );
-    draw_results(frame, papers, discovery, show_heading, &mut hits.papers);
+    let thumbnail = draw_results(frame, papers, discovery, show_heading, &mut hits.papers);
+    if thumbnail_visible
+        && let Some([image, caption]) = thumbnail
+        && let Some(paper) = discovery.selected_paper()
+    {
+        frame.render_widget(
+            Block::default().style(theme::dialog().bg(theme::SELECTION)),
+            image,
+        );
+        let label = match preview.draw(frame, image, paper) {
+            Status::Ready => "PDF page 1",
+            Status::Loading => "Loading preview…",
+            Status::Unavailable => "PDF preview unavailable",
+        };
+        frame.render_widget(Line::styled(label, theme::muted()), caption);
+    } else {
+        preview.hide();
+    }
 }
 
 fn button_labels(discovery: &Discovery) -> (&'static str, Option<&'static str>) {
@@ -180,9 +214,9 @@ fn draw_results(
     discovery: &Discovery,
     show_heading: bool,
     panel: &mut Panel,
-) {
+) -> Option<[Rect; 2]> {
     if area.is_empty() {
-        return;
+        return None;
     }
 
     let editing = matches!(&discovery.input, Some(Input::Search(_)));
@@ -210,7 +244,7 @@ fn draw_results(
         Results::Loaded(papers) if papers.is_empty() => {
             draw_empty_state(frame, body, "No papers found")
         }
-        Results::Loaded(papers) => draw_papers(frame, body, discovery, papers, panel),
+        Results::Loaded(papers) => return draw_papers(frame, body, discovery, papers, panel),
         Results::Failed(reason) => {
             let message = vec![
                 Line::styled("Could not load papers", Style::new().fg(theme::ERROR)),
@@ -219,6 +253,8 @@ fn draw_results(
             frame.render_widget(Paragraph::new(message).wrap(Wrap { trim: true }), body);
         }
     }
+
+    None
 }
 
 fn section_title(pane: Pane) -> Line<'static> {
@@ -395,23 +431,60 @@ fn draw_papers(
     discovery: &Discovery,
     papers: &[Paper],
     panel: &mut Panel,
-) {
+) -> Option<[Rect; 2]> {
     if area.is_empty() {
-        return;
+        return None;
     }
 
-    let preview_height = if area.height >= MIN_PREVIEW_BODY_ROWS {
-        (area.height / 4).clamp(3, MAX_PREVIEW_ROWS)
+    let selected = discovery.selected_paper();
+    let (list, thumbnail) = if let Some(paper) = selected
+        && area.width >= MIN_PAPER_LIST_WIDTH + DETAILS_GUTTER + DETAILS_WIDTH
+        && area.height >= MIN_DETAILS_ROWS
+    {
+        let [list, gutter, details] = Layout::horizontal([
+            Constraint::Min(MIN_PAPER_LIST_WIDTH),
+            Constraint::Length(DETAILS_GUTTER),
+            Constraint::Length(DETAILS_WIDTH),
+        ])
+        .areas(area);
+        let divider = Rect::new(gutter.x + gutter.width / 2, gutter.y, 1, gutter.height);
+        frame.render_widget(
+            Block::default()
+                .borders(Borders::LEFT)
+                .border_style(theme::muted()),
+            divider,
+        );
+        (list, Some(draw_paper_details(frame, details, paper)))
     } else {
-        0
+        let preview_height = if area.height >= MIN_PREVIEW_BODY_ROWS {
+            (area.height / 4).clamp(3, MAX_PREVIEW_ROWS)
+        } else {
+            0
+        };
+        let [list, excerpt] =
+            Layout::vertical([Constraint::Fill(1), Constraint::Length(preview_height)]).areas(area);
+        if let Some(paper) = selected.filter(|_| !excerpt.is_empty()) {
+            draw_preview(frame, excerpt, paper);
+        }
+        (list, None)
     };
-    let [list, preview] =
-        Layout::vertical([Constraint::Fill(1), Constraint::Length(preview_height)]).areas(area);
 
     let active = discovery.pane == Pane::Papers && discovery.input.is_none();
     let gap = u16::from(list.height >= MIN_SPACED_LIST_ROWS);
+    let title_limit = if thumbnail.is_some() {
+        LIST_TITLE_ROWS_WITH_DETAILS
+    } else {
+        LIST_TITLE_ROWS
+    };
+
     let items = papers.iter().enumerate().map(|(index, paper)| {
-        let item = paper_item(paper, list, gap, active && index == discovery.result_cursor);
+        let item = paper_item(
+            paper,
+            list,
+            gap,
+            title_limit,
+            active && index == discovery.result_cursor,
+        );
         Choice::new(index, item, gap)
     });
     draw_choices(
@@ -423,9 +496,41 @@ fn draw_papers(
         panel,
     );
 
-    if let Some(paper) = discovery.selected_paper().filter(|_| !preview.is_empty()) {
-        draw_preview(frame, preview, paper);
+    thumbnail
+}
+
+fn draw_paper_details(frame: &mut Frame, area: Rect, paper: &Paper) -> [Rect; 2] {
+    let title = wrapped_excerpt(
+        &paper.title,
+        usize::from(area.width),
+        MAX_DETAILS_TITLE_ROWS,
+    );
+    let image_rows = (area.height / 2).min(MAX_THUMBNAIL_ROWS);
+    let [image, caption, _, title_area, abstract_area] = Layout::vertical([
+        Constraint::Length(image_rows),
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Length(title.len() as u16),
+        Constraint::Min(0),
+    ])
+    .areas(area);
+
+    let title = title.into_iter().map(Line::raw).collect::<Vec<_>>();
+    frame.render_widget(
+        Paragraph::new(title).style(theme::dialog().add_modifier(Modifier::BOLD)),
+        title_area,
+    );
+    if !paper.summary.is_empty() {
+        let lines = wrapped_excerpt(
+            &paper.summary,
+            usize::from(abstract_area.width),
+            usize::from(abstract_area.height),
+        );
+        let excerpt = lines.into_iter().map(Line::raw).collect::<Vec<_>>();
+        frame.render_widget(Paragraph::new(excerpt).style(theme::muted()), abstract_area);
     }
+
+    [image, caption]
 }
 
 struct Choice<'a> {
@@ -547,13 +652,19 @@ fn fitting_rows<'a>(rows: impl IntoIterator<Item = &'a ChoiceRows>, capacity: u1
     count
 }
 
-fn paper_item(paper: &Paper, area: Rect, gap: u16, active: bool) -> ListItem<'static> {
+fn paper_item(
+    paper: &Paper,
+    area: Rect,
+    gap: u16,
+    title_limit: usize,
+    active: bool,
+) -> ListItem<'static> {
     let width = usize::from(area.width).saturating_sub(CURSOR_WIDTH);
     let available_rows = usize::from(area.height);
     let metadata_rows = usize::from(available_rows >= 2);
     let title_rows = available_rows
         .saturating_sub(metadata_rows)
-        .min(LIST_TITLE_ROWS);
+        .min(title_limit);
     let title_style = if active {
         theme::dialog_title().add_modifier(Modifier::BOLD)
     } else {
@@ -679,7 +790,7 @@ fn help_line(discovery: &Discovery, width: usize, split: bool) -> Line<'static> 
 
     let pane = discovery.pane;
     let tab = if split && pane == Pane::Papers {
-        ("Tab", "Side")
+        ("Tab", "Focus")
     } else {
         ("Tab", pane.other().label())
     };
@@ -699,12 +810,7 @@ fn help_line(discovery: &Discovery, width: usize, split: bool) -> Line<'static> 
                 primary.extend([OPEN_HINT, ABSTRACT_HINT]);
             }
             primary.extend([tab, CLOSE_HINT]);
-            let browse = if split && discovery.selected_paper().is_some() {
-                ("j/k", "")
-            } else {
-                BROWSE_HINT
-            };
-            secondary.extend([("/", "Search"), browse]);
+            secondary.extend([("/", "Search"), BROWSE_HINT]);
             if discovery.subject.is_some() {
                 secondary.push(("g", "All arXiv"));
             }

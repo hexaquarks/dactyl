@@ -16,6 +16,14 @@ const RASTER_TIMEOUT: Duration = Duration::from_secs(12);
 const PROCESS_POLL_INTERVAL: Duration = Duration::from_millis(20);
 
 pub(super) fn render(source: &PageSource, cancelled: &AtomicBool) -> io::Result<DynamicImage> {
+    render_at_scale(source, cancelled, MAX_IMAGE_EDGE_PIXELS)
+}
+
+pub(super) fn render_at_scale(
+    source: &PageSource,
+    cancelled: &AtomicBool,
+    edge_pixels: u32,
+) -> io::Result<DynamicImage> {
     check_cancelled(cancelled)?;
 
     let pdf = path::absolute(&source.pdf_path)?;
@@ -33,7 +41,7 @@ pub(super) fn render(source: &PageSource, cancelled: &AtomicBool) -> io::Result<
             "-cropbox",
             "-scale-to",
         ])
-        .arg(MAX_IMAGE_EDGE_PIXELS.to_string())
+        .arg(edge_pixels.to_string())
         .arg(pdf)
         .arg(&output)
         .stdin(Stdio::null())
@@ -51,7 +59,7 @@ pub(super) fn render(source: &PageSource, cancelled: &AtomicBool) -> io::Result<
     check_cancelled(cancelled)?;
 
     // Poppler can round a scaled dimension up by one pixel.
-    let max_decoded_edge = MAX_IMAGE_EDGE_PIXELS + POPPLER_ROUNDING_PIXELS;
+    let max_decoded_edge = edge_pixels + POPPLER_ROUNDING_PIXELS;
     let mut limits = Limits::default();
     limits.max_image_width = Some(max_decoded_edge);
     limits.max_image_height = Some(max_decoded_edge);

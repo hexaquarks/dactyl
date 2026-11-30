@@ -101,9 +101,14 @@ impl Workspace {
 
     pub fn with_profile(library_dir: PathBuf, cache_dir: PathBuf) -> io::Result<Self> {
         let assistant = Assistant::with_profile(library_dir.join("assistant/provider.json"));
+        let cache = PdfCache::new(cache_dir);
+        let mut discovery = discovery::Discovery::default();
+        *discovery.preview.get_mut() = discovery::preview::Preview::with_cache(cache.clone());
+
         Ok(Self {
             dashboard: library::Dashboard::new(library_dir)?,
-            pdf_loads: Some(PdfLoads::new(PdfCache::new(cache_dir))),
+            pdf_loads: Some(PdfLoads::new(cache)),
+            discovery,
             assistant,
             ..Self::default()
         })
@@ -118,7 +123,12 @@ impl Workspace {
 
     /// Detect PDF graphics before entering the terminal event loop.
     pub fn detect_pdf_graphics(&mut self) {
-        *self.graphics.get_mut() = PageGraphics::detect();
+        let graphics = PageGraphics::detect();
+        self.discovery
+            .preview
+            .get_mut()
+            .set_renderer(graphics.thumbnail_renderer());
+        *self.graphics.get_mut() = graphics;
     }
 
     pub fn pdf_graphics_pending(&self) -> bool {
@@ -126,7 +136,8 @@ impl Workspace {
     }
 
     pub fn flush_pdf_graphics(&mut self, writer: &mut impl Write) -> io::Result<()> {
-        self.graphics.get_mut().flush_retired(writer)
+        self.graphics.get_mut().flush_retired(writer)?;
+        self.discovery.preview.get_mut().flush_retired(writer)
     }
 
     /// Record the reading position after the terminal publishes the frame.
@@ -145,7 +156,9 @@ impl Workspace {
     }
 
     pub fn stop_pdf_graphics(&mut self, writer: &mut impl Write) -> io::Result<()> {
-        self.graphics.get_mut().shutdown(writer)
+        let reader = self.graphics.get_mut().shutdown(writer);
+        let preview = self.discovery.preview.get_mut().shutdown(writer);
+        reader.and(preview)
     }
 
     /// Open a paper in the reading workspace.
@@ -159,6 +172,7 @@ impl Workspace {
         }
 
         self.discover_open = false;
+        self.discovery.preview.get_mut().hide();
         self.return_to_discover = return_to_discover;
         self.assistant.select_paper(None);
         self.graphics.get_mut().clear();
@@ -197,7 +211,13 @@ impl Workspace {
 
     /// Apply completed background work and report whether the terminal needs to redraw.
     pub fn poll(&mut self) -> bool {
+        let now = Instant::now();
         let dashboard_changed = self.poll_library();
+        let preview = self.discovery.preview.get_mut();
+        if !self.discover_open {
+            preview.hide();
+        }
+        let preview_changed = preview.poll(now);
         let graphics_changed = self.graphics.get_mut().poll();
         let reader_changed = self.poll_reader();
 
@@ -205,9 +225,10 @@ impl Workspace {
             self.load_reader_chat(reader_changed);
         }
         let assistant_changed = self.poll_assistant();
-        let notes_changed = self.notes.poll(Instant::now());
+        let notes_changed = self.notes.poll(now);
 
         dashboard_changed
+            || preview_changed
             || reader_changed
             || graphics_changed
             || assistant_changed

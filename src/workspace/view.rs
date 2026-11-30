@@ -183,7 +183,8 @@ pub(super) fn draw(frame: &mut Frame, workspace: &Workspace) {
     workspace.assistant.draw_provider_dialog(frame);
 
     if workspace.discover_open {
-        discovery::view::draw(frame, area, &workspace.discovery);
+        let thumbnail_visible = workspace.shortcuts.is_none() && workspace.quit_dialog.is_none();
+        discovery::view::draw(frame, area, &workspace.discovery, thumbnail_visible);
     }
     if let Some(help) = &workspace.shortcuts {
         help.draw(frame);
