@@ -178,6 +178,12 @@ impl Assistant {
         self.provider_dialog.is_some()
     }
 
+    pub(crate) fn saving_model(&self) -> bool {
+        self.provider_dialog
+            .as_ref()
+            .is_some_and(ProviderDialog::saving_model)
+    }
+
     pub(crate) fn accepts_provider_paste(&self) -> bool {
         self.provider_dialog
             .as_ref()
@@ -356,6 +362,10 @@ impl Assistant {
         match dialog.poll(&mut self.providers, runtime) {
             LoginPoll::Idle => false,
             LoginPoll::Redraw => true,
+            LoginPoll::ModelSelected => {
+                self.provider_dialog = None;
+                true
+            }
             LoginPoll::ConnectionChanged => {
                 self.reset_provider_history();
                 true

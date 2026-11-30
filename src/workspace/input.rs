@@ -15,6 +15,10 @@ use super::{
 };
 
 impl Workspace {
+    pub fn saving_chat_model(&self) -> bool {
+        self.assistant.saving_model()
+    }
+
     pub fn accepts_paste(&self) -> bool {
         self.accepts_provider_paste() || self.paper_pane_owns_paste()
     }

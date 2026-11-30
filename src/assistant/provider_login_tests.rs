@@ -107,7 +107,12 @@ fn control_navigation_clamps_model_selection_and_enter_persists_it() {
     let selected = &models[models.len() - 2];
     assert!(render_dialog(&assistant).contains(&format!("› {selected}")));
     press(&mut assistant, KeyCode::Enter, None);
-    wait_screen(&mut assistant, "Connected to ChatGPT / Codex");
+    wait_for(
+        &mut assistant,
+        |assistant| !assistant.provider_dialog_open(),
+        "model chooser to close after saving",
+    );
+    assert_eq!(assistant.model_label(), selected);
     assert_eq!(Profile::load(&path).unwrap().model, *selected);
 }
 

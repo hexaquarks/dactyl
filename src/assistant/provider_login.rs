@@ -135,6 +135,10 @@ impl ProviderDialog {
         self.step == Step::EnterKey
     }
 
+    pub(super) fn saving_model(&self) -> bool {
+        self.command == Command::Model && self.step == Step::Saving
+    }
+
     fn open_models(&mut self, settings: &ProviderSettings, runtime: &Runtime) {
         let profile = match &settings.profile {
             Ok(profile) if profile.provider != Provider::Disconnected => profile,
@@ -482,12 +486,15 @@ impl ProviderDialog {
             }
             Ok(Outcome::ProfileSaved(profile, warning)) => {
                 self.key.zeroize();
+                if self.command == Command::Model {
+                    settings.profile = Ok(profile);
+                    return LoginPoll::ModelSelected;
+                }
+
                 self.message = connection_message(&profile, warning);
                 settings.profile = Ok(profile);
                 self.step = Step::Message;
-                if self.command != Command::Model {
-                    return LoginPoll::ConnectionChanged;
-                }
+                return LoginPoll::ConnectionChanged;
             }
             Err(error) => self.recover(error),
         }
@@ -543,6 +550,7 @@ enum Outcome {
 pub(super) enum LoginPoll {
     Idle,
     Redraw,
+    ModelSelected,
     ConnectionChanged,
 }
 

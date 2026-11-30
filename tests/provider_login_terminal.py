@@ -127,11 +127,10 @@ def test_slash_login(binary, directory):
         press("Enter")
         expect_screen("Choose a model", "› gpt-6.2-sol", "gpt-6.1-sol")
         press("Down", "Enter")
-        expect_screen("Connected to ChatGPT / Codex with gpt-6.1-sol")
+        expect_screen("No paper open", absent=("Choose a model", "Provider settings"))
         preferences = json.loads(preferences_path.read_text())
         assert preferences["model"] == "gpt-6.1-sol"
         assert preferences["credential_revision"] == initial_revision
-        press("Escape")
 
         type_text("/login")
         press("Enter", "Enter", "Down", "Enter")
@@ -159,12 +158,9 @@ def test_slash_login(binary, directory):
         type_text("/model")
         press("Enter")
         expect_screen("Choose a model", "› gpt-6.2-sol", "gpt-6.1-sol")
-        press("Down", "Enter")
-        expect_screen("Connected to ChatGPT / Codex with gpt-6.1-sol")
-        press("Escape")
-        expect_screen("gpt-6.1-sol", absent=("Connected to", "GPT-6.2 Sol"))
-
-        type_text("/log")
+        press("Down", "Enter", "/")
+        expect_screen("gpt-6.1-sol", SELECTED_LOGIN, absent=("Provider settings",))
+        type_text("log")
         expect_screen(SELECTED_LOGIN, "/logout", absent=("/model",))
         press("Enter")
         expect_screen("Choose a provider", "OpenAI / ChatGPT", "Anthropic / Claude")

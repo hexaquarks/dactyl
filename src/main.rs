@@ -107,6 +107,13 @@ fn run_events(
             } else {
                 EVENT_POLL_INTERVAL
             };
+
+            // Leave typeahead in the terminal until the save returns to chat or shows an error.
+            if workspace.saving_chat_model() {
+                std::thread::sleep(poll_interval);
+                continue;
+            }
+
             if !event::poll(poll_interval)? {
                 continue;
             }
