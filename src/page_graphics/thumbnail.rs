@@ -1,4 +1,14 @@
-use std::{io, num::NonZeroU32, num::NonZeroUsize, path::Path, sync::atomic::AtomicBool};
+use std::{
+    fs::{self, File},
+    io::{self, BufReader},
+    num::{NonZeroU32, NonZeroUsize},
+    path::Path,
+    sync::atomic::AtomicBool,
+    time::SystemTime,
+};
+
+use image::{DynamicImage, ImageFormat, ImageReader, Limits};
+use tempfile::NamedTempFile;
 
 use ratatui::{
     Frame,
@@ -15,6 +25,34 @@ const THUMBNAIL_EDGE_PIXELS: u32 = 480;
 
 #[derive(Clone)]
 pub(crate) struct ThumbnailRenderer(GraphicsBackend);
+
+#[derive(Clone, Copy, Eq, Hash, PartialEq)]
+pub(crate) struct PdfRevision {
+    modified: SystemTime,
+    pub(crate) bytes: u64,
+}
+
+impl PdfRevision {
+    pub(crate) fn read(path: &Path) -> io::Result<Self> {
+        let metadata = fs::metadata(path)?;
+
+        Ok(Self {
+            modified: metadata.modified()?,
+            bytes: metadata.len(),
+        })
+    }
+
+    fn check(self, pdf: &Path) -> io::Result<()> {
+        if Self::read(pdf)? != self {
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "PDF changed during thumbnail rendering",
+            ));
+        }
+
+        Ok(())
+    }
+}
 
 impl Default for ThumbnailRenderer {
     fn default() -> Self {
@@ -37,18 +75,41 @@ impl ThumbnailRenderer {
         bounds: Size,
         cancelled: &AtomicBool,
     ) -> io::Result<Thumbnail> {
-        let source = PageSource {
-            pdf_path: path.to_owned(),
-            page: NonZeroUsize::MIN,
-        };
-        let raster = raster::render_at_scale(&source, cancelled, THUMBNAIL_EDGE_PIXELS)?;
-        raster::check_cancelled(cancelled)?;
+        let raster = first_page(path, cancelled)?;
+        self.prepare(&raster, bounds)
+    }
 
+    pub(crate) fn render_cached(
+        &self,
+        pdf: &Path,
+        cached_image: &Path,
+        revision: PdfRevision,
+        bounds: Size,
+        cancelled: &AtomicBool,
+    ) -> io::Result<Thumbnail> {
+        raster::check_cancelled(cancelled)?;
+        revision.check(pdf)?;
+        let raster = match read_cached_image(cached_image, revision) {
+            Some(raster) => raster,
+            None => {
+                let raster = first_page(pdf, cancelled)?;
+                let _ = write_cached_image(cached_image, &raster, pdf, revision);
+                raster
+            }
+        };
+
+        raster::check_cancelled(cancelled)?;
+        revision.check(pdf)?;
+
+        self.prepare(&raster, bounds)
+    }
+
+    fn prepare(&self, raster: &DynamicImage, bounds: Size) -> io::Result<Thumbnail> {
         let cell = self.0.cell();
         let rows_per_column = f64::from(raster.height()) * f64::from(cell.width)
             / (f64::from(raster.width()) * f64::from(cell.height));
         let size = fitted_size(bounds, rows_per_column);
-        let page = self.0.prepare_page(&raster, size)?;
+        let page = self.0.prepare_page(raster, size)?;
 
         Ok(Thumbnail {
             page,
@@ -64,6 +125,59 @@ impl ThumbnailRenderer {
 
         Ok(())
     }
+}
+
+fn first_page(path: &Path, cancelled: &AtomicBool) -> io::Result<DynamicImage> {
+    let source = PageSource {
+        pdf_path: path.to_owned(),
+        page: NonZeroUsize::MIN,
+    };
+    let raster = raster::render_at_scale(&source, cancelled, THUMBNAIL_EDGE_PIXELS)?;
+    raster::check_cancelled(cancelled)?;
+
+    Ok(raster)
+}
+
+fn read_cached_image(path: &Path, revision: PdfRevision) -> Option<DynamicImage> {
+    let file = File::open(path).ok()?;
+    if file.metadata().ok()?.modified().ok()? != revision.modified {
+        return None;
+    }
+
+    // Poppler can round the scaled dimensions up by one pixel.
+    let max_edge = THUMBNAIL_EDGE_PIXELS + 1;
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(max_edge);
+    limits.max_image_height = Some(max_edge);
+
+    let mut image = ImageReader::with_format(BufReader::new(file), ImageFormat::Png);
+    image.limits(limits);
+    image.decode().ok()
+}
+
+fn write_cached_image(
+    path: &Path,
+    image: &DynamicImage,
+    pdf: &Path,
+    revision: PdfRevision,
+) -> io::Result<()> {
+    let directory = path
+        .parent()
+        .ok_or_else(|| io::Error::other("Missing thumbnail directory"))?;
+    fs::create_dir_all(directory)?;
+    let mut staged = NamedTempFile::new_in(directory)?;
+
+    image
+        .write_to(staged.as_file_mut(), ImageFormat::Png)
+        .map_err(io::Error::other)?;
+
+    // Stamp the source revision, so a repair racing publication cannot give an old image a fresh timestamp.
+    staged.as_file().set_modified(revision.modified)?;
+    if PdfRevision::read(pdf)? == revision {
+        staged.persist(path)?;
+    }
+
+    Ok(())
 }
 
 fn fitted_size(bounds: Size, rows_per_column: f64) -> Size {

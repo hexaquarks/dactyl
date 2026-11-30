@@ -13,6 +13,7 @@ use crate::paper::PaperId;
 use crate::paper_files;
 
 mod preview;
+pub(crate) use preview::PreviewPdf;
 
 const PDF_USER_AGENT: &str = concat!("Dactyl/", env!("CARGO_PKG_VERSION"));
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(45);
@@ -75,9 +76,14 @@ impl PdfCache {
         publish_new_pdf(path, staged, dimensions)
     }
 
-    fn cached_path(&self, id: &PaperId) -> io::Result<PathBuf> {
+    pub(crate) fn cached_path(&self, id: &PaperId) -> io::Result<PathBuf> {
         let filename = format!("{}.pdf", paper_files::file_stem(id)?);
         Ok(self.directory.join(filename))
+    }
+
+    pub(crate) fn thumbnail_path(&self, id: &PaperId, pdf_bytes: u64) -> io::Result<PathBuf> {
+        let filename = format!("{}-{pdf_bytes}.png", paper_files::file_stem(id)?);
+        Ok(self.directory.join("thumbnails").join(filename))
     }
 
     fn plan_open(&self, id: &PaperId, repair: bool) -> io::Result<OpenPlan> {

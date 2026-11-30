@@ -17,9 +17,9 @@ use ratatui::{
 };
 
 use crate::{
-    page_graphics::{Thumbnail, ThumbnailRenderer},
+    page_graphics::{PdfRevision, Thumbnail, ThumbnailRenderer},
     paper::{Paper, PaperId},
-    pdf::PdfCache,
+    pdf::{PdfCache, PreviewPdf},
 };
 
 const SELECTION_SETTLE_TIME: Duration = Duration::from_millis(220);
@@ -276,7 +276,13 @@ fn load_thumbnail(
     cancelled: &AtomicBool,
 ) -> io::Result<Thumbnail> {
     let pdf = cache.preview_pdf(&key.paper, url, cancelled)?;
-    let thumbnail = renderer.render(pdf.path(), key.bounds, cancelled)?;
+    let thumbnail = if matches!(&pdf, PreviewPdf::Cached(_)) {
+        let revision = PdfRevision::read(pdf.path())?;
+        let image = cache.thumbnail_path(&key.paper, revision.bytes)?;
+        renderer.render_cached(pdf.path(), &image, revision, key.bounds, cancelled)?
+    } else {
+        renderer.render(pdf.path(), key.bounds, cancelled)?
+    };
     if !cancelled.load(Ordering::Relaxed) {
         cache.keep_preview(key.paper, pdf);
     }
