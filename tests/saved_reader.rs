@@ -3,11 +3,15 @@ use std::num::NonZeroU32;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use dactyl::library::{Library, ReadingPosition};
 use dactyl::paper::{Paper, PaperId};
 use dactyl::workspace::Workspace;
-use ratatui::{Terminal, backend::TestBackend};
+use ratatui::{
+    Terminal,
+    backend::TestBackend,
+    layout::{Position, Rect},
+};
 use tempfile::TempDir;
 use time::OffsetDateTime;
 
@@ -219,6 +223,129 @@ fn compact_dashboard_distinguishes_versions_of_a_long_title() {
     let screen = render_at(&workspace, 40, 12);
     assert!(screen.contains("2501.01234v1"));
     assert!(screen.contains("2501.01234v2"));
+}
+
+#[test]
+fn dashboard_click_selects_the_visible_paper_for_enter() {
+    let profile = TestProfile::new();
+    let mut workspace = saved_dashboard(&profile, &["Atlas", "Binary stars"]);
+    let screen = Rect::new(0, 0, 132, 42);
+    let second = dashboard_label(&workspace, screen, "2501.01234v2  Binary stars");
+
+    click(&mut workspace, screen, second);
+    let selected = "▸ 2501.01234v2  Binary stars";
+    assert!(render_at(&workspace, screen.width, screen.height).contains(selected));
+
+    let heading = dashboard_label(&workspace, screen, "astro-ph.CO");
+    let blank = Position::new(second.x, screen.bottom() / 2);
+    let chat = Position::new(screen.right() - 2, second.y);
+
+    for point in [heading, blank, chat] {
+        click(&mut workspace, screen, point);
+        assert!(render_at(&workspace, screen.width, screen.height).contains(selected));
+    }
+
+    // Clicking the list title restores paper focus and preserves the selection.
+    let title = dashboard_label(&workspace, screen, "Saved papers");
+    click(&mut workspace, screen, title);
+    press(&mut workspace, KeyCode::Enter);
+    wait_for_screen(&mut workspace, PAGE_ONE);
+    assert_eq!(workspace.active_document().unwrap().0.title, "Binary stars");
+}
+
+#[test]
+fn resized_dashboard_click_uses_the_scrolled_subject_group() {
+    let profile = TestProfile::new();
+    let mut workspace = saved_dashboard(&profile, &["Atlas", "Binary stars"]);
+    press(&mut workspace, KeyCode::Enter);
+    let wide = Rect::new(0, 0, 132, 42);
+    let first = dashboard_label(&workspace, wide, "2501.01234v1  Atlas");
+
+    for _ in 0..3 {
+        press(&mut workspace, KeyCode::Down);
+    }
+
+    // Only the second subject and its two cross-listed papers fit after resizing.
+    let compact = Rect::new(0, 0, 48, 7);
+    let scrolled = render_at(&workspace, compact.width, compact.height);
+    assert!(scrolled.contains("astro-ph.GA"));
+    assert!(!scrolled.contains("astro-ph.CO"));
+    assert!(scrolled.contains("▸ 2501.01234v2"));
+
+    let visible = dashboard_label(&workspace, compact, "2501.01234v1  Atlas");
+    assert_ne!(visible, first);
+    click(&mut workspace, compact, visible);
+
+    let group = dashboard_label(&workspace, wide, "astro-ph.GA");
+    let selected = dashboard_label(&workspace, wide, "▸ 2501.01234v1");
+    assert!(selected.y > group.y, "Expected Atlas under astro-ph.GA");
+}
+
+#[test]
+fn dashboard_click_tracks_multiline_titles_and_the_gap_below_them() {
+    let profile = TestProfile::new();
+    let titles = [
+        "Atlas\nof nearby\ngalaxies",
+        "Binary stars\nin motion",
+        "Comet",
+    ];
+    let mut workspace = saved_dashboard(&profile, &titles);
+    let wide = Rect::new(0, 0, 132, 42);
+    let continuation = dashboard_label(&workspace, wide, "in motion");
+    click(&mut workspace, wide, continuation);
+
+    // The three-line Atlas scrolls out, leaving room below Binary stars.
+    let compact = Rect::new(0, 0, 48, 8);
+    let selected = "▸ 2501.01234v2";
+    let scrolled = render_at(&workspace, compact.width, compact.height);
+    assert!(scrolled.contains(selected));
+    assert!(!scrolled.contains("Comet"));
+
+    let continuation = dashboard_label(&workspace, compact, "in motion");
+    let blank = Position::new(continuation.x, continuation.y + 1);
+    click(&mut workspace, compact, blank);
+    assert!(render_at(&workspace, compact.width, compact.height).contains(selected));
+}
+
+fn saved_dashboard(profile: &TestProfile, titles: &[&str]) -> Workspace {
+    let library = Library::new(profile.library_dir());
+    for (version, title) in (1..).zip(titles) {
+        library
+            .save(profile.paper(title, version), ReadingPosition::default())
+            .unwrap();
+    }
+
+    let mut workspace = profile.workspace();
+    wait_for_screen(&mut workspace, "astro-ph.GA");
+    workspace
+}
+
+fn dashboard_label(workspace: &Workspace, screen: Rect, label: &str) -> Position {
+    let mut terminal = Terminal::new(TestBackend::new(screen.width, screen.height)).unwrap();
+    terminal.draw(|frame| workspace.draw(frame)).unwrap();
+    let buffer = terminal.backend().buffer();
+
+    for row in screen.rows() {
+        let line: String = row
+            .positions()
+            .map(|point| buffer[point].symbol())
+            .collect();
+        if let Some(index) = line.find(label) {
+            return Position::new(line[..index].chars().count() as u16, row.y);
+        }
+    }
+
+    panic!("Missing {label:?} in {}", terminal.backend());
+}
+
+fn click(workspace: &mut Workspace, screen: Rect, point: Position) {
+    let event = MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: point.x,
+        row: point.y,
+        modifiers: KeyModifiers::NONE,
+    };
+    workspace.handle_mouse(event, screen);
 }
 
 struct TestProfile(TempDir);
