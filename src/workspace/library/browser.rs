@@ -18,7 +18,10 @@ use crate::{
     paper::{Paper, PaperId},
     scrollbar::{ListRows, ListScroll, Scroll, clamp_selection},
     theme,
-    workspace::input::move_list_selection,
+    workspace::{
+        input::move_list_selection,
+        pdf_loading::{PdfLoading, Surface},
+    },
 };
 
 use super::thumbnails::{Status, Thumbnails};
@@ -153,6 +156,7 @@ impl Browser {
         saved: &SavedPapers,
         focused: bool,
         mut thumbnails: Option<&mut Thumbnails>,
+        loading: &PdfLoading,
     ) {
         if area.is_empty() || self.indices.is_empty() {
             self.clear_hits();
@@ -184,6 +188,7 @@ impl Browser {
                 index == self.selected,
                 focused,
                 thumbnails.as_deref_mut(),
+                loading,
             );
             hits.push((row, index));
         }
@@ -240,6 +245,7 @@ fn draw_row(
     selected: bool,
     focused: bool,
     thumbnails: Option<&mut Thumbnails>,
+    loading: &PdfLoading,
 ) {
     let active = selected && focused;
     let background = if selected {
@@ -279,7 +285,7 @@ fn draw_row(
     let preview =
         if content.height > COMPACT_HEIGHT && content.width >= THUMBNAIL_WIDTH + ROW_PADDING {
             let bounds = Rect::new(content.x, content.y, THUMBNAIL_WIDTH, THUMBNAIL_HEIGHT);
-            draw_thumbnail(frame, bounds, &paper.id, thumbnails);
+            draw_thumbnail(frame, bounds, &paper.id, thumbnails, loading);
             bounds.width + ROW_PADDING
         } else {
             0
@@ -321,6 +327,7 @@ fn draw_thumbnail(
     area: Rect,
     id: &PaperId,
     thumbnails: Option<&mut Thumbnails>,
+    loading: &PdfLoading,
 ) {
     let Some(thumbnails) = thumbnails else {
         return;
@@ -328,7 +335,11 @@ fn draw_thumbnail(
 
     let label = match thumbnails.draw(frame, area, id) {
         Status::Ready => return,
-        Status::Loading => "…",
+        Status::Loading { active: true } => {
+            loading.draw(frame, area, Surface::Library, id, None);
+            return;
+        }
+        Status::Loading { active: false } => return,
         Status::Unavailable => "No preview",
     };
 

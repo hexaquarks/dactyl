@@ -397,6 +397,38 @@ fn cold_target_keeps_the_last_view_until_ready_and_switching_clears_it() {
     assert_eq!(graphics.displayed_position().unwrap().page, 3);
 }
 
+#[test]
+fn failed_scroll_target_keeps_the_last_complete_frame() {
+    let pdf = load_fixture();
+    let mut terminal = new_terminal();
+    let mut graphics = PageGraphics::default();
+    let start = ReadingPosition::default();
+    wait_for_frame(&mut terminal, &mut graphics, &pdf.document, start);
+    let visible = terminal.backend().buffer().clone();
+    let visible_position = graphics.displayed_position();
+
+    let position = ReadingPosition { page: 3, ..start };
+    let key = graphics
+        .layout
+        .as_ref()
+        .unwrap()
+        .key(position.page)
+        .unwrap();
+    graphics.failed.insert(key);
+    terminal
+        .draw(|frame| {
+            assert_eq!(
+                graphics.draw(frame, VIEWPORT, &pdf.document, position),
+                GraphicsStatus::Failed
+            );
+        })
+        .unwrap();
+
+    assert_eq!(terminal.backend().buffer(), &visible);
+    assert_eq!(graphics.displayed_position(), visible_position);
+    assert!(graphics.can_retry());
+}
+
 struct Fixture {
     _directory: tempfile::TempDir,
     document: PdfDocument,

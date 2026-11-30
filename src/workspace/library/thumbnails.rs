@@ -33,7 +33,7 @@ struct Key {
 
 pub(super) enum Status {
     Ready,
-    Loading,
+    Loading { active: bool },
     Unavailable,
 }
 
@@ -111,7 +111,11 @@ impl Thumbnails {
         } else if self.unavailable.contains(&key) {
             Status::Unavailable
         } else {
-            Status::Loading
+            let active = self
+                .active
+                .as_ref()
+                .is_some_and(|job| job.key == key && !job.is_cancelled());
+            Status::Loading { active }
         }
     }
 
@@ -134,7 +138,7 @@ impl Thumbnails {
             job.cancel();
         }
 
-        let mut changed = self.finish_job();
+        let changed = self.finish_job();
         if self.active.is_none()
             && let Some(key) = self.next_key().cloned()
             && let Some(pdfs) = &self.pdfs
@@ -143,9 +147,10 @@ impl Thumbnails {
                 Ok(job) => self.active = Some(job),
                 Err(_) => {
                     self.unavailable.insert(key);
-                    changed = true;
                 }
             }
+
+            return true;
         }
 
         changed
@@ -163,7 +168,7 @@ impl Thumbnails {
         };
 
         let job = self.active.take().unwrap();
-        if job.cancelled.load(Ordering::Relaxed) {
+        if job.is_cancelled() {
             return false;
         }
 
@@ -245,6 +250,10 @@ impl Job {
 
     fn cancel(&self) {
         self.cancelled.store(true, Ordering::Relaxed);
+    }
+
+    fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Relaxed)
     }
 }
 
