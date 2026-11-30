@@ -384,3 +384,107 @@ fn a_pending_question_leaves_short_history_visible_in_a_tall_pane() {
     assert!(screen.contains("Earlier answer"));
     assert!(screen.contains("New question"));
 }
+
+#[test]
+fn clicking_a_scrolled_row_keeps_that_row_under_the_pointer() {
+    let mut conversation = Conversation::default();
+    conversation.draft = "zero\none\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine".into();
+    conversation.caret = conversation.draft.len();
+
+    let inner = Rect::new(7, 4, 56, 15);
+    let feedback = Paragraph::default();
+    let layout = ChatLayout::new(inner, &feedback, &conversation, false);
+    let content = composer::input_block(layout.padding).inner(layout.input);
+    let click = Position::new(content.x + 1, content.y);
+    let first_byte = layout
+        .draft
+        .byte_at(layout.input, layout.padding, click)
+        .unwrap();
+    assert!(first_byte > "zero".len());
+
+    conversation.caret = first_byte;
+    let layout = ChatLayout::new(inner, &feedback, &conversation, false);
+    assert_eq!(
+        layout.draft.byte_at(layout.input, layout.padding, click),
+        Some(first_byte)
+    );
+}
+
+#[test]
+fn wrapped_clicks_map_terminal_cells_to_the_original_unicode_bytes() {
+    let text = "12345678界e\u{301}\t👩‍🔬\n\n尾\n";
+    let input = Rect::new(17, 3, 12, 8);
+    let padding = 1;
+    let content = composer::input_block(padding).inner(input);
+    assert_eq!(content.width, 8);
+
+    let draft = DraftRows::new(text, 0, content.width);
+    assert_eq!(draft.height(), 6);
+    let at = |x, y| {
+        let point = Position::new(content.x + x, content.y + y);
+        draft.byte_at(input, padding, point).unwrap()
+    };
+
+    // Both cells of a wide glyph and all four cells of a displayed tab select its start.
+    assert_eq!(at(1, 1), "12345678".len());
+    assert_eq!(at(2, 1), "12345678界".len());
+    assert_eq!(at(6, 1), text.find('\t').unwrap());
+    assert_eq!(at(1, 2), text.find('👩').unwrap());
+    assert_eq!(at(7, 2), text.find('\n').unwrap());
+    assert_eq!(at(0, 3), text.find('\n').unwrap() + 1);
+    assert_eq!(at(0, 5), text.len());
+}
+
+#[test]
+fn draft_height_leaves_history_visible_at_compact_and_large_sizes() {
+    let mut conversation = Conversation::default();
+    conversation.draft = "long draft ".repeat(180);
+    conversation.caret = conversation.draft.len();
+
+    for (area, expected_rows) in [(Rect::new(0, 0, 58, 17), 4), (Rect::new(71, 0, 90, 42), 6)] {
+        let layout = ChatLayout::new(
+            chat_content(area),
+            &Paragraph::default(),
+            &conversation,
+            false,
+        );
+        let content = composer::input_block(layout.padding).inner(layout.input);
+        assert_eq!(content.height, expected_rows);
+        assert!(layout.history.height >= MIN_HISTORY_ROWS);
+
+        let last_cell = Position::new(content.right() - 1, content.bottom() - 1);
+        assert_eq!(
+            layout
+                .draft
+                .byte_at(layout.input, layout.padding, last_cell),
+            Some(conversation.draft.len())
+        );
+    }
+}
+
+#[test]
+fn full_rows_before_hard_newlines_only_take_extra_space_for_an_active_end_caret() {
+    let text = "abcd\nx";
+    let at_end = DraftRows::new(text, text.len(), 4);
+    assert_eq!(at_end.height(), 2);
+
+    let before_newline = DraftRows::new(text, "abcd".len(), 4);
+    assert_eq!(before_newline.height(), 3);
+}
+
+#[test]
+fn a_word_break_inside_a_grapheme_cannot_split_the_draft() {
+    // U+0600 is an Arabic number sign that forms one grapheme with the following space.
+    let text = "a\u{0600} b";
+    let input = Rect::new(0, 0, 4, 4);
+    let content = composer::input_block(0).inner(input);
+    let draft = DraftRows::new(text, 0, content.width);
+
+    let boundaries: Vec<_> = text.grapheme_indices(true).map(|(byte, _)| byte).collect();
+    for y in 0..draft.height() as u16 {
+        for x in content.x..content.right() {
+            let byte = draft.byte_at(input, 0, Position::new(x, y)).unwrap();
+            assert!(byte == text.len() || boundaries.contains(&byte), "{byte}");
+        }
+    }
+}

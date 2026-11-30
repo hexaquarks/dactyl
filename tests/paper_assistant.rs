@@ -4,14 +4,14 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use dactyl::assistant::{
     Answer, AnswerFuture, AssistantError, AssistantPrompt, AssistantTransport, Passage,
 };
 use dactyl::library::{Library, ReadingPosition};
 use dactyl::paper::{Paper, PaperId};
 use dactyl::workspace::Workspace;
-use ratatui::{Terminal, backend::TestBackend};
+use ratatui::{Terminal, backend::TestBackend, layout::Rect};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use time::OffsetDateTime;
@@ -265,6 +265,59 @@ fn escape_in_the_assistant_cancels_the_request_and_keeps_the_pdf_open() {
     assert_eq!(workspace.active_document().unwrap().0.id, paper.id);
     assert!(screen.contains("Request cancelled."));
     assert!(!screen.contains("Cancelled answer."));
+}
+
+#[test]
+fn compact_draft_shows_the_full_question_before_submission() {
+    let profile = tempfile::tempdir().unwrap();
+    let (mut workspace, requests) = workspace(&profile);
+    workspace.open(cached_paper(&profile, 1));
+    wait_for_document(&mut workspace);
+    press(&mut workspace, KeyCode::Tab);
+
+    let question = concat!(
+        "Explain how subtracting the background changes the photon count and why ",
+        "the study weights each bin before summing the result."
+    );
+    for character in question.chars() {
+        press(&mut workspace, KeyCode::Char(character));
+    }
+
+    let screen = render_at(&workspace, 60, 20);
+    assert!(screen.contains("› Explain how subtracting"), "{screen}");
+    assert!(screen.contains("before summing the result."), "{screen}");
+    assert!(requests.try_recv().is_err());
+
+    press(&mut workspace, KeyCode::Enter);
+    let request = requests.recv_timeout(WAIT_FOR_WORKER).unwrap();
+    assert_eq!(request.input["question"], question);
+}
+
+#[test]
+fn clicking_before_a_word_in_the_compact_composer_inserts_there() {
+    let profile = tempfile::tempdir().unwrap();
+    let (mut workspace, _) = workspace(&profile);
+    workspace.open(cached_paper(&profile, 1));
+    wait_for_document(&mut workspace);
+    press(&mut workspace, KeyCode::Tab);
+
+    for character in "Count photons".chars() {
+        press(&mut workspace, KeyCode::Char(character));
+    }
+
+    let click = MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: 12,
+        row: 14,
+        modifiers: KeyModifiers::NONE,
+    };
+    workspace.handle_mouse(click, Rect::new(0, 0, 60, 20));
+    for character in "only ".chars() {
+        press(&mut workspace, KeyCode::Char(character));
+    }
+
+    let screen = render_at(&workspace, 60, 20);
+    assert!(screen.contains("› Count only photons"), "{screen}");
 }
 
 #[test]
