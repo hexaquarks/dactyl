@@ -31,6 +31,42 @@ const WORKER_POLL_INTERVAL: Duration = Duration::from_millis(5);
 const API_ERROR: &str = include_str!("fixtures/arxiv/error.xml");
 
 #[test]
+fn fresh_papers_offers_subject_selection_or_search_without_requesting_a_feed() {
+    for (width, height) in [(132, 42), (55, 15)] {
+        let mut workspace = Workspace::default();
+        open_from_navigation(&mut workspace);
+        press(&mut workspace, KeyCode::Tab);
+        press(&mut workspace, KeyCode::Down);
+        press(&mut workspace, KeyCode::Enter);
+
+        let screen = render(&workspace, width, height);
+        let labels = screen.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(
+            labels.contains("Choose a subject or search papers"),
+            "{screen}"
+        );
+        assert!(labels.contains("Tab Categories"), "{screen}");
+        assert!(labels.contains("/ Search"), "{screen}");
+        assert!(!screen.contains("Browse"), "{screen}");
+        assert!(!screen.contains("All arXiv"), "{screen}");
+        assert!(workspace.take_discovery_update().is_none());
+    }
+}
+
+#[test]
+fn split_paper_results_keep_browse_and_scope_shortcuts_when_space_is_tight() {
+    let mut workspace = Workspace::default();
+    let request = browse_galaxies(&mut workspace);
+    complete(&mut workspace, request, PAPERS);
+
+    for (width, shortcut) in [(72, "j/k Browse"), (92, "g All arXiv")] {
+        let screen = render(&workspace, width, 26);
+        let labels = screen.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(labels.contains(shortcut), "{screen}");
+    }
+}
+
+#[test]
 fn s1_navigating_the_tree_loads_recent_galaxy_papers() {
     let mut workspace = Workspace::default();
     let request = browse_galaxies(&mut workspace);
@@ -332,7 +368,7 @@ fn clearing_subject_scope_without_text_cancels_pending_discovery() {
 
     complete(&mut workspace, request, PAPERS);
     let idle = render(&workspace, 120, 26);
-    assert!(idle.contains("All arXiv"));
+    assert!(idle.contains("Choose a subject or search papers"));
     assert!(!idle.contains("Galaxies & their neighbors"));
 }
 
