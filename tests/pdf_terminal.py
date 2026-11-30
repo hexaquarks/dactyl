@@ -31,6 +31,7 @@ FRAME_END = b"\x1b[?2026l"
 LEAVE_SCREEN = b"\x1b[?1049l"
 DOWN = b"\x1b[B"
 UP = b"\x1b[A"
+RIGHT = b"\x1b[C"
 WHEEL_DOWN_PAPER = b"\x1b[<65;50;10M"
 WHEEL_UP_PAPER = b"\x1b[<64;50;10M"
 KITTY_COORDINATES = (ROOT / "src/page_graphics/kitty_diacritics.txt").read_text().rstrip()
@@ -169,7 +170,8 @@ def launch(binary, profile, rows=17, columns=108, herdr=False, shim=None, reply=
         terminal.wait(PROBE)
         terminal.send(reply)
 
-        start = terminal.wait(lambda data: b"PDF terminal fixture" in data and FRAME_END in data)
+        # The dashboard can redraw the title in separate spans after loading the library.
+        start = terminal.wait(lambda data: b"astro-ph.GA" in data and FRAME_END in data)
         assert PROBE not in start
 
         terminal.send(FOCUS_PDF + b"\r")
@@ -248,6 +250,55 @@ def test_resume(binary, profile):
     with launch(binary, profile) as terminal:
         frame = terminal.wait(lambda data: kitty_row(SCROLL_STEPS) in data and graphic(data))
         assert graphic(frame) == original
+        terminal.quit()
+
+
+def test_resume_tracks_the_presented_page_during_a_pending_turn(binary, profile):
+    record = create_profile(profile, page=2, source="continuous-pages.pdf")
+    shim = profile / "shim"
+    shim.mkdir()
+    pending = shim / "page-three-started"
+    poppler = shlex.quote(shutil.which("pdftoppm"))
+    wrapper = shim / "pdftoppm"
+    wrapper.write_text(
+        "#!/bin/sh\n"
+        'if [ "$2" = 3 ]; then\n'
+        f"  touch {shlex.quote(str(pending))}\n"
+        f"  exec sleep {2 * TIMEOUT}\n"
+        "fi\n"
+        f'exec {poppler} "$@"\n'
+    )
+    wrapper.chmod(0o755)
+
+    for save_pending in (True, False):
+        with launch(binary, profile, shim=shim) as terminal:
+            page_two = terminal.image()
+            terminal.send(RIGHT)
+
+            deadline = time.monotonic() + TIMEOUT
+            while not pending.exists():
+                assert time.monotonic() < deadline, "Page 3 raster never started"
+                time.sleep(0.01)
+
+            if save_pending:
+                terminal.send(b"s")
+            terminal.quit()
+
+        position = json.loads(record.read_text())["position"]
+        assert position["page"] == 2, (save_pending, position)
+        pending.unlink()
+
+    with launch(binary, profile) as terminal:
+        assert terminal.image() == page_two
+        terminal.send(RIGHT)
+        page_three = terminal.image()
+        assert page_three != page_two
+        terminal.quit()
+
+    assert json.loads(record.read_text())["position"]["page"] == 3
+
+    with launch(binary, profile) as terminal:
+        assert terminal.image() == page_three
         terminal.quit()
 
 
@@ -349,7 +400,7 @@ def test_tmux_passthrough(binary, profile):
                     terminal.wait(PROBE)
                     terminal.send(KITTY_REPLY)
 
-                start = terminal.wait(b"PDF terminal fixture")
+                start = terminal.wait(b"astro-ph.GA")
                 assert PROBE not in start
                 assert_tmux_passthrough(base, setting, inherited)
 
@@ -436,10 +487,19 @@ if __name__ == "__main__":
         directory = Path(temporary)
         runner = build_fixture_runner(directory)
         tmux_tests = (test_tmux_passthrough, test_tmux_background_preserves_sibling_options)
-        for test in (test_retry, test_resume, test_native_seam_contains_both_image_only_pages,
-                     test_wheel_advances_and_reverses_the_original_page,
-                     test_help_does_not_retire_or_reupload_displayed_pages, test_herdr_uses_kitty_without_opt_in,
-                     test_text_extraction_failure_keeps_the_raster_reader, *tmux_tests):
+        tests = (
+            test_retry,
+            test_resume,
+            test_resume_tracks_the_presented_page_during_a_pending_turn,
+            test_native_seam_contains_both_image_only_pages,
+            test_wheel_advances_and_reverses_the_original_page,
+            test_help_does_not_retire_or_reupload_displayed_pages,
+            test_herdr_uses_kitty_without_opt_in,
+            test_text_extraction_failure_keeps_the_raster_reader,
+            *tmux_tests,
+        )
+
+        for test in tests:
             if sys.argv[1:] and test.__name__ not in sys.argv[1:]:
                 continue
 

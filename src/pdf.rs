@@ -226,6 +226,7 @@ fn parse_dimensions(information: &str) -> Option<Vec<PageDimensions>> {
 
     let mut rotations = vec![false; count];
     let mut crop_boxes = vec![None; count];
+    let mut page_sizes = vec![None; count];
     for line in information.lines() {
         let Some((attribute, values)) = line.split_once(':') else {
             continue;
@@ -237,6 +238,9 @@ fn parse_dimensions(information: &str) -> Option<Vec<PageDimensions>> {
 
         let index = words.next()?.parse::<usize>().ok()?.checked_sub(1)?;
         match words.next() {
+            Some("size") if index < count => {
+                page_sizes[index] = page_size_ratio(values);
+            }
             Some("rot") => {
                 let rotation: i16 = values.trim().parse().ok()?;
                 *rotations.get_mut(index)? = rotation.rem_euclid(180) == 90;
@@ -250,21 +254,37 @@ fn parse_dimensions(information: &str) -> Option<Vec<PageDimensions>> {
 
     crop_boxes
         .into_iter()
+        .zip(page_sizes)
         .zip(rotations)
-        .map(|(ratio, rotated)| {
-            let ratio = ratio?;
+        .map(|((crop_box, page_size), rotated)| {
+            // pdfinfo rounds box coordinates to two decimals. Its size line can
+            // still describe a positive crop when those coordinates collapse.
+            let ratio = crop_box.or(page_size)?;
             let height_over_width = if rotated { ratio.recip() } else { ratio };
             Some(PageDimensions { height_over_width })
         })
         .collect()
 }
 
+fn page_size_ratio(values: &str) -> Option<f64> {
+    let mut words = values.split_whitespace();
+    let width = words.next()?.parse().ok()?;
+    if words.next()? != "x" {
+        return None;
+    }
+    let height = words.next()?.parse().ok()?;
+
+    positive_ratio(width, height)
+}
+
 fn crop_box_ratio(values: &str) -> Option<f64> {
     let mut coordinates = values.split_whitespace();
     let mut coordinate = || coordinates.next()?.parse::<f64>().ok();
     let (left, bottom, right, top) = (coordinate()?, coordinate()?, coordinate()?, coordinate()?);
-    let width = right - left;
-    let height = top - bottom;
+    positive_ratio(right - left, top - bottom)
+}
+
+fn positive_ratio(width: f64, height: f64) -> Option<f64> {
     let ratio = height / width;
 
     (width > 0.0 && height > 0.0 && ratio.is_finite() && ratio > 0.0).then_some(ratio)
@@ -441,6 +461,40 @@ mod tests {
     use std::num::NonZeroU32;
 
     use super::*;
+
+    #[test]
+    fn rounded_crop_box_uses_the_page_size_with_rotation() {
+        let report = concat!(
+            "Pages: 2\n",
+            "Page 1 size: 0.004 x 0.009 pts\n",
+            "Page 2 size: 0.004 x 0.009 pts\n",
+            "Page 1 rot: 0\n",
+            "Page 2 rot: 90\n",
+            "Page 1 CropBox: 0.00 0.00 0.00 0.01\n",
+            "Page 2 CropBox: 0.00 0.00 0.00 0.01",
+        );
+
+        let dimensions = parse_dimensions(report).expect("nonzero page size");
+        let portrait = dimensions[0].height_over_width;
+        let landscape = dimensions[1].height_over_width;
+
+        assert!((portrait - 2.25).abs() < f64::EPSILON);
+        assert!((landscape - portrait.recip()).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn usable_crop_box_takes_precedence_over_page_size() {
+        let report = concat!(
+            "Pages: 1\n",
+            "Page 99 size: 1 x 1 pts\n",
+            "Page 1 size: 240 x 320 pts\n",
+            "Page 1 rot: 0\n",
+            "Page 1 CropBox: 20.00 40.00 100.00 200.00",
+        );
+
+        let dimensions = parse_dimensions(report).unwrap();
+        assert!((dimensions[0].height_over_width - 2.0).abs() < f64::EPSILON);
+    }
 
     #[test]
     fn official_pdf_urls_are_pinned_to_the_selected_version() {

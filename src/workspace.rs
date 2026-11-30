@@ -129,6 +129,21 @@ impl Workspace {
         self.graphics.get_mut().flush_retired(writer)
     }
 
+    /// Record the reading position after the terminal publishes the frame.
+    pub fn record_pdf_presentation(&mut self) {
+        let Some(reader) = &self.reader else {
+            return;
+        };
+        let Some(displayed) = self.graphics.get_mut().displayed_position() else {
+            return;
+        };
+
+        let id = &reader.paper.id;
+        if displayed != self.dashboard.position(id) {
+            self.dashboard.update_position(id, displayed);
+        }
+    }
+
     pub fn stop_pdf_graphics(&mut self, writer: &mut impl Write) -> io::Result<()> {
         self.graphics.get_mut().shutdown(writer)
     }
@@ -340,11 +355,12 @@ impl Workspace {
         if let Some(reader) = &mut self.reader {
             match reader.handle_key(key, self.graphics.get_mut()) {
                 Some(reader::Action::Save) => {
-                    self.dashboard.save(reader.paper.clone(), reader.position);
-                }
-                Some(reader::Action::PositionChanged) => {
-                    self.dashboard
-                        .update_position(&reader.paper.id, reader.position);
+                    let position = self
+                        .graphics
+                        .get_mut()
+                        .displayed_position()
+                        .unwrap_or_else(|| self.dashboard.position(&reader.paper.id));
+                    self.dashboard.save(reader.paper.clone(), position);
                 }
                 Some(reader::Action::Retry) => {
                     if let Some(loads) = &mut self.pdf_loads {

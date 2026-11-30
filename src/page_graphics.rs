@@ -1,7 +1,7 @@
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     io::{self, Write},
-    num::{NonZeroU32, NonZeroUsize},
+    num::NonZeroU32,
     path::PathBuf,
     sync::Arc,
 };
@@ -21,7 +21,6 @@ use layout::{DocumentLayout, PageKey, Viewport};
 use terminal::{GraphicsBackend, PreparedPage};
 use worker::RasterJob;
 
-const RASTER_CACHE_PAGES: NonZeroUsize = NonZeroUsize::new(3).unwrap();
 // Retain a few recent prepared pages in addition to the pinned viewport and neighbors.
 const PREPARED_HISTORY_PAGES: usize = 2;
 
@@ -38,7 +37,7 @@ pub struct PageGraphics {
     path: Option<PathBuf>,
     layout: Option<DocumentLayout>,
     displayed: Option<Viewport>,
-    rasters: LruCache<usize, Arc<DynamicImage>>,
+    rasters: HashMap<usize, Arc<DynamicImage>>,
     prepared: LruCache<PageKey, PreparedPage>,
     failed: HashSet<PageKey>,
     can_retry: bool,
@@ -65,7 +64,7 @@ impl PageGraphics {
             path: None,
             layout: None,
             displayed: None,
-            rasters: LruCache::new(RASTER_CACHE_PAGES),
+            rasters: HashMap::new(),
             prepared: LruCache::unbounded(),
             failed: HashSet::new(),
             can_retry: false,
@@ -253,6 +252,12 @@ impl PageGraphics {
             }
         }
 
+        // Keep one source per physical page across widths. A speculative completion
+        // must not evict pixels needed by either viewport or the retained history.
+        let mut source_pages: HashSet<_> = keep.iter().map(|key| key.page).collect();
+        source_pages.extend(self.prepared.iter().map(|(key, _)| key.page));
+        self.rasters.retain(|page, _| source_pages.contains(page));
+
         self.failed.retain(|key| keep.contains(key));
     }
 
@@ -268,7 +273,7 @@ impl PageGraphics {
         if !job.is_cancelled() {
             match output {
                 Ok((raster, prepared)) => {
-                    self.rasters.put(job.key.page, raster);
+                    self.rasters.insert(job.key.page, raster);
                     self.prepared.put(job.key, prepared);
                 }
                 Err(_) => {
