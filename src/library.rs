@@ -173,15 +173,24 @@ impl Library {
     }
 
     pub fn update_position(&self, id: &PaperId, position: ReadingPosition) -> io::Result<()> {
+        self.update_position_if_saved(id, position).map(|_| ())
+    }
+
+    /// Returns false when the version was absent under the write lock.
+    pub(crate) fn update_position_if_saved(
+        &self,
+        id: &PaperId,
+        position: ReadingPosition,
+    ) -> io::Result<bool> {
         let path = self.path(id)?;
         let _lock = self.lock_writes()?;
+        let Some(mut record) = read_optional_record(&path)? else {
+            return Ok(false);
+        };
 
-        if let Some(mut record) = read_optional_record(&path)? {
-            record.position = position;
-            self.write_record(&path, &record)?;
-        }
-
-        Ok(())
+        record.position = position;
+        self.write_record(&path, &record)?;
+        Ok(true)
     }
 
     pub(crate) fn is_saved(&self, id: &PaperId) -> io::Result<bool> {

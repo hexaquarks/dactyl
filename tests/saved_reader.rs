@@ -349,6 +349,44 @@ fn remove_from_library_confirms_the_selected_version_and_preserves_the_other_ver
 }
 
 #[test]
+fn turning_a_page_reconciles_an_externally_removed_version() {
+    let profile = TestProfile::new();
+    let mut workspace = saved_dashboard(&profile, &["Atlas", "Binary stars"]);
+    let wide = Rect::new(0, 0, 132, 42);
+    let second = dashboard_label(&workspace, wide, "2501.01234v2  Binary stars");
+    click(&mut workspace, wide, second);
+    press(&mut workspace, KeyCode::Enter);
+    wait_for_screen(&mut workspace, PAGE_ONE);
+    assert!(render(&workspace).contains("Saved"));
+
+    let library = Library::new(profile.library_dir());
+    let id = workspace.active_document().unwrap().0.id.clone();
+    library.remove(&id).unwrap();
+
+    press(&mut workspace, KeyCode::Right);
+    wait_for_screen(&mut workspace, "Page 2 / 3");
+    workspace.record_pdf_presentation();
+    let deadline = Instant::now() + WAIT_FOR_WORKER;
+    while render(&workspace).contains("Saved") {
+        assert!(
+            Instant::now() < deadline,
+            "Removed version still shows Saved"
+        );
+        thread::sleep(POLL_INTERVAL);
+        workspace.poll();
+    }
+
+    let (paper, _, position) = workspace.active_document().unwrap();
+    assert_eq!(paper.id, id);
+    assert_eq!(position.page, 2);
+
+    press(&mut workspace, KeyCode::Esc);
+    let dashboard = render(&workspace);
+    assert!(dashboard.contains("Atlas"));
+    assert!(!dashboard.contains("Binary stars"));
+}
+
+#[test]
 fn failed_removal_preserves_the_selection_and_retries_against_current_membership() {
     let profile = TestProfile::new();
     let mut workspace = saved_dashboard(&profile, &["Atlas", "Binary stars"]);
