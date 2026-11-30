@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::{Frame, layout::Rect};
@@ -17,6 +18,7 @@ use crate::paper::PaperId;
 use super::AnswerProgress;
 use super::answer_progress::preview_markdown;
 use super::commands::{Command, Suggestions};
+use super::panel::partial_reply_has_body;
 use super::prompt::{
     Action, AssistantPrompt, ExplanationLevel, MAX_QUESTION_BYTES, PaperEvidence, Turn,
     build_prompt,
@@ -29,6 +31,7 @@ use super::provider_profile::Provider;
 use super::provider_settings::ProviderSettings;
 
 const MAX_IDLE_COMMAND_BYTES: usize = 32;
+const THINKING_FRAME_INTERVAL: Duration = Duration::from_millis(150);
 
 /// Updates produced by a paper's request. Only a finalized turn belongs in saved conversation history.
 #[derive(Debug, PartialEq, Eq)]
@@ -330,6 +333,28 @@ impl Assistant {
         (!markdown.is_empty()).then_some(markdown)
     }
 
+    pub(super) fn thinking_step(&self) -> Option<u128> {
+        let thinking = self.pending.as_ref()?.thinking.as_ref()?;
+        Some(thinking.step)
+    }
+
+    pub(crate) fn advance_thinking(&mut self, now: Instant) -> bool {
+        let Some(thinking) = self
+            .pending
+            .as_mut()
+            .and_then(|pending| pending.thinking.as_mut())
+        else {
+            return false;
+        };
+
+        let elapsed = now.saturating_duration_since(thinking.started_at);
+        let step = elapsed.as_millis() / THINKING_FRAME_INTERVAL.as_millis();
+        let changed = step != thinking.step;
+        thinking.step = step;
+
+        changed
+    }
+
     pub(super) fn is_question_pending(&self) -> bool {
         self.pending
             .as_ref()
@@ -591,6 +616,10 @@ impl Assistant {
             result,
             streaming: Some(streaming),
             markdown: String::new(),
+            thinking: Some(Thinking {
+                started_at: Instant::now(),
+                step: 0,
+            }),
             scrolled: false,
         });
 
@@ -745,7 +774,13 @@ struct PendingReply {
     result: Receiver<Result<Answer, AssistantError>>,
     streaming: Option<watch::Receiver<String>>,
     markdown: String,
+    thinking: Option<Thinking>,
     scrolled: bool,
+}
+
+struct Thinking {
+    started_at: Instant,
+    step: u128,
 }
 
 impl PendingReply {
@@ -766,6 +801,10 @@ impl PendingReply {
             return None;
         }
 
+        // A provider can replace its preview. Once readable text appeared, keep streaming.
+        if self.thinking.is_some() && partial_reply_has_body(&markdown) {
+            self.thinking = None;
+        }
         self.markdown.clone_from(&markdown);
 
         Some(ReplyUpdate::Partial {

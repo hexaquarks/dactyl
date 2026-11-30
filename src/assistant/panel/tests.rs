@@ -8,6 +8,13 @@ fn contents(row: &Line<'_>) -> String {
 }
 
 #[test]
+fn the_partial_reply_body_requires_displayable_text() {
+    assert!(!partial_reply_has_body("# "));
+    assert!(!partial_reply_has_body("\u{200b}"));
+    assert!(partial_reply_has_body("# A result"));
+}
+
+#[test]
 fn answer_structure_has_consistent_semantic_styles() {
     let rows = answer_rows(Reply::Partial(STRUCTURED_REPLY), 60);
     let heading = &rows[0].spans[0];

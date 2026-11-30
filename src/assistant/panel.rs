@@ -37,6 +37,7 @@ const CHAT_TAB_SPACES: &str = "    ";
 const PENDING_REPLY_ROWS: usize = 4;
 const PDF_CITATION_PREFIX: &str = "[PDF p. ";
 const EVIDENCE_LIMIT_HEADING: &str = "Evidence limit";
+const THINKING_FRAMES: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
 impl Assistant {
     pub fn draw(
@@ -121,10 +122,17 @@ impl Assistant {
 
     fn feedback(&self) -> Paragraph<'static> {
         if self.is_pending() {
-            let mut label = Line::from(vec![
-                Span::styled(" ◦ ", theme::muted()),
-                Span::styled("Waiting for reply  ", theme::muted()),
-            ]);
+            let mut label = if let Some(step) = self.thinking_step() {
+                let frame = (step % THINKING_FRAMES.len() as u128) as usize;
+                Line::from(vec![
+                    Span::raw(" "),
+                    Span::styled(THINKING_FRAMES[frame], Style::new().fg(theme::ACCENT)),
+                    Span::styled(" Thinking  ", theme::muted()),
+                ])
+            } else {
+                Line::styled("   Streaming  ", theme::muted())
+            };
+
             label.extend(theme::shortcuts(&[("Esc", "cancel")]).spans);
             return wrapped(label);
         }
@@ -345,6 +353,17 @@ enum Reply<'a> {
     Partial(&'a str),
 }
 
+pub(super) fn partial_reply_has_body(source: &str) -> bool {
+    // A one-cell width checks for body text without fitting it to a particular pane.
+    let markdown = markdown::Markdown::parse_partial(source, 1);
+    let markdown = protect_citation_text(source, markdown);
+
+    markdown
+        .text
+        .graphemes(true)
+        .any(|grapheme| !grapheme.trim().is_empty() && grapheme.cell_width() > 0)
+}
+
 fn append_reply_rows(rows: &mut Vec<Line<'static>>, reply: Reply<'_>, width: usize) {
     let answer = answer_rows(reply, width);
     if answer.is_empty() {
@@ -493,20 +512,7 @@ fn append_markdown_rows(
     width: usize,
 ) {
     let leading_gap = !rows.is_empty() && source.starts_with('\n');
-
-    // Markdown can decode brackets and remove emphasis around a reserved citation.
-    // Fall back to literal source and neutralize raw citation markers in partial text.
-    let raw_citation = has_inline_pdf_citation(source);
-    let markdown = if raw_citation || has_inline_pdf_citation(&markdown.text) {
-        let source = source.trim_start_matches('\n');
-        if raw_citation {
-            markdown::Markdown::literal(&source.replace('[', "［"))
-        } else {
-            markdown::Markdown::literal(source)
-        }
-    } else {
-        markdown
-    };
+    let markdown = protect_citation_text(source, markdown);
     if markdown.text.is_empty() {
         return;
     }
@@ -520,6 +526,22 @@ fn append_markdown_rows(
         &markdown.styles,
         &markdown.fitted_row_starts,
     ));
+}
+
+fn protect_citation_text(source: &str, markdown: markdown::Markdown) -> markdown::Markdown {
+    // Markdown can decode brackets and remove emphasis around a reserved citation.
+    // Fall back to literal source and neutralize raw citation markers in partial text.
+    let raw_citation = has_inline_pdf_citation(source);
+    if raw_citation || has_inline_pdf_citation(&markdown.text) {
+        let source = source.trim_start_matches('\n');
+        if raw_citation {
+            markdown::Markdown::literal(&source.replace('[', "［"))
+        } else {
+            markdown::Markdown::literal(source)
+        }
+    } else {
+        markdown
+    }
 }
 
 fn wrap_text(
