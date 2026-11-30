@@ -101,6 +101,13 @@ impl Assistant {
         self.pending.is_some()
     }
 
+    pub(crate) fn has_unsaved_conversations(&self) -> bool {
+        self.is_pending()
+            || self.conversations.values().any(|conversation| {
+                !conversation.draft.is_empty() || !conversation.turns.is_empty()
+            })
+    }
+
     /// Apply a completed request and report whether the assistant needs to redraw.
     pub fn poll(&mut self) -> bool {
         let Some(pending) = &mut self.pending else {

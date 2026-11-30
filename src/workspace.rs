@@ -1,21 +1,26 @@
 mod discovery;
+mod input;
+mod keybindings;
 mod library;
 mod library_worker;
+mod pane_navigation;
 mod pdf_loads;
+mod quit_dialog;
 mod reader;
+mod shortcut_help;
+mod sidebar;
 mod view;
 
 #[cfg(test)]
 mod graphics_tests;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::io::{self, Write};
-use std::ops::ControlFlow;
 use std::path::PathBuf;
 
-use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use crossterm::event::{KeyCode, KeyEvent};
 use directories::ProjectDirs;
-use ratatui::Frame;
+use ratatui::{Frame, layout::Rect};
 
 use crate::arxiv::{Completion, Request};
 use crate::assistant::{Assistant, AssistantTransport, PaperEvidence};
@@ -23,11 +28,24 @@ use crate::library::{Library, ReadingPosition};
 use crate::page_graphics::PageGraphics;
 use crate::paper::Paper;
 use crate::pdf::{PdfCache, PdfDocument};
+use keybindings::Prefix;
+use pane_navigation::{PaneDrag, PaneSizes};
 use pdf_loads::{LoadMode, PdfLoads};
+use quit_dialog::QuitDialog;
+use shortcut_help::ShortcutHelp;
+use sidebar::Sidebar;
 
-#[derive(Default)]
 pub struct Workspace {
-    navigation: Navigation,
+    sidebar: Sidebar,
+    tree_visible: bool,
+    screen: Cell<Rect>,
+    pane_sizes: PaneSizes,
+    pane_drag: Option<PaneDrag>,
+    zoom: Option<Focus>,
+    prefix: Prefix,
+    shortcuts: Option<ShortcutHelp>,
+    quit_dialog: Option<QuitDialog>,
+    quit_confirmed: bool,
     discover_open: bool,
     return_to_discover: bool,
     focus: Focus,
@@ -37,6 +55,32 @@ pub struct Workspace {
     pdf_loads: Option<PdfLoads>,
     graphics: RefCell<PageGraphics>,
     assistant: Assistant,
+}
+
+impl Default for Workspace {
+    fn default() -> Self {
+        Self {
+            sidebar: Sidebar::default(),
+            tree_visible: true,
+            screen: Cell::default(),
+            pane_sizes: PaneSizes::default(),
+            pane_drag: None,
+            zoom: None,
+            prefix: Prefix::default(),
+            shortcuts: None,
+            quit_dialog: None,
+            quit_confirmed: false,
+            discover_open: false,
+            return_to_discover: false,
+            focus: Focus::default(),
+            dashboard: library::Dashboard::default(),
+            discovery: discovery::Discovery::default(),
+            reader: None,
+            pdf_loads: None,
+            graphics: RefCell::default(),
+            assistant: Assistant::default(),
+        }
+    }
 }
 
 impl Workspace {
@@ -97,7 +141,7 @@ impl Workspace {
         }
 
         self.reader = Some(reader);
-        self.focus = Focus::Content;
+        self.focus_pane(Focus::Content);
     }
 
     /// The active paper, its cached PDF and text, and the current physical reading position.
@@ -156,77 +200,17 @@ impl Workspace {
         self.discovery.selected_paper()
     }
 
-    pub fn handle_key(&mut self, key: KeyEvent) -> ControlFlow<()> {
-        if key.kind == KeyEventKind::Release {
-            return ControlFlow::Continue(());
-        }
-
-        if (key.code, key.modifiers) == (KeyCode::Char('c'), KeyModifiers::CONTROL) {
-            return ControlFlow::Break(());
-        }
-
-        if self.discover_open {
-            self.handle_discovery_key(key);
-            return ControlFlow::Continue(());
-        }
-
-        if (key.code, key.modifiers) == (KeyCode::Char('d'), KeyModifiers::CONTROL) {
-            self.show_discovery();
-            return ControlFlow::Continue(());
-        }
-
-        if self.focus == Focus::Assistant && self.handle_assistant_key(key) {
-            return ControlFlow::Continue(());
-        }
-
-        match (key.code, key.modifiers) {
-            (KeyCode::Char('q'), KeyModifiers::NONE) => return ControlFlow::Break(()),
-            (KeyCode::Tab, KeyModifiers::NONE) => self.focus = self.focus.next(),
-            (KeyCode::BackTab, _) | (KeyCode::Tab, KeyModifiers::SHIFT) => {
-                self.focus = self.focus.previous();
-            }
-            (KeyCode::Esc, KeyModifiers::NONE) if self.reader.is_some() => {
-                self.close_reader();
-                self.focus = Focus::Content;
-
-                if std::mem::take(&mut self.return_to_discover) {
-                    self.show_discovery();
-                }
-            }
-            (code, KeyModifiers::NONE) if self.focus == Focus::Navigation => {
-                self.handle_navigation_key(code);
-            }
-            (code, KeyModifiers::NONE) if self.focus == Focus::Content => {
-                self.handle_content_key(code);
-            }
-            _ => {}
-        }
-
-        ControlFlow::Continue(())
-    }
-
     pub fn draw(&self, frame: &mut Frame) {
+        self.screen.set(frame.area());
         view::draw(frame, self);
     }
 
-    fn handle_navigation_key(&mut self, key: KeyCode) {
-        match key {
-            KeyCode::Up => self.navigation = Navigation::Dashboard,
-            KeyCode::Down => self.navigation = Navigation::Discover,
-            KeyCode::Enter => match self.navigation {
-                Navigation::Dashboard => {
-                    self.close_reader();
-                    self.return_to_discover = false;
-                    self.focus = Focus::Content;
-                }
-                Navigation::Discover => self.show_discovery(),
-            },
-            _ => {}
-        }
+    fn overlay_open(&self) -> bool {
+        self.discover_open || self.shortcuts.is_some() || self.quit_dialog.is_some()
     }
 
     fn show_discovery(&mut self) {
-        self.graphics.get_mut().suspend();
+        self.graphics.get_mut().set_occluded(true);
         self.discover_open = true;
     }
 
@@ -263,7 +247,7 @@ impl Workspace {
                     .is_some_and(|reader| reader.paper.id == paper.id)
                 {
                     self.discover_open = false;
-                    self.focus = Focus::Content;
+                    self.focus_pane(Focus::Content);
                 } else {
                     self.open(paper);
                     self.return_to_discover = true;
@@ -303,22 +287,6 @@ impl Workspace {
 
 fn ready_document(reader: &reader::Reader) -> Option<(&Paper, &PdfDocument, ReadingPosition)> {
     Some((&reader.paper, reader.document()?, reader.position))
-}
-
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-enum Navigation {
-    #[default]
-    Dashboard,
-    Discover,
-}
-
-impl Navigation {
-    fn label(self) -> &'static str {
-        match self {
-            Self::Dashboard => "Dashboard",
-            Self::Discover => "Discover",
-        }
-    }
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]

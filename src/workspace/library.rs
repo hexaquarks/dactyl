@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io;
 
 use crossterm::event::KeyCode;
@@ -10,11 +10,13 @@ use ratatui::{
     widgets::{List, ListItem, ListState},
 };
 
-use crate::library::{Library, ReadingPosition, SavedPapers};
+use crate::library::{Library, ReadingPosition, SavedPaper, SavedPapers};
 use crate::paper::{Paper, PaperId};
 
 use super::library_worker::{LibraryWorker, Reply, Request};
-use super::view::{ACCENT, SELECTION, draw_empty_state};
+use crate::theme::{ACCENT, SELECTION};
+
+use super::view::draw_empty_state;
 
 pub(super) const TITLE: &str = "Saved papers";
 const WORKER_UNAVAILABLE: &str = "Library worker is unavailable";
@@ -61,8 +63,8 @@ impl Dashboard {
         let papers = subjects.into_values().flatten();
 
         match key {
-            KeyCode::Up => self.selected = self.selected.saturating_sub(1),
-            KeyCode::Down => {
+            KeyCode::Up | KeyCode::Char('k') => self.selected = self.selected.saturating_sub(1),
+            KeyCode::Down | KeyCode::Char('j') => {
                 let last = papers.count().saturating_sub(1);
                 self.selected = self.selected.saturating_add(1).min(last);
             }
@@ -139,8 +141,8 @@ impl Dashboard {
         self.load_error.is_some()
     }
 
-    pub(super) fn has_papers(&self) -> bool {
-        !self.saved.entries().is_empty()
+    pub(super) fn saved_by_subject(&self) -> BTreeMap<&str, Vec<&SavedPaper>> {
+        self.saved.by_subject()
     }
 
     pub(super) fn position(&self, id: &PaperId) -> ReadingPosition {
@@ -234,7 +236,7 @@ impl Dashboard {
         let mut selection = None;
         let mut paper_index = 0;
 
-        for (subject, papers) in self.saved.by_subject() {
+        for (subject, papers) in self.saved_by_subject() {
             rows.push(ListItem::new(Line::from(subject).fg(ACCENT).bold()));
 
             for entry in papers {

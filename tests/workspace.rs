@@ -4,7 +4,8 @@ use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use dactyl::workspace::Workspace;
 use ratatui::{Terminal, backend::TestBackend};
 
-const WIDE_COLUMNS: u16 = 96;
+const WIDE_COLUMNS: u16 = 120;
+const WIDE_ROWS: u16 = 24;
 const COMPACT_COLUMNS: u16 = 42;
 const ROWS: u16 = 12;
 
@@ -12,9 +13,9 @@ const ROWS: u16 = 12;
 fn launch_displays_dashboard_with_all_three_panes() {
     let workspace = Workspace::default();
 
-    let screen = render(&workspace, WIDE_COLUMNS, ROWS);
+    let screen = render(&workspace, WIDE_COLUMNS, WIDE_ROWS);
 
-    assert!(screen.contains("Dactyl"));
+    assert!(screen.contains("dactyl"));
     assert!(screen.contains("Dashboard"));
     assert!(screen.contains("Discover"));
     assert!(screen.contains("Saved papers"));
@@ -28,22 +29,21 @@ fn navigation_highlights_discover_and_enter_opens_the_picker() {
     let mut workspace = Workspace::default();
 
     press(&mut workspace, KeyCode::Down);
-    let navigation = render(&workspace, WIDE_COLUMNS, ROWS);
-    assert!(navigation.contains("▸ Discover"), "{navigation}");
+    let navigation = render(&workspace, WIDE_COLUMNS, WIDE_ROWS);
+    assert!(navigation.contains("Discover"), "{navigation}");
     assert!(navigation.contains("No saved papers"), "{navigation}");
-    assert!(navigation.contains("Enter"), "{navigation}");
+    assert!(navigation.contains("Shortcuts"), "{navigation}");
 
     press(&mut workspace, KeyCode::Enter);
-    let picker = render(&workspace, WIDE_COLUMNS, ROWS);
+    let picker = render(&workspace, WIDE_COLUMNS, WIDE_ROWS);
     assert!(picker.contains("Discover"), "{picker}");
     assert!(picker.contains("Categories"), "{picker}");
     assert!(picker.contains("Papers"), "{picker}");
-    assert!(!picker.contains("Assistant"), "{picker}");
-    assert!(!picker.contains("No saved papers"), "{picker}");
+    assert!(picker.contains("Hide tree"), "{picker}");
 
     press(&mut workspace, KeyCode::Esc);
-    let navigation = render(&workspace, WIDE_COLUMNS, ROWS);
-    assert!(navigation.contains("▸ Discover"), "{navigation}");
+    let navigation = render(&workspace, WIDE_COLUMNS, WIDE_ROWS);
+    assert!(navigation.contains("Discover"), "{navigation}");
     assert!(navigation.contains("No saved papers"), "{navigation}");
 }
 
@@ -68,7 +68,7 @@ fn compact_layout_shows_each_focused_workspace_pane_in_order() {
 
     press(&mut workspace, KeyCode::Tab);
     let navigation = render(&workspace, COMPACT_COLUMNS, ROWS);
-    assert!(navigation.contains("▸ Dashboard"));
+    assert!(navigation.contains("Dashboard"));
 }
 
 #[test]
@@ -88,7 +88,7 @@ fn three_rows_keep_the_picker_dismissible_and_allow_switching_sides() {
 
     let mut workspace = Workspace::default();
     let navigation = render(&workspace, COMPACT_COLUMNS, SHORT_ROWS);
-    assert!(navigation.contains("▸ Dashboard"), "{navigation}");
+    assert!(navigation.contains("Dashboard"), "{navigation}");
     assert!(navigation.contains("Discover"), "{navigation}");
 
     press(&mut workspace, KeyCode::Down);
@@ -106,7 +106,7 @@ fn three_rows_keep_the_picker_dismissible_and_allow_switching_sides() {
 
     press(&mut workspace, KeyCode::Esc);
     let navigation = render(&workspace, COMPACT_COLUMNS, SHORT_ROWS);
-    assert!(navigation.contains("▸ Discover"), "{navigation}");
+    assert!(navigation.contains("Discover"), "{navigation}");
 }
 
 #[test]
@@ -127,7 +127,7 @@ fn resizing_the_picker_keeps_its_active_side() {
     press(&mut workspace, KeyCode::Enter);
     press(&mut workspace, KeyCode::Tab);
 
-    let wide = render(&workspace, WIDE_COLUMNS, ROWS);
+    let wide = render(&workspace, WIDE_COLUMNS, WIDE_ROWS);
     assert!(
         wide.contains("Categories") && wide.contains("Papers"),
         "{wide}"

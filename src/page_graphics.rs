@@ -40,6 +40,7 @@ pub enum GraphicsStatus<'a> {
 pub struct PageGraphics {
     backend: GraphicsBackend,
     show_text: bool,
+    occluded: bool,
     viewport: Option<PageViewport>,
     rasters: LruCache<NonZeroUsize, Arc<DynamicImage>>,
     job: Option<RenderJob>,
@@ -81,6 +82,7 @@ impl PageGraphics {
         Self {
             backend: terminal.map_or(GraphicsBackend::Unavailable, GraphicsBackend::Kitty),
             show_text: false,
+            occluded: false,
             viewport: None,
             rasters: LruCache::new(RASTER_CACHE_PAGES),
             job: None,
@@ -159,7 +161,14 @@ impl PageGraphics {
         self.set_presented(None);
     }
 
-    pub(crate) fn suspend(&mut self) {
+    pub(crate) fn set_occluded(&mut self, occluded: bool) {
+        self.occluded = occluded;
+        if occluded {
+            self.suspend();
+        }
+    }
+
+    fn suspend(&mut self) {
         // The terminal deletes the upload while a modal is visible. Keep the
         // viewport and raster cache so revealing the reader only needs a new upload.
         if self.presented.is_some() {
@@ -176,6 +185,10 @@ impl PageGraphics {
         page: Option<(&Path, NonZeroUsize)>,
         scroll_row: u32,
     ) -> GraphicsStatus<'_> {
+        if self.occluded {
+            return GraphicsStatus::Text;
+        }
+
         let viewport = self.viewport_for(area, page, scroll_row);
         self.set_viewport(viewport);
         self.poll();

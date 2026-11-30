@@ -1,0 +1,230 @@
+use crossterm::event::{Event, KeyCode, KeyModifiers, MouseButton, MouseEventKind};
+use ratatui::{
+    Frame,
+    layout::{Constraint, Layout, Margin, Position, Rect},
+    style::Style,
+    text::{Line, Span},
+    widgets::{Block, Clear, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState},
+};
+
+use crate::theme;
+
+use super::keybindings::Prefix;
+
+const HELP_WIDTH: u16 = 90;
+const HELP_HEIGHT: u16 = 34;
+const KEY_COLUMN_WIDTH: usize = 28;
+const MODAL_MARGIN: u16 = 1;
+const HEADER_AND_FOOTER_ROWS: u16 = 4;
+const SPACIOUS_HEIGHT: u16 = 12;
+const WHEEL_ROWS: usize = 3;
+
+const BINDINGS: &[(&str, &str, &str)] = &[
+    ("General", "prefix+?", "Keybindings"),
+    (
+        "General",
+        "prefix+q / Ctrl+Q",
+        "Quit (q or Ctrl+C in tree/PDF)",
+    ),
+    ("Panes", "prefix+h/j/k/l", "Select pane"),
+    ("Panes", "prefix+H/J/K/L", "Resize pane"),
+    ("Panes", "prefix+c", "Cycle pane"),
+    ("Panes", "prefix+z / prefix+u", "Zoom or restore pane"),
+    ("Panes", "prefix+t", "Toggle tree"),
+    ("Panes", "prefix+r", "Focus library tree"),
+    ("Panes", "prefix+p", "Focus PDF preview"),
+    ("Library", "↑/↓ or j/k", "Move tree selection"),
+    ("Library", "Enter", "Open selection or toggle subject"),
+    ("Library", "prefix+n / Ctrl+D", "Open Discover"),
+    ("Paper", "←/→ or PgUp/PgDn", "Turn page"),
+    ("Paper", "↑/↓", "Scroll page"),
+    ("Paper", "s / p / v", "Save paper / PDF path / PDF or text"),
+    ("Paper", "r / Esc", "Retry / return to results or library"),
+    ("Chat", "←/→ or ↑/↓", "Explanation level or scroll"),
+    ("Chat", "Enter / Ctrl+E", "Send question / explain page"),
+];
+
+#[derive(Default)]
+pub(super) struct ShortcutHelp {
+    query: String,
+    searching: bool,
+    scroll: usize,
+}
+
+impl ShortcutHelp {
+    fn shortcut_lines(&self, width: u16) -> Vec<Line<'static>> {
+        let query = self.query.to_lowercase();
+        let key_width = KEY_COLUMN_WIDTH.min(usize::from(width / 2));
+        let mut lines = Vec::new();
+        let mut previous_group = "";
+
+        for &(group, shortcut, label) in BINDINGS {
+            let keys = shortcut.replace("prefix+", &format!("{} ", Prefix::LABEL));
+            let searchable = format!("{group} {shortcut} {keys} {label}").to_lowercase();
+            if !searchable.contains(&query) {
+                continue;
+            }
+
+            if group != previous_group {
+                if !lines.is_empty() {
+                    lines.push(Line::default());
+                }
+                lines.push(Line::styled(group, theme::dialog_title()));
+                previous_group = group;
+            }
+
+            lines.push(Line::from(vec![
+                Span::styled(
+                    format!("{shortcut:<key_width$}  "),
+                    Style::default().fg(theme::LAVENDER),
+                ),
+                Span::raw(label),
+            ]));
+        }
+
+        if lines.is_empty() {
+            lines.push(Line::styled("No matching shortcuts", theme::muted()));
+        }
+        lines
+    }
+
+    fn shortcut_modal_area(screen: Rect) -> Rect {
+        let available = screen.inner(Margin::new(MODAL_MARGIN, MODAL_MARGIN));
+        let width = available.width.min(HELP_WIDTH);
+        let height = available.height.min(HELP_HEIGHT);
+        Rect::new(
+            screen.x + (screen.width - width) / 2,
+            screen.y + (screen.height - height) / 2,
+            width,
+            height,
+        )
+    }
+
+    fn shortcut_layout(area: Rect) -> [Rect; 7] {
+        let inner = area.inner(Margin::new(2, 1));
+        let header_height = u16::from(inner.height > HEADER_AND_FOOTER_ROWS);
+        let spacing = u16::from(area.height >= SPACIOUS_HEIGHT);
+        Layout::vertical([
+            Constraint::Length(header_height),
+            Constraint::Length(header_height),
+            Constraint::Length(header_height),
+            Constraint::Length(spacing),
+            Constraint::Min(0),
+            Constraint::Length(spacing),
+            Constraint::Length(header_height),
+        ])
+        .areas(inner)
+    }
+
+    fn shortcut_scroll_limit(&self, content: Rect) -> usize {
+        self.shortcut_lines(content.width)
+            .len()
+            .saturating_sub(usize::from(content.height))
+    }
+
+    /// Return whether the event dismissed the help overlay.
+    pub(super) fn handle(&mut self, event: Event, screen: Rect) -> bool {
+        let modal = Self::shortcut_modal_area(screen);
+        let [_, _, _, _, content, _, _] = Self::shortcut_layout(modal);
+        let page = usize::from(content.height.max(1));
+        let limit = self.shortcut_scroll_limit(content);
+        self.scroll = self.scroll.min(limit);
+
+        if let Event::Key(key) = event
+            && self.searching
+        {
+            match key.code {
+                KeyCode::Esc => {
+                    self.searching = false;
+                    self.query.clear();
+                }
+                KeyCode::Enter => self.searching = false,
+                KeyCode::Backspace => {
+                    self.query.pop();
+                }
+                KeyCode::Char(character)
+                    if !key
+                        .modifiers
+                        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+                {
+                    self.query.push(character);
+                }
+                _ => {}
+            }
+            self.scroll = 0;
+            return false;
+        }
+
+        match event {
+            Event::Key(key) => match key.code {
+                KeyCode::Esc | KeyCode::Enter | KeyCode::Char('?') => return true,
+                KeyCode::Char('/') => self.searching = true,
+                KeyCode::Up | KeyCode::Char('k') => self.scroll = self.scroll.saturating_sub(1),
+                KeyCode::Down | KeyCode::Char('j') => self.scroll = (self.scroll + 1).min(limit),
+                KeyCode::PageUp => self.scroll = self.scroll.saturating_sub(page),
+                KeyCode::PageDown => self.scroll = (self.scroll + page).min(limit),
+                KeyCode::Home => self.scroll = 0,
+                KeyCode::End => self.scroll = limit,
+                _ => {}
+            },
+            Event::Mouse(mouse) => match mouse.kind {
+                MouseEventKind::ScrollUp => self.scroll = self.scroll.saturating_sub(WHEEL_ROWS),
+                MouseEventKind::ScrollDown => self.scroll = (self.scroll + WHEEL_ROWS).min(limit),
+                MouseEventKind::Down(MouseButton::Left) => {
+                    let position = Position::new(mouse.column, mouse.row);
+                    return !modal.contains(position);
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+        false
+    }
+
+    pub(super) fn draw(&self, frame: &mut Frame) {
+        let area = Self::shortcut_modal_area(frame.area());
+        let block = Block::bordered()
+            .border_style(theme::dialog_title())
+            .style(theme::dialog());
+        let [title, prefix, search, _, content, _, footer] = Self::shortcut_layout(area);
+
+        frame.render_widget(Clear, area);
+        frame.render_widget(block, area);
+        frame.render_widget(
+            Paragraph::new("Keybindings").style(theme::dialog_title()),
+            title,
+        );
+        frame.render_widget(
+            Paragraph::new(format!("Prefix: {}", Prefix::LABEL)).style(theme::muted()),
+            prefix,
+        );
+        let search_text = if self.searching || !self.query.is_empty() {
+            format!("/ {}", self.query)
+        } else {
+            "/ Search commands or shortcuts".into()
+        };
+        frame.render_widget(Paragraph::new(search_text).style(theme::muted()), search);
+
+        let limit = self.shortcut_scroll_limit(content);
+        let scroll = self.scroll.min(limit);
+        frame.render_widget(
+            Paragraph::new(self.shortcut_lines(content.width)).scroll((scroll as u16, 0)),
+            content,
+        );
+        let hint = if self.searching {
+            "Enter Apply   Esc Clear"
+        } else {
+            "/ Search   ↑/↓ Scroll   Esc Close"
+        };
+        frame.render_widget(Paragraph::new(hint).style(theme::muted()), footer);
+
+        if limit > 0 && !content.is_empty() {
+            let mut state = ScrollbarState::new(limit + 1).position(scroll);
+            frame.render_stateful_widget(
+                Scrollbar::new(ScrollbarOrientation::VerticalRight),
+                Rect::new(area.right().saturating_sub(1), content.y, 1, content.height),
+                &mut state,
+            );
+        }
+    }
+}

@@ -1,0 +1,258 @@
+use std::num::NonZeroU32;
+use std::ops::ControlFlow;
+
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use dactyl::{
+    paper::{Paper, PaperId},
+    workspace::Workspace,
+};
+use ratatui::{Terminal, backend::TestBackend, buffer::Buffer};
+use time::OffsetDateTime;
+
+const COLUMNS: u16 = 120;
+const ROWS: u16 = 28;
+const COMPACT_COLUMNS: u16 = 58;
+const SIDEBAR_WIDTH: u16 = 24;
+const CHAT_LEFT: u16 = 75;
+
+#[test]
+fn prefix_selects_adjacent_panes_and_zooms_only_the_work_area() {
+    let mut workspace = Workspace::default();
+    let initial = draw(&workspace, COLUMNS, ROWS);
+    assert_eq!(initial[(SIDEBAR_WIDTH, 0)].symbol(), "┌");
+    assert_eq!(initial[(CHAT_LEFT, 0)].symbol(), "┌");
+    assert!(text(&initial).contains("Hide tree"));
+
+    prefix(&mut workspace, 'l');
+    assert_eq!(
+        draw(&workspace, COLUMNS, ROWS)[(SIDEBAR_WIDTH, 0)].fg,
+        dactyl::theme::ACCENT
+    );
+    prefix(&mut workspace, 'l');
+    assert_eq!(
+        draw(&workspace, COLUMNS, ROWS)[(CHAT_LEFT, 0)].fg,
+        dactyl::theme::ACCENT
+    );
+
+    prefix(&mut workspace, 'z');
+    let zoomed = draw(&workspace, COLUMNS, ROWS);
+    assert!(text(&zoomed).contains("Discover"));
+    assert_eq!(zoomed[(SIDEBAR_WIDTH, 0)].symbol(), "┌");
+    assert_eq!(zoomed[(CHAT_LEFT, 0)].symbol(), "─");
+
+    prefix(&mut workspace, 'z');
+    assert_eq!(
+        draw(&workspace, COLUMNS, ROWS)[(CHAT_LEFT, 0)].symbol(),
+        "┌"
+    );
+    prefix(&mut workspace, 't');
+    let hidden = text(&draw(&workspace, COLUMNS, ROWS));
+    assert!(!hidden.contains("Discover"));
+    assert!(hidden.contains("Show tree"));
+
+    prefix(&mut workspace, 'r');
+    assert!(text(&draw(&workspace, COLUMNS, ROWS)).contains("Hide tree"));
+}
+
+#[test]
+fn resize_moves_the_adjacent_divider_in_normal_and_compact_workspaces() {
+    let mut workspace = Workspace::default();
+    draw(&workspace, COLUMNS, ROWS);
+    prefix(&mut workspace, 'L');
+    let resized = draw(&workspace, COLUMNS, ROWS);
+    assert_eq!(resized[(SIDEBAR_WIDTH + 10, 0)].symbol(), "┌");
+    assert_eq!(resized[(CHAT_LEFT, 0)].symbol(), "┌");
+
+    let compact = draw(&workspace, COMPACT_COLUMNS, ROWS);
+    assert_eq!(compact[(0, 15)].symbol(), "┌");
+    prefix(&mut workspace, 'K');
+    let resized = draw(&workspace, COMPACT_COLUMNS, ROWS);
+    assert_eq!(resized[(0, 5)].symbol(), "┌");
+    prefix(&mut workspace, 'c');
+    prefix(&mut workspace, 'p');
+    let focused = draw(&workspace, COMPACT_COLUMNS, ROWS);
+    assert_eq!(focused[(0, 0)].fg, dactyl::theme::ACCENT);
+    assert!(text(&focused).contains("No saved papers"));
+}
+
+#[test]
+fn prefix_feedback_and_searchable_help_keep_the_workspace_underneath() {
+    let mut workspace = Workspace::default();
+    let initial = draw(&workspace, COLUMNS, ROWS);
+    assert!(text(&initial).contains("Prefix"));
+
+    let _ = workspace.handle_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL));
+    let armed = draw(&workspace, COLUMNS, ROWS);
+    assert_ne!(initial, armed);
+
+    press(&mut workspace, KeyCode::Char('?'));
+    let help = text(&draw(&workspace, COLUMNS, ROWS));
+    assert!(help.contains("Keybindings"));
+    assert!(help.contains("dactyl"));
+
+    press(&mut workspace, KeyCode::Char('/'));
+    for letter in "resize".chars() {
+        press(&mut workspace, KeyCode::Char(letter));
+    }
+    let filtered = text(&draw(&workspace, COLUMNS, ROWS));
+    assert!(filtered.contains("Resize pane"));
+    assert!(!filtered.contains("Cycle pane"));
+
+    press(&mut workspace, KeyCode::Esc);
+    press(&mut workspace, KeyCode::Esc);
+    press(&mut workspace, KeyCode::Char('j'));
+    press(&mut workspace, KeyCode::Enter);
+    let discover = draw(&workspace, COLUMNS, ROWS);
+    assert!(text(&discover).contains("Categories"));
+    assert_eq!(discover[(SIDEBAR_WIDTH, 0)], initial[(SIDEBAR_WIDTH, 0)]);
+}
+
+#[test]
+fn quit_warns_before_discarding_a_chat_draft() {
+    let profile = tempfile::tempdir().unwrap();
+    let pdf = profile.path().join("pdf");
+    std::fs::create_dir(&pdf).unwrap();
+    let id = PaperId::new("2501.01234", NonZeroU32::MIN);
+    std::fs::write(
+        pdf.join(format!("{id}.pdf")),
+        include_bytes!("fixtures/graphics-pages.pdf"),
+    )
+    .unwrap();
+    let mut workspace = Workspace::with_profile(profile.path().join("library"), pdf).unwrap();
+    workspace.open(Paper {
+        id,
+        title: "Parity fixture".to_owned(),
+        authors: vec![],
+        summary: String::new(),
+        categories: vec!["astro-ph.GA".to_owned()],
+        pdf_url: "offline".to_owned(),
+        published_at: OffsetDateTime::UNIX_EPOCH,
+    });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while workspace.active_document().is_none() {
+        workspace.poll();
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+
+    draw(&workspace, COLUMNS, ROWS);
+    prefix(&mut workspace, 'c');
+    for letter in "draft".chars() {
+        press(&mut workspace, KeyCode::Char(letter));
+    }
+    let quit = KeyEvent::new(KeyCode::Char('q'), KeyModifiers::CONTROL);
+    assert_eq!(workspace.handle_key(quit), ControlFlow::Continue(()));
+    assert!(text(&draw(&workspace, COLUMNS, ROWS)).contains("Quit Dactyl?"));
+    press(&mut workspace, KeyCode::Enter);
+    assert!(text(&draw(&workspace, COLUMNS, ROWS)).contains("draft"));
+
+    assert_eq!(workspace.handle_key(quit), ControlFlow::Continue(()));
+    press(&mut workspace, KeyCode::Right);
+    assert_eq!(
+        workspace.handle_key(KeyEvent::from(KeyCode::Enter)),
+        ControlFlow::Break(())
+    );
+}
+
+fn prefix(workspace: &mut Workspace, action: char) {
+    assert_eq!(
+        workspace.handle_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL)),
+        ControlFlow::Continue(())
+    );
+    press(workspace, KeyCode::Char(action));
+}
+
+fn press(workspace: &mut Workspace, key: KeyCode) {
+    assert_eq!(
+        workspace.handle_key(KeyEvent::new(key, KeyModifiers::NONE)),
+        ControlFlow::Continue(())
+    );
+}
+
+fn draw(workspace: &Workspace, width: u16, height: u16) -> Buffer {
+    let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+    terminal.draw(|frame| workspace.draw(frame)).unwrap();
+    terminal.backend().buffer().clone()
+}
+
+fn text(buffer: &Buffer) -> String {
+    buffer
+        .content()
+        .chunks(usize::from(buffer.area.width))
+        .map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[test]
+fn mouse_focus_divider_and_picker_routing_follow_the_rendered_workspace() {
+    use crossterm::event::{MouseButton::Left, MouseEvent, MouseEventKind};
+    use ratatui::layout::Rect;
+
+    let mut workspace = Workspace::default();
+    let screen = Rect::new(0, 0, COLUMNS, ROWS);
+    let click = |kind, column, row| MouseEvent {
+        kind,
+        column,
+        row,
+        modifiers: KeyModifiers::NONE,
+    };
+    draw(&workspace, COLUMNS, ROWS);
+
+    workspace.handle_mouse(click(MouseEventKind::Down(Left), 80, 5), screen);
+    let chat = draw(&workspace, COLUMNS, ROWS);
+    assert_eq!(chat[(CHAT_LEFT, 0)].fg, dactyl::theme::ACCENT);
+
+    workspace.handle_mouse(click(MouseEventKind::Down(Left), CHAT_LEFT, 8), screen);
+    workspace.handle_mouse(click(MouseEventKind::Drag(Left), CHAT_LEFT + 6, 8), screen);
+    workspace.handle_mouse(click(MouseEventKind::Up(Left), CHAT_LEFT + 6, 8), screen);
+    let resized = draw(&workspace, COLUMNS, ROWS);
+    assert_eq!(resized[(CHAT_LEFT + 6, 0)].symbol(), "┌");
+
+    workspace.handle_mouse(click(MouseEventKind::ScrollDown, 6, 7), screen);
+    press(&mut workspace, KeyCode::Enter);
+    let picker = text(&draw(&workspace, COLUMNS, ROWS));
+    assert!(picker.contains("Categories"));
+    workspace.handle_mouse(click(MouseEventKind::Down(Left), 1, 6), screen);
+    assert!(text(&draw(&workspace, COLUMNS, ROWS)).contains("Categories"));
+    press(&mut workspace, KeyCode::Esc);
+    assert_eq!(
+        draw(&workspace, COLUMNS, ROWS)[(CHAT_LEFT + 6, 0)].symbol(),
+        "┌"
+    );
+}
+
+#[test]
+fn prefix_right_replaces_the_library_with_paper_at_compact_sizes() {
+    for (width, height) in [(58, 28), (44, 12)] {
+        let mut workspace = Workspace::default();
+        prefix(&mut workspace, 'r');
+        let tree = text(&draw(&workspace, width, height));
+        assert!(tree.contains("Dashboard"), "{width}x{height}: {tree}");
+
+        prefix(&mut workspace, 'l');
+        let paper = text(&draw(&workspace, width, height));
+        assert!(paper.contains("Saved papers"), "{width}x{height}: {paper}");
+        assert!(!paper.contains("Dashboard"), "{width}x{height}: {paper}");
+    }
+}
+
+#[test]
+fn prefix_n_opens_discover_and_escape_restores_chat_focus() {
+    for (width, height) in [(128, 38), (58, 28)] {
+        let mut workspace = Workspace::default();
+        prefix(&mut workspace, 'p');
+        prefix(&mut workspace, 'c');
+        let chat = draw(&workspace, width, height);
+
+        prefix(&mut workspace, 'n');
+        let discover = text(&draw(&workspace, width, height));
+        assert!(
+            discover.contains("Categories"),
+            "{width}x{height}: {discover}"
+        );
+
+        press(&mut workspace, KeyCode::Esc);
+        assert_eq!(draw(&workspace, width, height), chat);
+    }
+}

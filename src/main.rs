@@ -7,7 +7,10 @@ use std::time::Duration;
 
 use crossterm::{
     SynchronizedUpdate,
-    event::{self, Event},
+    event::{
+        self, DisableFocusChange, DisableMouseCapture, EnableFocusChange, EnableMouseCapture, Event,
+    },
+    execute,
 };
 use dactyl::{
     arxiv::{Client, Completion},
@@ -42,7 +45,14 @@ fn run(
     workspace: &mut Workspace,
     shutdown_requested: &AtomicBool,
 ) -> io::Result<()> {
-    let session = run_events(&mut terminal, workspace, shutdown_requested);
+    let input_mode = InputMode;
+    let session = execute!(
+        terminal.backend_mut(),
+        EnableMouseCapture,
+        EnableFocusChange
+    )
+    .and_then(|_| run_events(&mut terminal, workspace, shutdown_requested));
+    drop(input_mode);
     let cleanup = workspace.stop_pdf_graphics(terminal.backend_mut());
 
     session.and(cleanup)
@@ -83,6 +93,17 @@ fn run_events(
 
                 redraw = true;
             }
+            Event::Mouse(mouse) => {
+                let screen = terminal.get_frame().area();
+                redraw = workspace.handle_mouse(mouse, screen);
+                if workspace.quit_confirmed() {
+                    break;
+                }
+            }
+            Event::FocusLost => {
+                workspace.cancel_pending_input();
+                redraw = true;
+            }
             Event::Resize(_, _) => redraw = true,
             _ => {}
         }
@@ -107,4 +128,13 @@ fn update_discovery(workspace: &mut Workspace, arxiv: &Client) -> bool {
     }
 
     changed
+}
+
+// Match Texo's terminal guard so signal shutdown, errors and unwinding restore input.
+struct InputMode;
+
+impl Drop for InputMode {
+    fn drop(&mut self) {
+        let _ = execute!(io::stdout(), DisableMouseCapture, DisableFocusChange);
+    }
 }
