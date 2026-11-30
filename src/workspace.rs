@@ -331,15 +331,6 @@ impl Workspace {
         view::draw(frame, self);
     }
 
-    pub fn accepts_provider_paste(&self) -> bool {
-        self.assistant.accepts_provider_paste()
-    }
-
-    pub fn handle_provider_paste(&mut self, text: String) -> bool {
-        self.assistant
-            .handle_provider_dialog(crossterm::event::Event::Paste(text), self.screen.get())
-    }
-
     fn overlay_open(&self) -> bool {
         self.discover_open
             || self.shortcuts.is_some()

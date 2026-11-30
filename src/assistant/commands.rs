@@ -45,7 +45,7 @@ pub(super) struct Suggestions {
 impl Suggestions {
     pub(super) fn matching(input: &str) -> Vec<Command> {
         let draft = input.trim();
-        if !draft.starts_with('/') || draft.contains(char::is_whitespace) {
+        if input.contains('\n') || !draft.starts_with('/') || draft.contains(char::is_whitespace) {
             return Vec::new();
         }
 

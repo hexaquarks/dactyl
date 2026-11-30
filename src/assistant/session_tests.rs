@@ -8,6 +8,7 @@ use tokio::sync::oneshot;
 
 use crate::paper::PaperId;
 
+use super::prompt::MAX_QUESTION_BYTES;
 use super::{
     Answer, AnswerFuture, AnswerProgress, Assistant, AssistantError, AssistantPrompt,
     AssistantTransport, PaperEvidence, Passage, Provider, ReplyUpdate,
@@ -57,6 +58,40 @@ impl FakeTransport {
             response.await.unwrap()
         })
     }
+}
+
+#[test]
+fn pasted_question_preserves_whitespace_and_normalizes_terminal_line_breaks() {
+    let (mut assistant, requests) = fake_assistant();
+    let id = version(1);
+    let pages = ["A telescope detected photons.".to_owned()];
+    let paper = evidence(&id, &pages, 1);
+    assistant.select_paper(Some(&id));
+
+    assistant.paste_into_draft("  α\r\n\tβ\rγ\u{7}\n");
+    let expected = "  α\n\tβ\nγ\n";
+    let conversation = assistant.conversation().unwrap();
+    assert_eq!(conversation.draft, expected);
+    assert_eq!(conversation.caret, expected.len());
+
+    key(&mut assistant, paper, KeyCode::Enter, KeyModifiers::NONE);
+    let request = requests.recv_timeout(FIXTURE_TIMEOUT).unwrap();
+    assert_eq!(request.input["question"], expected);
+}
+
+#[test]
+fn rejecting_an_oversized_paste_leaves_the_chat_draft_and_caret_intact() {
+    let (mut assistant, _) = fake_assistant();
+    let id = version(1);
+    assistant.select_paper(Some(&id));
+
+    let draft = "λ";
+    assistant.paste_into_draft(draft);
+    assistant.paste_into_draft(&"x".repeat(MAX_QUESTION_BYTES));
+
+    let conversation = assistant.conversation().unwrap();
+    assert_eq!(conversation.draft, draft);
+    assert_eq!(conversation.caret, draft.len());
 }
 
 #[test]

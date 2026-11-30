@@ -185,7 +185,10 @@ fn validate_turns(turns: &[CompletedTurn], error_kind: io::ErrorKind) -> io::Res
             ));
         }
 
-        let unsafe_question = turn.question.chars().any(char::is_control);
+        let unsafe_question = turn
+            .question
+            .chars()
+            .any(|character| !matches!(character, '\n' | '\t') && character.is_control());
         let unsafe_answer = turn
             .answer
             .chars()
