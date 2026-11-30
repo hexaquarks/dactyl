@@ -25,7 +25,7 @@ mod worker;
 
 use herdr::HerdrPlacement;
 use layout::{DocumentLayout, PageDrag, PageHit, PageKey, Viewport, Zoom};
-use terminal::{GraphicsBackend, PreparedPage, TmuxPassthrough};
+use terminal::{GraphicsBackend, PreparedPage, TmuxPassthrough, UploadCheck};
 pub(crate) use thumbnail::{PdfRevision, Thumbnail, ThumbnailRenderer};
 use worker::RasterJob;
 
@@ -55,6 +55,7 @@ pub struct PageGraphics {
     failed: HashSet<PageKey>,
     can_retry: bool,
     job: Option<RasterJob>,
+    staged_upload: Option<PageKey>,
     retired: Vec<NonZeroU32>,
     herdr_screen: Size,
     herdr_placements: Vec<HerdrPlacement>,
@@ -94,6 +95,7 @@ impl PageGraphics {
             failed: HashSet::new(),
             can_retry: false,
             job: None,
+            staged_upload: None,
             retired: Vec::new(),
             herdr_screen: Size::ZERO,
             herdr_placements: Vec::new(),
@@ -233,6 +235,7 @@ impl PageGraphics {
 
     pub fn is_pending(&self) -> bool {
         self.job.is_some()
+            || (self.staged_upload.is_some() && !self.occluded && !self.displayed_area.is_empty())
     }
 
     pub fn clear(&mut self) {
@@ -242,6 +245,7 @@ impl PageGraphics {
         self.wheel_anchor = None;
         self.painted_area = Rect::ZERO;
         self.displayed_area = Rect::ZERO;
+        self.staged_upload = None;
         self.end_drag();
         self.retry();
         self.rasters.clear();
@@ -322,11 +326,7 @@ impl PageGraphics {
             .iter()
             .any(|slice| self.failed.contains(&slice.key));
 
-        if desired
-            .slices
-            .iter()
-            .all(|slice| self.prepared.contains(&slice.key))
-        {
+        if self.can_present(&desired) {
             self.displayed = Some(desired);
         }
 
@@ -340,6 +340,36 @@ impl PageGraphics {
         }
 
         status
+    }
+
+    fn can_present(&mut self, desired: &Viewport) -> bool {
+        if desired.slices.iter().any(|slice| {
+            self.staged_upload == Some(slice.key) || !self.prepared.contains(&slice.key)
+        }) {
+            return false;
+        }
+
+        // During a seam scroll, keep the already visible pages in place while
+        // tmux forwards the new bitmap and checks for discarded output.
+        let same_size = self
+            .displayed
+            .as_ref()
+            .is_some_and(|displayed| displayed.size == desired.size);
+        if same_size
+            && desired.slices.len() > 1
+            && let Some(incoming) = desired.slices.iter().find(|slice| {
+                self.prepared
+                    .peek(&slice.key)
+                    .is_some_and(PreparedPage::needs_staged_upload)
+            })
+        {
+            if self.staged_upload.is_none() {
+                self.staged_upload = Some(incoming.key);
+            }
+            return false;
+        }
+
+        true
     }
 
     fn paint_displayed(&mut self, frame: &mut Frame, area: Rect) -> GraphicsStatus {
@@ -436,6 +466,9 @@ impl PageGraphics {
             .collect();
 
         for key in evicted {
+            if self.staged_upload == Some(key) {
+                self.staged_upload = None;
+            }
             if let Some(id) = self.prepared.pop(&key).and_then(|page| page.uploaded_id()) {
                 self.retired.push(id);
             }
@@ -504,6 +537,16 @@ impl PageGraphics {
 
     /// Called in the synchronized frame after Ratatui publishes the terminal buffer.
     pub fn flush(&mut self, writer: &mut impl Write) -> io::Result<()> {
+        if !self.occluded
+            && !self.displayed_area.is_empty()
+            && let Some(key) = self.staged_upload
+        {
+            self.prepared
+                .peek_mut(&key)
+                .expect("staged page retained")
+                .stage_upload(writer)?;
+        }
+
         if matches!(self.backend, GraphicsBackend::Herdr(_)) {
             self.flush_herdr_placements(writer)?;
         }
@@ -550,24 +593,25 @@ impl PageGraphics {
         Ok(())
     }
 
-    pub(crate) fn recover_uploads(&mut self, writer: &mut impl Write) -> io::Result<()> {
+    pub(crate) fn recover_uploads(&mut self, writer: &mut impl Write) -> io::Result<bool> {
         // A failed turn disables pointer hits while the previous PDF stays visible.
         if self.occluded || self.displayed_area.is_empty() {
-            return Ok(());
+            return Ok(false);
         }
 
         let GraphicsBackend::Kitty(terminal) = &self.backend else {
-            return Ok(());
+            return Ok(false);
         };
         if terminal.recovery_client.is_none() {
-            return Ok(());
+            return Ok(false);
         }
 
         let Some(displayed) = &self.displayed else {
-            return Ok(());
+            return Ok(false);
         };
         let now = Instant::now();
         let mut replayed = false;
+        let mut staging_finished = false;
 
         for slice in &displayed.slices {
             if slice.area(self.displayed_area).is_empty() {
@@ -575,7 +619,27 @@ impl PageGraphics {
             }
 
             if let Some(page) = self.prepared.peek_mut(&slice.key) {
-                replayed |= page.recover_upload(writer, now)?;
+                replayed |= page.check_upload(writer, now)? == UploadCheck::Replayed;
+            }
+        }
+
+        if let Some(key) = self.staged_upload {
+            let page = self.prepared.peek_mut(&key).expect("staged page retained");
+            match page.check_upload(writer, now)? {
+                UploadCheck::Waiting => {}
+                UploadCheck::Replayed => replayed = true,
+                UploadCheck::Settled => {
+                    self.staged_upload = None;
+                    staging_finished = true;
+                }
+                UploadCheck::Failed => {
+                    self.staged_upload = None;
+                    if let Some(id) = self.prepared.pop(&key).and_then(|page| page.uploaded_id()) {
+                        self.retired.push(id);
+                    }
+                    self.failed.insert(key);
+                    staging_finished = true;
+                }
             }
         }
 
@@ -583,7 +647,7 @@ impl PageGraphics {
             writer.flush()?;
         }
 
-        Ok(())
+        Ok(staging_finished)
     }
 
     pub fn shutdown(&mut self, writer: &mut impl Write) -> io::Result<()> {

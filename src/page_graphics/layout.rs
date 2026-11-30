@@ -56,6 +56,7 @@ pub(super) struct ColumnCrop {
 
 #[derive(Clone, Debug)]
 pub(super) struct Viewport {
+    pub(super) size: Size,
     pub(super) position: ReadingPosition,
     pub(super) percent: u16,
     pub(super) slices: Vec<PageSlice>,
@@ -191,6 +192,7 @@ impl DocumentLayout {
 
         let percent = self.pages[position.page - 1].percent;
         Viewport {
+            size: self.area,
             position,
             percent,
             slices,

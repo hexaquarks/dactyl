@@ -102,7 +102,10 @@ fn run_events(
                 redraw = false;
             }
 
-            workspace.recover_pdf_uploads(terminal.backend_mut())?;
+            if workspace.recover_pdf_uploads(terminal.backend_mut())? {
+                redraw = true;
+                continue;
+            }
 
             let poll_interval = if workspace.pdf_graphics_pending() {
                 GRAPHICS_POLL_INTERVAL

@@ -243,7 +243,68 @@ pub(super) enum PreparedPage {
     Fixed(SlicedProtocol),
 }
 
+#[derive(PartialEq, Eq)]
+pub(super) enum UploadCheck {
+    Waiting,
+    Replayed,
+    Settled,
+    Failed,
+}
+
 impl PreparedPage {
+    pub(super) fn needs_staged_upload(&self) -> bool {
+        matches!(
+            self,
+            Self::Kitty {
+                uploaded: false,
+                recovery: Some(_),
+                ..
+            }
+        )
+    }
+
+    pub(super) fn stage_upload(&mut self, writer: &mut impl Write) -> io::Result<()> {
+        let Self::Kitty {
+            protocol,
+            uploaded,
+            recovery,
+            ..
+        } = self
+        else {
+            return Ok(());
+        };
+        if *uploaded {
+            return Ok(());
+        }
+
+        let Some(watch) = recovery.as_mut() else {
+            return Ok(());
+        };
+        let Some(discarded) = watch.client.discarded_output() else {
+            // The original viewer is gone. Leave the first upload to the
+            // regular draw path for configurations without discard reporting.
+            *recovery = None;
+            return Ok(());
+        };
+
+        // Ratatui-image exposes the transfer as a prefix on the first cell.
+        // Render that cell off-screen so the current viewport can stay visible.
+        let area = Rect::new(0, 0, 1, 1);
+        let mut buffer = Buffer::empty(area);
+        SlicedImage::new(protocol, (0, 0).into()).render(area, &mut buffer);
+        let symbol = buffer[area.as_position()].symbol();
+        let (sequence, _) = symbol
+            .split_once(KITTY_PLACEHOLDER)
+            .expect("Kitty upload precedes the first placeholder");
+
+        // A prior failed upload may have left the decoder waiting for its tail.
+        finish_incomplete_upload(writer)?;
+        writer.write_all(sequence.as_bytes())?;
+        watch.watch_transfer(sequence, discarded);
+        *uploaded = true;
+        Ok(())
+    }
+
     pub(super) fn draw(&mut self, frame: &mut Frame, area: Rect, skip: u16, left: u16) {
         if area.is_empty() {
             return;
@@ -303,17 +364,17 @@ impl PreparedPage {
         )
     }
 
-    pub(super) fn recover_upload(
+    pub(super) fn check_upload(
         &mut self,
         writer: &mut impl Write,
         now: Instant,
-    ) -> io::Result<bool> {
+    ) -> io::Result<UploadCheck> {
         match self {
             Self::Kitty {
                 recovery: Some(recovery),
                 ..
-            } if recovery.check_due(now) => recovery.replay_if_discarded(writer, now),
-            _ => Ok(false),
+            } => recovery.check_upload(writer, now),
+            _ => Ok(UploadCheck::Settled),
         }
     }
 }
@@ -702,35 +763,44 @@ impl UploadRecovery {
 
     fn watch_upload(&mut self, sequence: &str) {
         if let Some(discarded) = self.client.discarded_output() {
-            let now = Instant::now();
-            self.pending = Some(PendingUpload {
-                sequence: sequence.to_owned(),
-                discarded,
-                check_at: now + TMUX_UPLOAD_CHECK_INTERVAL,
-                expires_at: now + TMUX_UPLOAD_RECOVERY_WINDOW,
-                remaining: MAX_TMUX_UPLOAD_REPLAYS,
-                waiting_for_quiet: false,
-            });
+            self.watch_transfer(sequence, discarded);
         }
     }
 
-    fn check_due(&self, now: Instant) -> bool {
-        self.pending
+    fn watch_transfer(&mut self, sequence: &str, discarded: u64) {
+        let now = Instant::now();
+        self.pending = Some(PendingUpload {
+            sequence: sequence.to_owned(),
+            discarded,
+            check_at: now + TMUX_UPLOAD_CHECK_INTERVAL,
+            expires_at: now + TMUX_UPLOAD_RECOVERY_WINDOW,
+            remaining: MAX_TMUX_UPLOAD_REPLAYS,
+            waiting_for_quiet: false,
+        });
+    }
+
+    fn check_upload(&mut self, writer: &mut impl Write, now: Instant) -> io::Result<UploadCheck> {
+        if self
+            .pending
             .as_ref()
-            .is_some_and(|pending| now >= pending.check_at)
-    }
-
-    fn replay_if_discarded(&mut self, writer: &mut impl Write, now: Instant) -> io::Result<bool> {
-        let Some(mut pending) = self.pending.take() else {
-            return Ok(false);
-        };
-        if now >= pending.expires_at {
-            return Ok(false);
+            .is_some_and(|pending| now < pending.check_at)
+        {
+            return Ok(UploadCheck::Waiting);
         }
 
-        let Some(discarded) = self.client.discarded_output() else {
-            return Ok(false);
+        let Some(mut pending) = self.pending.take() else {
+            return Ok(UploadCheck::Settled);
         };
+        let Some(discarded) = self.client.discarded_output() else {
+            return Ok(UploadCheck::Failed);
+        };
+        if discarded == pending.discarded && !pending.waiting_for_quiet {
+            return Ok(UploadCheck::Settled);
+        }
+        if now >= pending.expires_at || pending.remaining == 0 {
+            return Ok(UploadCheck::Failed);
+        }
+
         if discarded != pending.discarded {
             // Sending another large upload while tmux is still discarding
             // output makes it take longer for the client to catch up.
@@ -738,22 +808,17 @@ impl UploadRecovery {
             pending.waiting_for_quiet = true;
             pending.check_at = now + TMUX_UPLOAD_CHECK_INTERVAL;
             self.pending = Some(pending);
-            return Ok(false);
-        }
-        if !pending.waiting_for_quiet {
-            return Ok(false);
+            return Ok(UploadCheck::Waiting);
         }
 
         finish_incomplete_upload(writer)?;
         writer.write_all(pending.sequence.as_bytes())?;
         pending.remaining -= 1;
-        if pending.remaining > 0 {
-            pending.waiting_for_quiet = false;
-            pending.check_at = now + TMUX_UPLOAD_CHECK_INTERVAL;
-            self.pending = Some(pending);
-        }
+        pending.waiting_for_quiet = false;
+        pending.check_at = Instant::now() + TMUX_UPLOAD_CHECK_INTERVAL;
+        self.pending = Some(pending);
 
-        Ok(true)
+        Ok(UploadCheck::Replayed)
     }
 }
 
