@@ -220,17 +220,21 @@ impl Assistant {
     }
 
     fn handle_command(&mut self, key: KeyEvent) -> bool {
-        if key.modifiers != KeyModifiers::NONE {
-            return false;
-        }
+        let code = match (key.code, key.modifiers) {
+            (KeyCode::Char('n'), KeyModifiers::CONTROL) => KeyCode::Down,
+            (KeyCode::Char('p'), KeyModifiers::CONTROL) => KeyCode::Up,
+            (code, KeyModifiers::NONE) => code,
+            _ => return false,
+        };
 
         let draft = self.command_draft();
         let is_command = draft.trim_start().starts_with('/');
         let menu_open = self.suggestions.open(draft);
-        match key.code {
+
+        match code {
             KeyCode::Up | KeyCode::Down if menu_open => {
                 let draft = draft.to_owned();
-                self.suggestions.advance(&draft, key.code == KeyCode::Down);
+                self.suggestions.advance(&draft, code == KeyCode::Down);
             }
             KeyCode::Esc if menu_open => self.suggestions.dismiss(),
             KeyCode::Tab if menu_open => {

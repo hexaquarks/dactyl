@@ -65,8 +65,8 @@ impl SubjectTree {
             KeyCode::Down | KeyCode::Char('j') => self.move_cursor(true),
             KeyCode::Home => self.cursor = self.visible(&self.filter).first().copied(),
             KeyCode::End => self.cursor = self.visible(&self.filter).last().copied(),
-            KeyCode::Left => self.collapse_or_go_to_parent(),
-            KeyCode::Right => {
+            KeyCode::Left | KeyCode::Char('h') => self.collapse_or_go_to_parent(),
+            KeyCode::Right | KeyCode::Char('l') => {
                 if let Some(index) = self.cursor
                     && self.node(index).kind != Kind::Subject
                 {

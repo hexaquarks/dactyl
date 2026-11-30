@@ -39,10 +39,12 @@ const BINDINGS: &[(&str, &str, &str)] = &[
         "Switch between chat and Markdown notes",
     ),
     ("Library", "↑/↓ or j/k", "Move tree selection"),
+    ("Library", "←/→ or h/l", "Collapse or expand subject"),
     ("Library", "Enter", "Open selection or toggle subject"),
     ("Library", "prefix+n / Ctrl+D", "Open Discover"),
-    ("Paper", "←/→ or PgUp/PgDn", "Turn page"),
-    ("Paper", "↑/↓", "Scroll page"),
+    ("Discover", "←/→ or h/l", "Navigate category branches"),
+    ("Paper", "←/→, PgUp/PgDn or h/l", "Turn page"),
+    ("Paper", "↑/↓ or j/k", "Scroll page"),
     ("Paper", "s", "Save paper"),
     ("Paper", "r / Esc", "Retry / return to results or library"),
     ("Chat", "←/→", "Change level with empty draft"),
@@ -50,6 +52,16 @@ const BINDINGS: &[(&str, &str, &str)] = &[
     ("Chat", "↑/↓", "Scroll transcript"),
     ("Chat", "Enter", "Send question"),
     ("Chat", "Ctrl+E", "Explain current PDF page"),
+    (
+        "Pickers and slash suggestions",
+        "↓ or Ctrl+N",
+        "Select next item",
+    ),
+    (
+        "Pickers and slash suggestions",
+        "↑ or Ctrl+P",
+        "Select previous item",
+    ),
     ("Notes", "Ctrl+S", "Save notes now or retry"),
 ];
 
