@@ -169,6 +169,7 @@ impl Workspace {
         match command {
             'h' | 'j' | 'k' | 'l' => self.select_directional_pane(command, screen),
             'H' | 'J' | 'K' | 'L' => self.resize_directional_pane(command, screen),
+            '=' => self.reset_pane_sizes(),
             'c' => self.cycle_pane(false),
             'm' => self.toggle_notes(),
             'p' => self.focus_pane(Focus::Content),
