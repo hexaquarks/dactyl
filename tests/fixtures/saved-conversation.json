@@ -1,0 +1,15 @@
+{
+  "paper_id": { "arxiv_id": "astro-ph/0601001", "version": 2 },
+  "turns": [
+    {
+      "question": "What does the simulation show?",
+      "answer": "The measured signal increases with **density**.\n[PDF p. 1] [PDF p. 3]\n\nEvidence limit\nThe PDF does not report the uncertainty.",
+      "cited_pages": [1, 3]
+    },
+    {
+      "question": "What is the uncertainty?",
+      "answer": "Evidence limit\nThe PDF does not give an uncertainty estimate.",
+      "cited_pages": []
+    }
+  ]
+}
