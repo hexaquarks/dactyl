@@ -22,7 +22,7 @@ mod thumbnail;
 mod worker;
 
 use layout::{DocumentLayout, PageDrag, PageHit, PageKey, Viewport, Zoom};
-use terminal::{GraphicsBackend, PreparedPage};
+use terminal::{GraphicsBackend, PreparedPage, TmuxPassthrough};
 pub(crate) use thumbnail::{Thumbnail, ThumbnailRenderer};
 use worker::RasterJob;
 
@@ -52,6 +52,7 @@ pub struct PageGraphics {
     can_retry: bool,
     job: Option<RasterJob>,
     retired: Vec<NonZeroU32>,
+    _tmux_passthrough: Option<TmuxPassthrough>,
 }
 
 impl Default for PageGraphics {
@@ -63,7 +64,12 @@ impl Default for PageGraphics {
 impl PageGraphics {
     /// Probe before the event loop starts reading terminal input.
     pub fn detect() -> Self {
-        Self::with_backend(GraphicsBackend::detect())
+        let (backend, tmux_passthrough) = GraphicsBackend::detect();
+
+        Self {
+            _tmux_passthrough: tmux_passthrough,
+            ..Self::with_backend(backend)
+        }
     }
 
     fn with_backend(backend: GraphicsBackend) -> Self {
@@ -82,6 +88,7 @@ impl PageGraphics {
             can_retry: false,
             job: None,
             retired: Vec::new(),
+            _tmux_passthrough: None,
         }
     }
 

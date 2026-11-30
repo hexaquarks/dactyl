@@ -10,6 +10,7 @@ import re
 import select
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -504,6 +505,95 @@ def test_tmux_passthrough(binary, profile):
             subprocess.run([*base, "kill-server"], capture_output=True)
 
 
+@contextmanager
+def ghostty_tmux_session(binary, profile):
+    base = ["tmux", "-L", f"dactyl-ghostty-{os.getpid()}", "-f", "/dev/null"]
+    environment = terminal_environment("xterm-ghostty")
+    environment["TERM_PROGRAM"] = "ghostty"
+    pid_file = profile / "pid"
+    record_pid = f"echo $$ > {shlex.quote(str(pid_file))}"
+    app = shlex.join([str(binary), str(profile)])
+    run_dactyl = shlex.join(["sh", "-c", f"{record_pid}; exec {app}"])
+    command = f"echo READY; read start; {run_dactyl}; echo DACTYL_EXIT=$?; read end"
+
+    try:
+        with run_in_pty([*base, "new-session", "-s", "graphics", command],
+                        environment, rows=20, columns=108) as (terminal, _):
+            terminal.wait(b"READY")
+            yield terminal, base, pid_file
+    finally:
+        subprocess.run([*base, "kill-server"], capture_output=True)
+
+
+def assert_default_tmux_global_option(base):
+    value = subprocess.check_output(
+        [*base, "show-options", "-gv", "allow-passthrough"], text=True, timeout=TIMEOUT,
+    )
+    assert value.strip() == "off"
+
+
+def test_ghostty_tmux_forwards_the_direct_page_raster(binary, profile):
+    create_profile(profile, source="physical-pages.pdf")
+    # The default tmux status bar occupies one terminal row.
+    with launch(binary, profile, rows=19, columns=108) as direct:
+        direct_page = direct.image()
+        direct.quit()
+
+    with ghostty_tmux_session(binary, profile) as (terminal, base, _):
+        assert_default_tmux_global_option(base)
+        assert_tmux_passthrough(base, "off", inherited=True)
+        terminal.send(b"\r")
+
+        startup = terminal.wait(lambda data: PROBE in data or b"astro-ph.GA" in data)
+        assert PROBE in startup, "Default Ghostty/tmux startup skipped the graphics probe"
+        terminal.send(KITTY_REPLY)
+        terminal.wait(b"astro-ph.GA")
+        terminal.send(FOCUS_PDF + b"\r")
+
+        frame = terminal.wait(lambda data: graphic(data, frame_end=KITTY_PLACEHOLDER))
+        assert graphic(frame, frame_end=KITTY_PLACEHOLDER) == direct_page
+        assert_tmux_passthrough(base, "all", inherited=False)
+        assert_default_tmux_global_option(base)
+
+        terminal.send(b"q")
+        terminal.wait(b"DACTYL_EXIT=0")
+        assert_tmux_passthrough(base, "off", inherited=True)
+        assert_default_tmux_global_option(base)
+
+
+def test_ghostty_tmux_interrupt_restores_pane_inheritance(binary, profile):
+    create_profile(profile)
+    with ghostty_tmux_session(binary, profile) as (terminal, base, pid_file):
+        terminal.send(b"\r")
+        terminal.wait(PROBE)
+        terminal.send(KITTY_REPLY)
+        terminal.wait(b"astro-ph.GA")
+        assert_tmux_passthrough(base, "all", inherited=False)
+
+        os.kill(int(pid_file.read_text()), signal.SIGINT)
+        terminal.wait(b"DACTYL_EXIT=")
+        assert_tmux_passthrough(base, "off", inherited=True)
+        assert_default_tmux_global_option(base)
+
+
+def test_ghostty_tmux_failed_probe_restores_pane_inheritance(binary, profile):
+    create_profile(profile)
+    with ghostty_tmux_session(binary, profile) as (terminal, base, _):
+        terminal.send(b"\r")
+        terminal.wait(PROBE)
+        terminal.send(STATUS_REPLY)
+        terminal.wait(b"astro-ph.GA")
+
+        assert_tmux_passthrough(base, "off", inherited=True)
+        assert_default_tmux_global_option(base)
+        terminal.send(FOCUS_PDF + b"\r")
+        fallback = terminal.wait("▀".encode())
+        assert graphic(fallback, frame_end=KITTY_PLACEHOLDER) is None
+
+        terminal.send(b"q")
+        terminal.wait(b"DACTYL_EXIT=0")
+
+
 def test_tmux_background_preserves_sibling_options(binary, profile):
     create_profile(profile)
     base = ["tmux", "-L", f"dactyl-pdf-pty-{os.getpid()}-background", "-f", "/dev/null"]
@@ -568,7 +658,16 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="dactyl-pdf-pty-") as temporary:
         directory = Path(temporary)
         runner = build_fixture_runner(directory)
-        tmux_tests = (test_tmux_passthrough, test_tmux_background_preserves_sibling_options)
+        ghostty_tmux_tests = (
+            test_ghostty_tmux_forwards_the_direct_page_raster,
+            test_ghostty_tmux_interrupt_restores_pane_inheritance,
+            test_ghostty_tmux_failed_probe_restores_pane_inheritance,
+        )
+        tmux_tests = (
+            test_tmux_passthrough,
+            test_tmux_background_preserves_sibling_options,
+            *ghostty_tmux_tests,
+        )
         tests = (
             test_retry,
             test_resume,
@@ -589,6 +688,14 @@ if __name__ == "__main__":
             if test in tmux_tests and not shutil.which("tmux"):
                 print(f"{test.__name__} skipped. tmux is unavailable.")
                 continue
+
+            if test in ghostty_tmux_tests:
+                infocmp = shutil.which("infocmp")
+                if not infocmp or subprocess.run(
+                    [infocmp, "-x", "xterm-ghostty"], capture_output=True, check=False,
+                ).returncode:
+                    print(f"{test.__name__} skipped. xterm-ghostty terminfo is unavailable.")
+                    continue
 
             test(runner, directory / test.__name__)
             print(f"{test.__name__} passed")
