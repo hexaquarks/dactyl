@@ -16,11 +16,21 @@ const OVERLAY: Color = Color::Rgb(108, 112, 134);
 pub(crate) struct ListRows {
     starts: Vec<usize>,
     height: usize,
+    trailing_gap: usize,
     last_start: usize,
 }
 
 impl ListRows {
     pub(crate) fn new(heights: impl IntoIterator<Item = usize>, height: u16) -> Self {
+        Self::with_trailing_gap(heights, height, 0)
+    }
+
+    /// Include inter-record spacing in the row heights while letting the last visible gap fall below the list.
+    pub(crate) fn with_trailing_gap(
+        heights: impl IntoIterator<Item = usize>,
+        height: u16,
+        trailing_gap: usize,
+    ) -> Self {
         let mut starts = vec![0];
         let mut total = 0;
         for rows in heights {
@@ -29,13 +39,14 @@ impl ListRows {
         }
 
         let height = usize::from(height);
-        let overflow = total.saturating_sub(height);
+        let overflow = total.saturating_sub(height + trailing_gap);
         let last_start = starts
             .partition_point(|&row| row < overflow)
             .min(starts.len().saturating_sub(2));
         Self {
             starts,
             height,
+            trailing_gap,
             last_start,
         }
     }
@@ -56,7 +67,7 @@ impl ListRows {
     }
 
     fn total(&self) -> usize {
-        self.starts[self.starts.len() - 1]
+        self.starts[self.starts.len() - 1].saturating_sub(self.trailing_gap)
     }
 
     fn window(&self, offset: usize, selected: Option<usize>) -> Range<usize> {
@@ -71,7 +82,7 @@ impl ListRows {
         if let Some(index) = selected.filter(|&index| index >= end) {
             // Skip just enough complete records to reveal the selection.
             let end = index + 1;
-            let first_row = self.starts[end].saturating_sub(self.height);
+            let first_row = self.starts[end].saturating_sub(self.height + self.trailing_gap);
             start = self.starts[..end]
                 .partition_point(|&row| row < first_row)
                 .min(self.last_start);
@@ -84,7 +95,7 @@ impl ListRows {
     }
 
     fn end_from(&self, start: usize) -> usize {
-        let bottom = self.starts[start] + self.height;
+        let bottom = self.starts[start] + self.height + self.trailing_gap;
         self.starts.partition_point(|&row| row <= bottom) - 1
     }
 
@@ -186,7 +197,6 @@ fn scaled(value: usize, scale: usize, total: usize) -> usize {
 #[derive(Default)]
 pub(crate) struct ListScroll {
     start: usize,
-    pointer_positioned: bool,
     bar: Option<Scrollbar>,
     grab: Option<Grab>,
 }
@@ -206,20 +216,6 @@ impl ListScroll {
         rows.window(self.start, selected)
     }
 
-    /// Keep selection-driven lists anchored to the start until the pointer moves the window.
-    pub(crate) fn visible_from_selection(
-        &self,
-        rows: &ListRows,
-        selected: Option<usize>,
-    ) -> Range<usize> {
-        let start = if self.pointer_positioned {
-            self.start
-        } else {
-            0
-        };
-        rows.window(start, selected)
-    }
-
     pub(crate) fn draw(
         &mut self,
         frame: &mut Frame,
@@ -233,7 +229,6 @@ impl ListScroll {
         if let Some(bar) = &next {
             bar.draw(frame, focused);
         } else {
-            self.pointer_positioned = false;
             self.cancel_drag();
         }
         self.bar = next;
@@ -293,7 +288,6 @@ impl ListScroll {
         };
 
         self.start = window.start;
-        self.pointer_positioned = true;
         Some(Scroll::To(window))
     }
 }
@@ -309,6 +303,23 @@ pub(crate) fn clamp_selection(selected: usize, window: &Range<usize>) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_card_keeps_its_pixels_visible_when_only_its_trailing_gap_overflows() {
+        let area = Rect::new(0, 0, 50, 20);
+        let fits = ListRows::with_trailing_gap([7; 3], area.height, 1);
+        assert_eq!(fits.window(0, Some(2)), 0..3);
+        assert_eq!(fits.body(area), area);
+
+        let overflows = ListRows::with_trailing_gap([7; 5], area.height, 1);
+        assert_eq!(overflows.window(0, Some(0)), 0..3);
+        assert_eq!(overflows.window(0, Some(4)), 2..5);
+        assert_eq!(overflows.body(area).width, area.width - 1);
+
+        let two_cards = ListRows::with_trailing_gap([7; 5], 13, 1);
+        assert_eq!(two_cards.window(0, Some(0)), 0..2);
+        assert_eq!(two_cards.window(0, Some(4)), 3..5);
+    }
 
     #[test]
     fn wrapped_records_shorten_the_thumb_and_keep_both_ends_aligned() {

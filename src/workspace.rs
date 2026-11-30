@@ -114,7 +114,7 @@ impl Workspace {
         let pane_sizes = PaneSizes::load(&sizes_path);
 
         Ok(Self {
-            dashboard: library::Dashboard::new(library_dir, sizes_path, pane_sizes)?,
+            dashboard: library::Dashboard::new(library_dir, sizes_path, pane_sizes, cache.clone())?,
             pane_sizes,
             pdf_loads: Some(PdfLoads::new(cache)),
             discovery,
@@ -137,11 +137,15 @@ impl Workspace {
             .preview
             .get_mut()
             .set_renderer(graphics.thumbnail_renderer());
+        self.dashboard
+            .thumbnails
+            .get_mut()
+            .set_renderer(graphics.thumbnail_renderer());
         *self.graphics.get_mut() = graphics;
     }
 
     pub fn pdf_graphics_pending(&self) -> bool {
-        self.graphics.borrow().is_pending()
+        self.graphics.borrow().is_pending() || self.dashboard.thumbnails.borrow().is_pending()
     }
 
     pub fn assistant_reply_pending(&self) -> bool {
@@ -150,7 +154,8 @@ impl Workspace {
 
     pub fn flush_pdf_graphics(&mut self, writer: &mut impl Write) -> io::Result<()> {
         self.graphics.get_mut().flush_retired(writer)?;
-        self.discovery.preview.get_mut().flush_retired(writer)
+        self.discovery.preview.get_mut().flush_retired(writer)?;
+        self.dashboard.thumbnails.get_mut().flush_retired(writer)
     }
 
     /// Record the reading position after the terminal publishes the frame.
@@ -171,7 +176,9 @@ impl Workspace {
     pub fn stop_pdf_graphics(&mut self, writer: &mut impl Write) -> io::Result<()> {
         let reader = self.graphics.get_mut().shutdown(writer);
         let preview = self.discovery.preview.get_mut().shutdown(writer);
-        reader.and(preview)
+        let thumbnails = self.dashboard.thumbnails.get_mut().shutdown(writer);
+
+        reader.and(preview).and(thumbnails)
     }
 
     /// Open a paper in the reading workspace.
@@ -222,6 +229,7 @@ impl Workspace {
             preview.hide();
         }
         let preview_changed = preview.poll(now);
+        let thumbnails_changed = self.dashboard.thumbnails.get_mut().poll();
         let graphics_changed = self.graphics.get_mut().poll();
         let reader_changed = self.poll_reader();
 
@@ -233,6 +241,7 @@ impl Workspace {
 
         dashboard_changed
             || preview_changed
+            || thumbnails_changed
             || reader_changed
             || graphics_changed
             || assistant_changed

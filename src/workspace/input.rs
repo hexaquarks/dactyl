@@ -153,7 +153,6 @@ impl Workspace {
 
     pub(super) fn selected_library_paper(&self) -> Option<&Paper> {
         match self.focus.get() {
-            Focus::Navigation => self.sidebar.selected_paper(&self.dashboard),
             Focus::Content if self.reader.is_none() => self.dashboard.selected_paper(),
             _ => None,
         }
@@ -207,20 +206,20 @@ impl Workspace {
     fn handle_tree_key(&mut self, code: KeyCode) {
         if code == KeyCode::Char('r') && self.dashboard.can_retry() {
             self.dashboard.handle_key(code);
-        } else if let Some(action) = self.sidebar.handle_key(code, &self.dashboard) {
+        } else if let Some(action) = self.sidebar.handle_key(code, self.dashboard.subjects()) {
             self.apply_sidebar_action(action);
         }
     }
 
     fn apply_sidebar_action(&mut self, action: sidebar::Action) {
         match action {
-            sidebar::Action::Dashboard => {
+            sidebar::Action::Dashboard(subject) => {
                 self.close_reader();
+                self.dashboard.show_subject(subject);
                 self.return_to_discover = false;
                 self.focus_pane(Focus::Content);
             }
             sidebar::Action::Discover => self.show_discovery(),
-            sidebar::Action::OpenPaper(paper) => self.open(paper),
         }
     }
 
@@ -246,8 +245,8 @@ impl Workspace {
     }
 
     fn cancel_list_drags(&mut self) {
-        self.sidebar.scroll.get_mut().cancel_drag();
-        self.dashboard.scroll.get_mut().cancel_drag();
+        self.sidebar.cancel_scroll_drag();
+        self.dashboard.cancel_scroll_drag();
         self.discovery.cancel_drag();
         self.assistant.cancel_list_drag();
         if let Some(help) = &mut self.shortcuts {
@@ -259,6 +258,11 @@ impl Workspace {
     pub fn handle_mouse(&mut self, mouse: MouseEvent, screen: Rect) -> bool {
         let prefix_was_armed = self.prefix.armed;
         self.prefix.cancel();
+
+        if matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left)) {
+            self.sidebar.cancel_scroll_drag();
+            self.dashboard.cancel_scroll_drag();
+        }
 
         if self.confirmation.is_some() {
             self.handle_confirmation(Event::Mouse(mouse), screen);
@@ -383,8 +387,8 @@ impl Workspace {
 
         match focus {
             Focus::Navigation => {
-                if self.sidebar.select_at(area, point.y, &self.dashboard)
-                    && let Some(action) = self.sidebar.activate(&self.dashboard)
+                if self.sidebar.select_at(point, self.dashboard.subjects())
+                    && let Some(action) = self.sidebar.activate(self.dashboard.subjects())
                 {
                     self.apply_sidebar_action(action);
                 }
@@ -427,7 +431,7 @@ impl Workspace {
         match focus {
             Focus::Navigation => {
                 self.focus_pane(focus);
-                self.sidebar.move_selection(down, &self.dashboard);
+                self.handle_tree_key(code);
             }
             Focus::Content => {
                 if mouse.modifiers.contains(KeyModifiers::CONTROL)
@@ -500,5 +504,24 @@ impl Workspace {
     /// Mouse and keyboard can both confirm a request to leave the event loop.
     pub fn quit_confirmed(&self) -> bool {
         self.quit_confirmed
+    }
+}
+
+pub(super) fn move_list_selection(
+    key: KeyCode,
+    selected: usize,
+    count: usize,
+    page: usize,
+) -> usize {
+    let last = count.saturating_sub(1);
+    let page = page.max(1);
+    match key {
+        KeyCode::Up | KeyCode::Char('k') => selected.saturating_sub(1),
+        KeyCode::Down | KeyCode::Char('j') => selected.saturating_add(1).min(last),
+        KeyCode::PageUp => selected.saturating_sub(page),
+        KeyCode::PageDown => selected.saturating_add(page).min(last),
+        KeyCode::Home => 0,
+        KeyCode::End => last,
+        _ => selected,
     }
 }

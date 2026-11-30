@@ -188,10 +188,11 @@ pub(super) fn draw(frame: &mut Frame, workspace: &Workspace) {
         .borrow_mut()
         .set_occluded(workspace.overlay_open() || layout.paper.is_empty());
 
+    workspace.dashboard.begin_frame();
     workspace.sidebar.draw(
         frame,
         layout.tree,
-        &workspace.dashboard,
+        workspace.dashboard.subjects(),
         workspace.focus.get() == Focus::Navigation,
     );
     draw_paper(frame, &layout, workspace);
@@ -257,12 +258,14 @@ fn draw_pane_border(frame: &mut Frame, area: Rect, focused: bool) -> Rect {
 fn draw_paper(frame: &mut Frame, layout: &WorkspaceLayout, workspace: &Workspace) {
     let area = layout.paper;
     if area.is_empty() {
+        workspace.dashboard.hide();
         return;
     }
 
     let focused = workspace.focus.get() == Focus::Content;
     let inner = draw_pane_border(frame, area, focused);
     if let Some(reader) = &workspace.reader {
+        workspace.dashboard.hide();
         let stacked_above_chat = !layout.chat.is_empty() && area.bottom() == layout.chat.y;
         reader.draw(
             frame,
@@ -272,8 +275,19 @@ fn draw_paper(frame: &mut Frame, layout: &WorkspaceLayout, workspace: &Workspace
             &mut workspace.graphics.borrow_mut(),
         );
     } else {
-        let content = draw_title(frame, inner, library::TITLE, focused);
-        workspace.dashboard.draw(frame, content, focused);
+        let title = workspace
+            .dashboard
+            .subject()
+            .map(|subject| format!("{}  /  {subject}", library::TITLE));
+        let content = draw_title(
+            frame,
+            inner,
+            title.as_deref().unwrap_or(library::TITLE),
+            focused,
+        );
+        workspace
+            .dashboard
+            .draw(frame, content, focused, !workspace.overlay_open());
     }
 }
 

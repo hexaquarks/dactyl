@@ -9,7 +9,7 @@ use tempfile::NamedTempFile;
 use crate::paper::{Paper, PaperId};
 use crate::paper_files;
 
-const UNCATEGORIZED: &str = "Uncategorized";
+pub(crate) const UNCATEGORIZED: &str = "Uncategorized";
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct ReadingPosition {

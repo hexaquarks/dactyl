@@ -11,6 +11,7 @@ use ratatui::{
     Terminal,
     backend::TestBackend,
     layout::{Position, Rect},
+    style::Color,
 };
 use tempfile::TempDir;
 use time::OffsetDateTime;
@@ -84,26 +85,37 @@ fn vim_reader_keys_turn_pages_and_scroll_at_document_bounds() {
 }
 
 #[test]
-fn vim_library_keys_collapse_and_expand_the_focused_subject() {
+fn vim_library_keys_expand_categories_and_open_a_filtered_dashboard() {
     let profile = TestProfile::new();
     let paper = profile.paper("Galaxy paper", 1);
     Library::new(profile.library_dir())
         .save(paper, ReadingPosition::default())
         .unwrap();
     let mut workspace = profile.workspace();
-    wait_for_screen(&mut workspace, "Galaxy paper");
+    wait_for_screen(&mut workspace, "▸ Categories");
 
     press(&mut workspace, KeyCode::Char('j'));
     press(&mut workspace, KeyCode::Char('j'));
+    press(&mut workspace, KeyCode::Char('l'));
     let expanded = render_at(&workspace, 40, 12);
-    assert!(expanded.contains("▾ astro-ph.CO"), "{expanded}");
+    assert!(expanded.contains("▾ Categories"), "{expanded}");
+    assert!(expanded.contains("astro-ph.CO"), "{expanded}");
 
     press(&mut workspace, KeyCode::Char('h'));
     let collapsed = render_at(&workspace, 40, 12);
-    assert!(collapsed.contains("▸ astro-ph.CO"), "{collapsed}");
+    assert!(collapsed.contains("▸ Categories"), "{collapsed}");
+    assert!(!collapsed.contains("astro-ph.CO"), "{collapsed}");
 
     press(&mut workspace, KeyCode::Char('l'));
     assert_eq!(render_at(&workspace, 40, 12), expanded);
+    press(&mut workspace, KeyCode::Char('j'));
+    press(&mut workspace, KeyCode::Enter);
+    let filtered = render_at(&workspace, 40, 12);
+    assert!(
+        filtered.contains("Saved papers  /  astro-ph.CO"),
+        "{filtered}"
+    );
+    assert!(filtered.contains("Galaxy paper"), "{filtered}");
 }
 
 #[test]
@@ -126,7 +138,7 @@ fn dashboard_reopens_the_saved_version_offline_with_page_and_scroll_position() {
     let dashboard = render(&workspace);
     assert!(dashboard.contains("astro-ph.GA"));
     assert!(dashboard.contains("astro-ph.CO"));
-    assert_eq!(dashboard.matches("Galaxy paper").count(), 2);
+    assert_eq!(dashboard.matches("Galaxy paper").count(), 1);
     drop(workspace);
 
     let saved = Library::new(profile.library_dir()).load().unwrap();
@@ -137,9 +149,8 @@ fn dashboard_reopens_the_saved_version_offline_with_page_and_scroll_position() {
     assert!(position.pdf_scroll_page_rows > position.pdf_scroll_row);
 
     let mut restarted = profile.workspace();
-    wait_for_screen(&mut restarted, "Galaxy paper");
     press(&mut restarted, KeyCode::Tab);
-    press(&mut restarted, KeyCode::Down);
+    wait_for_screen(&mut restarted, "Galaxy paper");
     press(&mut restarted, KeyCode::Enter);
     wait_for_screen(&mut restarted, PAGE_ONE);
 
@@ -217,12 +228,135 @@ fn compact_dashboard_distinguishes_versions_of_a_long_title() {
     }
 
     let mut workspace = profile.workspace();
-    wait_for_screen(&mut workspace, "astro-ph.GA");
     press(&mut workspace, KeyCode::Tab);
+    wait_for_screen(&mut workspace, "astro-ph.GA");
 
-    let screen = render_at(&workspace, 40, 12);
-    assert!(screen.contains("2501.01234v1"));
-    assert!(screen.contains("2501.01234v2"));
+    let first = render_at(&workspace, 40, 12);
+    assert!(first.contains("2501.01234v1"), "{first}");
+    press(&mut workspace, KeyCode::Down);
+    let second = render_at(&workspace, 40, 12);
+    assert!(second.contains("2501.01234v2"), "{second}");
+}
+
+#[test]
+fn dashboard_lists_each_version_once_and_filters_cross_listed_categories() {
+    let profile = TestProfile::new();
+    let library = Library::new(profile.library_dir());
+    let atlas = profile.paper("Atlas of nearby galaxies", 1);
+    for _ in 0..2 {
+        library
+            .save(atlas.clone(), ReadingPosition::default())
+            .unwrap();
+    }
+    let mut second = profile.paper("Binary stars", 2);
+    second.categories = vec!["astro-ph.CO".into()];
+    library.save(second, ReadingPosition::default()).unwrap();
+
+    let mut workspace = profile.workspace();
+    let wide = Rect::new(0, 0, 112, 24);
+    let until = Instant::now() + WAIT_FOR_WORKER;
+    loop {
+        workspace.poll();
+        if render_at(&workspace, wide.width, wide.height).contains("Atlas of nearby galaxies") {
+            break;
+        }
+        assert!(Instant::now() < until);
+        thread::sleep(POLL_INTERVAL);
+    }
+
+    let full = render_at(&workspace, wide.width, wide.height);
+    assert_eq!(
+        full.matches("Atlas of nearby galaxies").count(),
+        1,
+        "{full}"
+    );
+    assert_eq!(full.matches("Binary stars").count(), 1, "{full}");
+
+    let categories = dashboard_label(&workspace, wide, "Categories");
+    click(&mut workspace, wide, categories);
+    let topic = label_in(&workspace, wide, Rect::new(0, 0, 24, 23), "astro-ph.GA");
+    click(&mut workspace, wide, topic);
+    let filtered = render_at(&workspace, wide.width, wide.height);
+    assert_eq!(filtered.matches("Atlas of nearby galaxies").count(), 1);
+    assert!(!filtered.contains("Binary stars"));
+
+    let all = dashboard_label(&workspace, wide, "Dashboard");
+    click(&mut workspace, wide, all);
+    assert!(render_at(&workspace, wide.width, wide.height).contains("Binary stars"));
+}
+
+#[test]
+fn dashboard_refreshes_a_warm_thumbnail_after_the_local_pdf_is_replaced() {
+    let profile = TestProfile::new();
+    let mut workspace = saved_dashboard(&profile, &["Atlas"]);
+    let original = wait_for_thumbnail(&mut workspace, &thumbnail_path(&profile, PDF), None);
+
+    let pdf = profile.cache_dir().join("2501.01234v1.pdf");
+    let replacement = include_bytes!("fixtures/graphics-pages.pdf");
+    fs::write(&pdf, replacement).unwrap();
+
+    let updated = wait_for_thumbnail(
+        &mut workspace,
+        &thumbnail_path(&profile, replacement),
+        Some(&original),
+    );
+    assert_ne!(original, updated);
+}
+
+#[test]
+fn dashboard_disregards_an_older_cover_after_restarting_with_a_replaced_pdf() {
+    let profile = TestProfile::new();
+    let replacement = profile.cache_dir().join("replacement.pdf");
+    let contents = include_bytes!("fixtures/graphics-pages.pdf");
+    fs::write(&replacement, contents).unwrap();
+    fs::File::open(&replacement)
+        .unwrap()
+        .set_modified(std::time::SystemTime::UNIX_EPOCH)
+        .unwrap();
+
+    let mut workspace = saved_dashboard(&profile, &["Atlas"]);
+    let original = wait_for_thumbnail(&mut workspace, &thumbnail_path(&profile, PDF), None);
+    drop(workspace);
+
+    let pdf = profile.cache_dir().join("2501.01234v1.pdf");
+    fs::rename(replacement, pdf).unwrap();
+    let mut restarted = profile.workspace();
+    press(&mut restarted, KeyCode::Tab);
+
+    let updated = wait_for_thumbnail(
+        &mut restarted,
+        &thumbnail_path(&profile, contents),
+        Some(&original),
+    );
+    assert_ne!(original, updated);
+}
+
+fn thumbnail_path(profile: &TestProfile, pdf: &[u8]) -> std::path::PathBuf {
+    let filename = format!("2501.01234v1-{}.png", pdf.len());
+    profile.cache_dir().join("thumbnails").join(filename)
+}
+
+fn wait_for_thumbnail(
+    workspace: &mut Workspace,
+    path: &std::path::Path,
+    previous: Option<&[u8]>,
+) -> Vec<u8> {
+    let deadline = Instant::now() + WAIT_FOR_WORKER;
+    loop {
+        workspace.poll();
+        let _ = render_at(workspace, 112, 24);
+
+        if let Ok(image) = fs::read(path)
+            && previous != Some(image.as_slice())
+        {
+            return image;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "Thumbnail did not update at {path:?}"
+        );
+        thread::sleep(POLL_INTERVAL);
+    }
 }
 
 #[test]
@@ -231,16 +365,21 @@ fn saved_paper_math_survives_offline_reopen_and_removal_preview() {
     let title = r"Bounds for $x_1$";
     let rendered_title = "Bounds for x₁";
     let mut workspace = saved_dashboard(&profile, &[title]);
-    press(&mut workspace, KeyCode::Enter);
-
     let wide = Rect::new(0, 0, 132, 42);
-    let dashboard_label_text = "2501.01234v1  Bounds for x₁";
+    let branch = dashboard_label(&workspace, wide, "Categories");
+    click(&mut workspace, wide, branch);
+    let category = label_in(&workspace, wide, Rect::new(0, 0, 24, 41), "astro-ph.GA");
+    click(&mut workspace, wide, category);
+
     let dashboard = render_at(&workspace, wide.width, wide.height);
-    assert!(dashboard.contains(dashboard_label_text), "{dashboard}");
-    assert!(dashboard.contains("    Bounds for x₁"), "{dashboard}");
+    assert!(
+        dashboard.contains("Saved papers  /  astro-ph.GA"),
+        "{dashboard}"
+    );
+    assert!(dashboard.contains(rendered_title), "{dashboard}");
     assert!(!dashboard.contains(title), "{dashboard}");
 
-    let saved_row = dashboard_label(&workspace, wide, dashboard_label_text);
+    let saved_row = dashboard_label(&workspace, wide, rendered_title);
     click(&mut workspace, wide, saved_row);
     press(&mut workspace, KeyCode::Delete);
     let confirmation = render_at(&workspace, 72, 28);
@@ -265,19 +404,18 @@ fn dashboard_click_selects_the_visible_paper_for_enter() {
     let profile = TestProfile::new();
     let mut workspace = saved_dashboard(&profile, &["Atlas", "Binary stars"]);
     let screen = Rect::new(0, 0, 132, 42);
-    let second = dashboard_label(&workspace, screen, "2501.01234v2  Binary stars");
+    let second = dashboard_label(&workspace, screen, "Binary stars");
 
     click(&mut workspace, screen, second);
-    let selected = "▸ 2501.01234v2  Binary stars";
-    assert!(render_at(&workspace, screen.width, screen.height).contains(selected));
+    assert_selected(&workspace, screen, "Binary stars");
 
-    let heading = dashboard_label(&workspace, screen, "astro-ph.CO");
+    let heading = dashboard_label(&workspace, screen, "Saved papers");
     let blank = Position::new(second.x, screen.bottom() / 2);
     let chat = Position::new(screen.right() - 2, second.y);
 
     for point in [heading, blank, chat] {
         click(&mut workspace, screen, point);
-        assert!(render_at(&workspace, screen.width, screen.height).contains(selected));
+        assert_selected(&workspace, screen, "Binary stars");
     }
 
     // Clicking the list title restores paper focus and preserves the selection.
@@ -289,74 +427,211 @@ fn dashboard_click_selects_the_visible_paper_for_enter() {
 }
 
 #[test]
-fn resized_dashboard_click_uses_the_scrolled_subject_group() {
+fn resized_dashboard_click_uses_the_scrolled_paper_rows() {
     let profile = TestProfile::new();
-    let mut workspace = saved_dashboard(&profile, &["Atlas", "Binary stars"]);
-    press(&mut workspace, KeyCode::Enter);
+    let mut workspace = saved_dashboard(
+        &profile,
+        &["Atlas", "Binary stars", "Comet", "Distant stars"],
+    );
     let wide = Rect::new(0, 0, 132, 42);
-    let first = dashboard_label(&workspace, wide, "2501.01234v1  Atlas");
+    let first = dashboard_label(&workspace, wide, "Comet");
 
-    for _ in 0..3 {
-        press(&mut workspace, KeyCode::Down);
-    }
-
-    // Only the second subject and its two cross-listed papers fit after resizing.
-    let compact = Rect::new(0, 0, 48, 7);
+    press(&mut workspace, KeyCode::End);
+    let compact = Rect::new(0, 0, 48, 10);
     let scrolled = render_at(&workspace, compact.width, compact.height);
-    assert!(scrolled.contains("astro-ph.GA"));
-    assert!(!scrolled.contains("astro-ph.CO"));
-    assert!(scrolled.contains("▸ 2501.01234v2"));
+    assert!(!scrolled.contains("Atlas"), "{scrolled}");
+    assert_selected(&workspace, compact, "Distant stars");
 
-    let visible = dashboard_label(&workspace, compact, "2501.01234v1  Atlas");
+    let visible = dashboard_label(&workspace, compact, "Comet");
     assert_ne!(visible, first);
     click(&mut workspace, compact, visible);
-
-    let group = dashboard_label(&workspace, wide, "astro-ph.GA");
-    let selected = dashboard_label(&workspace, wide, "▸ 2501.01234v1");
-    assert!(selected.y > group.y, "Expected Atlas under astro-ph.GA");
+    assert_selected(&workspace, wide, "Comet");
 }
 
 #[test]
-fn dashboard_click_tracks_multiline_titles_and_the_gap_below_them() {
+fn dashboard_scrollbar_drag_moves_the_viewport_and_wheel_keeps_selection_visible() {
     let profile = TestProfile::new();
     let titles = [
-        "Atlas\nof nearby\ngalaxies",
-        "Binary stars\nin motion",
+        "Atlas",
+        "Binary stars",
         "Comet",
+        "Distant stars",
+        "Earth",
+        "Flares",
     ];
     let mut workspace = saved_dashboard(&profile, &titles);
+    let wide = Rect::new(0, 0, 112, 24);
+    let thumb = dashboard_label(&workspace, wide, "▐");
+    click(&mut workspace, wide, thumb);
+    assert_selected(&workspace, wide, "Atlas");
+
+    let bottom = Position::new(thumb.x, wide.height - 2);
+    mouse(
+        &mut workspace,
+        wide,
+        bottom,
+        MouseEventKind::Drag(MouseButton::Left),
+    );
+    let end = render_at(&workspace, wide.width, wide.height);
+    assert!(!end.contains("Comet"), "{end}");
+    assert!(end.contains("Flares"), "{end}");
+    assert_selected(&workspace, wide, "Distant stars");
+
+    mouse(
+        &mut workspace,
+        wide,
+        bottom,
+        MouseEventKind::Up(MouseButton::Left),
+    );
+    let paper = dashboard_label(&workspace, wide, "Distant stars");
+    mouse(&mut workspace, wide, paper, MouseEventKind::ScrollUp);
+    assert_selected(&workspace, wide, "Comet");
+}
+
+#[test]
+fn saved_category_scrollbar_accepts_track_click_drag_wheel_and_resize() {
+    let profile = TestProfile::new();
+    let mut paper = profile.paper("Atlas", 1);
+    paper.categories = (1..=30)
+        .map(|index| format!("fixture.{index:02}"))
+        .collect();
+    Library::new(profile.library_dir())
+        .save(paper, ReadingPosition::default())
+        .unwrap();
+
+    let mut workspace = profile.workspace();
+    wait_for_screen(&mut workspace, "▸ Categories");
+    let wide = Rect::new(0, 0, 112, 24);
+    let sidebar = Rect::new(0, 0, 24, 23);
+    let branch = label_in(&workspace, wide, sidebar, "Categories");
+    click(&mut workspace, wide, branch);
+    let thumb = navigation_thumb(&workspace, wide, sidebar);
+
+    press(&mut workspace, KeyCode::Tab);
+    assert_eq!(navigation_thumb(&workspace, wide, sidebar), thumb);
+
+    let bottom = Position::new(thumb.x, sidebar.bottom() - 2);
+    click(&mut workspace, wide, bottom);
+    let end = render_at(&workspace, wide.width, wide.height);
+    assert!(end.contains("fixture.30"), "{end}");
+
+    let thumb = navigation_thumb(&workspace, wide, sidebar);
+    click(&mut workspace, wide, thumb);
+    let taller = Rect::new(0, 0, 112, 30);
+    let _ = render_at(&workspace, taller.width, taller.height);
+
+    let top = Position::new(thumb.x, branch.y - 2);
+    mouse(
+        &mut workspace,
+        taller,
+        top,
+        MouseEventKind::Drag(MouseButton::Left),
+    );
+    mouse(
+        &mut workspace,
+        taller,
+        top,
+        MouseEventKind::Up(MouseButton::Left),
+    );
+    let start = render_at(&workspace, taller.width, taller.height);
+    assert!(start.contains("fixture.01"), "{start}");
+    assert!(!start.contains("fixture.30"), "{start}");
+
+    let first_category = label_in(&workspace, taller, sidebar, "fixture.01");
+    for _ in 0..4 {
+        mouse(
+            &mut workspace,
+            taller,
+            first_category,
+            MouseEventKind::ScrollDown,
+        );
+    }
+    let category = label_in(&workspace, taller, sidebar, "fixture.08");
+    click(&mut workspace, taller, category);
+    let filtered = render_at(&workspace, taller.width, taller.height);
+    assert!(
+        filtered.contains("Saved papers  /  fixture.08"),
+        "{filtered}"
+    );
+}
+
+fn navigation_thumb(workspace: &Workspace, screen: Rect, sidebar: Rect) -> Position {
+    const THUMB_FOREGROUND: Color = Color::Rgb(108, 112, 134);
+
+    let mut terminal = Terminal::new(TestBackend::new(screen.width, screen.height)).unwrap();
+    terminal.draw(|frame| workspace.draw(frame)).unwrap();
+    let buffer = terminal.backend().buffer();
+
+    sidebar
+        .positions()
+        .find(|&point| {
+            let cell = &buffer[point];
+            cell.symbol() == "▕" && cell.fg == THUMB_FOREGROUND
+        })
+        .expect("Library uses the thin Herdr navigation thumb")
+}
+
+#[test]
+fn opening_a_dialog_during_a_scrollbar_drag_releases_the_dashboard() {
+    let profile = TestProfile::new();
+    let titles = [
+        "Atlas",
+        "Binary stars",
+        "Comet",
+        "Distant stars",
+        "Earth",
+        "Flares",
+    ];
+    let mut workspace = saved_dashboard(&profile, &titles);
+    let wide = Rect::new(0, 0, 112, 24);
+    let thumb = dashboard_label(&workspace, wide, "▐");
+    click(&mut workspace, wide, thumb);
+
+    let _ = workspace.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL));
+    let bottom = Position::new(thumb.x, wide.height - 2);
+    mouse(
+        &mut workspace,
+        wide,
+        bottom,
+        MouseEventKind::Up(MouseButton::Left),
+    );
+    press(&mut workspace, KeyCode::Esc);
+
+    let sidebar_blank = Position::new(4, 13);
+    click(&mut workspace, wide, sidebar_blank);
+    mouse(
+        &mut workspace,
+        wide,
+        bottom,
+        MouseEventKind::Drag(MouseButton::Left),
+    );
+    assert_selected(&workspace, wide, "Atlas");
+}
+
+#[test]
+fn dashboard_click_tracks_multiline_titles_and_ignores_the_gap() {
+    let profile = TestProfile::new();
+    let mut workspace = saved_dashboard(&profile, &["Atlas", "Binary stars\nin motion", "Comet"]);
     let wide = Rect::new(0, 0, 132, 42);
     let continuation = dashboard_label(&workspace, wide, "in motion");
     click(&mut workspace, wide, continuation);
+    assert_selected(&workspace, wide, "Binary stars");
 
-    // The three-line Atlas scrolls out, leaving room below Binary stars.
-    let compact = Rect::new(0, 0, 48, 8);
-    let selected = "▸ 2501.01234v2";
-    let scrolled = render_at(&workspace, compact.width, compact.height);
-    assert!(scrolled.contains(selected));
-    assert!(!scrolled.contains("Comet"));
-
-    let continuation = dashboard_label(&workspace, compact, "in motion");
-    let blank = Position::new(continuation.x, continuation.y + 1);
-    click(&mut workspace, compact, blank);
-    assert!(render_at(&workspace, compact.width, compact.height).contains(selected));
+    let third = dashboard_label(&workspace, wide, "Comet");
+    click(&mut workspace, wide, Position::new(third.x, third.y - 1));
+    assert_selected(&workspace, wide, "Binary stars");
 }
 
 #[test]
-fn compact_library_marks_the_current_row_as_selection_scrolls() {
+fn compact_dashboard_keeps_the_selected_entry_visible_with_arrow_keys() {
     let profile = TestProfile::new();
     let mut workspace = saved_dashboard(&profile, &["Atlas", "Binary stars"]);
-
-    for _ in 0..3 {
-        press(&mut workspace, KeyCode::Down);
-    }
-    let first = render_at(&workspace, 44, 12);
-    assert!(first.contains("›  Atlas"), "{first}");
+    let screen = Rect::new(0, 0, 44, 12);
+    assert_selected(&workspace, screen, "Atlas");
 
     press(&mut workspace, KeyCode::Down);
-    let second = render_at(&workspace, 44, 12);
-    assert!(second.contains("   Atlas"), "{second}");
-    assert!(second.contains("›  Binary stars"), "{second}");
+    assert_selected(&workspace, screen, "Binary stars");
+    assert!(!render_at(&workspace, screen.width, screen.height).contains("Atlas"));
 }
 
 #[test]
@@ -364,9 +639,6 @@ fn compact_library_removal_shows_complete_keyboard_actions() {
     let profile = TestProfile::new();
     let mut workspace = saved_dashboard(&profile, &["Atlas"]);
 
-    for _ in 0..3 {
-        press(&mut workspace, KeyCode::Down);
-    }
     press(&mut workspace, KeyCode::Delete);
 
     let dialog = render_at(&workspace, 44, 12);
@@ -381,7 +653,7 @@ fn remove_from_library_confirms_the_selected_version_and_preserves_the_other_ver
     let profile = TestProfile::new();
     let mut workspace = saved_dashboard(&profile, &["Galaxy survey", "Galaxy survey"]);
     let wide = Rect::new(0, 0, 132, 42);
-    let second = dashboard_label(&workspace, wide, "2501.01234v2  Galaxy survey");
+    let second = dashboard_label(&workspace, wide, "2501.01234v2");
     click(&mut workspace, wide, second);
 
     for cancel in [KeyCode::Enter, KeyCode::Esc] {
@@ -395,13 +667,14 @@ fn remove_from_library_confirms_the_selected_version_and_preserves_the_other_ver
             press(&mut workspace, KeyCode::Right);
         }
         press(&mut workspace, cancel);
-        assert!(render(&workspace).contains("▸ 2501.01234v2"));
+        assert_selected(&workspace, wide, "2501.01234v2");
     }
 
     drop(workspace);
     let mut workspace = profile.workspace();
+    press(&mut workspace, KeyCode::Tab);
     wait_for_screen(&mut workspace, "astro-ph.GA");
-    let second = dashboard_label(&workspace, wide, "2501.01234v2  Galaxy survey");
+    let second = dashboard_label(&workspace, wide, "2501.01234v2");
     click(&mut workspace, wide, second);
 
     press(&mut workspace, KeyCode::Delete);
@@ -410,11 +683,11 @@ fn remove_from_library_confirms_the_selected_version_and_preserves_the_other_ver
     drop(workspace);
 
     let mut restarted = profile.workspace();
-    wait_for_screen(&mut restarted, "astro-ph.GA");
     press(&mut restarted, KeyCode::Tab);
+    wait_for_screen(&mut restarted, "astro-ph.GA");
     let list = render(&restarted);
     assert!(!list.contains("2501.01234v2"));
-    assert_eq!(list.matches("2501.01234v1").count(), 2);
+    assert_eq!(list.matches("2501.01234v1").count(), 1);
 }
 
 #[test]
@@ -422,7 +695,7 @@ fn turning_a_page_reconciles_an_externally_removed_version() {
     let profile = TestProfile::new();
     let mut workspace = saved_dashboard(&profile, &["Atlas", "Binary stars"]);
     let wide = Rect::new(0, 0, 132, 42);
-    let second = dashboard_label(&workspace, wide, "2501.01234v2  Binary stars");
+    let second = dashboard_label(&workspace, wide, "Binary stars");
     click(&mut workspace, wide, second);
     press(&mut workspace, KeyCode::Enter);
     wait_for_screen(&mut workspace, PAGE_ONE);
@@ -460,7 +733,7 @@ fn failed_removal_preserves_the_selection_and_retries_against_current_membership
     let profile = TestProfile::new();
     let mut workspace = saved_dashboard(&profile, &["Atlas", "Binary stars"]);
     let wide = Rect::new(0, 0, 132, 42);
-    let selected = dashboard_label(&workspace, wide, "2501.01234v2  Binary stars");
+    let selected = dashboard_label(&workspace, wide, "Binary stars");
     click(&mut workspace, wide, selected);
 
     let lock = profile.library_dir().join(".lock");
@@ -470,7 +743,7 @@ fn failed_removal_preserves_the_selection_and_retries_against_current_membership
     press(&mut workspace, KeyCode::Right);
     press(&mut workspace, KeyCode::Enter);
     wait_for_screen(&mut workspace, "Could not remove 2501.01234v2");
-    assert!(render(&workspace).contains("▸ 2501.01234v2"));
+    assert_selected(&workspace, wide, "2501.01234v2");
 
     // The same version was removed by a second session before this user retried.
     fs::remove_dir(lock).unwrap();
@@ -479,7 +752,10 @@ fn failed_removal_preserves_the_selection_and_retries_against_current_membership
     press(&mut workspace, KeyCode::Right);
     press(&mut workspace, KeyCode::Enter);
 
-    wait_for_screen(&mut workspace, "▸ 2501.01234v1");
+    wait_until_screen(&mut workspace, |screen| {
+        screen.contains("2501.01234v1") && !screen.contains("2501.01234v2")
+    });
+    assert_selected(&workspace, wide, "Atlas");
     let list = render(&workspace);
     assert!(!list.contains("2501.01234v2") && !list.contains("Could not remove"));
     press(&mut workspace, KeyCode::Enter);
@@ -496,22 +772,38 @@ fn saved_dashboard(profile: &TestProfile, titles: &[&str]) -> Workspace {
     }
 
     let mut workspace = profile.workspace();
+    press(&mut workspace, KeyCode::Tab);
     wait_for_screen(&mut workspace, "astro-ph.GA");
     workspace
 }
 
+fn assert_selected(workspace: &Workspace, screen: Rect, label: &str) {
+    let point = dashboard_label(workspace, screen, label);
+    let mut terminal = Terminal::new(TestBackend::new(screen.width, screen.height)).unwrap();
+    terminal.draw(|frame| workspace.draw(frame)).unwrap();
+
+    assert_eq!(
+        terminal.backend().buffer()[point].bg,
+        dactyl::theme::SELECTION
+    );
+}
+
 fn dashboard_label(workspace: &Workspace, screen: Rect, label: &str) -> Position {
+    label_in(workspace, screen, screen, label)
+}
+
+fn label_in(workspace: &Workspace, screen: Rect, region: Rect, label: &str) -> Position {
     let mut terminal = Terminal::new(TestBackend::new(screen.width, screen.height)).unwrap();
     terminal.draw(|frame| workspace.draw(frame)).unwrap();
     let buffer = terminal.backend().buffer();
 
-    for row in screen.rows() {
+    for row in region.rows() {
         let line: String = row
             .positions()
             .map(|point| buffer[point].symbol())
             .collect();
         if let Some(index) = line.find(label) {
-            return Position::new(line[..index].chars().count() as u16, row.y);
+            return Position::new(row.x + line[..index].chars().count() as u16, row.y);
         }
     }
 
@@ -519,8 +811,17 @@ fn dashboard_label(workspace: &Workspace, screen: Rect, label: &str) -> Position
 }
 
 fn click(workspace: &mut Workspace, screen: Rect, point: Position) {
+    mouse(
+        workspace,
+        screen,
+        point,
+        MouseEventKind::Down(MouseButton::Left),
+    );
+}
+
+fn mouse(workspace: &mut Workspace, screen: Rect, point: Position, kind: MouseEventKind) {
     let event = MouseEvent {
-        kind: MouseEventKind::Down(MouseButton::Left),
+        kind,
         column: point.x,
         row: point.y,
         modifiers: KeyModifiers::NONE,
@@ -582,19 +883,20 @@ fn render_at(workspace: &Workspace, width: u16, height: u16) -> String {
 }
 
 fn wait_for_screen(workspace: &mut Workspace, expected: &str) {
+    wait_until_screen(workspace, |screen| screen.contains(expected));
+}
+
+fn wait_until_screen(workspace: &mut Workspace, ready: impl Fn(&str) -> bool) {
     let deadline = Instant::now() + WAIT_FOR_WORKER;
 
     loop {
         workspace.poll();
         let screen = render(workspace);
-        if screen.contains(expected) {
+        if ready(&screen) {
             return;
         }
 
-        assert!(
-            Instant::now() < deadline,
-            "Waiting for {expected:?}:\n{screen}"
-        );
+        assert!(Instant::now() < deadline, "Unexpected screen:\n{screen}");
         thread::sleep(POLL_INTERVAL);
     }
 }
@@ -714,9 +1016,8 @@ fn repeated_dashboard_opens_share_one_in_flight_pdf_request() {
         .save(paper, ReadingPosition::default())
         .unwrap();
     let mut workspace = profile.workspace();
-    wait_for_screen(&mut workspace, "Held PDF");
-
     press(&mut workspace, KeyCode::Tab);
+    wait_for_screen(&mut workspace, "Held PDF");
     press(&mut workspace, KeyCode::Enter);
     let (_, first) = server.accept();
 
