@@ -12,7 +12,7 @@ use super::{
     Focus, Workspace, discovery,
     keybindings::Prefix,
     library,
-    pane_navigation::{MIN_CHAT_HEIGHT, MIN_PANE_WIDTH, MIN_UPPER_HEIGHT, PaneSizes},
+    pane_navigation::{MIN_CHAT_HEIGHT, MIN_PANE_WIDTH, PaneSizes, clamp_split_size},
 };
 
 const MULTIPANE_WIDTH: u16 = 100;
@@ -32,12 +32,7 @@ pub(super) struct WorkspaceLayout {
 
 impl Workspace {
     pub(super) fn workspace_layout(&self, area: Rect) -> WorkspaceLayout {
-        let mut layout = WorkspaceLayout::with_sizes(
-            area,
-            self.wide_tree_visible,
-            self.focus.get(),
-            self.pane_sizes,
-        );
+        let mut layout = WorkspaceLayout::with_sizes(area, self);
         if let Some(focus) = self.zoom {
             let workspace = [layout.paper, layout.chat]
                 .into_iter()
@@ -63,7 +58,9 @@ pub(super) fn fits_wide_panes(area: Rect) -> bool {
 }
 
 impl WorkspaceLayout {
-    fn with_sizes(area: Rect, show_tree: bool, focus: Focus, sizes: PaneSizes) -> Self {
+    fn with_sizes(area: Rect, workspace: &Workspace) -> Self {
+        let focus = workspace.focus.get();
+        let sizes = workspace.pane_sizes;
         let status_height = if area.height > STATUS_HEIGHT {
             STATUS_HEIGHT
         } else {
@@ -83,14 +80,18 @@ impl WorkspaceLayout {
 
         // Texo keeps chat below the focused upper workspace when columns do not fit.
         if !fits_wide_panes(area) {
-            let upper_height =
-                sizes
-                    .upper
-                    .map_or(Constraint::Percentage(UPPER_PERCENT), |height| {
-                        Constraint::Length(
-                            height.clamp(MIN_UPPER_HEIGHT, body.height - MIN_CHAT_HEIGHT),
-                        )
-                    });
+            let upper_height = match sizes.upper {
+                Some(height) => {
+                    let height = clamp_split_size(
+                        i32::from(height),
+                        body.height,
+                        workspace.minimum_upper_height(),
+                        MIN_CHAT_HEIGHT,
+                    );
+                    Constraint::Length(height)
+                }
+                None => Constraint::Percentage(UPPER_PERCENT),
+            };
             let [upper, chat] =
                 Layout::vertical([upper_height, Constraint::Min(MIN_CHAT_HEIGHT)]).areas(body);
             let upper_focus = if focus == Focus::Navigation {
@@ -108,7 +109,7 @@ impl WorkspaceLayout {
         let chat_width = sizes
             .chat
             .unwrap_or_else(|| (u32::from(body.width) * u32::from(CHAT_PERCENT) / 100) as u16);
-        let (sidebar, chat) = if show_tree {
+        let (sidebar, chat) = if workspace.wide_tree_visible {
             (visible_sidebar, chat_width)
         } else {
             (
@@ -179,7 +180,7 @@ pub(super) fn draw(frame: &mut Frame, workspace: &Workspace) {
         &workspace.dashboard,
         workspace.focus.get() == Focus::Navigation,
     );
-    draw_paper(frame, layout.paper, workspace);
+    draw_paper(frame, &layout, workspace);
     draw_right_pane(frame, layout.chat, workspace);
     draw_status_bar(frame, &layout, workspace);
 
@@ -236,7 +237,8 @@ fn draw_pane_border(frame: &mut Frame, area: Rect, focused: bool) -> Rect {
     body
 }
 
-fn draw_paper(frame: &mut Frame, area: Rect, workspace: &Workspace) {
+fn draw_paper(frame: &mut Frame, layout: &WorkspaceLayout, workspace: &Workspace) {
+    let area = layout.paper;
     if area.is_empty() {
         return;
     }
@@ -244,9 +246,11 @@ fn draw_paper(frame: &mut Frame, area: Rect, workspace: &Workspace) {
     let focused = workspace.focus.get() == Focus::Content;
     let inner = draw_pane_border(frame, area, focused);
     if let Some(reader) = &workspace.reader {
+        let stacked_above_chat = !layout.chat.is_empty() && area.bottom() == layout.chat.y;
         reader.draw(
             frame,
             inner,
+            stacked_above_chat,
             &workspace.dashboard,
             &mut workspace.graphics.borrow_mut(),
         );

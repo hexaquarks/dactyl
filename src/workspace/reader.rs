@@ -20,6 +20,8 @@ use crate::theme;
 use super::library::Dashboard;
 use super::view::draw_empty_state;
 
+const MIN_COMPACT_PDF_ROWS: u16 = 3;
+const PAGE_INDICATOR_ROWS: u16 = 1;
 const MAX_TITLE_ROWS: u16 = 2;
 const TOOLBAR_HEIGHT: u16 = 2;
 const BUTTON_GAP: u16 = 1;
@@ -140,10 +142,21 @@ impl Reader {
         None
     }
 
+    pub(super) fn minimum_compact_height(&self, dashboard: &Dashboard) -> u16 {
+        let header_rows = TOOLBAR_HEIGHT + PAGE_INDICATOR_ROWS + MAX_TITLE_ROWS;
+        header_rows + self.minimum_compact_body_height(dashboard)
+    }
+
+    fn minimum_compact_body_height(&self, dashboard: &Dashboard) -> u16 {
+        let notice_rows = u16::from(dashboard.write_error(&self.paper.id).is_some());
+        MIN_COMPACT_PDF_ROWS + notice_rows
+    }
+
     pub(super) fn draw(
         &self,
         frame: &mut Frame,
         area: Rect,
+        stacked_above_chat: bool,
         dashboard: &Dashboard,
         graphics: &mut PageGraphics,
     ) {
@@ -156,9 +169,16 @@ impl Reader {
         let title = Paragraph::new(self.paper.title.as_str())
             .style(theme::text().bold())
             .wrap(Wrap { trim: true });
+
+        // At the shortest split, give the PDF its third row before wrapping the title.
+        let body_rows = if stacked_above_chat {
+            self.minimum_compact_body_height(dashboard)
+        } else {
+            1
+        };
         let title_capacity = area
             .height
-            .saturating_sub(toolbar_height + details_rows + 1);
+            .saturating_sub(toolbar_height + details_rows + body_rows);
         let title_rows = title
             .line_count(area.width)
             .min(usize::from(MAX_TITLE_ROWS)) as u16;
