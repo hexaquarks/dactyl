@@ -426,6 +426,11 @@ fn failed_scroll_target_keeps_the_last_complete_frame() {
 
     assert_eq!(terminal.backend().buffer(), &visible);
     assert_eq!(graphics.displayed_position(), visible_position);
+    assert_eq!(graphics.displayed_area, VIEWPORT);
+    assert!(
+        graphics.painted_area.is_empty(),
+        "A failed turn disables pointer hits"
+    );
     assert!(graphics.can_retry());
 }
 

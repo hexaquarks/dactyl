@@ -65,7 +65,9 @@ impl ThumbnailRenderer {
         // Kitty's placeholders and half blocks stay inside the dialog's cells.
         match backend {
             GraphicsBackend::Kitty(terminal) | GraphicsBackend::Herdr(terminal) => {
-                Self(GraphicsBackend::Kitty(*terminal))
+                let mut terminal = terminal.clone();
+                terminal.recovery_client = None;
+                Self(GraphicsBackend::Kitty(terminal))
             }
             _ => Self(GraphicsBackend::Halfblocks(backend.cell())),
         }
@@ -121,7 +123,7 @@ impl ThumbnailRenderer {
     }
 
     pub(crate) fn delete(&self, writer: &mut impl io::Write, id: NonZeroU32) -> io::Result<()> {
-        if let GraphicsBackend::Kitty(terminal) = self.0 {
+        if let GraphicsBackend::Kitty(terminal) = &self.0 {
             terminal.delete(writer, id)?;
         }
 

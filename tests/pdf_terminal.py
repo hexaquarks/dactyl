@@ -560,10 +560,13 @@ def test_tmux_passthrough(binary, profile):
 
 
 @contextmanager
-def ghostty_tmux_session(binary, profile):
+def ghostty_tmux_session(binary, profile, extra_path=None):
     base = ["tmux", "-L", f"dactyl-ghostty-{os.getpid()}", "-f", "/dev/null"]
     environment = terminal_environment("xterm-ghostty")
     environment["TERM_PROGRAM"] = "ghostty"
+    if extra_path is not None:
+        environment["PATH"] = f"{extra_path}{os.pathsep}{environment['PATH']}"
+
     pid_file = profile / "pid"
     record_pid = f"echo $$ > {shlex.quote(str(pid_file))}"
     app = shlex.join([str(binary), str(profile)])
@@ -608,6 +611,108 @@ def test_ghostty_tmux_forwards_the_direct_page_raster(binary, profile):
         assert graphic(frame, frame_end=KITTY_PLACEHOLDER) == direct_page
         assert_tmux_passthrough(base, "all", inherited=False)
         assert_default_tmux_global_option(base)
+
+        terminal.send(b"q")
+        terminal.wait(b"DACTYL_EXIT=0")
+        assert_tmux_passthrough(base, "off", inherited=True)
+        assert_default_tmux_global_option(base)
+
+
+def tmux_discard_counter(profile):
+    counter = profile / "discarded-bytes"
+    counter.write_text("0\n")
+    shim = profile / "shim"
+    shim.mkdir()
+    tmux = shlex.quote(shutil.which("tmux"))
+    counter_path = shlex.quote(str(counter))
+
+    # Keep the real tmux transport and make its discard report deterministic.
+    wrapper = shim / "tmux"
+    wrapper.write_text(
+        "#!/bin/sh\n"
+        "case \"$*\" in\n"
+        "  *client_discarded*)\n"
+        f"    {tmux} \"$@\" | awk -v discarded=\"$(cat {counter_path})\" "
+        "'NF == 4 { $4 = discarded } { print }'\n"
+        "    ;;\n"
+        f"  *) exec {tmux} \"$@\" ;;\n"
+        "esac\n"
+    )
+    wrapper.chmod(0o755)
+
+    return counter, shim
+
+
+def test_ghostty_tmux_replays_the_same_raster_after_output_is_discarded(binary, profile):
+    create_profile(profile, source="physical-pages.pdf")
+    counter, shim = tmux_discard_counter(profile)
+
+    with ghostty_tmux_session(binary, profile, extra_path=shim) as (terminal, base, _):
+        terminal.send(b"\r")
+        terminal.wait(PROBE)
+        terminal.send(KITTY_REPLY)
+        terminal.wait(lambda data: b"Dashboard" in data and FRAME_END in data)
+        terminal.send(FOCUS_PDF + b"\r")
+
+        initial = next(graphics(terminal.wait(graphic)))
+        counter.write_text("1\n")
+        recovery_frame = terminal.wait(lambda data: graphic(data, frame_end=b""))
+        replay = next(graphics(recovery_frame, frame_end=b""))
+        assert replay == initial
+
+        finalizer, upload = list(KITTY_COMMAND.finditer(recovery_frame))[:2]
+        assert b"m=0" in finalizer[1] and b"q=2" in finalizer[1]
+        assert not finalizer[2]
+        assert b"a=T" in upload[1]
+
+        terminal.send(b"q")
+        terminal.wait(b"DACTYL_EXIT=0")
+        assert_tmux_passthrough(base, "off", inherited=True)
+        assert_default_tmux_global_option(base)
+
+
+def test_ghostty_tmux_replays_a_retained_page_after_a_failed_turn(binary, profile):
+    record = create_profile(profile, page=2, source="continuous-pages.pdf")
+    counter, shim = tmux_discard_counter(profile)
+    poppler = shlex.quote(shutil.which("pdftoppm"))
+    wrapper = shim / "pdftoppm"
+    wrapper.write_text(
+        "#!/bin/sh\n"
+        'if [ "$2" = 3 ]; then\n'
+        "  exit 1\n"
+        "fi\n"
+        f'exec {poppler} "$@"\n'
+    )
+    wrapper.chmod(0o755)
+
+    # The reader image is wider than the Dashboard's 12-column thumbnail.
+    min_reader_columns = 20
+
+    def reader_upload(data):
+        for header, pixels in graphics(data, frame_end=b""):
+            if int(header[b"c"]) >= min_reader_columns:
+                return header, pixels
+
+        return None
+
+    with ghostty_tmux_session(binary, profile, extra_path=shim) as (terminal, base, _):
+        terminal.send(b"\r")
+        terminal.wait(PROBE)
+        terminal.send(KITTY_REPLY)
+        terminal.wait(lambda data: b"Dashboard" in data and FRAME_END in data)
+        terminal.send(FOCUS_PDF + b"\r")
+        initial = reader_upload(terminal.wait(reader_upload))
+
+        counter.write_text("1\n")
+        terminal.send(RIGHT)
+        restored = terminal.wait(lambda data: initial in graphics(data, frame_end=b""))
+        assert reader_upload(restored) == initial
+
+        screen = subprocess.check_output(
+            [*base, "capture-pane", "-p", "-t", "graphics:0.0"], timeout=TIMEOUT,
+        )
+        assert b"Retry" in screen
+        assert json.loads(record.read_text())["position"]["page"] == 2
 
         terminal.send(b"q")
         terminal.wait(b"DACTYL_EXIT=0")
@@ -714,6 +819,8 @@ if __name__ == "__main__":
         runner = build_fixture_runner(directory)
         ghostty_tmux_tests = (
             test_ghostty_tmux_forwards_the_direct_page_raster,
+            test_ghostty_tmux_replays_the_same_raster_after_output_is_discarded,
+            test_ghostty_tmux_replays_a_retained_page_after_a_failed_turn,
             test_ghostty_tmux_interrupt_restores_pane_inheritance,
             test_ghostty_tmux_failed_probe_restores_pane_inheritance,
         )

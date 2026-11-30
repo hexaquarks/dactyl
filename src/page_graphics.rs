@@ -4,6 +4,7 @@ use std::{
     num::NonZeroU32,
     path::PathBuf,
     sync::Arc,
+    time::Instant,
 };
 
 use image::DynamicImage;
@@ -45,6 +46,7 @@ pub struct PageGraphics {
     path: Option<PathBuf>,
     layout: Option<DocumentLayout>,
     displayed: Option<Viewport>,
+    displayed_area: Rect,
     painted_area: Rect,
     drag: Option<PageDrag>,
     wheel_anchor: Option<(Position, PageHit)>,
@@ -55,7 +57,6 @@ pub struct PageGraphics {
     job: Option<RasterJob>,
     retired: Vec<NonZeroU32>,
     herdr_screen: Size,
-    herdr_area: Rect,
     herdr_placements: Vec<HerdrPlacement>,
     _tmux_passthrough: Option<TmuxPassthrough>,
 }
@@ -84,6 +85,7 @@ impl PageGraphics {
             path: None,
             layout: None,
             displayed: None,
+            displayed_area: Rect::ZERO,
             painted_area: Rect::ZERO,
             drag: None,
             wheel_anchor: None,
@@ -94,7 +96,6 @@ impl PageGraphics {
             job: None,
             retired: Vec::new(),
             herdr_screen: Size::ZERO,
-            herdr_area: Rect::ZERO,
             herdr_placements: Vec::new(),
             _tmux_passthrough: None,
         }
@@ -106,6 +107,7 @@ impl PageGraphics {
             cell: ratatui_image::FontSize::new(10, 20),
             tmux: false,
             compress: false,
+            recovery_client: None,
         }))
     }
 
@@ -239,7 +241,7 @@ impl PageGraphics {
         self.displayed = None;
         self.wheel_anchor = None;
         self.painted_area = Rect::ZERO;
-        self.herdr_area = Rect::ZERO;
+        self.displayed_area = Rect::ZERO;
         self.end_drag();
         self.retry();
         self.rasters.clear();
@@ -265,7 +267,7 @@ impl PageGraphics {
     }
 
     pub(crate) fn begin_frame(&mut self, screen: Size) {
-        self.herdr_area = Rect::ZERO;
+        self.displayed_area = Rect::ZERO;
         if !matches!(self.backend, GraphicsBackend::Herdr(_)) || self.herdr_screen == screen {
             return;
         }
@@ -358,7 +360,7 @@ impl PageGraphics {
         if !self.occluded {
             self.painted_area = area;
         }
-        self.herdr_area = area;
+        self.displayed_area = area;
         GraphicsStatus::Pdf
     }
 
@@ -506,7 +508,7 @@ impl PageGraphics {
             self.flush_herdr_placements(writer)?;
         }
 
-        if let GraphicsBackend::Kitty(terminal) | GraphicsBackend::Herdr(terminal) = self.backend {
+        if let GraphicsBackend::Kitty(terminal) | GraphicsBackend::Herdr(terminal) = &self.backend {
             for id in self.retired.drain(..) {
                 terminal.delete(writer, id)?;
             }
@@ -517,11 +519,11 @@ impl PageGraphics {
 
     fn flush_herdr_placements(&mut self, writer: &mut impl Write) -> io::Result<()> {
         let mut next = Vec::new();
-        if !self.herdr_area.is_empty()
+        if !self.displayed_area.is_empty()
             && let Some(displayed) = &self.displayed
         {
             for slice in &displayed.slices {
-                let area = slice.area(self.herdr_area);
+                let area = slice.area(self.displayed_area);
                 if area.is_empty() {
                     continue;
                 }
@@ -544,6 +546,42 @@ impl PageGraphics {
             }
         }
         self.herdr_placements = next;
+
+        Ok(())
+    }
+
+    pub(crate) fn recover_uploads(&mut self, writer: &mut impl Write) -> io::Result<()> {
+        // A failed turn disables pointer hits while the previous PDF stays visible.
+        if self.occluded || self.displayed_area.is_empty() {
+            return Ok(());
+        }
+
+        let GraphicsBackend::Kitty(terminal) = &self.backend else {
+            return Ok(());
+        };
+        if terminal.recovery_client.is_none() {
+            return Ok(());
+        }
+
+        let Some(displayed) = &self.displayed else {
+            return Ok(());
+        };
+        let now = Instant::now();
+        let mut replayed = false;
+
+        for slice in &displayed.slices {
+            if slice.area(self.displayed_area).is_empty() {
+                continue;
+            }
+
+            if let Some(page) = self.prepared.peek_mut(&slice.key) {
+                replayed |= page.recover_upload(writer, now)?;
+            }
+        }
+
+        if replayed {
+            writer.flush()?;
+        }
 
         Ok(())
     }

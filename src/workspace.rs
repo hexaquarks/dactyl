@@ -161,6 +161,10 @@ impl Workspace {
         self.dashboard.thumbnails.get_mut().flush_retired(writer)
     }
 
+    pub fn recover_pdf_uploads(&mut self, writer: &mut impl Write) -> io::Result<()> {
+        self.graphics.get_mut().recover_uploads(writer)
+    }
+
     /// Record the reading position after the terminal publishes the frame.
     pub fn record_pdf_presentation(&mut self) {
         let Some(reader) = &self.reader else {

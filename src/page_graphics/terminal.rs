@@ -4,10 +4,8 @@ use std::{
     num::NonZeroU32,
     process::{Command, Stdio},
     sync::LazyLock,
+    time::{Duration, Instant},
 };
-
-#[cfg(unix)]
-use std::time::{Duration, Instant};
 
 use image::{DynamicImage, Rgb, RgbImage, imageops};
 use kitty_graphics_protocol::{Action, Command as GraphicsCommand, DeleteTarget, ESC};
@@ -40,6 +38,11 @@ const HALF_BLOCKS_PER_CELL: u16 = 2;
 const DEFAULT_CELL_SIZE: FontSize = FontSize::new(10, 20);
 const KITTY_PLACEHOLDER: char = '\u{10eeee}';
 const TMUX_PASSTHROUGH: &str = "allow-passthrough";
+// Tmux reports discarded output on a 100 ms timer. Wait for it to account
+// for the loss and have a chance to resume forwarding before replaying.
+const TMUX_UPLOAD_CHECK_INTERVAL: Duration = Duration::from_millis(150);
+const TMUX_UPLOAD_RECOVERY_WINDOW: Duration = Duration::from_secs(3);
+const MAX_TMUX_UPLOAD_REPLAYS: u8 = 3;
 
 // The coordinate marks and explicit Kitty placeholders follow Texo's retained_image.rs.
 static KITTY_COORDINATES: LazyLock<Vec<char>> = LazyLock::new(|| {
@@ -56,11 +59,12 @@ pub(super) fn coordinate_limit() -> u16 {
 #[cfg(unix)]
 const PROBE_READ_BYTES: usize = 256;
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(super) struct KittyTerminal {
     pub(super) cell: FontSize,
     pub(super) tmux: bool,
     pub(super) compress: bool,
+    pub(super) recovery_client: Option<TmuxGraphicsClient>,
 }
 
 #[derive(Clone)]
@@ -141,6 +145,7 @@ impl GraphicsBackend {
                     protocol: SlicedProtocol::Kitty(kitty),
                     id,
                     uploaded: false,
+                    recovery: terminal.recovery_client.clone().map(UploadRecovery::new),
                 })
             }
             Self::Halfblocks(_) => {
@@ -231,6 +236,7 @@ pub(super) enum PreparedPage {
         protocol: SlicedProtocol,
         id: NonZeroU32,
         uploaded: bool,
+        recovery: Option<UploadRecovery>,
     },
     Herdr(HerdrPage),
     Halfblocks(Buffer),
@@ -269,8 +275,11 @@ impl PreparedPage {
             Self::Fixed(protocol) | Self::Kitty { protocol, .. } => {
                 let image = SlicedImage::new(protocol, (0, -(skip as i16)).into());
                 frame.render_widget(image, area);
-                if let Self::Kitty { uploaded, .. } = self {
-                    add_kitty_coordinates(frame, area, skip, left);
+                if let Self::Kitty {
+                    uploaded, recovery, ..
+                } = self
+                {
+                    add_kitty_coordinates(frame, area, skip, left, recovery.as_mut());
                     *uploaded = true;
                 }
             }
@@ -293,9 +302,29 @@ impl PreparedPage {
             Self::Kitty { .. } | Self::Herdr(_) | Self::Halfblocks(_)
         )
     }
+
+    pub(super) fn recover_upload(
+        &mut self,
+        writer: &mut impl Write,
+        now: Instant,
+    ) -> io::Result<bool> {
+        match self {
+            Self::Kitty {
+                recovery: Some(recovery),
+                ..
+            } if recovery.check_due(now) => recovery.replay_if_discarded(writer, now),
+            _ => Ok(false),
+        }
+    }
 }
 
-fn add_kitty_coordinates(frame: &mut Frame, area: Rect, skip: u16, left: u16) {
+fn add_kitty_coordinates(
+    frame: &mut Frame,
+    area: Rect,
+    skip: u16,
+    left: u16,
+    recovery: Option<&mut UploadRecovery>,
+) {
     let buffer = frame.buffer_mut();
     let first = &buffer[area.as_position()];
     let Some((upload, identity)) = first.symbol().split_once(KITTY_PLACEHOLDER) else {
@@ -304,6 +333,12 @@ fn add_kitty_coordinates(frame: &mut Frame, area: Rect, skip: u16, left: u16) {
     let Some(image_mark) = identity.chars().nth(2) else {
         return;
     };
+
+    if !upload.is_empty()
+        && let Some(recovery) = recovery
+    {
+        recovery.watch_upload(upload);
+    }
 
     // Ratatui-image puts the first upload before the top-left placeholder.
     // Keep that prefix when panning changes the first cell's source column.
@@ -327,7 +362,7 @@ fn add_kitty_coordinates(frame: &mut Frame, area: Rect, skip: u16, left: u16) {
 }
 
 impl KittyTerminal {
-    pub(super) fn delete(self, writer: &mut impl Write, id: NonZeroU32) -> io::Result<()> {
+    pub(super) fn delete(&self, writer: &mut impl Write, id: NonZeroU32) -> io::Result<()> {
         let command = GraphicsCommand::builder()
             .action(Action::Delete)
             .image_id(id.get())
@@ -336,13 +371,14 @@ impl KittyTerminal {
             .build();
 
         let sequence = command.serialize(&[]).map_err(io::Error::other)?;
-        let (start, escape, end) = Parser::tmux_start_escape_end(self.tmux);
-        write!(
-            writer,
-            "{start}{}{end}",
-            sequence.replace(char::from(ESC), escape)
-        )
+        writer.write_all(wrap_passthrough(&sequence, self.tmux).as_bytes())
     }
+}
+
+fn wrap_passthrough(sequence: &str, tmux: bool) -> String {
+    let (start, escape, end) = Parser::tmux_start_escape_end(tmux);
+
+    format!("{start}{}{end}", sequence.replace(char::from(ESC), escape))
 }
 
 fn query_terminal(
@@ -382,6 +418,7 @@ fn query_direct_terminal(options: QueryStdioOptions) -> Option<GraphicsBackend> 
         return Some(GraphicsBackend::Kitty(KittyTerminal {
             cell,
             tmux: false,
+            recovery_client: None,
             compress: picker
                 .capabilities()
                 .contains(&Capability::KittyCompression),
@@ -407,14 +444,20 @@ fn detect_multiplexer(
         return None;
     }
 
-    let passthrough = if in_tmux {
-        TmuxPane::current()?.prepare_graphics()?
+    let (pane, passthrough) = if in_tmux {
+        let pane = TmuxPane::current()?;
+        let passthrough = pane.prepare_graphics()?;
+
+        (Some(pane), passthrough)
     } else {
-        None
+        (None, None)
     };
 
-    let terminal =
+    let mut terminal =
         query_multiplexer(in_tmux, options).filter(|terminal| valid_cell_size(terminal.cell))?;
+    // The client can arrive while tmux starts the app and runs the probe.
+    terminal.recovery_client = pane.and_then(|pane| pane.graphics_client());
+
     let backend = if in_tmux {
         GraphicsBackend::Kitty(terminal)
     } else {
@@ -497,6 +540,7 @@ fn query_multiplexer(tmux: bool, options: QueryStdioOptions) -> Option<KittyTerm
                 cell,
                 tmux,
                 compress,
+                recovery_client: None,
             });
         }
     }
@@ -514,6 +558,7 @@ fn window_cell_size() -> Option<FontSize> {
     valid_cell_size(cell).then_some(cell)
 }
 
+#[derive(Clone)]
 struct TmuxPane {
     socket: String,
     id: String,
@@ -533,7 +578,7 @@ impl TmuxPane {
         Some(Self { socket, id })
     }
 
-    fn prepare_graphics(self) -> Option<Option<TmuxPassthrough>> {
+    fn prepare_graphics(&self) -> Option<Option<TmuxPassthrough>> {
         if self.option("-Apv")?.trim() == "all" {
             return Some(None);
         }
@@ -546,7 +591,7 @@ impl TmuxPane {
         // while the pane still has no explicit option of its own.
         self.run(&["set-option", "-po", "-t", &self.id, TMUX_PASSTHROUGH, "all"])?;
 
-        Some(Some(TmuxPassthrough(self)))
+        Some(Some(TmuxPassthrough(self.clone())))
     }
 
     fn has_ghostty_client(&self) -> Option<bool> {
@@ -555,6 +600,49 @@ impl TmuxPane {
         let matching_client = format!("{} xterm-ghostty", window.trim());
 
         Some(clients.lines().any(|client| client == matching_client))
+    }
+
+    fn graphics_client(&self) -> Option<TmuxGraphicsClient> {
+        let (pid, _) = self.sole_ghostty_viewer()?;
+
+        Some(TmuxGraphicsClient {
+            pane: self.clone(),
+            pid,
+        })
+    }
+
+    fn sole_ghostty_viewer(&self) -> Option<(u32, u64)> {
+        let output = self.run(&[
+            "display-message",
+            "-p",
+            "-t",
+            &self.id,
+            "#{window_id} #{window_panes}",
+            ";",
+            "list-clients",
+            "-F",
+            "#{window_id} #{client_termname} #{client_pid} #{client_discarded}",
+        ])?;
+        let (window_info, clients) = output.split_once('\n')?;
+        let (window, pane_count) = window_info.split_once(' ')?;
+        // A Ghostty client has one Kitty upload stream. A recovery final chunk
+        // could end a different application's upload when the window is split.
+        if pane_count != "1" {
+            return None;
+        }
+
+        let mut viewers = clients.lines().filter_map(|line| {
+            let mut fields = line.split_whitespace();
+            (fields.next() == Some(window)).then_some(fields)
+        });
+        let mut viewer = viewers.next()?;
+        if viewers.next().is_some() || viewer.next() != Some("xterm-ghostty") {
+            return None;
+        }
+
+        let pid = viewer.next()?.parse().ok()?;
+        let discarded = viewer.next()?.parse().ok()?;
+        Some((pid, discarded))
     }
 
     fn option(&self, flags: &str) -> Option<String> {
@@ -575,6 +663,111 @@ impl TmuxPane {
 
         String::from_utf8(output.stdout).ok()
     }
+}
+
+#[derive(Clone)]
+pub(super) struct TmuxGraphicsClient {
+    pane: TmuxPane,
+    pid: u32,
+}
+
+impl TmuxGraphicsClient {
+    fn discarded_output(&self) -> Option<u64> {
+        let (pid, discarded) = self.pane.sole_ghostty_viewer()?;
+        (pid == self.pid).then_some(discarded)
+    }
+}
+
+pub(super) struct UploadRecovery {
+    client: TmuxGraphicsClient,
+    pending: Option<PendingUpload>,
+}
+
+struct PendingUpload {
+    sequence: String,
+    discarded: u64,
+    check_at: Instant,
+    expires_at: Instant,
+    remaining: u8,
+    waiting_for_quiet: bool,
+}
+
+impl UploadRecovery {
+    fn new(client: TmuxGraphicsClient) -> Self {
+        Self {
+            client,
+            pending: None,
+        }
+    }
+
+    fn watch_upload(&mut self, sequence: &str) {
+        if let Some(discarded) = self.client.discarded_output() {
+            let now = Instant::now();
+            self.pending = Some(PendingUpload {
+                sequence: sequence.to_owned(),
+                discarded,
+                check_at: now + TMUX_UPLOAD_CHECK_INTERVAL,
+                expires_at: now + TMUX_UPLOAD_RECOVERY_WINDOW,
+                remaining: MAX_TMUX_UPLOAD_REPLAYS,
+                waiting_for_quiet: false,
+            });
+        }
+    }
+
+    fn check_due(&self, now: Instant) -> bool {
+        self.pending
+            .as_ref()
+            .is_some_and(|pending| now >= pending.check_at)
+    }
+
+    fn replay_if_discarded(&mut self, writer: &mut impl Write, now: Instant) -> io::Result<bool> {
+        let Some(mut pending) = self.pending.take() else {
+            return Ok(false);
+        };
+        if now >= pending.expires_at {
+            return Ok(false);
+        }
+
+        let Some(discarded) = self.client.discarded_output() else {
+            return Ok(false);
+        };
+        if discarded != pending.discarded {
+            // Sending another large upload while tmux is still discarding
+            // output makes it take longer for the client to catch up.
+            pending.discarded = discarded;
+            pending.waiting_for_quiet = true;
+            pending.check_at = now + TMUX_UPLOAD_CHECK_INTERVAL;
+            self.pending = Some(pending);
+            return Ok(false);
+        }
+        if !pending.waiting_for_quiet {
+            return Ok(false);
+        }
+
+        finish_incomplete_upload(writer)?;
+        writer.write_all(pending.sequence.as_bytes())?;
+        pending.remaining -= 1;
+        if pending.remaining > 0 {
+            pending.waiting_for_quiet = false;
+            pending.check_at = now + TMUX_UPLOAD_CHECK_INTERVAL;
+            self.pending = Some(pending);
+        }
+
+        Ok(true)
+    }
+}
+
+fn finish_incomplete_upload(writer: &mut impl Write) -> io::Result<()> {
+    // Ghostty treats new transmissions as continuations until it receives a
+    // final chunk. Tmux may have lost that chunk along with the page.
+    let sequence = GraphicsCommand::builder()
+        .more_data(false)
+        .quiet(NO_PROTOCOL_REPLIES)
+        .build()
+        .serialize(&[])
+        .map_err(io::Error::other)?;
+
+    writer.write_all(wrap_passthrough(&sequence, true).as_bytes())
 }
 
 // Keep passthrough available until both the reader and the previews have sent
