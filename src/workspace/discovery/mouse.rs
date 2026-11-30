@@ -6,6 +6,8 @@ use super::Pane;
 pub(super) enum Target {
     Cancel,
     Primary,
+    Feed,
+    Date,
     Field(Pane),
     Choice(Pane, usize),
     Scroll(Pane),
@@ -52,6 +54,13 @@ impl HitAreas {
             return Some(Target::Primary);
         }
 
+        if self.papers.feed.contains(position) {
+            return Some(Target::Feed);
+        }
+        if self.papers.date.contains(position) {
+            return Some(Target::Date);
+        }
+
         for (pane, panel) in self.panels() {
             if panel.field.contains(position) {
                 return Some(Target::Field(pane));
@@ -86,6 +95,8 @@ impl HitAreas {
 #[derive(Default)]
 pub(super) struct Panel {
     pub(super) field: Rect,
+    pub(super) feed: Rect,
+    pub(super) date: Rect,
     pub(super) offset: usize,
     pub(super) choices: Vec<(Rect, usize)>,
 }
@@ -93,6 +104,8 @@ pub(super) struct Panel {
 impl Panel {
     fn clear(&mut self) {
         self.field = Rect::default();
+        self.feed = Rect::default();
+        self.date = Rect::default();
         self.choices.clear();
     }
 

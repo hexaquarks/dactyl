@@ -55,10 +55,10 @@ def build_fixture_runner(directory, discovery_feed=None):
         start = source.index("fn update_discovery(")
         end = source.index("\n}\n\n", start) + len("\n}\n\n")
         source = source[:start] + source[end:]
-        source = source.replace("arxiv::{Client, Completion}", "arxiv::{Completion, parse_feed}")
+        source = source.replace("arxiv::{Client, Completion}", "arxiv::{Completion, FeedResults, parse_feed}")
         update = """let discovery_changed = workspace.take_discovery_update().is_some_and(|request| {
             let feed = include_str!("discovery.xml");
-            let result = parse_feed(feed).map_err(|error| error.to_string());
+            let result = parse_feed(feed).map(FeedResults::Papers).map_err(|error| error.to_string());
             workspace.finish_discovery(Completion { generation: request.generation, result })
         });"""
         source = source.replace("let discovery_changed = update_discovery(workspace, &arxiv);", update)
