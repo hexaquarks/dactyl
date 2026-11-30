@@ -77,7 +77,9 @@ fn assistant_shortcuts_use_the_loaded_pdf_and_all_five_skills() {
         wait_for(&mut workspace, |workspace| {
             let screen = render(workspace, 40);
 
-            screen.contains(&answer) && screen.contains("[PDF p. 3]")
+            screen.contains(&format!("{level} explains"))
+                && screen.contains("page.")
+                && screen.contains("[PDF p. 3]")
         });
         press(&mut workspace, KeyCode::Right);
     }
@@ -141,7 +143,7 @@ fn dismissing_discover_returns_to_the_existing_assistant_draft() {
     press(&mut workspace, KeyCode::Esc);
 
     let assistant = render(&workspace, 55);
-    assert!(assistant.contains("Assistant"), "{assistant}");
+    assert!(assistant.contains("dactyl / chat"), "{assistant}");
     assert!(assistant.contains("Existing question"), "{assistant}");
     assert!(requests.try_recv().is_err());
 }
@@ -232,8 +234,8 @@ fn short_assistant_shows_the_question_draft_before_sending() {
     press(&mut workspace, KeyCode::Tab);
     press(&mut workspace, KeyCode::Char('q'));
 
-    assert!(render_at(&workspace, 40, 5).contains("> q"));
-    assert!(render_at(&workspace, 40, 3).contains("> q"));
+    assert!(render_at(&workspace, 40, 5).contains("› q"));
+    assert!(render_at(&workspace, 40, 3).contains("› q"));
 }
 
 #[test]
@@ -259,7 +261,7 @@ fn short_assistant_shows_complete_provider_recovery_guidance() {
 
         assert!(screen.contains("Codex could not answer."), "{screen}");
         assert!(screen.contains("retry."), "height {height}: {screen}");
-        assert!(screen.contains("> Type a question"), "{screen}");
+        assert!(screen.contains("› Type a question"), "{screen}");
     }
 }
 
@@ -366,7 +368,8 @@ fn wait_for(workspace: &mut Workspace, ready: impl Fn(&Workspace) -> bool) {
 
         assert!(
             Instant::now() < deadline,
-            "workspace did not reach the expected state"
+            "workspace did not reach the expected state\n{}",
+            render(workspace, 40)
         );
         thread::sleep(Duration::from_millis(5));
     }

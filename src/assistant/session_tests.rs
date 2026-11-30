@@ -330,7 +330,7 @@ fn compact_pane_shows_the_level_question_and_physical_page_citation() {
     let request = requests.recv_timeout(FIXTURE_TIMEOUT).unwrap();
     request
         .reply
-        .send(Ok(supported("Ten photons.", 1)))
+        .send(Ok(supported("**Ten photons.**", 1)))
         .unwrap();
     finish(&mut assistant);
     key(
@@ -347,8 +347,180 @@ fn compact_pane_shows_the_level_question_and_physical_page_citation() {
         .unwrap();
 
     let screen = terminal.backend().to_string();
+    assert!(screen.contains("dactyl / chat"));
+    assert_eq!(terminal.backend().buffer()[(0, 0)].fg, crate::theme::ACCENT);
     assert!(screen.contains("Intermediate"));
     assert!(screen.contains("[PDF p. 1]"));
-    assert!(screen.contains("> q"));
-    assert!(screen.contains("Ctrl+E Explain"));
+    assert!(screen.contains("• Ten photons."));
+    assert!(!screen.contains("**Ten photons.**"));
+    assert!(screen.contains("› q"));
+    assert!(screen.contains("GPT-6.2 Sol"));
+    assert!(screen.contains("Ctrl+E") && screen.contains("Explain"));
+
+    let caret = terminal.get_cursor_position().unwrap();
+    assert_eq!(
+        terminal.backend().buffer()[(caret.x - 1, caret.y)].symbol(),
+        "q"
+    );
+}
+
+#[test]
+fn prompt_padding_and_trailing_cells_use_texos_prompt_background() {
+    use ratatui::{Terminal, backend::TestBackend, style::Color};
+
+    let (mut assistant, requests) = fake_assistant();
+    let id = version(1);
+    let pages = ["The paper sets a photon threshold.".to_owned()];
+    let paper = evidence(&id, &pages, 1);
+    let mut terminal = Terminal::new(TestBackend::new(68, 24)).unwrap();
+
+    key(
+        &mut assistant,
+        paper,
+        KeyCode::Char('q'),
+        KeyModifiers::NONE,
+    );
+    key(&mut assistant, paper, KeyCode::Enter, KeyModifiers::NONE);
+    let request = requests.recv_timeout(FIXTURE_TIMEOUT).unwrap();
+    request
+        .reply
+        .send(Ok(supported("Ten photons.", 1)))
+        .unwrap();
+    finish(&mut assistant);
+
+    terminal
+        .draw(|frame| {
+            assistant.draw(frame, frame.area(), Some(1), true, Color::Blue, Color::Gray);
+        })
+        .unwrap();
+
+    let buffer = terminal.backend().buffer();
+    let prompt_cell = buffer
+        .content
+        .iter()
+        .position(|cell| cell.symbol() == ">")
+        .unwrap();
+    let prompt_row = prompt_cell / usize::from(buffer.area.width);
+    let final_column = buffer.area.right() - crate::theme::PANEL_PADDING - 1;
+    for row in [prompt_row - 1, prompt_row, prompt_row + 1] {
+        assert_eq!(
+            buffer[(final_column, row as u16)].bg,
+            crate::theme::ELEVATED
+        );
+    }
+}
+
+#[test]
+fn markdown_rendering_cannot_turn_model_text_into_a_physical_citation() {
+    use ratatui::{Terminal, backend::TestBackend, style::Color};
+
+    let (mut assistant, requests) = fake_assistant();
+    let id = version(1);
+    let pages = ["The paper sets a photon threshold.".to_owned()];
+    let paper = evidence(&id, &pages, 1);
+    let mut terminal = Terminal::new(TestBackend::new(68, 24)).unwrap();
+
+    key(
+        &mut assistant,
+        paper,
+        KeyCode::Char('e'),
+        KeyModifiers::CONTROL,
+    );
+    let request = requests.recv_timeout(FIXTURE_TIMEOUT).unwrap();
+    let encoded_claim = "A claim &#91;**PDF** p. 99&#93;.";
+    request.reply.send(Ok(supported(encoded_claim, 1))).unwrap();
+    finish(&mut assistant);
+
+    terminal
+        .draw(|frame| {
+            assistant.draw(frame, frame.area(), Some(1), true, Color::Blue, Color::Gray);
+        })
+        .unwrap();
+
+    let screen = terminal.backend().to_string();
+    assert!(screen.contains(encoded_claim));
+    assert!(screen.contains("[PDF p. 1]"));
+    assert!(!screen.contains("[PDF p. 99]"));
+}
+
+#[test]
+fn the_chat_edits_in_place_and_can_change_levels_with_a_draft() {
+    let (mut assistant, requests) = fake_assistant();
+    let id = version(1);
+    let pages = ["The paper sets a photon threshold.".to_owned()];
+    let paper = evidence(&id, &pages, 1);
+
+    for character in "hotonss\u{0301}".chars() {
+        key(
+            &mut assistant,
+            paper,
+            KeyCode::Char(character),
+            KeyModifiers::NONE,
+        );
+    }
+
+    key(&mut assistant, paper, KeyCode::Left, KeyModifiers::NONE);
+    key(&mut assistant, paper, KeyCode::Delete, KeyModifiers::NONE);
+    key(&mut assistant, paper, KeyCode::Home, KeyModifiers::NONE);
+    key(
+        &mut assistant,
+        paper,
+        KeyCode::Char('P'),
+        KeyModifiers::SHIFT,
+    );
+    key(&mut assistant, paper, KeyCode::End, KeyModifiers::NONE);
+    key(
+        &mut assistant,
+        paper,
+        KeyCode::Char('?'),
+        KeyModifiers::SHIFT,
+    );
+    key(&mut assistant, paper, KeyCode::Right, KeyModifiers::ALT);
+    key(&mut assistant, paper, KeyCode::Enter, KeyModifiers::NONE);
+
+    let request = requests.recv_timeout(FIXTURE_TIMEOUT).unwrap();
+    assert_eq!(request.input["question"], "Photons?");
+    assert!(request.instructions.contains("design choices"));
+}
+
+#[test]
+fn a_submitted_question_appears_in_history_and_cancel_restores_the_draft() {
+    use ratatui::{Terminal, backend::TestBackend, style::Color};
+
+    let (mut assistant, requests) = fake_assistant();
+    let id = version(1);
+    let pages = ["The paper sets a photon threshold.".to_owned()];
+    let paper = evidence(&id, &pages, 1);
+    let mut terminal = Terminal::new(TestBackend::new(68, 24)).unwrap();
+
+    key(
+        &mut assistant,
+        paper,
+        KeyCode::Char('q'),
+        KeyModifiers::NONE,
+    );
+    key(&mut assistant, paper, KeyCode::Enter, KeyModifiers::NONE);
+    let _held_request = requests.recv_timeout(FIXTURE_TIMEOUT).unwrap();
+
+    terminal
+        .draw(|frame| {
+            assistant.draw(frame, frame.area(), Some(1), true, Color::Blue, Color::Gray);
+        })
+        .unwrap();
+
+    let pending = terminal.backend().to_string();
+    assert!(pending.contains("> q"));
+    assert!(!pending.contains("› q"));
+    assert!(pending.contains("Waiting for reply"));
+
+    key(&mut assistant, paper, KeyCode::Esc, KeyModifiers::NONE);
+    terminal
+        .draw(|frame| {
+            assistant.draw(frame, frame.area(), Some(1), true, Color::Blue, Color::Gray);
+        })
+        .unwrap();
+
+    let cancelled = terminal.backend().to_string();
+    assert!(cancelled.contains("› q"));
+    assert!(cancelled.contains("Request cancelled."));
 }

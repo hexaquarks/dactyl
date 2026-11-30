@@ -38,7 +38,7 @@ const BINDINGS: &[(&str, &str, &str)] = &[
     ("Library", "prefix+n / Ctrl+D", "Open Discover"),
     ("Paper", "←/→ or PgUp/PgDn", "Turn page"),
     ("Paper", "↑/↓", "Scroll page"),
-    ("Paper", "s / p / v", "Save paper / PDF path / PDF or text"),
+    ("Paper", "s", "Save paper"),
     ("Paper", "r / Esc", "Retry / return to results or library"),
     ("Chat", "←/→ or ↑/↓", "Explanation level or scroll"),
     ("Chat", "Enter / Ctrl+E", "Send question / explain page"),
