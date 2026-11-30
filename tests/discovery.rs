@@ -1730,6 +1730,32 @@ fn clicking_the_feed_and_date_controls_keeps_compact_empty_states_distinct() {
 }
 
 #[test]
+fn favorites_tab_marker_and_label_share_a_hit_target_at_each_width() {
+    let targets = [
+        (100, "★ Favorites"),
+        (100, "Favorites"),
+        (36, "★ Favorites"),
+        (36, "Favorites"),
+        (13, "Favorites"),
+    ];
+    for (width, tab) in targets {
+        let mut workspace = Workspace::default();
+        open_shortcut(&mut workspace);
+        let mut terminal = Terminal::new(TestBackend::new(width, 15)).unwrap();
+
+        let marker = find_label_after_draw(&workspace, &mut terminal, tab);
+        let buffer = terminal.backend().buffer();
+        if tab.starts_with('★') {
+            assert_eq!(buffer[marker].fg, theme::GOLD);
+        }
+
+        assert!(send_mouse(&mut workspace, buffer.area, marker, LEFT_CLICK));
+        let favorites = render(&workspace, width, 15);
+        assert!(favorites.contains("No favorites"), "{favorites}");
+    }
+}
+
+#[test]
 fn discover_favorites_survive_restart_and_open_the_saved_subject() {
     let profile = tempfile::tempdir().unwrap();
     let reopen = || {
@@ -1737,9 +1763,12 @@ fn discover_favorites_survive_restart_and_open_the_saved_subject() {
     };
     let mut workspace = reopen();
     focus_galaxies(&mut workspace);
+    assert!(render(&workspace, 100, 28).contains("Star"));
 
     press(&mut workspace, KeyCode::Char('s'));
-    assert!(render(&workspace, 100, 28).contains('★'));
+    let starred = render(&workspace, 100, 28);
+    assert!(starred.contains("★ Astrophysics of"), "{starred}");
+    assert!(starred.contains("Unstar"), "{starred}");
     assert!(workspace.take_discovery_update().is_none());
 
     let mut workspace = reopen();
@@ -1902,7 +1931,13 @@ fn changing_category_lists_preserves_ranked_scopes_and_active_filters() {
             press(&mut workspace, KeyCode::Char('v'));
             let favorites = render(&workspace, width, height);
             assert!(favorites.contains("Galaxies"), "{favorites}");
-            assert_eq!(favorites.matches('★').count(), 1, "{favorites}");
+            let subject_markers = favorites
+                .lines()
+                .filter(|row| !row.contains("★ Favorites"))
+                .flat_map(str::chars)
+                .filter(|&character| character == '★')
+                .count();
+            assert_eq!(subject_markers, 1, "{favorites}");
             assert!(!favorites.contains("Planetary"), "{favorites}");
             assert!(workspace.take_discovery_update().is_none());
 

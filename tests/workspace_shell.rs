@@ -23,6 +23,45 @@ const WAIT_FOR_WORKER: Duration = Duration::from_secs(5);
 const WORKER_POLL_INTERVAL: Duration = Duration::from_millis(5);
 
 #[test]
+fn sidebar_icons_share_one_column_and_keep_destination_labels_at_narrow_widths() {
+    let mut workspace = Workspace::default();
+    for (width, height) in [(COLUMNS, ROWS), (COMPACT_COLUMNS, 18)] {
+        let sidebar = draw(&workspace, width, height);
+        let screen = text(&sidebar);
+        assert!(screen.contains("⌂ Dashboard"), "{screen}");
+        assert!(screen.contains("⌕ Discover"), "{screen}");
+
+        let (row, line) = screen
+            .lines()
+            .enumerate()
+            .find(|(_, line)| line.contains("⌕ Discover"))
+            .unwrap();
+        let column = line.chars().position(|character| character == '⌕').unwrap();
+        let dashboard_row = screen
+            .lines()
+            .find(|line| line.contains("⌂ Dashboard"))
+            .unwrap();
+        assert_eq!(dashboard_row.chars().nth(column), Some('⌂'));
+
+        let click = MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: column as u16,
+            row: row as u16,
+            modifiers: KeyModifiers::NONE,
+        };
+
+        assert!(workspace.handle_mouse(click, sidebar.area));
+        assert!(text(&draw(&workspace, width, height)).contains("Categories"));
+        press(&mut workspace, KeyCode::Esc);
+    }
+
+    let narrow = text(&draw(&workspace, 12, 15));
+    assert!(narrow.contains("Dashboard"), "{narrow}");
+    assert!(narrow.contains("Discover"), "{narrow}");
+    assert!(!narrow.contains(['⌂', '⌕']), "{narrow}");
+}
+
+#[test]
 fn library_and_dashboard_reclaim_the_side_pane_and_reject_its_shortcuts() {
     for (width, height) in [(COLUMNS, ROWS), (COMPACT_COLUMNS, ROWS), (42, 12)] {
         let mut workspace = Workspace::default();
