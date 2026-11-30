@@ -202,14 +202,15 @@ impl Confirmation {
                     .border_style(theme::muted()),
                 rule,
             );
-            frame.render_widget(
-                Paragraph::new(theme::shortcuts(&[
-                    ("←/→", "move"),
-                    ("Enter", "activate"),
-                    ("Esc", "cancel"),
-                ])),
-                layout.help,
-            );
+            let shortcuts = |enter_label| {
+                theme::shortcuts(&[("←/→", "move"), ("Enter", enter_label), ("Esc", "cancel")])
+            };
+            let mut help = shortcuts("activate");
+            if help.width() > usize::from(layout.help.width) {
+                help = shortcuts("select");
+            }
+
+            frame.render_widget(Paragraph::new(help), layout.help);
         }
     }
 }

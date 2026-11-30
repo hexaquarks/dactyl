@@ -308,6 +308,40 @@ fn dashboard_click_tracks_multiline_titles_and_the_gap_below_them() {
 }
 
 #[test]
+fn compact_library_marks_the_current_row_as_selection_scrolls() {
+    let profile = TestProfile::new();
+    let mut workspace = saved_dashboard(&profile, &["Atlas", "Binary stars"]);
+
+    for _ in 0..3 {
+        press(&mut workspace, KeyCode::Down);
+    }
+    let first = render_at(&workspace, 44, 12);
+    assert!(first.contains("›  Atlas"), "{first}");
+
+    press(&mut workspace, KeyCode::Down);
+    let second = render_at(&workspace, 44, 12);
+    assert!(second.contains("   Atlas"), "{second}");
+    assert!(second.contains("›  Binary stars"), "{second}");
+}
+
+#[test]
+fn compact_library_removal_shows_complete_keyboard_actions() {
+    let profile = TestProfile::new();
+    let mut workspace = saved_dashboard(&profile, &["Atlas"]);
+
+    for _ in 0..3 {
+        press(&mut workspace, KeyCode::Down);
+    }
+    press(&mut workspace, KeyCode::Delete);
+
+    let dialog = render_at(&workspace, 44, 12);
+    assert!(dialog.contains("› Cancel"), "{dialog}");
+    assert!(dialog.contains("←/→  move"), "{dialog}");
+    assert!(dialog.contains("Enter  select"), "{dialog}");
+    assert!(dialog.contains("Esc  cancel"), "{dialog}");
+}
+
+#[test]
 fn remove_from_library_confirms_the_selected_version_and_preserves_the_other_version() {
     let profile = TestProfile::new();
     let mut workspace = saved_dashboard(&profile, &["Galaxy survey", "Galaxy survey"]);
