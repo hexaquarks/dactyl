@@ -16,11 +16,12 @@ use tokio::time::timeout;
 
 use super::prompt::AssistantPrompt;
 
-const MODEL: &str = "gpt-6.2-sol";
+pub(super) const DEFAULT_CODEX_MODEL: &str = "gpt-6.2-sol";
 const LOGIN_STATUS_PREFIX: &[u8] = b"Logged in using ";
 const CHATGPT_LOGIN_STATUS: &[u8] = b"Logged in using ChatGPT";
 const MAX_LOGIN_STATUS_BYTES: u64 = 4 * 1024;
 const LOGIN_STATUS_TIMEOUT: Duration = Duration::from_secs(5);
+const BROWSER_LOGIN_TIMEOUT: Duration = Duration::from_secs(300);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(75);
 const MAX_PROMPT_BYTES: usize = 64 * 1024;
 const MAX_REPLY_BYTES: u64 = 64 * 1024;
@@ -76,12 +77,14 @@ pub trait AssistantTransport: Send + Sync + 'static {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Answer {
     pub passages: Vec<Passage>,
     pub evidence_limit: String,
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Passage {
     pub text: String,
     pub pages: Vec<usize>,
@@ -96,6 +99,18 @@ pub enum AssistantError {
     InvalidReply,
     ContextTooLarge,
     Unavailable,
+    ProviderDisconnected,
+    ProviderPreferences,
+    ProviderPreferencesChanged,
+    InterruptedKeyUpdate,
+    MissingApiKey,
+    ProviderCredentials,
+    CredentialStore,
+    NoProviderModels,
+    ProviderModel,
+    ProviderQuota,
+    ProviderTimeout,
+    ProviderNetwork,
 }
 
 impl fmt::Display for AssistantError {
@@ -111,22 +126,50 @@ impl fmt::Display for AssistantError {
                 "Codex could not answer. Check your connection and Codex access, then retry.",
             ),
             Self::TimedOut => formatter.write_str("Codex timed out. Try again."),
-            Self::InvalidReply => {
-                formatter.write_str("Codex returned an invalid reply or page reference. Try again.")
-            }
+            Self::InvalidReply => formatter
+                .write_str("The provider returned an invalid reply or page reference. Try again."),
             Self::ContextTooLarge => {
                 formatter.write_str("The question and excerpts exceed the assistant context limit.")
             }
             Self::Unavailable => {
                 formatter.write_str("The assistant could not start the request. Try again.")
             }
+            Self::ProviderDisconnected => formatter.write_str("Choose a provider with /login."),
+            Self::ProviderPreferences => formatter
+                .write_str("Could not load or save provider preferences. Use /login to reconnect."),
+            Self::ProviderPreferencesChanged => formatter.write_str(
+                "Provider preferences changed in another window. Use /login to reconnect.",
+            ),
+            Self::InterruptedKeyUpdate => formatter
+                .write_str("A saved API key update was interrupted. Use /login to reconnect."),
+            Self::MissingApiKey => {
+                formatter.write_str("The selected API key is missing. Use /login to reconnect.")
+            }
+            Self::ProviderCredentials => formatter
+                .write_str("The API key was invalid or rejected. Check the key and try again."),
+            Self::CredentialStore => formatter.write_str(
+                "Could not access the OS credential store. Try the environment variable in /login.",
+            ),
+            Self::NoProviderModels => {
+                formatter.write_str("No supported models are available for this account.")
+            }
+            Self::ProviderModel => formatter
+                .write_str("The provider rejected the request. Try another model with /model."),
+            Self::ProviderQuota => formatter.write_str(
+                "The provider reported a rate limit or quota. Check API billing or retry later.",
+            ),
+            Self::ProviderTimeout => formatter.write_str("The provider timed out. Try again."),
+            Self::ProviderNetwork => formatter
+                .write_str("Could not reach the provider. Check your connection and retry."),
         }
     }
 }
 
+#[derive(Clone)]
 pub struct Codex {
     executable: PathBuf,
     request_timeout: Duration,
+    model: String,
 }
 
 impl Default for Codex {
@@ -134,6 +177,7 @@ impl Default for Codex {
         Self {
             executable: PathBuf::from("codex"),
             request_timeout: REQUEST_TIMEOUT,
+            model: DEFAULT_CODEX_MODEL.into(),
         }
     }
 }
@@ -150,7 +194,32 @@ impl Codex {
         Self {
             executable,
             request_timeout,
+            ..Self::default()
         }
+    }
+
+    pub(super) fn with_model(mut self, model: String) -> Self {
+        self.model = model;
+
+        self
+    }
+
+    pub(super) async fn connect(&self, browser: bool) -> Result<(), AssistantError> {
+        let workspace = tempfile::tempdir().map_err(|_| AssistantError::Unavailable)?;
+        if browser {
+            let mut command = self.command(workspace.path());
+            command.arg("login");
+            let mut process = RunningCodex::spawn(command)?;
+            let status = timeout(BROWSER_LOGIN_TIMEOUT, process.child.wait())
+                .await
+                .map_err(|_| AssistantError::ProviderTimeout)?
+                .map_err(|_| AssistantError::LoginRequired)?;
+            if !status.success() {
+                return Err(AssistantError::LoginRequired);
+            }
+        }
+
+        self.check_login(workspace.path()).await
     }
 
     async fn request(&self, prompt: &AssistantPrompt) -> Result<Answer, AssistantError> {
@@ -219,7 +288,7 @@ impl Codex {
             "--color",
             "never",
             "--model",
-            MODEL,
+            &self.model,
         ]);
 
         let log_dir = json!(workspace.join("logs"));
@@ -342,10 +411,14 @@ fn read_reply(path: &Path) -> Result<Answer, AssistantError> {
         return Err(AssistantError::InvalidReply);
     }
 
-    serde_json::from_slice(&bytes).map_err(|_| AssistantError::InvalidReply)
+    parse_answer(&bytes)
 }
 
-fn answer_schema() -> Value {
+pub(super) fn parse_answer(bytes: &[u8]) -> Result<Answer, AssistantError> {
+    serde_json::from_slice(bytes).map_err(|_| AssistantError::InvalidReply)
+}
+
+pub(super) fn answer_schema() -> Value {
     json!({
         "type": "object",
         "properties": {

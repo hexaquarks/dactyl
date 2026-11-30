@@ -21,7 +21,6 @@ use super::prompt::Turn;
 use super::provider::has_inline_pdf_citation;
 use super::session::{Conversation, Notice};
 
-const MODEL_LABEL: &str = "GPT-6.2 Sol";
 const CHAT_TITLE: &str = "dactyl / chat";
 const PROMPT: &str = "› ";
 const CONTINUATION: &str = "   ";
@@ -124,7 +123,7 @@ impl Assistant {
             padding,
         );
         frame.render_widget(
-            Paragraph::new(format!(" {MODEL_LABEL}")).style(theme::muted()),
+            Paragraph::new(format!(" {}", self.model_label())).style(theme::muted()),
             model,
         );
     }

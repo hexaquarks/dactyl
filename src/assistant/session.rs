@@ -1,9 +1,11 @@
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::fmt;
+use std::path::PathBuf;
 use std::sync::Arc;
 
-use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use ratatui::{Frame, layout::Rect};
 use tokio::runtime::{Builder, Runtime};
 use tokio::sync::oneshot::{self, Receiver, error::TryRecvError};
 use tokio::task::JoinHandle;
@@ -11,34 +13,62 @@ use unicode_segmentation::GraphemeCursor;
 
 use crate::paper::PaperId;
 
+use super::commands::{Command, Suggestions};
 use super::prompt::{
     Action, AssistantPrompt, ExplanationLevel, MAX_QUESTION_BYTES, PaperEvidence, Turn,
     build_prompt,
 };
-use super::provider::{Answer, AssistantError, AssistantTransport, Codex, render_answer};
+use super::provider::{
+    Answer, AssistantError, AssistantTransport, DEFAULT_CODEX_MODEL, render_answer,
+};
+use super::provider_login::{LoginPoll, ProviderDialog};
+use super::provider_profile::Provider;
+use super::provider_settings::ProviderSettings;
 
+const MAX_IDLE_COMMAND_BYTES: usize = 32;
+
+#[derive(Default)]
 pub struct Assistant {
     active_paper: Option<PaperId>,
     conversations: HashMap<PaperId, Conversation>,
     pending: Option<PendingReply>,
     runtime: Option<Runtime>,
-    transport: Arc<dyn AssistantTransport>,
-}
-
-impl Default for Assistant {
-    fn default() -> Self {
-        Self::new(Codex::default())
-    }
+    transport: Option<Arc<dyn AssistantTransport>>,
+    providers: ProviderSettings,
+    suggestions: Suggestions,
+    idle_command: String,
+    provider_dialog: Option<ProviderDialog>,
 }
 
 impl Assistant {
     pub fn new(transport: impl AssistantTransport) -> Self {
         Self {
-            active_paper: None,
-            conversations: HashMap::new(),
-            pending: None,
-            runtime: None,
-            transport: Arc::new(transport),
+            transport: Some(Arc::new(transport)),
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn with_profile(path: PathBuf) -> Self {
+        Self {
+            providers: ProviderSettings::load(path),
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn set_transport(&mut self, transport: impl AssistantTransport) {
+        self.transport = Some(Arc::new(transport));
+    }
+
+    pub fn model_label(&self) -> &str {
+        match &self.providers.profile {
+            Ok(profile) if profile.provider == Provider::Disconnected => "Not connected",
+            Ok(profile)
+                if profile.provider == Provider::Codex && profile.model == DEFAULT_CODEX_MODEL =>
+            {
+                "GPT-6.2 Sol"
+            }
+            Ok(profile) => &profile.model,
+            Err(_) => "Provider preferences unavailable",
         }
     }
 
@@ -49,6 +79,7 @@ impl Assistant {
 
         self.cancel();
         self.active_paper = paper.cloned();
+        self.suggestions = Suggestions::default();
 
         if let Some(id) = paper {
             self.conversations.entry(id.clone()).or_default();
@@ -57,14 +88,17 @@ impl Assistant {
 
     /// Returns true when the assistant owns the key, including ordinary characters in its composer.
     pub fn handle_key(&mut self, key: KeyEvent, paper: Option<PaperEvidence<'_>>) -> bool {
-        self.select_paper(paper.map(|paper| paper.id));
-
-        let Some(paper) = paper else {
-            return false;
-        };
         if key.kind == KeyEventKind::Release {
             return false;
         }
+        self.select_paper(paper.map(|paper| paper.id));
+        if !self.is_pending() && self.handle_command(key) {
+            return true;
+        }
+
+        let Some(paper) = paper else {
+            return self.edit_idle_command(key);
+        };
 
         match (key.code, key.modifiers) {
             (KeyCode::Esc, KeyModifiers::NONE) if self.is_pending() => self.cancel(),
@@ -110,6 +144,136 @@ impl Assistant {
         true
     }
 
+    pub(crate) fn provider_dialog_open(&self) -> bool {
+        self.provider_dialog.is_some()
+    }
+
+    pub(crate) fn accepts_provider_paste(&self) -> bool {
+        self.provider_dialog
+            .as_ref()
+            .is_some_and(ProviderDialog::accepts_key_paste)
+    }
+
+    pub(crate) fn handle_provider_dialog(&mut self, event: Event, screen: Rect) -> bool {
+        let Some(dialog) = self.provider_dialog.as_mut() else {
+            return false;
+        };
+        let Some(runtime) = &self.runtime else {
+            self.provider_dialog = None;
+            return true;
+        };
+        if dialog.handle(event, screen, &self.providers, runtime) {
+            self.provider_dialog = None;
+        }
+
+        true
+    }
+
+    pub(crate) fn draw_provider_dialog(&self, frame: &mut Frame) {
+        if let Some(dialog) = &self.provider_dialog {
+            dialog.draw(frame);
+        }
+    }
+
+    pub(crate) fn draw_command_suggestions(&self, frame: &mut Frame, chat: Rect) {
+        if !self.is_pending() {
+            self.suggestions.draw(
+                frame,
+                chat,
+                self.command_draft(),
+                self.active_paper.is_none(),
+            );
+        }
+    }
+
+    fn command_draft(&self) -> &str {
+        self.conversation()
+            .map_or(self.idle_command.as_str(), |conversation| {
+                conversation.draft.as_str()
+            })
+    }
+
+    fn handle_command(&mut self, key: KeyEvent) -> bool {
+        if key.modifiers != KeyModifiers::NONE {
+            return false;
+        }
+
+        let draft = self.command_draft();
+        let is_command = draft.trim_start().starts_with('/');
+        let menu_open = self.suggestions.open(draft);
+        match key.code {
+            KeyCode::Up | KeyCode::Down if menu_open => {
+                let draft = draft.to_owned();
+                self.suggestions.advance(&draft, key.code == KeyCode::Down);
+            }
+            KeyCode::Esc if menu_open => self.suggestions.dismiss(),
+            KeyCode::Tab if menu_open => {
+                if let Some(command) = self.suggestions.selected(draft) {
+                    self.set_command_draft(command.name());
+                }
+            }
+            KeyCode::Enter if is_command && key.kind == KeyEventKind::Press => {
+                let command = self.suggestions.selected(draft);
+                self.set_command_draft("");
+                let dialog = self.open_provider_dialog(command);
+                self.provider_dialog = Some(dialog);
+            }
+            _ => return false,
+        }
+
+        true
+    }
+
+    fn open_provider_dialog(&mut self, command: Option<Command>) -> ProviderDialog {
+        let Some(command) = command else {
+            return ProviderDialog::message("Unknown command. Use /login, /logout, or /model.");
+        };
+        if let Err(error) = self.ensure_runtime() {
+            return ProviderDialog::message(error.to_string());
+        }
+        if command == Command::Login {
+            if self.providers.refresh() {
+                self.reset_provider_history();
+            }
+        } else if !self.providers.is_current() {
+            return ProviderDialog::message(AssistantError::ProviderPreferencesChanged.to_string());
+        }
+
+        let runtime = self
+            .runtime
+            .as_ref()
+            .expect("provider runtime was initialized");
+        ProviderDialog::open(command, &self.providers, runtime)
+    }
+
+    fn set_command_draft(&mut self, draft: &str) {
+        if let Some(conversation) = self.conversation_mut() {
+            draft.clone_into(&mut conversation.draft);
+            conversation.caret = draft.len();
+        } else {
+            draft.clone_into(&mut self.idle_command);
+        }
+        self.suggestions = Suggestions::default();
+    }
+
+    fn edit_idle_command(&mut self, key: KeyEvent) -> bool {
+        match (key.code, key.modifiers) {
+            (KeyCode::Char(character), KeyModifiers::NONE | KeyModifiers::SHIFT)
+                if (character == '/' || !self.idle_command.is_empty())
+                    && self.idle_command.len() + character.len_utf8() <= MAX_IDLE_COMMAND_BYTES =>
+            {
+                self.idle_command.push(character);
+            }
+            (KeyCode::Backspace, KeyModifiers::NONE) if !self.idle_command.is_empty() => {
+                self.idle_command.pop();
+            }
+            _ => return false,
+        }
+        self.suggestions = Suggestions::default();
+
+        true
+    }
+
     pub fn is_pending(&self) -> bool {
         self.pending.is_some()
     }
@@ -135,6 +299,35 @@ impl Assistant {
 
     /// Apply a completed request and report whether the assistant needs to redraw.
     pub fn poll(&mut self) -> bool {
+        let profile_changed = self.poll_provider_dialog();
+        let reply_changed = self.poll_reply();
+
+        profile_changed || reply_changed
+    }
+
+    fn poll_provider_dialog(&mut self) -> bool {
+        let (Some(dialog), Some(runtime)) = (self.provider_dialog.as_mut(), self.runtime.as_ref())
+        else {
+            return false;
+        };
+        match dialog.poll(&mut self.providers, runtime) {
+            LoginPoll::Idle => false,
+            LoginPoll::Redraw => true,
+            LoginPoll::ConnectionChanged => {
+                self.reset_provider_history();
+                true
+            }
+        }
+    }
+
+    fn reset_provider_history(&mut self) {
+        // Keep completed turns readable while excluding them from a new account's requests.
+        for conversation in self.conversations.values_mut() {
+            conversation.history_start = conversation.turns.len();
+        }
+    }
+
+    fn poll_reply(&mut self) -> bool {
         let Some(pending) = &mut self.pending else {
             return false;
         };
@@ -206,6 +399,7 @@ impl Assistant {
         if let Some(conversation) = self.conversation_mut() {
             edit(conversation);
         }
+        self.suggestions = Suggestions::default();
     }
 
     fn scroll(&mut self, down: bool) {
@@ -238,7 +432,8 @@ impl Assistant {
         let level = conversation.level;
 
         conversation.notice = None;
-        let Some(prompt) = build_prompt(paper, level, action, &conversation.turns) else {
+        let history = &conversation.turns[conversation.history_start..];
+        let Some(prompt) = build_prompt(paper, level, action, history) else {
             conversation.notice = Some(Notice::NoEvidence);
             return;
         };
@@ -263,26 +458,26 @@ impl Assistant {
         question: String,
         prompt: AssistantPrompt,
     ) -> Result<(), AssistantError> {
-        if self.runtime.is_none() {
-            let runtime = Builder::new_multi_thread()
-                .worker_threads(1)
-                .enable_all()
-                .build()
-                .map_err(|_| AssistantError::Unavailable)?;
-
-            self.runtime = Some(runtime);
-        }
-
+        self.ensure_runtime()?;
         let runtime = self
             .runtime
             .as_ref()
             .expect("request runtime was initialized");
-        let transport = Arc::clone(&self.transport);
+        let transport = self.transport.clone();
+        let backends = self.providers.backends.clone();
+        let profile = self.providers.profile.clone();
+        let path = self.providers.path.clone();
         let supplied_pages = prompt.supplied_pages.clone();
         let (sender, result) = oneshot::channel();
 
         let job = runtime.spawn(async move {
-            let reply = transport.answer(&prompt).await;
+            let reply = match transport {
+                Some(transport) => transport.answer(&prompt).await,
+                None => match profile {
+                    Ok(profile) => backends.answer(profile, &prompt, path).await,
+                    Err(error) => Err(error),
+                },
+            };
             let _ = sender.send(reply);
         });
 
@@ -294,6 +489,20 @@ impl Assistant {
             job,
             result,
         });
+
+        Ok(())
+    }
+
+    fn ensure_runtime(&mut self) -> Result<(), AssistantError> {
+        if self.runtime.is_none() {
+            self.runtime = Some(
+                Builder::new_multi_thread()
+                    .worker_threads(1)
+                    .enable_all()
+                    .build()
+                    .map_err(|_| AssistantError::Unavailable)?,
+            );
+        }
 
         Ok(())
     }
@@ -312,6 +521,7 @@ pub(super) struct Conversation {
     pub caret: usize,
     pub scroll: Cell<Option<u16>>,
     turns: Vec<Turn>,
+    history_start: usize,
     notice: Option<Notice>,
 }
 
@@ -406,3 +616,7 @@ impl Drop for PendingReply {
         self.job.abort();
     }
 }
+
+#[cfg(test)]
+#[path = "provider_login_tests.rs"]
+mod provider_login_tests;

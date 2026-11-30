@@ -8,7 +8,8 @@ use std::time::Duration;
 use crossterm::{
     SynchronizedUpdate,
     event::{
-        self, DisableFocusChange, DisableMouseCapture, EnableFocusChange, EnableMouseCapture, Event,
+        self, DisableBracketedPaste, DisableFocusChange, DisableMouseCapture, EnableBracketedPaste,
+        EnableFocusChange, EnableMouseCapture, Event,
     },
     execute,
 };
@@ -65,6 +66,7 @@ fn run_events(
 ) -> io::Result<()> {
     let arxiv = Client::start()?;
     let mut redraw = true;
+    let mut bracketed_paste = false;
 
     loop {
         if shutdown_requested.swap(false, Ordering::Relaxed) {
@@ -83,6 +85,11 @@ fn run_events(
             })??;
         }
         redraw = false;
+        update_bracketed_paste(
+            terminal,
+            workspace.accepts_provider_paste(),
+            &mut bracketed_paste,
+        )?;
 
         let poll_interval = if workspace.pdf_graphics_pending() {
             GRAPHICS_POLL_INTERVAL
@@ -112,10 +119,30 @@ fn run_events(
                 workspace.cancel_pending_input();
                 redraw = true;
             }
+            Event::Paste(text) => redraw = workspace.handle_provider_paste(text),
             Event::Resize(_, _) => redraw = true,
             _ => {}
         }
     }
+
+    Ok(())
+}
+
+fn update_bracketed_paste(
+    terminal: &mut DefaultTerminal,
+    enable: bool,
+    enabled: &mut bool,
+) -> io::Result<()> {
+    if enable == *enabled {
+        return Ok(());
+    }
+
+    if enable {
+        execute!(terminal.backend_mut(), EnableBracketedPaste)?;
+    } else {
+        execute!(terminal.backend_mut(), DisableBracketedPaste)?;
+    }
+    *enabled = enable;
 
     Ok(())
 }
@@ -143,6 +170,11 @@ struct InputMode;
 
 impl Drop for InputMode {
     fn drop(&mut self) {
-        let _ = execute!(io::stdout(), DisableMouseCapture, DisableFocusChange);
+        let _ = execute!(
+            io::stdout(),
+            DisableMouseCapture,
+            DisableFocusChange,
+            DisableBracketedPaste
+        );
     }
 }
