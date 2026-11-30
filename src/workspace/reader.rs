@@ -12,6 +12,7 @@ use ratatui::{
 };
 
 use crate::library::ReadingPosition;
+use crate::math::render_prose;
 use crate::page_graphics::{GraphicsStatus, PageGraphics};
 use crate::paper::Paper;
 use crate::pdf::PdfDocument;
@@ -199,7 +200,7 @@ impl Reader {
         let padding = theme::PANEL_PADDING.min(area.width.saturating_sub(1) / 2);
         let padded = area.inner(Margin::new(padding, 0));
         let details_rows = u16::from(area.height > 1);
-        let title = Paragraph::new(self.paper.title.as_str())
+        let title = Paragraph::new(render_prose(&self.paper.title))
             .style(theme::text().bold())
             .centered()
             .wrap(Wrap { trim: true });

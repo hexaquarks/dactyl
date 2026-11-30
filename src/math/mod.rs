@@ -8,7 +8,12 @@
 use ratatui::buffer::CellWidth;
 use unicode_segmentation::UnicodeSegmentation;
 
+mod prose;
 mod structured;
+
+pub(crate) use prose::render_prose;
+
+const MAX_MATH_BYTES: usize = 4_096;
 
 const MAX_ROWS: usize = 16;
 const MAX_COLUMNS: usize = 256;
@@ -91,6 +96,10 @@ pub(super) enum MathMode {
 }
 
 pub(super) fn render(source: &str, mode: MathMode) -> Option<RenderedMath> {
+    if source.len() > MAX_MATH_BYTES {
+        return None;
+    }
+
     let mut parser = MathParser {
         remaining: source.trim(),
         depth: 0,
@@ -179,12 +188,19 @@ impl MathParser<'_> {
                 has_subscript = false;
                 has_superscript = false;
             }
-            let atom = self.atom()?;
+            let mut atom = self.atom()?;
             if !ch.is_whitespace() && ch != '^' && ch != '_' {
-                // Flattening a compound base would change the scope of a following script.
-                has_base = atom
-                    .single()
-                    .is_some_and(|text| text.graphemes(/*is_extended*/ true).count() == 1);
+                if let Some(base) = atom.single() {
+                    has_base = !base.trim().is_empty();
+                    // Keep a script on the whole group when flattening it to one terminal row.
+                    if self.remaining.trim_start().starts_with(['^', '_'])
+                        && base.graphemes(true).count() > 1
+                    {
+                        atom = Layout::text(format!("({base})"));
+                    }
+                } else {
+                    has_base = false;
+                }
             }
             result = result.join(atom)?;
         }
@@ -239,9 +255,13 @@ impl MathParser<'_> {
                         alphabet.chars().nth(index)
                     })
                     .collect();
-                Some(Layout::text(
-                    output.unwrap_or_else(|| format!("{ch}{{{text}}}")),
-                ))
+                Some(Layout::text(output.unwrap_or_else(|| {
+                    if text.graphemes(true).count() == 1 {
+                        format!("{ch}{text}")
+                    } else {
+                        format!("{ch}({text})")
+                    }
+                })))
             }
             '}' | '$' | '%' | '#' | '&' | '`' => None,
             ch if ch.is_whitespace() => {
@@ -263,6 +283,7 @@ impl MathParser<'_> {
             return match self.take()? {
                 ',' | ';' | ':' | ' ' => Some(Layout::text(" ")),
                 '!' => Some(Layout::text("")),
+                '$' => Some(Layout::text("$")),
                 '%' => Some(Layout::text("%")),
                 '{' => Some(Layout::text("{")),
                 '}' => Some(Layout::text("}")),
@@ -474,7 +495,8 @@ fn symbol(name: &str) -> Option<&'static str> {
         "pm" => "±",
         "mp" => "∓",
         "times" => "×",
-        "cdot" => "·",
+        "colon" => ":",
+        "cdot" => "⋅",
         "div" => "÷",
         "circ" => "∘",
         "bullet" => "∙",

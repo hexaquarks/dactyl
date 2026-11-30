@@ -91,6 +91,36 @@ fn s1_navigating_the_tree_loads_recent_galaxy_papers() {
 }
 
 #[test]
+fn discover_renders_paper_math_before_wrapping_and_keeps_the_atom_source() {
+    let title = r"Bounds for $x_1$ and $\alpha^2$";
+    let abstract_text = r"Cost: \$5 for $x_1,\ldots,x_k\in A$.";
+    let feed = PAPERS
+        .replace("Historical survey of galaxies", title)
+        .replace("An earlier study of galaxy populations.", abstract_text);
+    let mut workspace = Workspace::default();
+    let request = browse_galaxies(&mut workspace);
+    complete(&mut workspace, request, &feed);
+    press(&mut workspace, KeyCode::Down);
+
+    for width in [132, 72] {
+        let results = render(&workspace, width, 42);
+        assert!(results.contains("Bounds for x₁ and α²"), "{results}");
+
+        press(&mut workspace, KeyCode::Char('a'));
+        let abstract_view = render(&workspace, width, 42);
+        assert!(
+            abstract_view.contains("Cost: $5 for x₁,…,xₖ∈ A."),
+            "{abstract_view}"
+        );
+        press(&mut workspace, KeyCode::Esc);
+    }
+
+    let selected = workspace.selected_paper().unwrap();
+    assert_eq!(selected.title, title);
+    assert_eq!(selected.summary, abstract_text);
+}
+
+#[test]
 fn enter_downloads_the_versioned_pdf_from_atom_and_escape_restores_selection() {
     let profile = tempfile::tempdir().unwrap();
     let library = profile.path().join("library");

@@ -488,3 +488,77 @@ fn a_word_break_inside_a_grapheme_cannot_split_the_draft() {
         }
     }
 }
+
+#[test]
+fn provider_tex_delimiters_work_in_prose_and_stay_literal_in_code() {
+    let source = concat!(
+        r"**Compare** \(x_1\) with `\(x_1\)` for \$5.",
+        "\n\n",
+        "> \\[\n",
+        r"> \frac{1}{n}",
+        "\n> \\]\n\n",
+        "```text\n",
+        r"\(x_1\)",
+        "\n```"
+    );
+    let rows = answer_rows(Reply::Partial(source), 48);
+    let lines: Vec<_> = rows.iter().map(contents).collect();
+
+    assert_eq!(lines[0], r"Compare x₁ with \(x_1\) for $5.");
+    assert!(rows[0].spans[0].style.add_modifier.contains(Modifier::BOLD));
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.starts_with("│ ") && line.ends_with('─'))
+    );
+    assert!(lines.iter().any(|line| line == r"\(x_1\)"));
+}
+
+#[test]
+fn adjacent_tex_pairs_keep_their_spatial_mode_and_unsupported_source() {
+    let source = r"\( x_1 \)\(a*b*c\) \(\unrecognized{A}\)";
+
+    let rows = answer_rows(Reply::Partial(source), 60);
+
+    assert_eq!(contents(&rows[0]), r"x₁a*b*c \(\unrecognized{A}\)");
+}
+
+#[test]
+fn streamed_bracket_math_keeps_its_opening_until_the_pair_closes() {
+    let partial = answer_rows(Reply::Partial(r"Estimate \(x_1"), 60);
+    let closed = answer_rows(Reply::Partial(r"Estimate \(x_1\) now."), 60);
+
+    assert_eq!(contents(&partial[0]), r"Estimate \(x_1");
+    assert_eq!(contents(&closed[0]), "Estimate x₁ now.");
+}
+
+#[test]
+fn adjacent_dollar_and_bracket_pairs_each_render() {
+    for source in [r"\(x_1\)$y_2$", r"$x_1$\(y_2\)"] {
+        let rows = answer_rows(Reply::Partial(source), 60);
+
+        assert_eq!(contents(&rows[0]), "x₁y₂");
+    }
+}
+
+#[test]
+fn bracket_math_in_a_link_label_leaves_the_destination_intact() {
+    let source = r"[\(x_1\)](https://example.test/a\\(b\\))";
+    let rows = answer_rows(Reply::Partial(source), 60);
+
+    assert_eq!(contents(&rows[0]), r"x₁ (https://example.test/a\(b\))");
+}
+
+#[test]
+fn a_dollar_inside_a_bracket_delimiter_keeps_malformed_math_literal() {
+    for (source, expected) in [
+        (r"\($a\)", r"\($a\)"),
+        (r"\(a$\)", r"\(a$\)"),
+        (r"\(a\\$\)", r"\(a\$\)"),
+        (r"\(\$\)", "$"),
+    ] {
+        let rows = answer_rows(Reply::Partial(source), 60);
+
+        assert_eq!(contents(&rows[0]), expected);
+    }
+}

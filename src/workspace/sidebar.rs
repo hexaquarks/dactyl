@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::{borrow::Cow, collections::HashSet};
 
 use crossterm::event::KeyCode;
 use ratatui::{
@@ -10,6 +10,7 @@ use ratatui::{
 };
 
 use crate::{
+    math::render_prose,
     paper::{Paper, PaperId},
     theme,
 };
@@ -171,19 +172,19 @@ impl Sidebar {
     fn draw_row<'a>(&self, row: Row<'a>, width: u16) -> ListItem<'a> {
         // The list supplies the first indentation cell for the selection marker.
         let (marker, title, style) = match row {
-            Row::Dashboard => ("  ", "Dashboard", Style::default()),
-            Row::Discover => ("  ", "Discover", Style::default()),
+            Row::Dashboard => ("  ", Cow::Borrowed("Dashboard"), Style::default()),
+            Row::Discover => ("  ", Cow::Borrowed("Discover"), Style::default()),
             Row::Subject(subject) => {
                 let marker = if self.collapsed.contains(subject) {
                     "▸ "
                 } else {
                     "▾ "
                 };
-                (marker, subject, theme::pane_title(true))
+                (marker, Cow::Borrowed(subject), theme::pane_title(true))
             }
-            Row::Paper(paper) => ("  ", paper.title.as_str(), Style::default()),
+            Row::Paper(paper) => ("  ", render_prose(&paper.title), Style::default()),
         };
-        let label = sidebar_text(title, width.saturating_sub(ITEM_MARKER_WIDTH));
+        let label = sidebar_text(&title, width.saturating_sub(ITEM_MARKER_WIDTH));
         ListItem::new(Line::from(vec![
             Span::styled(marker, style),
             Span::styled(label, style),

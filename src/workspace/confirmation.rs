@@ -6,6 +6,7 @@ use ratatui::{
     widgets::{Block, BorderType, Borders, Clear, Paragraph, Wrap},
 };
 
+use crate::math::render_prose;
 use crate::paper::{Paper, PaperId};
 use crate::theme;
 
@@ -109,7 +110,8 @@ impl Confirmation {
             action: ConfirmedAction::Remove(paper.id.clone()),
             message: format!(
                 "{}  {}\n\nThe PDF, notes, and chat are kept.",
-                paper.id, paper.title
+                paper.id,
+                render_prose(&paper.title)
             ),
             submit_focused: false,
             scroll: 0,
