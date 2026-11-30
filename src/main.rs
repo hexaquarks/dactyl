@@ -55,7 +55,7 @@ fn run(
     drop(input_mode);
     let cleanup = workspace.stop_pdf_graphics(terminal.backend_mut());
 
-    session.and(cleanup)
+    workspace.flush_pending_notes().and(session).and(cleanup)
 }
 
 fn run_events(
@@ -66,7 +66,15 @@ fn run_events(
     let arxiv = Client::start()?;
     let mut redraw = true;
 
-    while !shutdown_requested.load(Ordering::Relaxed) {
+    loop {
+        if shutdown_requested.swap(false, Ordering::Relaxed) {
+            if workspace.flush_pending_notes().is_ok() {
+                break;
+            }
+
+            redraw = true;
+        }
+
         let discovery_changed = update_discovery(workspace, &arxiv);
         if workspace.poll() || discovery_changed || redraw {
             io::stdout().sync_update(|_| -> io::Result<()> {

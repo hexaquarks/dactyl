@@ -172,7 +172,7 @@ pub(super) fn draw(frame: &mut Frame, workspace: &Workspace) {
         workspace.focus == Focus::Navigation,
     );
     draw_paper(frame, layout.paper, workspace);
-    draw_chat(frame, layout.chat, workspace);
+    draw_right_pane(frame, layout.chat, workspace);
     draw_status_bar(frame, &layout, workspace);
 
     if workspace.discover_open {
@@ -240,12 +240,21 @@ fn draw_paper(frame: &mut Frame, area: Rect, workspace: &Workspace) {
     }
 }
 
-fn draw_chat(frame: &mut Frame, area: Rect, workspace: &Workspace) {
+fn draw_right_pane(frame: &mut Frame, area: Rect, workspace: &Workspace) {
     if area.is_empty() {
         return;
     }
 
     let focused = workspace.focus == Focus::Assistant;
+    if workspace.notes.visible {
+        let inner = draw_pane_border(frame, area, focused);
+        let content = draw_title(frame, inner, "Markdown notes", focused);
+        workspace
+            .notes
+            .draw(frame, content, focused && !workspace.overlay_open());
+        return;
+    }
+
     let current_page = workspace.active_document().map(|(_, _, requested)| {
         workspace
             .graphics
@@ -324,8 +333,18 @@ impl StatusBar {
         let pdf = format!("{prefix} p");
         let full_help = theme::shortcuts(&[(&help, "Shortcuts")]);
         let short_help = theme::shortcuts(&[(&help, "Help")]);
-        let message = status_message(workspace);
-        let (mut controls, help_width) = if focus_pdf {
+        let notes_error = workspace.notes.error();
+        let error_needs_space = notes_error
+            .as_ref()
+            .is_some_and(|error| Line::from(error.as_str()).width() + short_help.width() > width);
+        let message = notes_error.map_or_else(
+            || status_message(workspace),
+            |error| Line::styled(error, Style::default().fg(theme::ERROR)),
+        );
+
+        let (mut controls, help_width) = if error_needs_space {
+            (Line::default(), 0)
+        } else if focus_pdf {
             let both = theme::shortcuts(&[(&pdf, "PDF"), (&help, "Help")]);
             let pdf_only = theme::shortcuts(&[(&pdf, "PDF")]);
             if both.width() + message.width() > width {

@@ -65,7 +65,7 @@ impl Workspace {
             (KeyCode::Char('j'), KeyModifiers::CONTROL) if self.focus != Focus::Assistant => {
                 self.focus_pane(Focus::Assistant);
             }
-            _ if self.focus == Focus::Assistant && self.handle_assistant_key(key) => {}
+            _ if self.focus == Focus::Assistant && self.handle_right_pane_key(key) => {}
             (KeyCode::Tab, KeyModifiers::NONE) => self.cycle_pane(false),
             (KeyCode::BackTab, _) | (KeyCode::Tab, KeyModifiers::SHIFT) => self.cycle_pane(true),
             (KeyCode::Char('?'), KeyModifiers::NONE | KeyModifiers::SHIFT) => {
@@ -86,11 +86,20 @@ impl Workspace {
         }
     }
 
+    fn handle_right_pane_key(&mut self, key: KeyEvent) -> bool {
+        if self.notes.visible {
+            self.notes.handle_key(key)
+        } else {
+            self.handle_assistant_key(key)
+        }
+    }
+
     fn handle_prefix_action(&mut self, command: char, screen: Rect) {
         match command {
             'h' | 'j' | 'k' | 'l' => self.select_directional_pane(command, screen),
             'H' | 'J' | 'K' | 'L' => self.resize_directional_pane(command, screen),
             'c' => self.cycle_pane(false),
+            'm' => self.toggle_notes(),
             'p' => self.focus_pane(Focus::Content),
             'n' => self.show_discovery(),
             't' => self.toggle_treeview(),
@@ -100,6 +109,12 @@ impl Workspace {
             '?' => self.open_shortcut_help(),
             _ => {}
         }
+    }
+
+    fn toggle_notes(&mut self) {
+        self.notes.visible = !self.notes.visible;
+        self.attach_notes();
+        self.focus_pane(Focus::Assistant);
     }
 
     fn handle_tree_key(&mut self, code: KeyCode) {
@@ -113,9 +128,10 @@ impl Workspace {
     fn apply_sidebar_action(&mut self, action: sidebar::Action) {
         match action {
             sidebar::Action::Dashboard => {
-                self.close_reader();
-                self.return_to_discover = false;
-                self.focus_pane(Focus::Content);
+                if self.close_reader() {
+                    self.return_to_discover = false;
+                    self.focus_pane(Focus::Content);
+                }
             }
             sidebar::Action::Discover => self.show_discovery(),
             sidebar::Action::OpenPaper(paper) => self.open(paper),
@@ -123,7 +139,10 @@ impl Workspace {
     }
 
     fn return_from_paper(&mut self) {
-        self.close_reader();
+        if !self.close_reader() {
+            return;
+        }
+
         self.focus_pane(Focus::Content);
 
         if std::mem::take(&mut self.return_to_discover) {
@@ -191,7 +210,7 @@ impl Workspace {
             }
         }
         if let Some((focus, _)) = pane {
-            return self.scroll_pane(focus, mouse.kind);
+            return self.scroll_pane(focus, mouse);
         }
         false
     }
@@ -220,8 +239,8 @@ impl Workspace {
         }
     }
 
-    fn scroll_pane(&mut self, focus: Focus, mouse: MouseEventKind) -> bool {
-        let down = match mouse {
+    fn scroll_pane(&mut self, focus: Focus, mouse: MouseEvent) -> bool {
+        let down = match mouse.kind {
             MouseEventKind::ScrollUp => false,
             MouseEventKind::ScrollDown => true,
             _ => return false,
@@ -233,6 +252,7 @@ impl Workspace {
                 self.sidebar.move_selection(down, &self.dashboard);
             }
             Focus::Content => self.handle_content_key(code),
+            Focus::Assistant if self.notes.visible => self.notes.scroll(mouse),
             Focus::Assistant => {
                 self.handle_assistant_key(KeyEvent::from(code));
             }
@@ -255,14 +275,27 @@ impl Workspace {
 
     fn request_quit(&mut self) -> ControlFlow<()> {
         if !self.assistant.has_unsaved_conversations() {
-            self.quit_confirmed = true;
-            return ControlFlow::Break(());
+            self.confirm_quit();
+            return if self.quit_confirmed {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            };
         }
 
         self.prefix.cancel();
         self.graphics.get_mut().set_occluded(true);
         self.quit_dialog = Some(QuitDialog::default());
         ControlFlow::Continue(())
+    }
+
+    fn confirm_quit(&mut self) {
+        self.quit_dialog = None;
+        self.quit_confirmed = self.flush_pending_notes().is_ok();
+        if !self.quit_confirmed {
+            self.discover_open = false;
+            self.shortcuts = None;
+        }
     }
 
     fn handle_quit_dialog(&mut self, event: Event, screen: Rect) {
@@ -272,7 +305,7 @@ impl Workspace {
             .expect("quit dialog owns this event");
         match dialog.handle(event, screen) {
             Some(DialogAction::Cancel) => self.quit_dialog = None,
-            Some(DialogAction::Submit) => self.quit_confirmed = true,
+            Some(DialogAction::Submit) => self.confirm_quit(),
             None => {}
         }
     }

@@ -3,6 +3,7 @@ mod input;
 mod keybindings;
 mod library;
 mod library_worker;
+mod notes;
 mod pane_navigation;
 mod pdf_loads;
 mod quit_dialog;
@@ -17,6 +18,7 @@ mod graphics_tests;
 use std::cell::{Cell, RefCell};
 use std::io::{self, Write};
 use std::path::PathBuf;
+use std::time::Instant;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use directories::ProjectDirs;
@@ -29,6 +31,7 @@ use crate::page_graphics::PageGraphics;
 use crate::paper::Paper;
 use crate::pdf::{PdfCache, PdfDocument};
 use keybindings::Prefix;
+use notes::Notes;
 use pane_navigation::{PaneDrag, PaneSizes};
 use pdf_loads::{LoadMode, PdfLoads};
 use quit_dialog::QuitDialog;
@@ -55,6 +58,7 @@ pub struct Workspace {
     pdf_loads: Option<PdfLoads>,
     graphics: RefCell<PageGraphics>,
     assistant: Assistant,
+    notes: Notes,
 }
 
 impl Default for Workspace {
@@ -79,6 +83,7 @@ impl Default for Workspace {
             pdf_loads: None,
             graphics: RefCell::default(),
             assistant: Assistant::default(),
+            notes: Notes::default(),
         }
     }
 }
@@ -128,10 +133,19 @@ impl Workspace {
 
     /// Open a paper in the reading workspace.
     pub fn open(&mut self, paper: Paper) {
+        self.open_paper(paper, false);
+    }
+
+    fn open_paper(&mut self, paper: Paper, return_to_discover: bool) {
+        if !self.prepare_paper_change() {
+            return;
+        }
+
         self.discover_open = false;
-        self.return_to_discover = false;
+        self.return_to_discover = return_to_discover;
         self.assistant.select_paper(None);
         self.graphics.get_mut().clear();
+
         let mut reader = reader::Reader::new(paper);
         if let Some(loads) = &mut self.pdf_loads {
             loads.request(&reader.paper, LoadMode::Open);
@@ -142,6 +156,21 @@ impl Workspace {
 
         self.reader = Some(reader);
         self.focus_pane(Focus::Content);
+    }
+
+    /// Persist edits before quitting or shutting down the terminal.
+    pub fn flush_pending_notes(&mut self) -> io::Result<()> {
+        self.notes.flush()
+    }
+
+    fn prepare_paper_change(&mut self) -> bool {
+        if self.flush_pending_notes().is_err() {
+            self.discover_open = false;
+            return false;
+        }
+
+        self.notes.detach();
+        true
     }
 
     /// The active paper, its cached PDF, and the current physical reading position.
@@ -162,8 +191,13 @@ impl Workspace {
 
         self.assistant.select_paper(paper);
         let assistant_changed = self.assistant.poll();
+        let notes_changed = self.notes.poll(Instant::now());
 
-        dashboard_changed || reader_changed || graphics_changed || assistant_changed
+        dashboard_changed
+            || reader_changed
+            || graphics_changed
+            || assistant_changed
+            || notes_changed
     }
 
     fn poll_reader(&mut self) -> bool {
@@ -187,6 +221,7 @@ impl Workspace {
         if let Some(outcome) = outcome {
             let resume = self.dashboard.position(&reader.paper.id);
             reader.finish_open(outcome, resume);
+            self.attach_notes();
             return true;
         }
 
@@ -219,13 +254,25 @@ impl Workspace {
         self.discover_open = true;
     }
 
-    fn close_reader(&mut self) {
+    fn close_reader(&mut self) -> bool {
+        if !self.prepare_paper_change() {
+            return false;
+        }
+
         self.reader = None;
         self.graphics.get_mut().clear();
         self.assistant.select_paper(None);
 
         if let Some(loads) = &mut self.pdf_loads {
             loads.cancel_queued();
+        }
+
+        true
+    }
+
+    fn attach_notes(&mut self) {
+        if let Some(document) = self.reader.as_ref().and_then(reader::Reader::document) {
+            self.notes.attach(document.path());
         }
     }
 
@@ -268,8 +315,7 @@ impl Workspace {
                     self.discover_open = false;
                     self.focus_pane(Focus::Content);
                 } else {
-                    self.open(paper);
-                    self.return_to_discover = true;
+                    self.open_paper(paper, true);
                 }
             }
             None => {}
