@@ -18,11 +18,17 @@ use crate::{
 use super::{
     Discovery, Input, Pane, Results,
     form::{FormLayout, draw_rule},
-    mouse::Panel,
+    mouse::{HitAreas, Panel},
     preview::Status,
+    tree::CategoryList,
 };
 
 const TREE_INDENT: usize = 2;
+const CATEGORY_MARKER_WIDTH: u16 = 1;
+const CATEGORY_TAB_LABELS: [(CategoryList, &str); 2] = [
+    (CategoryList::All, "All"),
+    (CategoryList::Favorites, "Favorites"),
+];
 const PAPER_CURSOR_WIDTH: usize = 2;
 const CATEGORY_CONTINUATION_INDENT: &str = "  ";
 const CATEGORY_NAME_ROWS: usize = 2;
@@ -81,13 +87,7 @@ pub(in crate::workspace) fn draw(
     }
 
     let show_heading = !layout.compact_title();
-    draw_tree(
-        frame,
-        categories,
-        discovery,
-        show_heading,
-        &mut hits.categories,
-    );
+    draw_tree(frame, categories, discovery, show_heading, &mut hits);
     let thumbnail = draw_results(frame, papers, discovery, show_heading, &mut hits.papers);
     if thumbnail_visible
         && let Some([image, caption]) = thumbnail
@@ -136,7 +136,7 @@ fn draw_tree(
     area: Rect,
     discovery: &Discovery,
     show_heading: bool,
-    panel: &mut Panel,
+    hits: &mut HitAreas,
 ) {
     if area.is_empty() {
         return;
@@ -150,12 +150,28 @@ fn draw_tree(
     };
     let active = discovery.pane == Pane::Categories && discovery.input.is_none();
     let heading = show_heading.then(|| category_heading(discovery, area.width, active));
-    let [body, field] = draw_heading(frame, area, heading, "Filter", filter, editing);
-    panel.field = field;
+    let [mut body, field] = draw_heading(frame, area, heading, "Filter", filter, editing);
+    hits.categories.field = field;
+
+    draw_category_tabs(frame, &mut body, tree.list, hits);
+    if let Some(error) = tree.favorites_error() {
+        let [message, remaining] =
+            Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(body);
+        frame.render_widget(
+            Line::styled(error, theme::dialog().fg(theme::ERROR)),
+            message,
+        );
+        body = remaining;
+    }
 
     let visible = tree.visible(filter);
     if visible.is_empty() {
-        draw_empty_state(frame, body, "No matching categories");
+        let message = match tree.list {
+            CategoryList::All => "No matching categories",
+            CategoryList::Favorites if tree.visible("").is_empty() => "No favorites yet",
+            CategoryList::Favorites => "No matching favorites",
+        };
+        draw_empty_state(frame, body, message);
         return;
     }
 
@@ -177,7 +193,67 @@ fn draw_tree(
         list = list.highlight_style(Style::new().bg(theme::SELECTION));
     }
 
-    draw_choices(frame, body, items, cursor, list, panel);
+    draw_choices(frame, body, items, cursor, list, &mut hits.categories);
+    for &(row, index) in &hits.categories.choices {
+        let column = category_indent(discovery, index) as u16;
+        if tree.node(index).kind == Kind::Subject && column + CATEGORY_MARKER_WIDTH <= row.width {
+            let star = Rect::new(row.x + column, row.y, CATEGORY_MARKER_WIDTH, 1);
+            hits.stars.push((star, index));
+        }
+    }
+}
+
+fn draw_category_tabs(
+    frame: &mut Frame,
+    body: &mut Rect,
+    current: CategoryList,
+    hits: &mut HitAreas,
+) {
+    let gap = 1;
+    let [(_, all), (_, favorites)] = CATEGORY_TAB_LABELS;
+    let label_width = (all.len() + favorites.len()) as u16 + gap;
+    if body.height < 2 || body.width < label_width {
+        return;
+    }
+
+    let padding = u16::from(body.width >= label_width + 4);
+    let tab_width = |label: &str| label.len() as u16 + 2 * padding;
+    let [toolbar, remaining] =
+        Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(*body);
+    let [all_area, _, favorites_area, _] = Layout::horizontal([
+        Constraint::Length(tab_width(all)),
+        Constraint::Length(gap),
+        Constraint::Length(tab_width(favorites)),
+        Constraint::Fill(1),
+    ])
+    .areas(toolbar);
+
+    for (slot, ((list, label), area)) in CATEGORY_TAB_LABELS
+        .into_iter()
+        .zip([all_area, favorites_area])
+        .enumerate()
+    {
+        let style = if list == current {
+            theme::dialog_title()
+                .bg(theme::SELECTION)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            theme::muted()
+        };
+
+        let label = format!("{label:^width$}", width = usize::from(area.width));
+        frame.render_widget(Line::styled(label, style), area);
+        hits.category_tabs[slot] = (area, list);
+    }
+
+    *body = remaining;
+}
+
+fn category_indent(discovery: &Discovery, index: usize) -> usize {
+    match discovery.tree.list {
+        CategoryList::All => discovery.tree.depth(index) * TREE_INDENT,
+        CategoryList::Favorites => 0,
+    }
 }
 
 fn tree_item(
@@ -189,13 +265,6 @@ fn tree_item(
 ) -> ListItem<'static> {
     let tree = &discovery.tree;
     let node = tree.node(index);
-    let branch = match node.kind {
-        Kind::Subject => "  ",
-        _ if !filter.trim().is_empty() || tree.is_expanded(index) => "− ",
-        _ => "+ ",
-    };
-    let indent = " ".repeat(tree.depth(index) * TREE_INDENT);
-    let prefix = format!("{indent}{branch}");
     let style = if active {
         theme::dialog_title().add_modifier(Modifier::BOLD)
     } else if discovery.subject == Some(index) {
@@ -204,10 +273,26 @@ fn tree_item(
         theme::dialog()
     };
 
-    let prefix_width = Span::raw(&prefix).width();
+    let marker = match node.kind {
+        Kind::Subject if tree.is_favorite(index) => Span::styled("★", Style::new().fg(theme::GOLD)),
+        Kind::Subject => Span::styled("☆", theme::muted()),
+        _ if !filter.trim().is_empty() || tree.is_expanded(index) => Span::raw("−"),
+        _ => Span::raw("+"),
+    };
+    let indent = " ".repeat(category_indent(discovery, index));
+    let prefix_width = indent.len() + marker.width() + 1;
+    let first_line = |name: String| {
+        Line::from(vec![
+            Span::raw(indent.clone()),
+            marker.clone(),
+            Span::raw(format!(" {name}")),
+        ])
+        .style(style)
+    };
+
     let width = usize::from(area.width).saturating_sub(prefix_width);
     if width == 0 {
-        return ListItem::new(Line::styled(prefix, style));
+        return ListItem::new(first_line(String::new()));
     }
 
     let rows = usize::from(area.height).min(CATEGORY_NAME_ROWS);
@@ -220,12 +305,11 @@ fn tree_item(
         .into_iter()
         .enumerate()
         .map(|(row, name)| {
-            let leader = if row == 0 {
-                prefix.clone()
+            if row == 0 {
+                first_line(name)
             } else {
-                " ".repeat(prefix_width)
-            };
-            Line::styled(format!("{leader}{name}"), style)
+                Line::styled(format!("{:prefix_width$}{name}", ""), style)
+            }
         })
         .collect::<Vec<_>>();
 
@@ -450,8 +534,9 @@ fn draw_feed_controls(
         Feed::Popular => "Popular",
         Feed::Hot => "Hot",
     };
-    let feed = feed_control("s", feed_label);
-    let date = feed_control("d", &discovery.publication_window.label());
+    let feed_key = (discovery.pane == Pane::Papers).then_some("s");
+    let feed = feed_control(feed_key, feed_label);
+    let date = feed_control(Some("d"), &discovery.publication_window.label());
     let feed_width = feed.width() as u16;
     let date_width = date.width() as u16;
 
@@ -474,14 +559,17 @@ fn draw_feed_controls(
     body
 }
 
-fn feed_control(key: &str, label: &str) -> Line<'static> {
-    Line::from(vec![
-        theme::keycap(key),
-        Span::styled(
-            format!(" {label} "),
-            theme::dialog_title().bg(theme::SELECTION),
-        ),
-    ])
+fn feed_control(key: Option<&str>, label: &str) -> Line<'static> {
+    let mut control = Line::default();
+    if let Some(key) = key {
+        control.push_span(theme::keycap(key));
+    }
+
+    control.push_span(Span::styled(
+        format!(" {label} "),
+        theme::dialog_title().bg(theme::SELECTION),
+    ));
+    control
 }
 
 fn draw_scope(frame: &mut Frame, area: Rect, discovery: &Discovery) -> Rect {
@@ -899,6 +987,8 @@ const ABSTRACT_HINT: Binding = ("a", "Abstract");
 const OPEN_HINT: Binding = ("Enter", "Open");
 const CLOSE_HINT: Binding = ("Esc", "Close");
 const BROWSE_HINT: Binding = ("j/k", "Browse");
+const STAR_HINT: Binding = ("s", "Star");
+const CATEGORY_LIST_HINT: Binding = ("v", "Lists");
 
 fn help_line(discovery: &Discovery, width: usize, split: bool) -> Line<'static> {
     if discovery.abstract_scroll.get().is_some() {
@@ -929,7 +1019,30 @@ fn help_line(discovery: &Discovery, width: usize, split: bool) -> Line<'static> 
     let mut secondary = Vec::new();
     match pane {
         Pane::Categories => {
-            primary.extend([tab, ("Enter", "Choose"), CLOSE_HINT]);
+            primary.push(tab);
+            if discovery.tree.cursor.is_some() {
+                primary.push(("Enter", "Choose"));
+            }
+
+            let subject_focused = discovery
+                .tree
+                .cursor
+                .is_some_and(|index| discovery.tree.node(index).kind == Kind::Subject);
+            if subject_focused {
+                secondary.push(STAR_HINT);
+            }
+
+            primary.push(CLOSE_HINT);
+            secondary.push(CATEGORY_LIST_HINT);
+            let full_actions: Vec<_> = primary.iter().chain(&secondary).copied().collect();
+            if compact_shortcuts(&full_actions, true).width() > width {
+                return fit_shortcuts(
+                    &secondary,
+                    &[("Tab", ""), ("Enter", ""), ("Esc", "")],
+                    width,
+                );
+            }
+
             secondary.extend([("f", "Filter"), BROWSE_HINT, ("/", "Search")]);
         }
         Pane::Papers => {

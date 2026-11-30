@@ -1,12 +1,16 @@
+mod favorites;
 mod form;
 mod mouse;
 pub(super) mod preview;
 mod tree;
 pub(super) mod view;
 
-use std::cell::{Cell, RefCell};
+use std::{
+    cell::{Cell, RefCell},
+    path::Path,
+};
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind};
+use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEvent, MouseEventKind};
 use ratatui::layout::Rect;
 use time::OffsetDateTime;
 
@@ -15,7 +19,10 @@ use crate::{
     paper::Paper,
 };
 
-use self::{mouse::Target, tree::SubjectTree};
+use self::{
+    mouse::Target,
+    tree::{CategoryList, SubjectTree},
+};
 
 #[derive(Default)]
 pub(super) struct Discovery {
@@ -81,6 +88,13 @@ enum Results {
 }
 
 impl Discovery {
+    pub(super) fn with_profile(library: &Path) -> Self {
+        Self {
+            tree: SubjectTree::with_profile(library),
+            ..Self::default()
+        }
+    }
+
     fn draft_mut(&mut self) -> Option<&mut String> {
         match self.input.as_mut()? {
             Input::Filter(draft) | Input::Search(draft) => Some(draft),
@@ -163,6 +177,9 @@ impl Discovery {
             (KeyCode::Tab, KeyModifiers::NONE | KeyModifiers::SHIFT) | (KeyCode::BackTab, _) => {
                 self.pane = self.pane.other();
             }
+            (KeyCode::Char('v'), _) if key.kind == KeyEventKind::Repeat => {}
+            (KeyCode::Char('s'), _)
+                if self.pane == Pane::Categories && key.kind == KeyEventKind::Repeat => {}
             (code, KeyModifiers::NONE | KeyModifiers::SHIFT) => {
                 return self.handle_picker_key(code);
             }
@@ -202,8 +219,19 @@ impl Discovery {
                 None
             }
             _ if self.input.is_some() => None,
-            Target::Feed => self.handle_picker_key(KeyCode::Char('s')),
+            Target::Feed => {
+                self.cycle_feed();
+                None
+            }
             Target::Date => self.handle_picker_key(KeyCode::Char('d')),
+            Target::CategoryList(list) => {
+                self.show_category_list(list);
+                None
+            }
+            Target::Star(index) => {
+                self.tree.toggle_favorite(index);
+                None
+            }
             Target::Field(pane) => {
                 self.begin_input(pane);
                 None
@@ -225,6 +253,17 @@ impl Discovery {
         };
 
         (true, action)
+    }
+
+    fn cycle_feed(&mut self) {
+        self.feed = self.feed.next();
+        self.pane = Pane::Papers;
+        self.queue_query(false);
+    }
+
+    fn show_category_list(&mut self, list: CategoryList) {
+        self.pane = Pane::Categories;
+        self.tree.show_list(list);
     }
 
     fn begin_input(&mut self, pane: Pane) {
@@ -259,11 +298,13 @@ impl Discovery {
             KeyCode::Esc => return Some(Action::Dismiss),
             KeyCode::Char('/') => self.begin_input(Pane::Papers),
             KeyCode::Char('f') => self.begin_input(Pane::Categories),
-            KeyCode::Char('s') => {
-                self.feed = self.feed.next();
-                self.pane = Pane::Papers;
-                self.queue_query(false);
+            KeyCode::Char('v') => self.show_category_list(self.tree.list.other()),
+            KeyCode::Char('s') if self.pane == Pane::Categories => {
+                if let Some(index) = self.tree.cursor {
+                    self.tree.toggle_favorite(index);
+                }
             }
+            KeyCode::Char('s') => self.cycle_feed(),
             KeyCode::Char('d') => {
                 self.publication_window = self.publication_window.next();
                 self.pane = Pane::Papers;
