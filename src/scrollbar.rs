@@ -99,6 +99,17 @@ impl ListRows {
         self.starts.partition_point(|&row| row <= bottom) - 1
     }
 
+    fn page_from(&self, index: usize, forward: bool) -> usize {
+        if forward {
+            let last = self.starts.len() - 2;
+            return self.end_from(index).max(index + 1).min(last);
+        }
+
+        let top = self.starts[index].saturating_sub(self.height);
+        let first = self.starts.partition_point(|&row| row < top);
+        first.min(index.saturating_sub(1))
+    }
+
     fn nearest_start(&self, thumb_top: usize, thumb_travel: usize) -> usize {
         // Compare in common units before rounding so a drag can return to the drawn thumb cell.
         let position = thumb_top * self.starts[self.last_start];
@@ -214,6 +225,17 @@ pub(crate) enum Scroll {
 impl ListScroll {
     pub(crate) fn visible(&self, rows: &ListRows, selected: Option<usize>) -> Range<usize> {
         rows.window(self.start, selected)
+    }
+
+    pub(crate) fn page(&mut self, selected: usize, forward: bool) -> Option<usize> {
+        let rows = &self.bar.as_ref()?.rows;
+        let start = rows.page_from(self.start, forward).min(rows.last_start);
+
+        // Move the viewport as well as the selection so paging shows a new set of rows.
+        let window = rows.window(start, None);
+        let next = rows.page_from(selected, forward);
+        self.start = window.start;
+        Some(clamp_selection(next, &window))
     }
 
     pub(crate) fn draw(
