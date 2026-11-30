@@ -15,12 +15,14 @@ use ratatui::{
 
 use crate::{library::ReadingPosition, pdf::PdfDocument};
 
+mod herdr;
 mod layout;
 mod raster;
 mod terminal;
 mod thumbnail;
 mod worker;
 
+use herdr::HerdrPlacement;
 use layout::{DocumentLayout, PageDrag, PageHit, PageKey, Viewport, Zoom};
 use terminal::{GraphicsBackend, PreparedPage, TmuxPassthrough};
 pub(crate) use thumbnail::{PdfRevision, Thumbnail, ThumbnailRenderer};
@@ -52,6 +54,9 @@ pub struct PageGraphics {
     can_retry: bool,
     job: Option<RasterJob>,
     retired: Vec<NonZeroU32>,
+    herdr_screen: Size,
+    herdr_area: Rect,
+    herdr_placements: Vec<HerdrPlacement>,
     _tmux_passthrough: Option<TmuxPassthrough>,
 }
 
@@ -88,6 +93,9 @@ impl PageGraphics {
             can_retry: false,
             job: None,
             retired: Vec::new(),
+            herdr_screen: Size::ZERO,
+            herdr_area: Rect::ZERO,
+            herdr_placements: Vec::new(),
             _tmux_passthrough: None,
         }
     }
@@ -231,6 +239,7 @@ impl PageGraphics {
         self.displayed = None;
         self.wheel_anchor = None;
         self.painted_area = Rect::ZERO;
+        self.herdr_area = Rect::ZERO;
         self.end_drag();
         self.retry();
         self.rasters.clear();
@@ -252,6 +261,22 @@ impl PageGraphics {
         if occluded {
             self.painted_area = Rect::ZERO;
             self.end_drag();
+        }
+    }
+
+    pub(crate) fn begin_frame(&mut self, screen: Size) {
+        self.herdr_area = Rect::ZERO;
+        if !matches!(self.backend, GraphicsBackend::Herdr(_)) || self.herdr_screen == screen {
+            return;
+        }
+
+        // Ratatui clears the terminal on resize. Herdr can reclaim regular images at that point.
+        self.herdr_screen = screen;
+        self.herdr_placements.clear();
+        for (_, page) in self.prepared.iter_mut() {
+            if let PreparedPage::Herdr(image) = page {
+                image.invalidate_upload();
+            }
         }
     }
 
@@ -327,6 +352,7 @@ impl PageGraphics {
         if !self.occluded {
             self.painted_area = area;
         }
+        self.herdr_area = area;
         GraphicsStatus::Pdf
     }
 
@@ -468,17 +494,50 @@ impl PageGraphics {
         }
     }
 
-    /// Called in the synchronized frame after Ratatui publishes the new placeholders.
-    pub fn flush_retired(&mut self, writer: &mut impl Write) -> io::Result<()> {
-        if let GraphicsBackend::Kitty(terminal) = self.backend
-            && !self.retired.is_empty()
-        {
+    /// Called in the synchronized frame after Ratatui publishes the terminal buffer.
+    pub fn flush(&mut self, writer: &mut impl Write) -> io::Result<()> {
+        if matches!(self.backend, GraphicsBackend::Herdr(_)) {
+            self.flush_herdr_placements(writer)?;
+        }
+
+        if let GraphicsBackend::Kitty(terminal) | GraphicsBackend::Herdr(terminal) = self.backend {
             for id in self.retired.drain(..) {
                 terminal.delete(writer, id)?;
             }
-
-            writer.flush()?;
         }
+
+        writer.flush()
+    }
+
+    fn flush_herdr_placements(&mut self, writer: &mut impl Write) -> io::Result<()> {
+        let mut next = Vec::new();
+        if !self.herdr_area.is_empty()
+            && let Some(displayed) = &self.displayed
+        {
+            for slice in &displayed.slices {
+                let area = slice.area(self.herdr_area);
+                if area.is_empty() {
+                    continue;
+                }
+
+                let Some(PreparedPage::Herdr(page)) = self.prepared.peek_mut(&slice.key) else {
+                    unreachable!("displayed Herdr page retained");
+                };
+                let placement = page.placement(area, slice.skip, slice.left);
+                if !self.herdr_placements.contains(&placement) {
+                    page.upload(writer)?;
+                    placement.show(writer)?;
+                }
+                next.push(placement);
+            }
+        }
+
+        for previous in &self.herdr_placements {
+            if !next.iter().any(|current| current.id == previous.id) {
+                previous.hide(writer)?;
+            }
+        }
+        self.herdr_placements = next;
 
         Ok(())
     }
@@ -486,7 +545,7 @@ impl PageGraphics {
     pub fn shutdown(&mut self, writer: &mut impl Write) -> io::Result<()> {
         self.clear();
         self.job = None;
-        self.flush_retired(writer)
+        self.flush(writer)
     }
 }
 
