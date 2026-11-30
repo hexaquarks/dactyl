@@ -94,10 +94,7 @@ impl Preview {
             return Status::Unavailable;
         }
 
-        let key = Key {
-            paper: paper.id.clone(),
-            bounds: bounds.as_size(),
-        };
+        let key = self.thumbnail_key(&paper.id, bounds.as_size());
         if self
             .desired
             .as_ref()
@@ -127,6 +124,23 @@ impl Preview {
             }
             Some(None) => Status::Unavailable,
             None => Status::Loading,
+        }
+    }
+
+    fn thumbnail_key(&self, paper: &PaperId, bounds: Size) -> Key {
+        // Resizing can change only the margins around an already uploaded page.
+        for (key, thumbnail) in &self.cached {
+            if key.paper == *paper
+                && let Some(thumbnail) = thumbnail
+                && thumbnail.matches_bounds(bounds)
+            {
+                return key.clone();
+            }
+        }
+
+        Key {
+            paper: paper.clone(),
+            bounds,
         }
     }
 

@@ -26,12 +26,18 @@ const LIST_TITLE_ROWS: usize = 2;
 const LIST_TITLE_ROWS_WITH_DETAILS: usize = 4;
 const MIN_SPACED_LIST_ROWS: u16 = 8;
 const MIN_PREVIEW_BODY_ROWS: u16 = 9;
-const MAX_PREVIEW_ROWS: u16 = 6;
+const MIN_EXCERPT_ROWS: u16 = 3;
+const MAX_EXCERPT_ROWS: u16 = 6;
 const DETAILS_WIDTH: u16 = 32;
 const DETAILS_GUTTER: u16 = 3;
 const MIN_PAPER_LIST_WIDTH: u16 = 39;
 const MIN_DETAILS_ROWS: u16 = 16;
 const MAX_THUMBNAIL_ROWS: u16 = 10;
+const COMPACT_THUMBNAIL_WIDTH: u16 = 16;
+const MIN_COMPACT_LIST_WIDTH: u16 = 28;
+const COMPACT_GUTTER: u16 = 1;
+const THUMBNAIL_CAPTION_ROWS: u16 = 1;
+const COMPACT_PREVIEW_ROWS: u16 = MAX_THUMBNAIL_ROWS + THUMBNAIL_CAPTION_ROWS;
 const MAX_DETAILS_TITLE_ROWS: usize = 3;
 const ABSTRACT_MEASURE: u16 = 76;
 const ABSTRACT_TITLE_ROWS: u16 = 3;
@@ -88,6 +94,7 @@ pub(in crate::workspace) fn draw(
         let label = match preview.draw(frame, image, paper) {
             Status::Ready => "PDF page 1",
             Status::Loading => "Loading preview…",
+            Status::Unavailable if caption.width == COMPACT_THUMBNAIL_WIDTH => "No preview",
             Status::Unavailable => "PDF preview unavailable",
         };
         frame.render_widget(Line::styled(label, theme::muted()), caption);
@@ -436,38 +443,8 @@ fn draw_papers(
         return None;
     }
 
-    let selected = discovery.selected_paper();
-    let (list, thumbnail) = if let Some(paper) = selected
-        && area.width >= MIN_PAPER_LIST_WIDTH + DETAILS_GUTTER + DETAILS_WIDTH
-        && area.height >= MIN_DETAILS_ROWS
-    {
-        let [list, gutter, details] = Layout::horizontal([
-            Constraint::Min(MIN_PAPER_LIST_WIDTH),
-            Constraint::Length(DETAILS_GUTTER),
-            Constraint::Length(DETAILS_WIDTH),
-        ])
-        .areas(area);
-        let divider = Rect::new(gutter.x + gutter.width / 2, gutter.y, 1, gutter.height);
-        frame.render_widget(
-            Block::default()
-                .borders(Borders::LEFT)
-                .border_style(theme::muted()),
-            divider,
-        );
-        (list, Some(draw_paper_details(frame, details, paper)))
-    } else {
-        let preview_height = if area.height >= MIN_PREVIEW_BODY_ROWS {
-            (area.height / 4).clamp(3, MAX_PREVIEW_ROWS)
-        } else {
-            0
-        };
-        let [list, excerpt] =
-            Layout::vertical([Constraint::Fill(1), Constraint::Length(preview_height)]).areas(area);
-        if let Some(paper) = selected.filter(|_| !excerpt.is_empty()) {
-            draw_preview(frame, excerpt, paper);
-        }
-        (list, None)
-    };
+    let paper = discovery.selected_paper()?;
+    let (list, thumbnail) = draw_paper_layout(frame, area, paper);
 
     let active = discovery.pane == Pane::Papers && discovery.input.is_none();
     let gap = u16::from(list.height >= MIN_SPACED_LIST_ROWS);
@@ -499,6 +476,64 @@ fn draw_papers(
     thumbnail
 }
 
+fn draw_paper_layout(frame: &mut Frame, area: Rect, paper: &Paper) -> (Rect, Option<[Rect; 2]>) {
+    if area.width >= MIN_PAPER_LIST_WIDTH + DETAILS_GUTTER + DETAILS_WIDTH
+        && area.height >= MIN_DETAILS_ROWS
+    {
+        let [list, gutter, details] = Layout::horizontal([
+            Constraint::Min(MIN_PAPER_LIST_WIDTH),
+            Constraint::Length(DETAILS_GUTTER),
+            Constraint::Length(DETAILS_WIDTH),
+        ])
+        .areas(area);
+        let divider = Rect::new(gutter.x + gutter.width / 2, gutter.y, 1, gutter.height);
+        frame.render_widget(
+            Block::default()
+                .borders(Borders::LEFT)
+                .border_style(theme::muted()),
+            divider,
+        );
+        return (list, Some(draw_paper_details(frame, details, paper)));
+    }
+
+    let compact_preview = area.width
+        >= MIN_COMPACT_LIST_WIDTH + COMPACT_GUTTER + COMPACT_THUMBNAIL_WIDTH
+        && area.height >= COMPACT_PREVIEW_ROWS;
+
+    // Give the abstract up to a quarter of the body when the page still fits beside the list.
+    let excerpt_rows = (area.height / 4).clamp(MIN_EXCERPT_ROWS, MAX_EXCERPT_ROWS);
+    let fits_excerpt = area.height >= MIN_PREVIEW_BODY_ROWS
+        && (!compact_preview || area.height >= COMPACT_PREVIEW_ROWS + excerpt_rows);
+
+    let results = if fits_excerpt {
+        let [list, excerpt] =
+            Layout::vertical([Constraint::Fill(1), Constraint::Length(excerpt_rows)]).areas(area);
+        draw_preview(frame, excerpt, paper);
+        list
+    } else {
+        area
+    };
+
+    if !compact_preview {
+        return (results, None);
+    }
+
+    let [list, _, preview] = Layout::horizontal([
+        Constraint::Fill(1),
+        Constraint::Length(COMPACT_GUTTER),
+        Constraint::Length(COMPACT_THUMBNAIL_WIDTH),
+    ])
+    .areas(results);
+    let [image, caption, _] = Layout::vertical([
+        Constraint::Length(MAX_THUMBNAIL_ROWS),
+        Constraint::Length(THUMBNAIL_CAPTION_ROWS),
+        Constraint::Fill(1),
+    ])
+    .areas(preview);
+
+    (list, Some([image, caption]))
+}
+
 fn draw_paper_details(frame: &mut Frame, area: Rect, paper: &Paper) -> [Rect; 2] {
     let title = wrapped_excerpt(
         &paper.title,
@@ -508,7 +543,7 @@ fn draw_paper_details(frame: &mut Frame, area: Rect, paper: &Paper) -> [Rect; 2]
     let image_rows = (area.height / 2).min(MAX_THUMBNAIL_ROWS);
     let [image, caption, _, title_area, abstract_area] = Layout::vertical([
         Constraint::Length(image_rows),
-        Constraint::Length(1),
+        Constraint::Length(THUMBNAIL_CAPTION_ROWS),
         Constraint::Length(1),
         Constraint::Length(title.len() as u16),
         Constraint::Min(0),
