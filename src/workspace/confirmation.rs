@@ -6,6 +6,7 @@ use ratatui::{
     widgets::{Block, BorderType, Borders, Clear, Paragraph, Wrap},
 };
 
+use crate::paper::{Paper, PaperId};
 use crate::theme;
 
 const FORM_WIDTH: u16 = 76;
@@ -13,13 +14,19 @@ const FORM_MARGIN: Margin = Margin::new(2, 1);
 const FOOTER_HEIGHT: u16 = 4;
 const BUTTON_GAP: u16 = 2;
 const CANCEL_WIDTH: u16 = 12;
+const BUTTON_PADDING: u16 = 4;
+const BODY_SPACING_ROWS: u16 = 2;
 const CANCEL_LABEL: &str = "Cancel";
-const QUIT_LABEL: &str = "Quit & discard";
-const MESSAGE: &str = "Unsaved paper chats, drafts, and pending AI work will be discarded.";
 
-#[derive(Default)]
-pub(super) struct QuitDialog {
-    discard_focused: bool,
+pub(super) enum ConfirmedAction {
+    Quit,
+    Remove(PaperId),
+}
+
+pub(super) struct Confirmation {
+    action: ConfirmedAction,
+    message: String,
+    submit_focused: bool,
     scroll: u16,
 }
 
@@ -37,12 +44,14 @@ struct FormLayout {
 }
 
 impl FormLayout {
-    fn new(screen: Rect) -> Self {
+    fn new(screen: Rect, message: &str, submit_label: &str) -> Self {
         let width = screen.width.min(FORM_WIDTH);
         let content_width = width.saturating_sub(2 * FORM_MARGIN.horizontal).max(1);
-        let lines = Paragraph::new(MESSAGE).wrap(Wrap { trim: false });
-        let rows = lines.line_count(content_width) as u16;
-        let height = screen.height.min(rows + FOOTER_HEIGHT + 4);
+        let lines = Paragraph::new(message).wrap(Wrap { trim: false });
+        let rows = u16::try_from(lines.line_count(content_width)).unwrap_or(u16::MAX);
+        let form_chrome = FOOTER_HEIGHT + 2 * FORM_MARGIN.vertical + BODY_SPACING_ROWS;
+        let height = screen.height.min(rows.saturating_add(form_chrome));
+
         let area = Rect::new(
             screen.x + (screen.width - width) / 2,
             screen.y + (screen.height - height) / 2,
@@ -54,24 +63,27 @@ impl FormLayout {
             height: inner.height.saturating_sub(FOOTER_HEIGHT),
             ..inner
         };
+
         let button_height = inner.height.min(1);
-        let action_width = (QUIT_LABEL.len() as u16 + 4).min(inner.width / 2);
+        let action_width = (submit_label.len() as u16 + BUTTON_PADDING).min(inner.width / 2);
         let cancel_width = CANCEL_WIDTH.min(inner.width.saturating_sub(action_width + BUTTON_GAP));
-        let quit_x = inner.right().saturating_sub(action_width);
+        let submit_x = inner.right().saturating_sub(action_width);
         let buttons = [
             Rect::new(
-                quit_x.saturating_sub(cancel_width + BUTTON_GAP),
+                submit_x.saturating_sub(cancel_width + BUTTON_GAP),
                 body.bottom(),
                 cancel_width,
                 button_height,
             ),
-            Rect::new(quit_x, body.bottom(), action_width, button_height),
+            Rect::new(submit_x, body.bottom(), action_width, button_height),
         ];
+
         let help = if inner.height >= FOOTER_HEIGHT {
             Rect::new(inner.x, inner.bottom() - 1, inner.width, 1)
         } else {
             Rect::default()
         };
+
         Self {
             area,
             body,
@@ -82,21 +94,55 @@ impl FormLayout {
     }
 }
 
-impl QuitDialog {
+impl Confirmation {
+    pub(super) fn quit() -> Self {
+        Self {
+            action: ConfirmedAction::Quit,
+            message: "Unsaved paper chats, drafts, and pending AI work will be discarded.".into(),
+            submit_focused: false,
+            scroll: 0,
+        }
+    }
+
+    pub(super) fn remove(paper: &Paper) -> Self {
+        Self {
+            action: ConfirmedAction::Remove(paper.id.clone()),
+            message: format!(
+                "{}  {}\n\nThe PDF, notes, and chat are kept.",
+                paper.id, paper.title
+            ),
+            submit_focused: false,
+            scroll: 0,
+        }
+    }
+
+    pub(super) fn into_action(self) -> ConfirmedAction {
+        self.action
+    }
+
+    fn labels(&self) -> (&'static str, &'static str) {
+        match self.action {
+            ConfirmedAction::Quit => (" Quit Dactyl? ", "Quit & discard"),
+            ConfirmedAction::Remove(_) => (" Remove from Library? ", "Remove"),
+        }
+    }
+
     pub(super) fn handle(&mut self, event: Event, screen: Rect) -> Option<DialogAction> {
-        let layout = FormLayout::new(screen);
+        let (_, submit_label) = self.labels();
+        let layout = FormLayout::new(screen, &self.message, submit_label);
+
         match event {
             Event::Key(key) if key.kind == KeyEventKind::Press => match key.code {
                 KeyCode::Esc => return Some(DialogAction::Cancel),
-                KeyCode::Left => self.discard_focused = false,
-                KeyCode::Right => self.discard_focused = true,
+                KeyCode::Left => self.submit_focused = false,
+                KeyCode::Right => self.submit_focused = true,
                 KeyCode::Up => self.scroll = self.scroll.saturating_sub(1),
                 KeyCode::Down => self.scroll = self.scroll.saturating_add(1),
                 KeyCode::PageUp => self.scroll = self.scroll.saturating_sub(layout.body.height),
                 KeyCode::PageDown => self.scroll = self.scroll.saturating_add(layout.body.height),
-                KeyCode::Tab | KeyCode::BackTab => self.discard_focused = !self.discard_focused,
+                KeyCode::Tab | KeyCode::BackTab => self.submit_focused = !self.submit_focused,
                 KeyCode::Enter => {
-                    return Some(if self.discard_focused {
+                    return Some(if self.submit_focused {
                         DialogAction::Submit
                     } else {
                         DialogAction::Cancel
@@ -109,11 +155,11 @@ impl QuitDialog {
                 MouseEventKind::ScrollDown => self.scroll = self.scroll.saturating_add(1),
                 MouseEventKind::Down(MouseButton::Left) => {
                     let point = Position::new(mouse.column, mouse.row);
-                    let [cancel, quit] = layout.buttons;
+                    let [cancel, submit] = layout.buttons;
                     if cancel.contains(point) {
                         return Some(DialogAction::Cancel);
                     }
-                    if quit.contains(point) {
+                    if submit.contains(point) {
                         return Some(DialogAction::Submit);
                     }
                 }
@@ -126,26 +172,28 @@ impl QuitDialog {
     }
 
     pub(super) fn draw(&self, frame: &mut Frame) {
-        let layout = FormLayout::new(frame.area());
+        let (title, submit_label) = self.labels();
+        let layout = FormLayout::new(frame.area(), &self.message, submit_label);
+
         frame.render_widget(Clear, layout.area);
         frame.render_widget(
             Block::bordered()
                 .border_type(BorderType::Rounded)
-                .title(" Quit Dactyl? ")
+                .title(title)
                 .style(theme::dialog())
                 .border_style(theme::dialog_title()),
             layout.area,
         );
         frame.render_widget(
-            Paragraph::new(MESSAGE)
+            Paragraph::new(self.message.as_str())
                 .wrap(Wrap { trim: false })
                 .scroll((self.scroll.min(layout.max_scroll), 0)),
             layout.body,
         );
 
-        let [cancel, quit] = layout.buttons;
-        draw_button(frame, cancel, CANCEL_LABEL, !self.discard_focused, false);
-        draw_button(frame, quit, QUIT_LABEL, self.discard_focused, true);
+        let [cancel, submit] = layout.buttons;
+        draw_button(frame, cancel, CANCEL_LABEL, !self.submit_focused, false);
+        draw_button(frame, submit, submit_label, self.submit_focused, true);
         if !layout.help.is_empty() {
             let rule = Rect::new(layout.help.x, layout.help.y - 1, layout.help.width, 1);
             frame.render_widget(

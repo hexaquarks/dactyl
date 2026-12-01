@@ -307,6 +307,79 @@ fn dashboard_click_tracks_multiline_titles_and_the_gap_below_them() {
     assert!(render_at(&workspace, compact.width, compact.height).contains(selected));
 }
 
+#[test]
+fn remove_from_library_confirms_the_selected_version_and_preserves_the_other_version() {
+    let profile = TestProfile::new();
+    let mut workspace = saved_dashboard(&profile, &["Galaxy survey", "Galaxy survey"]);
+    let wide = Rect::new(0, 0, 132, 42);
+    let second = dashboard_label(&workspace, wide, "2501.01234v2  Galaxy survey");
+    click(&mut workspace, wide, second);
+
+    for cancel in [KeyCode::Enter, KeyCode::Esc] {
+        press(&mut workspace, KeyCode::Delete);
+        let dialog = render(&workspace);
+        assert!(dialog.contains("Remove from Library?"), "{dialog}");
+        assert!(dialog.contains("│ 2501.01234v2  Galaxy survey"));
+        assert!(dialog.contains("› Cancel"));
+
+        if cancel == KeyCode::Esc {
+            press(&mut workspace, KeyCode::Right);
+        }
+        press(&mut workspace, cancel);
+        assert!(render(&workspace).contains("▸ 2501.01234v2"));
+    }
+
+    drop(workspace);
+    let mut workspace = profile.workspace();
+    wait_for_screen(&mut workspace, "astro-ph.GA");
+    let second = dashboard_label(&workspace, wide, "2501.01234v2  Galaxy survey");
+    click(&mut workspace, wide, second);
+
+    press(&mut workspace, KeyCode::Delete);
+    press(&mut workspace, KeyCode::Right);
+    press(&mut workspace, KeyCode::Enter);
+    drop(workspace);
+
+    let mut restarted = profile.workspace();
+    wait_for_screen(&mut restarted, "astro-ph.GA");
+    press(&mut restarted, KeyCode::Tab);
+    let list = render(&restarted);
+    assert!(!list.contains("2501.01234v2"));
+    assert_eq!(list.matches("2501.01234v1").count(), 2);
+}
+
+#[test]
+fn failed_removal_preserves_the_selection_and_retries_against_current_membership() {
+    let profile = TestProfile::new();
+    let mut workspace = saved_dashboard(&profile, &["Atlas", "Binary stars"]);
+    let wide = Rect::new(0, 0, 132, 42);
+    let selected = dashboard_label(&workspace, wide, "2501.01234v2  Binary stars");
+    click(&mut workspace, wide, selected);
+
+    let lock = profile.library_dir().join(".lock");
+    fs::remove_file(&lock).unwrap();
+    fs::create_dir(&lock).unwrap();
+    press(&mut workspace, KeyCode::Delete);
+    press(&mut workspace, KeyCode::Right);
+    press(&mut workspace, KeyCode::Enter);
+    wait_for_screen(&mut workspace, "Could not remove 2501.01234v2");
+    assert!(render(&workspace).contains("▸ 2501.01234v2"));
+
+    // The same version was removed by a second session before this user retried.
+    fs::remove_dir(lock).unwrap();
+    fs::remove_file(profile.library_dir().join("2501.01234v2.json")).unwrap();
+    press(&mut workspace, KeyCode::Delete);
+    press(&mut workspace, KeyCode::Right);
+    press(&mut workspace, KeyCode::Enter);
+
+    wait_for_screen(&mut workspace, "▸ 2501.01234v1");
+    let list = render(&workspace);
+    assert!(!list.contains("2501.01234v2") && !list.contains("Could not remove"));
+    press(&mut workspace, KeyCode::Enter);
+    wait_for_screen(&mut workspace, PAGE_ONE);
+    assert_eq!(workspace.active_document().unwrap().0.title, "Atlas");
+}
+
 fn saved_dashboard(profile: &TestProfile, titles: &[&str]) -> Workspace {
     let library = Library::new(profile.library_dir());
     for (version, title) in (1..).zip(titles) {

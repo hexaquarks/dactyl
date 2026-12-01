@@ -9,9 +9,15 @@ use ratatui::{
     widgets::{List, ListItem, ListState, Paragraph},
 };
 
-use crate::{paper::Paper, theme};
+use crate::{
+    paper::{Paper, PaperId},
+    theme,
+};
 
-use super::{library::Dashboard, view::below_header};
+use super::{
+    library::{Dashboard, selection_after_removal},
+    view::below_header,
+};
 
 const CONTENT_INSET: u16 = 1;
 const HEADER_HEIGHT: u16 = 4;
@@ -58,6 +64,29 @@ impl Sidebar {
             _ => {}
         }
         None
+    }
+
+    pub(super) fn selected_paper<'a>(&self, dashboard: &'a Dashboard) -> Option<&'a Paper> {
+        match self.rows(dashboard).get(self.selected)? {
+            Row::Paper(paper) => Some(paper),
+            _ => None,
+        }
+    }
+
+    pub(super) fn clamp_selection(&mut self, dashboard: &Dashboard) {
+        self.selected = self.selected.min(self.rows(dashboard).len() - 1);
+    }
+
+    pub(super) fn adjust_for_removal(&mut self, dashboard: &Dashboard, id: &PaperId) {
+        let subjects = dashboard.saved_by_subject();
+        let rows = self.rows(dashboard);
+        let surviving_rows = rows.into_iter().map(|row| match row {
+            Row::Dashboard | Row::Discover => true,
+            Row::Paper(paper) => paper.id != *id,
+            Row::Subject(subject) => subjects[subject].iter().any(|entry| entry.paper.id != *id),
+        });
+
+        self.selected = selection_after_removal(self.selected, surviving_rows);
     }
 
     pub(super) fn move_selection(&mut self, down: bool, dashboard: &Dashboard) {

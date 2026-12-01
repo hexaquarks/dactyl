@@ -42,6 +42,7 @@ const BINDINGS: &[(&str, &str, &str)] = &[
     ("Library", "↑/↓ or j/k", "Move tree selection"),
     ("Library", "←/→ or h/l", "Collapse or expand subject"),
     ("Library", "Enter", "Open selection or toggle subject"),
+    ("Library", "Delete", "Remove selected saved paper"),
     ("Library", "prefix+n / Ctrl+D", "Open Discover"),
     ("Discover", "←/→ or h/l", "Navigate category branches"),
     ("Paper", "←/→, PgUp/PgDn or h/l", "Turn page"),

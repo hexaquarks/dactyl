@@ -15,10 +15,10 @@ use ratatui::{
 use crate::conversation_storage::{CompletedTurn, ConversationStorage};
 use crate::library::{Library, ReadingPosition, SavedPaper, SavedPapers};
 use crate::paper::{Paper, PaperId};
-
-use super::library_worker::{LibraryWorker, Reply, Request};
 use crate::theme::{ACCENT, SELECTION};
 
+use super::library_worker::{LibraryWorker, Reply, Request};
+use super::sidebar::Sidebar;
 use super::view::draw_empty_state;
 
 pub(super) const TITLE: &str = "Saved papers";
@@ -34,6 +34,8 @@ pub(super) struct Dashboard {
     load_error: Option<String>,
     positions: HashMap<PaperId, ReadingPosition>,
     pending: HashSet<PaperId>,
+    removing: HashSet<PaperId>,
+    pub(super) removal_error: Option<String>,
     write_errors: HashMap<PaperId, WriteError>,
     chat_checkpoints: HashMap<PaperId, ChatCheckpoint>,
 }
@@ -99,23 +101,31 @@ impl Dashboard {
             return None;
         }
 
-        let subjects = self.saved.by_subject();
-        let papers = subjects.into_values().flatten();
-
         match key {
             KeyCode::Up | KeyCode::Char('k') => self.selected = self.selected.saturating_sub(1),
             KeyCode::Down | KeyCode::Char('j') => {
-                let last = papers.count().saturating_sub(1);
+                let last = self.paper_row_count().saturating_sub(1);
                 self.selected = self.selected.saturating_add(1).min(last);
             }
             KeyCode::Enter => {
-                let entry = papers.into_iter().nth(self.selected)?;
-                return Some(Action::OpenPaper(entry.paper.clone()));
+                return Some(Action::OpenPaper(self.selected_paper()?.clone()));
             }
             _ => {}
         }
 
         None
+    }
+
+    fn paper_row_count(&self) -> usize {
+        self.saved_by_subject().values().map(Vec::len).sum()
+    }
+
+    pub(super) fn selected_paper(&self) -> Option<&Paper> {
+        self.saved_by_subject()
+            .into_values()
+            .flatten()
+            .nth(self.selected)
+            .map(|entry| &entry.paper)
     }
 
     pub(super) fn select_at(&mut self, point: Position) {
@@ -129,6 +139,7 @@ impl Dashboard {
 
     pub(super) fn poll(
         &mut self,
+        sidebar: &mut Sidebar,
         mut on_chat_loaded: impl FnMut(PaperId, Vec<CompletedTurn>),
     ) -> bool {
         let mut changed = false;
@@ -139,18 +150,7 @@ impl Dashboard {
             .and_then(|worker| worker.replies.try_recv().ok())
         {
             match reply {
-                Reply::Loaded(result) => {
-                    self.loading = false;
-                    match result {
-                        Ok(saved) => {
-                            self.saved = saved;
-                            self.selected = 0;
-                        }
-                        Err(error) => {
-                            self.load_error = Some(format!("Could not load saved papers: {error}"))
-                        }
-                    }
-                }
+                Reply::Loaded(result) => self.finish_load(sidebar, result),
                 Reply::Saved(id, result) => {
                     self.pending.remove(&id);
 
@@ -164,6 +164,12 @@ impl Dashboard {
                             self.write_errors.insert(id, WriteError::Save(message));
                         }
                     }
+                }
+                Reply::Removed(id) => self.finish_removal(sidebar, &id),
+                Reply::RemovalFailed(id, error, saved) => {
+                    self.removing.remove(&id);
+                    self.removal_error = Some(format!("Could not remove {id}: {error}"));
+                    self.finish_load(sidebar, saved);
                 }
                 Reply::PositionUpdated(id, result) => {
                     if let Err(error) = result {
@@ -228,6 +234,47 @@ impl Dashboard {
         }
     }
 
+    pub(super) fn can_remove(&self, id: &PaperId) -> bool {
+        !self.removing.contains(id) && !self.pending.contains(id)
+    }
+
+    pub(super) fn remove(&mut self, id: PaperId) {
+        if self.send(Request::Remove(id.clone())) {
+            self.removing.insert(id);
+            self.removal_error = None;
+        } else {
+            self.removal_error = Some(format!("Could not remove {id}: {WORKER_UNAVAILABLE}"));
+        }
+    }
+
+    fn finish_load(&mut self, sidebar: &mut Sidebar, result: io::Result<SavedPapers>) {
+        self.loading = false;
+
+        match result {
+            Ok(saved) => {
+                self.saved = saved;
+                self.selected = self.selected.min(self.paper_row_count().saturating_sub(1));
+                sidebar.clamp_selection(self);
+                self.load_error = None;
+            }
+            Err(error) => self.load_error = Some(format!("Could not load saved papers: {error}")),
+        }
+    }
+
+    fn finish_removal(&mut self, sidebar: &mut Sidebar, id: &PaperId) {
+        self.removing.remove(id);
+        sidebar.adjust_for_removal(self, id);
+
+        let papers = self.saved_by_subject().into_values().flatten();
+        let surviving_rows = papers.map(|entry| entry.paper.id != *id);
+        self.selected = selection_after_removal(self.selected, surviving_rows);
+
+        self.saved.remove(id);
+        self.positions.remove(id);
+        self.write_errors.remove(id);
+        self.visible_papers.get_mut().clear();
+    }
+
     pub(super) fn load_chat(&mut self, id: &PaperId, page_count: usize, refresh: bool) {
         if self.saved.position(id).is_none() {
             return;
@@ -281,6 +328,11 @@ impl Dashboard {
     }
 
     fn finish_chat_checkpoint(&mut self, id: PaperId, result: io::Result<usize>) {
+        // A turn can finish during removal. The worker checks membership before writing it.
+        if self.saved.position(&id).is_none() {
+            return;
+        }
+
         let checkpoint = self.chat_checkpoints.entry(id).or_default();
 
         match result {
@@ -342,6 +394,8 @@ impl Dashboard {
     pub(super) fn save_status(&self, id: &PaperId) -> Option<&'static str> {
         if self.pending.contains(id) {
             Some("Saving…")
+        } else if self.removing.contains(id) {
+            Some("Removing…")
         } else if self.saved.position(id).is_some() {
             Some("Saved")
         } else {
@@ -472,5 +526,67 @@ impl Dashboard {
         self.worker
             .as_ref()
             .is_some_and(|worker| worker.requests.send(request).is_ok())
+    }
+}
+
+// Keep the same row when it survives, otherwise select its next neighbor or the last row.
+pub(super) fn selection_after_removal(
+    selected: usize,
+    surviving_rows: impl Iterator<Item = bool>,
+) -> usize {
+    let mut before_selection = 0;
+    let mut remaining = 0_usize;
+    for (index, survives) in surviving_rows.enumerate() {
+        if survives {
+            remaining += 1;
+            if index < selected {
+                before_selection += 1;
+            }
+        }
+    }
+
+    before_selection.min(remaining.saturating_sub(1))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::arxiv::parse_feed;
+    use std::fs;
+
+    #[test]
+    fn a_turn_completed_during_a_failed_removal_is_checkpointed() {
+        let directory = tempfile::tempdir().unwrap();
+        let library = Library::new(directory.path().to_owned());
+        let chats = ConversationStorage::new(directory.path());
+        let feed = include_str!("../../tests/fixtures/arxiv/papers.xml");
+        let paper = parse_feed(feed).unwrap().remove(0);
+        let id = paper.id.clone();
+        library.save(paper, ReadingPosition::default()).unwrap();
+
+        let saved = library.load().unwrap();
+        let worker = LibraryWorker::start(library, chats).unwrap();
+        let mut dashboard = Dashboard {
+            saved,
+            worker: Some(worker),
+            ..Dashboard::default()
+        };
+
+        // Only the membership write fails. The separate conversation store is writable.
+        let lock = directory.path().join(".lock");
+        fs::remove_file(&lock).unwrap();
+        fs::create_dir(lock).unwrap();
+        let turn = CompletedTurn {
+            question: "Which page has the figure?".into(),
+            answer: "The first page.".into(),
+            cited_pages: vec![1],
+        };
+
+        dashboard.remove(id.clone());
+        dashboard.checkpoint_chat(&id, std::slice::from_ref(&turn));
+        drop(dashboard);
+
+        let chats = ConversationStorage::new(directory.path());
+        assert_eq!(chats.load(&id).unwrap(), [turn]);
     }
 }

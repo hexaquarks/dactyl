@@ -91,6 +91,10 @@ impl SavedPapers {
         self.sort_by_title();
     }
 
+    pub(crate) fn remove(&mut self, id: &PaperId) {
+        self.entries.retain(|entry| entry.paper.id != *id);
+    }
+
     fn sort_by_title(&mut self) {
         self.entries.sort_by(|first, second| {
             first
@@ -156,6 +160,18 @@ impl Library {
         Ok(record)
     }
 
+    pub fn remove(&self, id: &PaperId) -> io::Result<()> {
+        let path = self.path(id)?;
+        let _lock = self.lock_writes()?;
+
+        // Another session may have removed this version since the list was loaded.
+        if read_optional_record(&path)?.is_none() {
+            return Ok(());
+        }
+
+        fs::remove_file(path)
+    }
+
     pub fn update_position(&self, id: &PaperId, position: ReadingPosition) -> io::Result<()> {
         let path = self.path(id)?;
         let _lock = self.lock_writes()?;
@@ -169,9 +185,7 @@ impl Library {
     }
 
     pub(crate) fn is_saved(&self, id: &PaperId) -> io::Result<bool> {
-        let record = read_optional_record(&self.path(id)?)?;
-
-        Ok(record.is_some_and(|record| record.paper.id == *id))
+        Ok(read_optional_record(&self.path(id)?)?.is_some())
     }
 
     fn path(&self, id: &PaperId) -> io::Result<PathBuf> {
@@ -216,7 +230,16 @@ fn read_optional_record(path: &Path) -> io::Result<Option<SavedPaper>> {
 
 fn read_record(path: &Path) -> io::Result<SavedPaper> {
     let file = fs::File::open(path)?;
-    let record = serde_json::from_reader(BufReader::new(file))?;
+    let record: SavedPaper = serde_json::from_reader(BufReader::new(file))?;
+
+    // A misplaced record cannot represent membership for the version named by its file.
+    let expected_stem = paper_files::file_stem(&record.paper.id)?;
+    if path.file_stem() != Some(expected_stem.as_ref()) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Saved record belongs to a different paper version",
+        ));
+    }
 
     Ok(record)
 }

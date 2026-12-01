@@ -15,6 +15,7 @@ pub(super) struct LibraryWorker {
 pub(super) enum Request {
     Load,
     Save(Paper, ReadingPosition),
+    Remove(PaperId),
     UpdatePosition(PaperId, ReadingPosition),
     LoadChat(PaperId, usize),
     CheckpointChat(PaperId, Vec<CompletedTurn>),
@@ -24,6 +25,8 @@ pub(super) enum Request {
 pub(super) enum Reply {
     Loaded(io::Result<SavedPapers>),
     Saved(PaperId, io::Result<SavedPaper>),
+    Removed(PaperId),
+    RemovalFailed(PaperId, io::Error, io::Result<SavedPapers>),
     PositionUpdated(PaperId, io::Result<()>),
     ChatLoaded(PaperId, io::Result<Vec<CompletedTurn>>),
     ChatCheckpointed(PaperId, io::Result<usize>),
@@ -68,6 +71,10 @@ fn run(
                 let id = paper.id.clone();
                 Reply::Saved(id, library.save(paper, position))
             }
+            Request::Remove(id) => match library.remove(&id) {
+                Ok(()) => Reply::Removed(id),
+                Err(error) => Reply::RemovalFailed(id, error, library.load()),
+            },
             Request::UpdatePosition(id, position) => {
                 let result = library.update_position(&id, position);
                 Reply::PositionUpdated(id, result)
