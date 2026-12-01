@@ -1000,7 +1000,7 @@ fn paper_selection_keeps_metadata_muted_and_separates_records_when_there_is_room
 }
 
 #[test]
-fn wide_discover_previews_the_cached_first_page_and_keeps_compact_results_readable() {
+fn resizing_discover_keeps_the_cached_page_beside_the_selected_title_at_80_columns() {
     let profile = tempfile::tempdir().unwrap();
     let cache = profile.path().join("pdf");
     std::fs::create_dir_all(&cache).unwrap();
@@ -1009,7 +1009,7 @@ fn wide_discover_previews_the_cached_first_page_and_keeps_compact_results_readab
     let request = browse_galaxies(&mut workspace);
     complete(&mut workspace, request, PAPERS);
 
-    wait_for_thumbnail(&mut workspace);
+    wait_for_thumbnail(&mut workspace, 132, 42);
     assert!(workspace.active_document().is_none());
 
     press(&mut workspace, KeyCode::Down);
@@ -1024,10 +1024,22 @@ fn wide_discover_previews_the_cached_first_page_and_keeps_compact_results_readab
         "{revisited}"
     );
 
-    let compact = render(&workspace, 55, 15);
-    assert!(compact.contains("Galaxies & their neighbors"), "{compact}");
-    assert!(!compact.contains("PDF page 1"), "{compact}");
-    assert!(!compact.contains(['▀', '▄']), "{compact}");
+    // A portrait page fits at its wide-gallery size on the first compact frame.
+    let compact = render(&workspace, 80, 24);
+    assert!(compact.contains("Papers  1 of 2"), "{compact}");
+    assert!(
+        compact.contains("› Galaxies & their neighbors"),
+        "{compact}"
+    );
+    assert!(
+        compact.contains("PDF page 1") && compact.contains(['▀', '▄']),
+        "{compact}"
+    );
+
+    let narrow = render(&workspace, 55, 15);
+    assert!(narrow.contains("Galaxies & their neighbors"), "{narrow}");
+    assert!(!narrow.contains("PDF page 1"), "{narrow}");
+    assert!(!narrow.contains(['▀', '▄']), "{narrow}");
 }
 
 #[test]
@@ -1043,14 +1055,20 @@ fn confirming_a_downloaded_thumbnail_opens_the_same_cached_pdf() {
     complete(&mut workspace, request, &feed);
 
     // Visit the first result briefly, then settle on the second paper.
-    let _ = render(&workspace, 132, 42);
+    let _ = render(&workspace, 80, 24);
     press(&mut workspace, KeyCode::Down);
-    wait_for_thumbnail(&mut workspace);
+    wait_for_thumbnail(&mut workspace, 80, 24);
     let request_line = download.join().unwrap();
     assert_eq!(request_line.split_whitespace().nth(1), Some(versioned_path));
     assert!(!profile.path().join("pdf/2501.01234v3.pdf").exists());
     let opened_path = profile.path().join("pdf/astro-ph_9901234v2.pdf");
     assert!(!opened_path.exists());
+
+    let wide = render(&workspace, 132, 42);
+    assert!(
+        wide.contains("PDF page 1") && wide.contains(['▀', '▄']),
+        "{wide}"
+    );
 
     press(&mut workspace, KeyCode::Enter);
     let deadline = Instant::now() + PDF_FIXTURE_TIMEOUT;
@@ -1068,8 +1086,8 @@ fn confirming_a_downloaded_thumbnail_opens_the_same_cached_pdf() {
     }
 }
 
-fn wait_for_thumbnail(workspace: &mut Workspace) {
-    let mut terminal = Terminal::new(TestBackend::new(132, 42)).unwrap();
+fn wait_for_thumbnail(workspace: &mut Workspace, width: u16, height: u16) {
+    let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
     let deadline = Instant::now() + PDF_FIXTURE_TIMEOUT;
     loop {
         workspace.poll();
@@ -1119,7 +1137,7 @@ fn a_stalled_preview_does_not_delay_the_next_cached_paper() {
     };
 
     press(&mut workspace, KeyCode::Down);
-    wait_for_thumbnail(&mut workspace);
+    wait_for_thumbnail(&mut workspace, 132, 42);
     assert_eq!(
         workspace.selected_paper().unwrap().id.to_string(),
         "2501.05678v2"

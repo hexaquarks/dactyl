@@ -47,13 +47,14 @@ impl ThumbnailRenderer {
         let cell = self.0.cell();
         let rows_per_column = f64::from(raster.height()) * f64::from(cell.width)
             / (f64::from(raster.width()) * f64::from(cell.height));
-        let columns_at_full_height = (f64::from(bounds.height) / rows_per_column).floor() as u16;
-        let width = bounds.width.min(columns_at_full_height.max(1));
-        let height = ((f64::from(width) * rows_per_column).ceil() as u16).clamp(1, bounds.height);
-        let size = Size::new(width, height);
+        let size = fitted_size(bounds, rows_per_column);
         let page = self.0.prepare_page(&raster, size)?;
 
-        Ok(Thumbnail { page, size })
+        Ok(Thumbnail {
+            page,
+            size,
+            rows_per_column,
+        })
     }
 
     pub(crate) fn delete(&self, writer: &mut impl io::Write, id: NonZeroU32) -> io::Result<()> {
@@ -65,12 +66,25 @@ impl ThumbnailRenderer {
     }
 }
 
+fn fitted_size(bounds: Size, rows_per_column: f64) -> Size {
+    let columns_at_full_height = (f64::from(bounds.height) / rows_per_column).floor() as u16;
+    let width = bounds.width.min(columns_at_full_height.max(1));
+    let height = ((f64::from(width) * rows_per_column).ceil() as u16).clamp(1, bounds.height);
+
+    Size::new(width, height)
+}
+
 pub(crate) struct Thumbnail {
     page: PreparedPage,
     size: Size,
+    rows_per_column: f64,
 }
 
 impl Thumbnail {
+    pub(crate) fn matches_bounds(&self, bounds: Size) -> bool {
+        fitted_size(bounds, self.rows_per_column) == self.size
+    }
+
     pub(crate) fn draw(&mut self, frame: &mut Frame, bounds: Rect) {
         let x = bounds.x + (bounds.width - self.size.width) / 2;
         let y = bounds.y + (bounds.height - self.size.height) / 2;
