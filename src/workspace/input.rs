@@ -51,7 +51,7 @@ impl Workspace {
     }
 
     fn paper_pane_owns_paste(&self) -> bool {
-        self.focus == Focus::Assistant
+        self.focus.get() == Focus::Assistant
             && !self.overlay_open()
             && self.active_document().is_some()
             && (!self.notes.visible || self.notes.has_editor())
@@ -110,27 +110,27 @@ impl Workspace {
     fn handle_pane_key(&mut self, key: KeyEvent) {
         match (key.code, key.modifiers) {
             (KeyCode::Char('d'), KeyModifiers::CONTROL) => self.show_discovery(),
-            (KeyCode::Char('t'), KeyModifiers::CONTROL) => self.toggle_treeview(),
-            (KeyCode::Char('j'), KeyModifiers::CONTROL) if self.focus != Focus::Assistant => {
+            (KeyCode::Char('t'), KeyModifiers::CONTROL) => self.toggle_treeview(self.screen.get()),
+            (KeyCode::Char('j'), KeyModifiers::CONTROL) if self.focus.get() != Focus::Assistant => {
                 self.focus_pane(Focus::Assistant);
             }
-            _ if self.focus == Focus::Assistant && self.handle_right_pane_key(key) => {}
+            _ if self.focus.get() == Focus::Assistant && self.handle_right_pane_key(key) => {}
             (KeyCode::Tab, KeyModifiers::NONE) => self.cycle_pane(false),
             (KeyCode::BackTab, _) | (KeyCode::Tab, KeyModifiers::SHIFT) => self.cycle_pane(true),
             (KeyCode::Char('?'), KeyModifiers::NONE | KeyModifiers::SHIFT) => {
                 self.open_shortcut_help()
             }
             (KeyCode::Esc, KeyModifiers::NONE) if self.reader.is_some() => self.return_from_paper(),
-            (code, KeyModifiers::NONE) if self.focus == Focus::Navigation => {
+            (code, KeyModifiers::NONE) if self.focus.get() == Focus::Navigation => {
                 self.handle_tree_key(code)
             }
-            (code, KeyModifiers::NONE) if self.focus == Focus::Content => {
+            (code, KeyModifiers::NONE) if self.focus.get() == Focus::Content => {
                 self.handle_content_key(code)
             }
             (
                 code @ (KeyCode::Left | KeyCode::Right | KeyCode::Up | KeyCode::Down),
                 KeyModifiers::ALT,
-            ) if self.focus == Focus::Content => self.handle_content_key(code),
+            ) if self.focus.get() == Focus::Content => self.handle_content_key(code),
             _ => {}
         }
     }
@@ -151,7 +151,7 @@ impl Workspace {
             'm' => self.toggle_notes(),
             'p' => self.focus_pane(Focus::Content),
             'n' => self.show_discovery(),
-            't' => self.toggle_treeview(),
+            't' => self.toggle_treeview(screen),
             'r' => self.show_tree(),
             // The wide workspace has one row of work panes, so both commands use the same zoom.
             'z' | 'u' => self.toggle_workspace_expansion(),
@@ -322,7 +322,7 @@ impl Workspace {
         if (key.code, key.modifiers) == (KeyCode::Char('q'), KeyModifiers::CONTROL) {
             return true;
         }
-        if self.overlay_open() || self.focus == Focus::Assistant {
+        if self.overlay_open() || self.focus.get() == Focus::Assistant {
             return false;
         }
         matches!(

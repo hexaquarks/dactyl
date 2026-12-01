@@ -38,10 +38,17 @@ pub(super) struct PaneDrag {
 
 impl Workspace {
     pub(super) fn focus_pane(&mut self, focus: Focus) {
-        if focus != self.focus {
-            self.zoom = None;
-            self.focus = focus;
+        let previous = self.focus.get();
+        if focus == previous {
+            return;
         }
+
+        if focus == Focus::Navigation {
+            self.last_work_pane = previous;
+        }
+
+        self.zoom = None;
+        self.focus.set(focus);
     }
 
     pub(super) fn cycle_pane(&mut self, reverse: bool) {
@@ -52,24 +59,34 @@ impl Workspace {
                 Focus::next(focus)
             }
         };
-        let mut focus = neighbor(self.focus);
-        if focus == Focus::Navigation && !self.tree_visible {
+        let mut focus = neighbor(self.focus.get());
+        if focus == Focus::Navigation && !self.wide_tree_visible {
             focus = neighbor(focus);
         }
         self.focus_pane(focus);
     }
 
     pub(super) fn show_tree(&mut self) {
-        self.tree_visible = true;
+        self.wide_tree_visible = true;
         self.focus_pane(Focus::Navigation);
     }
 
-    pub(super) fn toggle_treeview(&mut self) {
-        if !self.tree_visible {
+    pub(super) fn toggle_treeview(&mut self, area: Rect) {
+        if !super::view::fits_wide_panes(area) {
+            let target = if self.focus.get() == Focus::Navigation {
+                self.last_work_pane
+            } else {
+                Focus::Navigation
+            };
+            self.focus_pane(target);
+            return;
+        }
+
+        if !self.wide_tree_visible {
             self.show_tree();
         } else {
-            self.tree_visible = false;
-            if self.focus == Focus::Navigation {
+            self.wide_tree_visible = false;
+            if self.focus.get() == Focus::Navigation {
                 self.focus_pane(Focus::Content);
             }
         }
@@ -79,26 +96,26 @@ impl Workspace {
         self.zoom = None;
 
         // In compact layouts, the library takes the paper's place until focus moves right.
-        if self.focus == Focus::Navigation && direction == 'l' {
+        if self.focus.get() == Focus::Navigation && direction == 'l' {
             self.focus_pane(Focus::Content);
             return;
         }
 
         let layout = self.workspace_layout(area);
-        if let Some(focus) = neighboring_pane(&layout, self.focus, direction) {
+        if let Some(focus) = neighboring_pane(&layout, self.focus.get(), direction) {
             self.focus_pane(focus);
         }
     }
 
     pub(super) fn toggle_workspace_expansion(&mut self) {
-        if self.focus == Focus::Navigation {
+        if self.focus.get() == Focus::Navigation {
             return;
         }
 
-        self.zoom = if self.zoom == Some(self.focus) {
+        self.zoom = if self.zoom == Some(self.focus.get()) {
             None
         } else {
-            Some(self.focus)
+            Some(self.focus.get())
         };
     }
 
@@ -106,7 +123,7 @@ impl Workspace {
         self.zoom = None;
         let layout = self.workspace_layout(area);
         let horizontal = matches!(direction, 'H' | 'L');
-        let current = layout.pane(self.focus);
+        let current = layout.pane(self.focus.get());
 
         // As in Texo, move the right/bottom divider first, or the opposite edge at the outside.
         let split = splits(&layout)
@@ -186,7 +203,7 @@ impl Workspace {
             Divider::Sidebar => self.pane_sizes.sidebar = Some(size),
             Divider::ChatHorizontal => {
                 let mut chat = total - size;
-                if !self.tree_visible {
+                if !self.wide_tree_visible {
                     let visible_content =
                         total - super::view::sidebar_width(total, self.pane_sizes);
                     chat = super::view::scale_pane_width(chat, total, visible_content);

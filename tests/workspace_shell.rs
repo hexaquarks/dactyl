@@ -61,6 +61,80 @@ fn prefix_selects_adjacent_panes_and_zooms_only_the_work_area() {
 }
 
 #[test]
+fn compact_tree_toggle_returns_to_the_open_page_and_preserves_the_wide_sidebar() {
+    for wide_tree_visible in [true, false] {
+        let profile = tempfile::tempdir().unwrap();
+        let mut workspace = offline_workspace(profile.path());
+        draw(&workspace, COLUMNS, ROWS);
+        if !wide_tree_visible {
+            prefix(&mut workspace, 't');
+        }
+
+        for (width, height) in [(72, 24), (72, 20)] {
+            let paper = text(&draw(&workspace, width, height));
+            assert!(paper.contains("Parity fixture"));
+            assert!(paper.contains("Show tree"), "{paper}");
+            assert!(!paper.contains("Dashboard"));
+
+            press(&mut workspace, KeyCode::PageDown);
+            let (paper, _, position) = workspace.active_document().unwrap();
+            let paper_id = paper.id.clone();
+            assert_eq!(position.page, 2);
+
+            prefix(&mut workspace, 't');
+            let tree = text(&draw(&workspace, width, height));
+            assert!(tree.contains("Dashboard"), "{tree}");
+
+            click_tree_action(&mut workspace, width, height, "Hide tree");
+
+            let restored = text(&draw(&workspace, width, height));
+            assert!(restored.contains("Parity fixture") && restored.contains("Show tree"));
+
+            let (paper, _, restored_position) = workspace.active_document().unwrap();
+            assert_eq!(paper.id, paper_id);
+            assert_eq!(restored_position, position);
+
+            click_tree_action(&mut workspace, width, height, "Show tree");
+            let tree = text(&draw(&workspace, width, height));
+            assert!(tree.contains("Dashboard") && tree.contains("Hide tree"));
+            prefix(&mut workspace, 't');
+
+            let wide = text(&draw(&workspace, COLUMNS, ROWS));
+            assert_eq!(wide.contains("Dashboard"), wide_tree_visible);
+            press(&mut workspace, KeyCode::PageUp);
+        }
+    }
+}
+
+#[test]
+fn compact_tree_returns_to_chat_even_when_the_footer_does_not_fit() {
+    let mut workspace = Workspace::default();
+    draw(&workspace, COLUMNS, ROWS);
+    prefix(&mut workspace, 't');
+    prefix(&mut workspace, 'c');
+
+    for (width, height) in [(72, 24), (44, 12), (1, 1)] {
+        let chat = draw(&workspace, width, height);
+        let toggle = KeyEvent::new(KeyCode::Char('t'), KeyModifiers::CONTROL);
+        let _ = workspace.handle_key(toggle);
+        let tree = draw(&workspace, width, height);
+        assert_ne!(tree, chat);
+
+        prefix(&mut workspace, 't');
+        assert_eq!(draw(&workspace, width, height), chat);
+    }
+
+    // Widen while Library still has compact focus and check that the restored chat still owns plain keys.
+    prefix(&mut workspace, 't');
+    let wide = text(&draw(&workspace, COLUMNS, ROWS));
+    assert!(!wide.contains("Dashboard"));
+    assert_eq!(
+        workspace.handle_key(KeyEvent::from(KeyCode::Char('q'))),
+        ControlFlow::Continue(())
+    );
+}
+
+#[test]
 fn resize_moves_the_adjacent_divider_in_normal_and_compact_workspaces() {
     let mut workspace = Workspace::default();
     draw(&workspace, COLUMNS, ROWS);
@@ -193,6 +267,20 @@ fn quit_warns_before_discarding_a_chat_draft() {
         workspace.handle_key(KeyEvent::from(KeyCode::Enter)),
         ControlFlow::Break(())
     );
+}
+
+fn click_tree_action(workspace: &mut Workspace, width: u16, height: u16, label: &str) {
+    let screen = text(&draw(workspace, width, height));
+    let footer = screen.lines().last().unwrap();
+    let index = footer.find(label).expect("tree action in the footer");
+
+    let click = MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: footer[..index].chars().count() as u16,
+        row: height - 1,
+        modifiers: KeyModifiers::NONE,
+    };
+    assert!(workspace.handle_mouse(click, Rect::new(0, 0, width, height)));
 }
 
 fn offline_workspace(profile: &Path) -> Workspace {

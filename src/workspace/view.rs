@@ -32,8 +32,12 @@ pub(super) struct WorkspaceLayout {
 
 impl Workspace {
     pub(super) fn workspace_layout(&self, area: Rect) -> WorkspaceLayout {
-        let mut layout =
-            WorkspaceLayout::with_sizes(area, self.tree_visible, self.focus, self.pane_sizes);
+        let mut layout = WorkspaceLayout::with_sizes(
+            area,
+            self.wide_tree_visible,
+            self.focus.get(),
+            self.pane_sizes,
+        );
         if let Some(focus) = self.zoom {
             let workspace = [layout.paper, layout.chat]
                 .into_iter()
@@ -52,6 +56,10 @@ impl Workspace {
 
         layout
     }
+}
+
+pub(super) fn fits_wide_panes(area: Rect) -> bool {
+    area.width >= MULTIPANE_WIDTH && area.height.saturating_sub(STATUS_HEIGHT) >= MULTIPANE_HEIGHT
 }
 
 impl WorkspaceLayout {
@@ -74,7 +82,7 @@ impl WorkspaceLayout {
         }
 
         // Texo keeps chat below the focused upper workspace when columns do not fit.
-        if body.width < MULTIPANE_WIDTH {
+        if !fits_wide_panes(area) {
             let upper_height =
                 sizes
                     .upper
@@ -169,13 +177,13 @@ pub(super) fn draw(frame: &mut Frame, workspace: &Workspace) {
         frame,
         layout.tree,
         &workspace.dashboard,
-        workspace.focus == Focus::Navigation,
+        workspace.focus.get() == Focus::Navigation,
     );
     draw_paper(frame, layout.paper, workspace);
     draw_right_pane(frame, layout.chat, workspace);
     draw_status_bar(frame, &layout, workspace);
 
-    if workspace.focus == Focus::Assistant && !workspace.overlay_open() {
+    if workspace.focus.get() == Focus::Assistant && !workspace.overlay_open() {
         workspace
             .assistant
             .draw_command_suggestions(frame, pane_content(layout.chat));
@@ -233,7 +241,7 @@ fn draw_paper(frame: &mut Frame, area: Rect, workspace: &Workspace) {
         return;
     }
 
-    let focused = workspace.focus == Focus::Content;
+    let focused = workspace.focus.get() == Focus::Content;
     let inner = draw_pane_border(frame, area, focused);
     if let Some(reader) = &workspace.reader {
         reader.draw(
@@ -253,7 +261,7 @@ fn draw_right_pane(frame: &mut Frame, area: Rect, workspace: &Workspace) {
         return;
     }
 
-    let focused = workspace.focus == Focus::Assistant;
+    let focused = workspace.focus.get() == Focus::Assistant;
     if workspace.notes.visible {
         let inner = draw_pane_border(frame, area, focused);
         let content = draw_title(frame, inner, "Markdown notes", focused);
@@ -329,10 +337,10 @@ impl StatusBar {
         let prefix = Prefix::LABEL;
         let help = format!("{prefix} ?");
         let tree = format!("{prefix} t");
-        let tree_action = if workspace.tree_visible {
-            "Hide tree"
-        } else {
+        let tree_action = if layout.tree.is_empty() {
             "Show tree"
+        } else {
+            "Hide tree"
         };
         let mut tree = theme::shortcuts(&[(&tree, tree_action)]);
         tree.push_span("  ");
@@ -413,7 +421,7 @@ impl StatusBar {
 }
 
 fn status_message(workspace: &Workspace) -> Line<'static> {
-    let retry = match workspace.focus {
+    let retry = match workspace.focus.get() {
         Focus::Navigation => workspace.dashboard.can_retry(),
         Focus::Content => match &workspace.reader {
             Some(reader) => reader.can_retry() || workspace.graphics.borrow().can_retry(),
