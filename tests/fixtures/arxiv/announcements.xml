@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom" xmlns:arxiv="http://arxiv.org/schemas/atom"
+      xmlns:dc="http://purl.org/dc/elements/1.1/">
+  <id>http://rss.arxiv.org/atom/eess.AS</id>
+  <title>eess.AS updates on arXiv.org</title>
+  <updated>2026-12-01T09:22:09.773441+00:00</updated>
+  <entry>
+    <id>oai:arXiv.org:2611.12345v3</id>
+    <title>A replacement announcement</title>
+    <updated>2026-12-01T09:22:09.773518+00:00</updated>
+    <link href="https://arxiv.org/abs/2611.12345"/>
+    <summary>arXiv:2611.12345v3 Announce Type: replace-cross
+Abstract: A reproducible audio evaluation.</summary>
+    <category term="cs.SD"/>
+    <category term="eess.AS"/>
+    <published>2026-12-01T00:00:00-05:00</published>
+    <arxiv:announce_type>replace-cross</arxiv:announce_type>
+    <dc:creator>Rowan Example, Tessa Example</dc:creator>
+  </entry>
+</feed>

@@ -150,6 +150,17 @@ impl Query {
         self.category.is_some() || !self.terms.is_empty() || self.window != PublicationWindow::Any
     }
 
+    pub(super) fn announcement_category(&self) -> Option<&str> {
+        if self.feed == Feed::Recent
+            && self.terms.is_empty()
+            && self.window == PublicationWindow::Any
+        {
+            return self.category.as_deref();
+        }
+
+        None
+    }
+
     pub(super) fn probe_url(&self, endpoint: &Url) -> Url {
         let mut url = endpoint.clone();
         url.query_pairs_mut()

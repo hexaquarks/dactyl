@@ -63,5 +63,6 @@ pub struct Paper {
     pub summary: String,
     pub categories: Vec<String>,
     pub pdf_url: String,
-    pub published_at: OffsetDateTime,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub published_at: Option<OffsetDateTime>,
 }

@@ -6,7 +6,7 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 use crate::paper::{Paper, PaperId};
 
-const ATOM: &str = "http://www.w3.org/2005/Atom";
+pub(super) const ATOM: &str = "http://www.w3.org/2005/Atom";
 const ARXIV: &str = "http://arxiv.org/schemas/atom";
 
 #[derive(Debug)]
@@ -25,6 +25,13 @@ impl fmt::Display for FeedError {
 }
 
 pub fn parse_feed(xml: &str) -> Result<Vec<Paper>, FeedError> {
+    parse_entries(xml, parse_entry)
+}
+
+pub(super) fn parse_entries(
+    xml: &str,
+    parse: impl FnMut(Node<'_, '_>) -> Result<Paper, FeedError>,
+) -> Result<Vec<Paper>, FeedError> {
     let document = Document::parse(xml).map_err(|error| FeedError::Invalid(error.to_string()))?;
     let root = document.root_element();
     if !root.has_tag_name((ATOM, "feed")) {
@@ -33,7 +40,7 @@ pub fn parse_feed(xml: &str) -> Result<Vec<Paper>, FeedError> {
 
     root.children()
         .filter(|node| node.has_tag_name((ATOM, "entry")))
-        .map(parse_entry)
+        .map(parse)
         .collect()
 }
 
@@ -46,9 +53,10 @@ fn parse_entry(entry: Node<'_, '_>) -> Result<Paper, FeedError> {
         return Err(FeedError::Rejected(required_text(entry, "summary")?));
     }
 
-    let id = parse_id(path).ok_or(FeedError::Invalid(format!(
-        "invalid versioned ID {entry_id}"
-    )))?;
+    let id = path
+        .strip_prefix("/abs/")
+        .and_then(parse_versioned_id)
+        .ok_or_else(|| FeedError::Invalid(format!("invalid versioned ID {entry_id}")))?;
     let title = required_text(entry, "title")?;
     let summary = required_text(entry, "summary")?;
     let publication = required_text(entry, "published")?;
@@ -70,12 +78,12 @@ fn parse_entry(entry: Node<'_, '_>) -> Result<Paper, FeedError> {
         summary,
         categories: categories(entry),
         pdf_url,
-        published_at,
+        published_at: Some(published_at),
     })
 }
 
-fn parse_id(path: &str) -> Option<PaperId> {
-    let (id, version) = path.strip_prefix("/abs/")?.rsplit_once('v')?;
+pub(super) fn parse_versioned_id(identifier: &str) -> Option<PaperId> {
+    let (id, version) = identifier.rsplit_once('v')?;
     let version = version.parse::<NonZeroU32>().ok()?;
 
     if id.is_empty() {
@@ -85,7 +93,7 @@ fn parse_id(path: &str) -> Option<PaperId> {
     Some(PaperId::new(id, version))
 }
 
-fn required_text(entry: Node<'_, '_>, tag: &str) -> Result<String, FeedError> {
+pub(super) fn required_text(entry: Node<'_, '_>, tag: &str) -> Result<String, FeedError> {
     let child = entry
         .children()
         .find(|node| node.has_tag_name((ATOM, tag)))
@@ -99,7 +107,7 @@ fn required_text(entry: Node<'_, '_>, tag: &str) -> Result<String, FeedError> {
     Ok(text.split_whitespace().collect::<Vec<_>>().join(" "))
 }
 
-fn categories(entry: Node<'_, '_>) -> Vec<String> {
+pub(super) fn categories(entry: Node<'_, '_>) -> Vec<String> {
     let primary = entry
         .children()
         .find(|node| node.has_tag_name((ARXIV, "primary_category")))

@@ -53,7 +53,7 @@ fn atom_preserves_version_publication_author_and_cross_lists() {
     assert_eq!(paper.authors, ["Ana Example", "Ren Ito"]);
     assert_eq!(paper.summary, "A study of the nearby galaxy population.");
     let first_publication = OffsetDateTime::parse("2025-01-03T12:30:00Z", &Rfc3339).unwrap();
-    assert_eq!(paper.published_at, first_publication);
+    assert_eq!(paper.published_at, Some(first_publication));
     assert_eq!(paper.categories, ["astro-ph.GA", "astro-ph.CO", "astro-ph"]);
     assert_eq!(entries[1].id.to_string(), "astro-ph/9901234v2");
     assert_eq!(

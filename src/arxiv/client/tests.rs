@@ -22,6 +22,9 @@ const RANKING: &str =
     r#"[{"paper":{"id":"2501.01234","upvotes":20,"submittedOnDailyAt":"2025-01-06T00:00:00Z"}}]"#;
 const EMPTY_FEED: &str = include_str!("../../../tests/fixtures/arxiv/empty.xml");
 const ERROR_FEED: &str = include_str!("../../../tests/fixtures/arxiv/error.xml");
+const FORBIDDEN: &str = include_str!("../../../tests/fixtures/arxiv/forbidden.html");
+const ANNOUNCEMENTS: &str = include_str!("../../../tests/fixtures/arxiv/announcements.xml");
+const RECENT_AUDIO_REQUEST: &str = "GET /api/query?search_query=cat%3Aeess.AS&sortBy=submittedDate&sortOrder=descending&max_results=25 HTTP/1.1\r\n";
 const FIXTURE_TIMEOUT: Duration = Duration::from_secs(8);
 
 #[test]
@@ -29,7 +32,7 @@ fn queued_searches_share_one_rate_limit_and_only_the_latest_is_sent() {
     static RATE_LIMIT: Mutex<Option<Instant>> = Mutex::new(None);
 
     let (endpoint, requests) = serve([("200 OK", EMPTY_FEED), ("400 Bad Request", ERROR_FEED)]);
-    let browser = Client::spawn(endpoint.clone(), endpoint, &RATE_LIMIT).unwrap();
+    let browser = spawn_client(endpoint.clone(), endpoint, &RATE_LIMIT).unwrap();
 
     submit(&browser, 1, Some("astro-ph.GA"), "");
     let (first_request, first_start) = requests.recv_timeout(FIXTURE_TIMEOUT).unwrap();
@@ -61,7 +64,7 @@ fn a_non_atom_http_error_reports_the_status() {
     static RATE_LIMIT: Mutex<Option<Instant>> = Mutex::new(None);
 
     let (endpoint, _requests) = serve([("503 Service Unavailable", "<html>Unavailable</html>")]);
-    let browser = Client::spawn(endpoint.clone(), endpoint, &RATE_LIMIT).unwrap();
+    let browser = spawn_client(endpoint.clone(), endpoint, &RATE_LIMIT).unwrap();
     submit(&browser, 1, None, "galaxies");
 
     let completion = browser.completions.recv_timeout(FIXTURE_TIMEOUT).unwrap();
@@ -72,6 +75,123 @@ fn a_non_atom_http_error_reports_the_status() {
 }
 
 #[test]
+fn recent_audio_recovers_from_the_live_forbidden_response() {
+    static RATE_LIMIT: Mutex<Option<Instant>> = Mutex::new(None);
+    let (endpoint, requests) = serve([("403 Forbidden", FORBIDDEN), ("200 OK", ANNOUNCEMENTS)]);
+    let browser = spawn_client(endpoint.clone(), endpoint, &RATE_LIMIT).unwrap();
+    let mut workspace = Workspace::default();
+    choose_audio_subject(&mut workspace);
+
+    send_and_complete(&browser, &mut workspace);
+    let (request, search_start) = requests.recv_timeout(FIXTURE_TIMEOUT).unwrap();
+    assert_eq!(request, RECENT_AUDIO_REQUEST);
+
+    let screen = render_compact_picker(&workspace);
+    assert!(screen.contains("arXiv daily announcements"), "{screen}");
+    assert!(screen.contains("A replacement announcement"), "{screen}");
+
+    let short = render_picker(&workspace, 55, 3);
+    assert!(short.contains("arXiv daily announcements"), "{short}");
+    assert!(short.contains("A replacement announcement"), "{short}");
+
+    let paper = workspace.selected_paper().unwrap();
+    assert_eq!(paper.id.to_string(), "2611.12345v3");
+    assert_eq!(paper.pdf_url, "https://arxiv.org/pdf/2611.12345v3");
+    assert_eq!(paper.summary, "A reproducible audio evaluation.");
+    assert_eq!(paper.authors, ["Rowan Example", "Tessa Example"]);
+    assert_eq!(paper.categories, ["cs.SD", "eess.AS"]);
+    assert_eq!(paper.published_at, None);
+
+    let (request, announcement_start) = requests.recv_timeout(FIXTURE_TIMEOUT).unwrap();
+    assert_eq!(request, "GET /atom/eess.AS HTTP/1.1\r\n");
+    assert!(
+        announcement_start.duration_since(search_start)
+            >= MIN_REQUEST_INTERVAL - Duration::from_millis(100)
+    );
+}
+
+#[test]
+fn a_failed_announcements_request_keeps_both_upstream_errors_visible() {
+    static RATE_LIMIT: Mutex<Option<Instant>> = Mutex::new(None);
+    let (endpoint, _requests) = serve([
+        ("403 Forbidden", FORBIDDEN),
+        ("503 Service Unavailable", "<html>Unavailable</html>"),
+    ]);
+    let browser = spawn_client(endpoint.clone(), endpoint, &RATE_LIMIT).unwrap();
+    let mut workspace = Workspace::default();
+    choose_audio_subject(&mut workspace);
+
+    send_and_complete(&browser, &mut workspace);
+
+    let screen = render_compact_picker(&workspace);
+    assert!(screen.contains("HTTP 403 Forbidden"), "{screen}");
+    assert!(
+        screen.contains("HTTP 503") && screen.contains("Service Unavailable"),
+        "{screen}"
+    );
+    assert!(screen.contains("Retry"), "{screen}");
+    assert!(workspace.selected_paper().is_none());
+}
+
+#[test]
+fn a_recent_category_uses_healthy_search_results_as_before() {
+    static RATE_LIMIT: Mutex<Option<Instant>> = Mutex::new(None);
+    let (endpoint, requests) = serve([("200 OK", PAPERS)]);
+    let browser = spawn_client(endpoint.clone(), endpoint, &RATE_LIMIT).unwrap();
+    submit(&browser, 1, Some("astro-ph.GA"), "");
+
+    let completion = browser.completions.recv_timeout(FIXTURE_TIMEOUT).unwrap();
+    assert!(matches!(completion.result.unwrap(), FeedResults::Papers(papers) if papers.len() == 2));
+    assert!(requests.try_recv().unwrap().0.contains("cat%3Aastro-ph.GA"));
+}
+
+#[test]
+fn a_forbidden_search_or_date_filter_keeps_the_search_error() {
+    static RATE_LIMIT: Mutex<Option<Instant>> = Mutex::new(None);
+    let (endpoint, requests) = serve([("403 Forbidden", FORBIDDEN), ("403 Forbidden", FORBIDDEN)]);
+    let browser = spawn_client(endpoint.clone(), endpoint, &RATE_LIMIT).unwrap();
+    let today = Date::from_calendar_date(2026, Month::December, 1).unwrap();
+
+    for (text, window, expected_clause) in [
+        ("speech", PublicationWindow::Any, "all%3A%22speech%22"),
+        ("", PublicationWindow::Week, "submittedDate%3A%5B"),
+    ] {
+        let query = Query::for_feed(Some("eess.AS"), text, Feed::Recent, window, today);
+        browser
+            .submit(Request {
+                generation: 1,
+                query,
+            })
+            .unwrap();
+
+        let completion = browser.completions.recv_timeout(FIXTURE_TIMEOUT).unwrap();
+        assert_eq!(
+            completion.result.unwrap_err(),
+            "arXiv returned HTTP 403 Forbidden"
+        );
+        let (request, _) = requests.recv_timeout(FIXTURE_TIMEOUT).unwrap();
+        assert!(
+            request.starts_with("GET /api/query?") && request.contains(expected_clause),
+            "{request}"
+        );
+    }
+}
+
+fn choose_audio_subject(workspace: &mut Workspace) {
+    let shortcut = KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL);
+    assert!(workspace.handle_key(shortcut).is_continue());
+
+    let filter = "feess.AS".chars().map(KeyCode::Char);
+    for code in filter.chain([KeyCode::Enter, KeyCode::Enter]) {
+        assert!(
+            workspace
+                .handle_key(KeyEvent::new(code, KeyModifiers::NONE))
+                .is_continue()
+        );
+    }
+}
+
+#[test]
 fn compact_discover_retries_a_failed_http_request_with_the_same_query() {
     static RATE_LIMIT: Mutex<Option<Instant>> = Mutex::new(None);
 
@@ -79,7 +199,7 @@ fn compact_discover_retries_a_failed_http_request_with_the_same_query() {
         ("503 Service Unavailable", "<html>Unavailable</html>"),
         ("200 OK", EMPTY_FEED),
     ]);
-    let browser = Client::spawn(endpoint.clone(), endpoint, &RATE_LIMIT).unwrap();
+    let browser = spawn_client(endpoint.clone(), endpoint, &RATE_LIMIT).unwrap();
     let mut workspace = Workspace::default();
     let shortcut = KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL);
     assert!(workspace.handle_key(shortcut).is_continue());
@@ -122,10 +242,23 @@ fn send_and_complete(client: &Client, workspace: &mut Workspace) {
 }
 
 fn render_compact_picker(workspace: &Workspace) -> String {
-    let mut terminal = Terminal::new(TestBackend::new(55, 15)).unwrap();
+    render_picker(workspace, 55, 15)
+}
+
+fn render_picker(workspace: &Workspace, width: u16, height: u16) -> String {
+    let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
     terminal.draw(|frame| workspace.draw(frame)).unwrap();
 
     terminal.backend().to_string()
+}
+
+fn spawn_client(
+    endpoint: Url,
+    daily_papers: Url,
+    rate_limit: &'static Mutex<Option<Instant>>,
+) -> std::io::Result<Client> {
+    let announcements = endpoint.join("/atom").unwrap();
+    Client::spawn(endpoint, announcements, daily_papers, rate_limit)
 }
 
 fn submit(client: &Client, generation: u64, category: Option<&str>, text: &str) {
@@ -210,7 +343,7 @@ fn monthly_votes_and_weekly_votes_per_day_reorder_versioned_atom_results() {
         ("200 OK", SCORES.to_owned()),
         ("200 OK", SCORES.to_owned()),
     ]);
-    let client = Client::spawn(arxiv, daily, &RATE_LIMIT).unwrap();
+    let client = spawn_client(arxiv, daily, &RATE_LIMIT).unwrap();
     let today = Date::from_calendar_date(2025, Month::January, 10).unwrap();
 
     for (feed, period, first) in [
@@ -251,7 +384,7 @@ fn an_empty_voting_period_does_not_fall_back_to_a_recent_feed() {
     static RATE_LIMIT: Mutex<Option<Instant>> = Mutex::new(None);
     let (arxiv, metadata_requests) = serve([("200 OK", PAPERS)]);
     let (daily, ranking_requests) = serve([("200 OK", "[]")]);
-    let client = Client::spawn(arxiv, daily, &RATE_LIMIT).unwrap();
+    let client = spawn_client(arxiv, daily, &RATE_LIMIT).unwrap();
 
     submit_ranked(&client, Some("astro-ph.GA"));
     let completion = client.completions.recv_timeout(FIXTURE_TIMEOUT).unwrap();
@@ -284,7 +417,7 @@ fn empty_ranked_joins_distinguish_a_topic_without_scores_from_a_topic_without_pa
         };
         let (arxiv, metadata_requests) = serve([("200 OK", EMPTY_FEED), ("200 OK", probe_result)]);
         let (daily, _ranking_requests) = serve([("200 OK", RANKING)]);
-        let client = Client::spawn(arxiv, daily, rate_limit).unwrap();
+        let client = spawn_client(arxiv, daily, rate_limit).unwrap();
 
         submit_ranked(&client, Some("astro-ph.GA"));
 
@@ -322,7 +455,7 @@ fn a_category_change_during_the_score_lookup_skips_the_old_metadata_join() {
     let (daily, ranking_requests) = serve_before_response([("200 OK", RANKING)], move || {
         gate.recv_timeout(FIXTURE_TIMEOUT).unwrap();
     });
-    let client = Client::spawn(arxiv, daily, &RATE_LIMIT).unwrap();
+    let client = spawn_client(arxiv, daily, &RATE_LIMIT).unwrap();
 
     submit_ranked(&client, Some("astro-ph.GA"));
     ranking_requests.recv_timeout(FIXTURE_TIMEOUT).unwrap();

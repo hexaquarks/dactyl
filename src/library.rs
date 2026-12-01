@@ -147,6 +147,7 @@ impl Library {
 
         if let Some(existing) = read_optional_record(&path)? {
             paper.categories.extend(existing.paper.categories);
+            paper.published_at = paper.published_at.or(existing.paper.published_at);
         }
 
         let mut unique = HashSet::new();

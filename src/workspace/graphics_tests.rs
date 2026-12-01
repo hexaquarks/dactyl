@@ -202,7 +202,7 @@ fn test_paper(id: PaperId) -> Paper {
         summary: "A test paper with two colored figures.".into(),
         categories: vec!["astro-ph.GA".into()],
         pdf_url: "offline".into(),
-        published_at: OffsetDateTime::UNIX_EPOCH,
+        published_at: Some(OffsetDateTime::UNIX_EPOCH),
     }
 }
 
