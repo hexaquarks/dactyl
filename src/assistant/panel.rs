@@ -3,6 +3,7 @@
 mod markdown;
 mod math;
 
+use std::borrow::Cow;
 use std::ops::Range;
 
 use ratatui::{
@@ -31,6 +32,7 @@ const INPUT_VERTICAL_PADDING: u16 = 1;
 const MIN_PADDED_COMPOSER_WIDTH: u16 = 38;
 const MIN_PADDED_CHAT_HEIGHT: u16 = 15;
 const MIN_HISTORY_ROWS: u16 = 6;
+const CHAT_TAB_SPACES: &str = "    ";
 // Reserve a separator, an answer heading, its blank line, and the first body row.
 const PENDING_REPLY_ROWS: usize = 4;
 const PDF_CITATION_PREFIX: &str = "[PDF p. ";
@@ -82,12 +84,21 @@ impl Assistant {
         };
         let header_gap = u16::from(padded && spare_rows > MIN_HISTORY_ROWS + padding * 2);
 
+        let extra_composer_rows =
+            spare_rows.saturating_sub(MIN_HISTORY_ROWS + padding * 2 + header_gap);
+        let composer_rows = if self.is_question_pending() {
+            COMPOSER_ROWS
+        } else {
+            let draft_rows = conversation.draft.split('\n').count();
+            draft_rows.min(usize::from(COMPOSER_ROWS + extra_composer_rows)) as u16
+        };
+
         let [heading, _, history, feedback_area, input, model] = Layout::vertical([
             Constraint::Length(heading_height),
             Constraint::Length(header_gap),
             Constraint::Fill(1),
             Constraint::Length(feedback_height),
-            Constraint::Length(COMPOSER_ROWS + padding * 2),
+            Constraint::Length(composer_rows + padding * 2),
             Constraint::Length(model_height),
         ])
         .areas(inner);
@@ -269,7 +280,8 @@ fn prompt_rows(question: &str, width: usize, compact: bool) -> Vec<Line<'static>
         rows.push(Line::styled("", prompt_style));
     }
 
-    let wrapped = wrap_text(question, width, &[], &[]);
+    let question = display_question_text(question);
+    let wrapped = wrap_text(&question, width, &[], &[]);
     rows.extend(with_marker(wrapped, Span::raw(" > "), prompt_style));
 
     if !compact {
@@ -581,22 +593,46 @@ fn draw_composer(
         return;
     }
 
-    let text = if draft.is_empty() {
-        Line::styled("Type a question", theme::muted())
+    let (text, style) = if draft.is_empty() {
+        ("Type a question", theme::muted())
     } else {
-        Line::styled(draft, Style::new().fg(theme::TEXT))
+        (draft, Style::new().fg(theme::TEXT))
     };
+
     let before_caret = &draft[..caret];
-    let caret_column = before_caret.cell_width();
+    let caret_row = before_caret.matches('\n').count();
+    let caret_line = before_caret.rsplit('\n').next().unwrap_or_default();
+    let caret_column = display_question_text(caret_line).cell_width();
+    let top_row = caret_row.saturating_sub(usize::from(content.height - 1));
     let last_column = content.width - 1;
-    let offset = caret_column.saturating_sub(last_column);
-    frame.render_widget(Paragraph::new(text).scroll((0, offset)), content);
+    let horizontal_scroll = caret_column.saturating_sub(last_column);
+
+    let visible_lines = text.split('\n').enumerate().skip(top_row);
+    for ((row, line), y) in visible_lines.zip(content.top()..content.bottom()) {
+        let offset = if row == caret_row {
+            horizontal_scroll
+        } else {
+            0
+        };
+        let area = Rect::new(content.x, y, content.width, 1);
+        let paragraph =
+            Paragraph::new(Line::styled(display_question_text(line), style)).scroll((0, offset));
+        frame.render_widget(paragraph, area);
+    }
 
     if focused {
         frame.set_cursor_position(Position::new(
             content.x + caret_column.min(last_column),
-            content.y,
+            content.y + (caret_row - top_row) as u16,
         ));
+    }
+}
+
+fn display_question_text(text: &str) -> Cow<'_, str> {
+    if text.contains('\t') {
+        Cow::Owned(text.replace('\t', CHAT_TAB_SPACES))
+    } else {
+        Cow::Borrowed(text)
     }
 }
 

@@ -79,6 +79,7 @@ dactyl = {{ path = {json.dumps(str(ROOT))} }}
 crossterm = "0.29"
 ratatui = {{ version = "0.30.2", default-features = false, features = ["crossterm_0_29"] }}
 signal-hook = {{ version = "0.3", default-features = false }}
+zeroize = "1"
 """)
     shutil.copyfile(ROOT / "Cargo.lock", directory / "Cargo.lock")
     target = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")).resolve()

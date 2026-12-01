@@ -4,6 +4,7 @@ use crossterm::event::{
     Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 use ratatui::layout::{Position, Rect};
+use zeroize::Zeroize;
 
 use super::{
     Focus, Workspace,
@@ -14,6 +15,39 @@ use super::{
 };
 
 impl Workspace {
+    pub fn accepts_paste(&self) -> bool {
+        self.accepts_provider_paste() || self.chat_owns_paste()
+    }
+
+    pub fn accepts_provider_paste(&self) -> bool {
+        self.quit_dialog.is_none() && self.assistant.accepts_provider_paste()
+    }
+
+    pub fn handle_paste(&mut self, mut text: String) -> bool {
+        if self.accepts_provider_paste() {
+            return self
+                .assistant
+                .handle_provider_dialog(Event::Paste(text), self.screen.get());
+        }
+
+        if self.chat_owns_paste() {
+            self.cancel_pending_input();
+            self.assistant.paste_into_draft(&text);
+            return true;
+        }
+
+        // A queued paste can arrive after its text field has lost ownership.
+        text.zeroize();
+        false
+    }
+
+    fn chat_owns_paste(&self) -> bool {
+        self.focus == Focus::Assistant
+            && !self.notes.visible
+            && !self.overlay_open()
+            && self.active_document().is_some()
+    }
+
     pub fn handle_key(&mut self, key: KeyEvent) -> ControlFlow<()> {
         if key.kind == KeyEventKind::Release {
             return ControlFlow::Continue(());

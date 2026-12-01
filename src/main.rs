@@ -18,6 +18,7 @@ use dactyl::{
     workspace::Workspace,
 };
 use ratatui::DefaultTerminal;
+use zeroize::Zeroize;
 
 const EVENT_POLL_INTERVAL: Duration = Duration::from_millis(50);
 const GRAPHICS_POLL_INTERVAL: Duration = Duration::from_millis(8);
@@ -67,6 +68,8 @@ fn run_events(
     let arxiv = Client::start()?;
     let mut redraw = true;
     let mut bracketed_paste = false;
+    let mut provider_paste_active = false;
+    let mut discard_buffered_paste = false;
 
     loop {
         if shutdown_requested.swap(false, Ordering::Relaxed) {
@@ -78,27 +81,35 @@ fn run_events(
         }
 
         let discovery_changed = update_discovery(workspace, &arxiv);
-        if workspace.poll() || discovery_changed || redraw {
-            io::stdout().sync_update(|_| -> io::Result<()> {
-                terminal.draw(|frame| workspace.draw(frame))?;
-                workspace.flush_pdf_graphics(terminal.backend_mut())
-            })??;
-            workspace.record_pdf_presentation();
-        }
-        redraw = false;
-        update_bracketed_paste(
-            terminal,
-            workspace.accepts_provider_paste(),
-            &mut bracketed_paste,
-        )?;
+        redraw |= workspace.poll() || discovery_changed;
+        let accepts_provider_paste = workspace.accepts_provider_paste();
+        let provider_paste_ended = provider_paste_active && !accepts_provider_paste;
+        provider_paste_active = accepts_provider_paste;
 
-        let poll_interval = if workspace.pdf_graphics_pending() {
-            GRAPHICS_POLL_INTERVAL
-        } else {
-            EVENT_POLL_INTERVAL
-        };
-        if !event::poll(poll_interval)? {
-            continue;
+        // Wait for one idle poll before revealing chat. A credential paste may span multiple reads.
+        if provider_paste_ended || discard_buffered_paste {
+            discard_buffered_paste = event::poll(EVENT_POLL_INTERVAL)?;
+        }
+
+        if !discard_buffered_paste {
+            update_bracketed_paste(terminal, workspace.accepts_paste(), &mut bracketed_paste)?;
+            if redraw {
+                io::stdout().sync_update(|_| -> io::Result<()> {
+                    terminal.draw(|frame| workspace.draw(frame))?;
+                    workspace.flush_pdf_graphics(terminal.backend_mut())
+                })??;
+                workspace.record_pdf_presentation();
+                redraw = false;
+            }
+
+            let poll_interval = if workspace.pdf_graphics_pending() {
+                GRAPHICS_POLL_INTERVAL
+            } else {
+                EVENT_POLL_INTERVAL
+            };
+            if !event::poll(poll_interval)? {
+                continue;
+            }
         }
 
         match event::read()? {
@@ -111,7 +122,7 @@ fn run_events(
             }
             Event::Mouse(mouse) => {
                 let screen = terminal.get_frame().area();
-                redraw = workspace.handle_mouse(mouse, screen);
+                redraw |= workspace.handle_mouse(mouse, screen);
                 if workspace.quit_confirmed() {
                     break;
                 }
@@ -120,7 +131,8 @@ fn run_events(
                 workspace.cancel_pending_input();
                 redraw = true;
             }
-            Event::Paste(text) => redraw = workspace.handle_provider_paste(text),
+            Event::Paste(mut text) if discard_buffered_paste => text.zeroize(),
+            Event::Paste(text) => redraw |= workspace.handle_paste(text),
             Event::Resize(_, _) => redraw = true,
             _ => {}
         }

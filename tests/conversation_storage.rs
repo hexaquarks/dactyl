@@ -43,6 +43,7 @@ fn two_versions_keep_distinct_checkpoints_across_restart() {
     let second_version = paper_id(FIXTURE_ID, 2);
     let second_turns = fixture_turns();
     let mut first_turns = second_turns.clone();
+    first_turns[0].question = "What happens to the first version?\n\tIs there a signal?\n".into();
     first_turns[0].answer = "The first version reports a flat signal.\n[PDF p. 1]".into();
     first_turns[0].cited_pages = vec![1];
 

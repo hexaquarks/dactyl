@@ -170,6 +170,10 @@ impl Assistant {
         true
     }
 
+    pub(crate) fn paste_into_draft(&mut self, text: &str) {
+        self.edit(|conversation| conversation.insert_paste(text));
+    }
+
     pub(crate) fn provider_dialog_open(&self) -> bool {
         self.provider_dialog.is_some()
     }
@@ -228,7 +232,7 @@ impl Assistant {
         };
 
         let draft = self.command_draft();
-        let is_command = draft.trim_start().starts_with('/');
+        let is_command = !draft.contains('\n') && draft.trim_start().starts_with('/');
         let menu_open = self.suggestions.open(draft);
 
         match code {
@@ -495,10 +499,10 @@ impl Assistant {
         let Some(conversation) = self.conversation_mut() else {
             return;
         };
-        let draft = conversation.draft.trim();
+        let draft = &conversation.draft;
         let action = match kind {
             RequestKind::Explain => Action::Explain,
-            RequestKind::Question if draft.is_empty() => return,
+            RequestKind::Question if draft.trim().is_empty() => return,
             RequestKind::Question => Action::Question(draft),
         };
         let level = conversation.level;
@@ -616,6 +620,34 @@ pub(super) struct Conversation {
 }
 
 impl Conversation {
+    fn insert_paste(&mut self, text: &str) {
+        let available_bytes = MAX_QUESTION_BYTES - self.draft.len();
+        let mut insertion = String::new();
+        let mut characters = text.chars().peekable();
+
+        while let Some(character) = characters.next() {
+            let character = match character {
+                // Terminals can send pasted line breaks as CR, LF, or CRLF.
+                '\r' => {
+                    characters.next_if_eq(&'\n');
+                    '\n'
+                }
+                '\n' | '\t' => character,
+                character if character.is_control() => continue,
+                character => character,
+            };
+
+            if insertion.len() + character.len_utf8() > available_bytes {
+                return;
+            }
+
+            insertion.push(character);
+        }
+
+        self.draft.insert_str(self.caret, &insertion);
+        self.caret += insertion.len();
+    }
+
     fn push_character(&mut self, character: char) {
         if self.draft.len() + character.len_utf8() <= MAX_QUESTION_BYTES && !character.is_control()
         {
