@@ -239,14 +239,19 @@ fn draw_results(
     };
     let [body, field] = draw_heading(frame, area, heading, &prompt, query, editing);
     panel.field = field;
-    let body = if !editing && body.height > 3 {
+
+    let body = if discovery.active_query.is_some() && !editing && body.height > 3 {
         draw_scope(frame, body, discovery)
     } else {
         body
     };
 
     match &discovery.results {
-        Results::Idle => draw_empty_state(frame, body, "No papers loaded"),
+        Results::Idle => {
+            if !editing {
+                draw_empty_state(frame, body, "Choose a subject or search papers");
+            }
+        }
         Results::Loading => draw_empty_state(frame, body, "Loading papers…"),
         Results::Loaded(papers) if papers.is_empty() => {
             draw_empty_state(frame, body, "No papers found")
@@ -824,7 +829,10 @@ fn help_line(discovery: &Discovery, width: usize, split: bool) -> Line<'static> 
     }
 
     let pane = discovery.pane;
-    let tab = if split && pane == Pane::Papers {
+    let has_selected_paper = discovery.selected_paper().is_some();
+
+    // Both panes are labeled in the split view. Keep room for actions on a selected paper.
+    let tab = if split && pane == Pane::Papers && has_selected_paper {
         ("Tab", "Focus")
     } else {
         ("Tab", pane.other().label())
@@ -841,11 +849,13 @@ fn help_line(discovery: &Discovery, width: usize, split: bool) -> Line<'static> 
             secondary.extend([("f", "Filter"), BROWSE_HINT, ("/", "Search")]);
         }
         Pane::Papers => {
-            if discovery.selected_paper().is_some() {
+            secondary.push(("/", "Search"));
+            if has_selected_paper {
                 primary.extend([OPEN_HINT, ABSTRACT_HINT]);
+                secondary.push(BROWSE_HINT);
             }
+
             primary.extend([tab, CLOSE_HINT]);
-            secondary.extend([("/", "Search"), BROWSE_HINT]);
             if discovery.subject.is_some() {
                 secondary.push(("g", "All arXiv"));
             }
