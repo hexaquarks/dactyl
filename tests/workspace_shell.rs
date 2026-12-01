@@ -156,6 +156,73 @@ fn resize_moves_the_adjacent_divider_in_normal_and_compact_workspaces() {
 }
 
 #[test]
+fn profile_restores_wide_and_compact_dividers_and_resets_both() {
+    let profile = tempfile::tempdir().unwrap();
+    let open = || {
+        Workspace::with_profile(profile.path().join("library"), profile.path().join("pdf")).unwrap()
+    };
+    let compact = Rect::new(0, 0, COMPACT_COLUMNS, ROWS);
+    let mut workspace = open();
+
+    draw(&workspace, COLUMNS, ROWS);
+    prefix(&mut workspace, 'L');
+    prefix(&mut workspace, 'p');
+    prefix(&mut workspace, 'H');
+    let upper = upper_pane_height(&draw(&workspace, compact.width, compact.height));
+    drag_divider(&mut workspace, compact, upper, upper - 4);
+
+    let preference_file = profile.path().join("library/workspace/pane-sizes.json");
+    wait_for_worker(&mut workspace, |_| preference_file.is_file());
+
+    let mut restored = open();
+    let wide = draw(&restored, COLUMNS, ROWS);
+    assert_eq!(wide[(SIDEBAR_WIDTH + 10, 0)].symbol(), "┌");
+    assert_eq!(wide[(CHAT_LEFT - 10, 0)].symbol(), "┌");
+    assert_eq!(
+        upper_pane_height(&draw(&restored, compact.width, compact.height)),
+        upper - 4
+    );
+
+    prefix(&mut restored, '=');
+    drop(restored);
+
+    let reset = open();
+    let wide = draw(&reset, COLUMNS, ROWS);
+    assert_eq!(wide[(SIDEBAR_WIDTH, 0)].symbol(), "┌");
+    assert_eq!(wide[(CHAT_LEFT, 0)].symbol(), "┌");
+    assert_eq!(
+        upper_pane_height(&draw(&reset, compact.width, compact.height)),
+        upper
+    );
+}
+
+#[test]
+fn shutdown_retries_the_latest_divider_after_a_temporary_save_failure() {
+    let profile = tempfile::tempdir().unwrap();
+    let library = profile.path().join("library");
+    let cache = profile.path().join("pdf");
+    std::fs::create_dir(&library).unwrap();
+
+    // A file where the preferences directory belongs makes the first save fail.
+    let blocker = library.join("workspace");
+    std::fs::write(&blocker, "").unwrap();
+    let mut workspace = Workspace::with_profile(library.clone(), cache.clone()).unwrap();
+
+    draw(&workspace, COLUMNS, ROWS);
+    prefix(&mut workspace, 'L');
+    wait_for_worker(&mut workspace, |workspace| {
+        text(&draw(workspace, COLUMNS, ROWS)).contains("Could not save pane sizes")
+    });
+
+    std::fs::remove_file(blocker).unwrap();
+    drop(workspace);
+
+    let restored = Workspace::with_profile(library, cache).unwrap();
+    let wide = draw(&restored, COLUMNS, ROWS);
+    assert_eq!(wide[(SIDEBAR_WIDTH + 10, 0)].symbol(), "┌");
+}
+
+#[test]
 fn compact_paper_resize_keeps_the_page_indicator_and_three_raster_rows() {
     let profile = tempfile::tempdir().unwrap();
     let title =

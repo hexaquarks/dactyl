@@ -9,10 +9,10 @@ use ratatui::{
 use crate::theme::{self, ACCENT, MUTED};
 
 use super::{
-    Focus, Workspace, discovery,
+    Focus, PaneSizes, Workspace, discovery,
     keybindings::Prefix,
     library,
-    pane_navigation::{MIN_CHAT_HEIGHT, MIN_PANE_WIDTH, PaneSizes, clamp_split_size},
+    pane_navigation::{MIN_CHAT_HEIGHT, MIN_PANE_WIDTH, clamp_split_size},
 };
 
 const MULTIPANE_WIDTH: u16 = 100;
@@ -474,6 +474,17 @@ fn status_message(workspace: &Workspace) -> (Line<'static>, u16, bool) {
             .spans
             .extend(theme::shortcuts(&[("r", "Retry")]).spans);
     }
+    if !retry && workspace.dashboard.pane_save_failed {
+        if remove_width > 0 {
+            message.push_span("  ");
+        }
+        message.push_span(Span::styled(
+            "Could not save pane sizes",
+            Style::default().fg(theme::ERROR),
+        ));
+        return (message, remove_width, true);
+    }
+
     (message, remove_width, false)
 }
 

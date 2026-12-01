@@ -6,6 +6,7 @@ mod library;
 mod library_worker;
 mod notes;
 mod pane_navigation;
+mod pane_sizes;
 mod pdf_loads;
 mod reader;
 mod shortcut_help;
@@ -33,7 +34,8 @@ use crate::pdf::{PdfCache, PdfDocument};
 use confirmation::Confirmation;
 use keybindings::Prefix;
 use notes::Notes;
-use pane_navigation::{PaneDrag, PaneSizes};
+use pane_navigation::PaneDrag;
+use pane_sizes::PaneSizes;
 use pdf_loads::{LoadMode, PdfLoads};
 use shortcut_help::ShortcutHelp;
 use sidebar::Sidebar;
@@ -107,8 +109,12 @@ impl Workspace {
         let mut discovery = discovery::Discovery::default();
         *discovery.preview.get_mut() = discovery::preview::Preview::with_cache(cache.clone());
 
+        let sizes_path = PaneSizes::path(&library_dir);
+        let pane_sizes = PaneSizes::load(&sizes_path);
+
         Ok(Self {
-            dashboard: library::Dashboard::new(library_dir)?,
+            dashboard: library::Dashboard::new(library_dir, sizes_path, pane_sizes)?,
+            pane_sizes,
             pdf_loads: Some(PdfLoads::new(cache)),
             discovery,
             assistant,
@@ -239,10 +245,12 @@ impl Workspace {
 
     fn poll_library(&mut self) -> bool {
         let mut restored_papers = Vec::new();
-        let changed = self.dashboard.poll(&mut self.sidebar, |id, turns| {
-            self.assistant.restore_chat(&id, turns);
-            restored_papers.push(id);
-        });
+        let changed =
+            self.dashboard
+                .poll(&mut self.sidebar, self.pane_drag.is_some(), |id, turns| {
+                    self.assistant.restore_chat(&id, turns);
+                    restored_papers.push(id);
+                });
 
         // A reload can make previously conflicting local turns eligible to save again.
         for id in restored_papers {

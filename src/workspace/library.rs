@@ -2,6 +2,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io;
 use std::path::PathBuf;
+use std::time::Instant;
 
 use crossterm::event::KeyCode;
 use ratatui::{
@@ -18,6 +19,7 @@ use crate::paper::{Paper, PaperId};
 use crate::theme::{ACCENT, SELECTION};
 
 use super::library_worker::{LibraryWorker, Reply, Request};
+use super::pane_sizes::PaneSizes;
 use super::sidebar::Sidebar;
 use super::view::draw_empty_state;
 
@@ -31,6 +33,7 @@ pub(super) struct Dashboard {
     selected: usize,
     visible_papers: RefCell<Vec<(Rect, usize)>>,
     loading: bool,
+    pub(super) pane_save_failed: bool,
     load_error: Option<String>,
     positions: HashMap<PaperId, ReadingPosition>,
     pending: HashSet<PaperId>,
@@ -83,9 +86,13 @@ impl ChatCheckpoint {
 }
 
 impl Dashboard {
-    pub(super) fn new(directory: PathBuf) -> io::Result<Self> {
+    pub(super) fn new(
+        directory: PathBuf,
+        sizes_path: PathBuf,
+        sizes: PaneSizes,
+    ) -> io::Result<Self> {
         let chats = ConversationStorage::new(&directory);
-        let worker = LibraryWorker::start(Library::new(directory), chats)?;
+        let worker = LibraryWorker::start(Library::new(directory), chats, sizes_path, sizes)?;
         let mut dashboard = Self {
             worker: Some(worker),
             ..Self::default()
@@ -137,19 +144,33 @@ impl Dashboard {
         }
     }
 
+    pub(super) fn remember_pane_sizes(&mut self, sizes: PaneSizes) {
+        if let Some(worker) = &mut self.worker {
+            worker.pane_save.remember(sizes, Instant::now());
+        }
+    }
+
     pub(super) fn poll(
         &mut self,
         sidebar: &mut Sidebar,
+        dragging_divider: bool,
         mut on_chat_loaded: impl FnMut(PaperId, Vec<CompletedTurn>),
     ) -> bool {
-        let mut changed = false;
+        if !dragging_divider
+            && let Some(worker) = &mut self.worker
+            && worker.pane_save.is_due(Instant::now())
+        {
+            worker.submit_pane_sizes();
+        }
 
+        let mut changed = false;
         while let Some(reply) = self
             .worker
             .as_ref()
             .and_then(|worker| worker.replies.try_recv().ok())
         {
             match reply {
+                Reply::PaneSizesSaved(result) => self.pane_save_failed = result.is_err(),
                 Reply::Loaded(result) => self.finish_load(sidebar, result),
                 Reply::Saved(id, result) => {
                     self.pending.remove(&id);
@@ -565,7 +586,9 @@ mod tests {
         library.save(paper, ReadingPosition::default()).unwrap();
 
         let saved = library.load().unwrap();
-        let worker = LibraryWorker::start(library, chats).unwrap();
+        let sizes_path = PaneSizes::path(directory.path());
+        let worker =
+            LibraryWorker::start(library, chats, sizes_path, PaneSizes::default()).unwrap();
         let mut dashboard = Dashboard {
             saved,
             worker: Some(worker),

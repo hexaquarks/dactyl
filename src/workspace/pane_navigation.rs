@@ -1,20 +1,13 @@
 use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::{Position, Rect};
 
-use super::{Focus, Workspace, view::WorkspaceLayout};
+use super::{Focus, PaneSizes, Workspace, view::WorkspaceLayout};
 
 pub(super) const MIN_PANE_WIDTH: u16 = 8;
 const MIN_UPPER_HEIGHT: u16 = 3;
 const PANE_BORDER_ROWS: u16 = 2;
 pub(super) const MIN_CHAT_HEIGHT: u16 = 11;
 const PANE_RESIZE_CELLS: i32 = 10;
-
-#[derive(Clone, Copy, Default)]
-pub(super) struct PaneSizes {
-    pub(super) sidebar: Option<u16>,
-    pub(super) chat: Option<u16>,
-    pub(super) upper: Option<u16>,
-}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Divider {
@@ -139,6 +132,7 @@ impl Workspace {
                 -PANE_RESIZE_CELLS
             };
             self.resize_split(split, movement);
+            self.dashboard.remember_pane_sizes(self.pane_sizes);
         }
     }
 
@@ -154,6 +148,8 @@ impl Workspace {
             let movement = i32::from(pointer) - i32::from(drag.pointer_start);
             self.pane_sizes = drag.original_sizes;
             self.resize_split(drag.split, movement);
+            self.dashboard.remember_pane_sizes(self.pane_sizes);
+
             if mouse.kind == MouseEventKind::Drag(MouseButton::Left) {
                 self.pane_drag = Some(drag);
             }
@@ -175,6 +171,11 @@ impl Workspace {
             original_sizes: self.pane_sizes,
         });
         true
+    }
+
+    pub(super) fn reset_pane_sizes(&mut self) {
+        self.pane_sizes = PaneSizes::default();
+        self.dashboard.remember_pane_sizes(self.pane_sizes);
     }
 
     pub(super) fn minimum_upper_height(&self) -> u16 {
