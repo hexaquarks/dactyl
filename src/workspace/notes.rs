@@ -59,6 +59,26 @@ impl Notes {
         self.draft = None;
     }
 
+    pub(super) fn has_editor(&self) -> bool {
+        self.draft
+            .as_ref()
+            .is_some_and(|draft| draft.editor.is_ok())
+    }
+
+    pub(super) fn handle_paste(&mut self, text: &str) {
+        let Some(draft) = &mut self.draft else {
+            return;
+        };
+        let Ok(editor) = &mut draft.editor else {
+            return;
+        };
+
+        let markdown = clipboard_markdown(text);
+        if !markdown.is_empty() && editor.widget.get_mut().insert_str(markdown) {
+            draft.save = SaveState::Pending(Instant::now() + AUTOSAVE_DELAY);
+        }
+    }
+
     pub(super) fn handle_key(&mut self, key: KeyEvent) -> bool {
         if matches!(key.code, KeyCode::Tab | KeyCode::BackTab | KeyCode::Esc) {
             return false;
@@ -170,6 +190,26 @@ impl Draft {
         self.save = SaveState::Clean;
         Ok(())
     }
+}
+
+fn clipboard_markdown(text: &str) -> String {
+    let mut markdown = String::with_capacity(text.len());
+    let mut characters = text.chars().peekable();
+
+    while let Some(character) = characters.next() {
+        match character {
+            // Some terminals send clipboard line breaks as CR. The editor stores LF.
+            '\r' => {
+                characters.next_if_eq(&'\n');
+                markdown.push('\n');
+            }
+            '\n' | '\t' => markdown.push(character),
+            character if !character.is_control() => markdown.push(character),
+            _ => {}
+        }
+    }
+
+    markdown
 }
 
 fn read_editor(path: &Path) -> io::Result<Editor> {
