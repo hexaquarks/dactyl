@@ -23,30 +23,26 @@ const WAIT_FOR_WORKER: Duration = Duration::from_secs(5);
 const WORKER_POLL_INTERVAL: Duration = Duration::from_millis(5);
 
 #[test]
-fn sidebar_icons_share_one_column_and_keep_destination_labels_at_narrow_widths() {
+fn sidebar_icons_share_two_columns_and_keep_destination_labels_at_narrow_widths() {
     let mut workspace = Workspace::default();
     for (width, height) in [(COLUMNS, ROWS), (COMPACT_COLUMNS, 18)] {
         let sidebar = draw(&workspace, width, height);
         let screen = text(&sidebar);
-        assert!(screen.contains("⌂ Dashboard"), "{screen}");
-        assert!(screen.contains("⌕ Discover"), "{screen}");
+        assert!(screen.contains("🏠  Dashboard"), "{screen}");
+        assert!(screen.contains("🔍  Discover"), "{screen}");
 
-        let (row, line) = screen
-            .lines()
-            .enumerate()
-            .find(|(_, line)| line.contains("⌕ Discover"))
+        let discover_icon = sidebar
+            .area
+            .positions()
+            .find(|&point| sidebar[point].symbol() == "🔍")
             .unwrap();
-        let column = line.chars().position(|character| character == '⌕').unwrap();
-        let dashboard_row = screen
-            .lines()
-            .find(|line| line.contains("⌂ Dashboard"))
-            .unwrap();
-        assert_eq!(dashboard_row.chars().nth(column), Some('⌂'));
+        let dashboard_icon = (discover_icon.x, discover_icon.y - 1);
+        assert_eq!(sidebar[dashboard_icon].symbol(), "🏠");
 
         let click = MouseEvent {
             kind: MouseEventKind::Down(MouseButton::Left),
-            column: column as u16,
-            row: row as u16,
+            column: discover_icon.x + 1,
+            row: discover_icon.y,
             modifiers: KeyModifiers::NONE,
         };
 
@@ -58,7 +54,7 @@ fn sidebar_icons_share_one_column_and_keep_destination_labels_at_narrow_widths()
     let narrow = text(&draw(&workspace, 12, 15));
     assert!(narrow.contains("Dashboard"), "{narrow}");
     assert!(narrow.contains("Discover"), "{narrow}");
-    assert!(!narrow.contains(['⌂', '⌕']), "{narrow}");
+    assert!(!narrow.contains(['🏠', '🔍']), "{narrow}");
 }
 
 #[test]
@@ -101,6 +97,16 @@ fn reopening_the_paper_preserves_its_notes_chat_draft_and_split() {
         let notes = draw(&workspace, width, height);
         assert_accented_switch(&notes, "Chat");
         assert!(!workspace.handle_paste("Observation".into()));
+        if width == COLUMNS {
+            let screen = text(&notes);
+            let heading_row = screen
+                .lines()
+                .position(|line| line.contains("Markdown notes"));
+            let edit_row = screen
+                .lines()
+                .position(|line| line.contains("Edit in Neovim"));
+            assert_eq!(edit_row, heading_row.map(|row| row + 2), "{screen}");
+        }
 
         press(&mut workspace, KeyCode::Char('e'));
         let edit = workspace.take_notes_request().unwrap();

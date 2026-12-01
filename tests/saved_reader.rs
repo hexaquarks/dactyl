@@ -92,18 +92,18 @@ fn vim_library_keys_expand_categories_and_open_a_filtered_dashboard() {
         .save(paper, ReadingPosition::default())
         .unwrap();
     let mut workspace = profile.workspace();
-    wait_for_screen(&mut workspace, "▸ Categories");
+    wait_for_screen(&mut workspace, "▶  Categories");
 
     press(&mut workspace, KeyCode::Char('j'));
     press(&mut workspace, KeyCode::Char('j'));
     press(&mut workspace, KeyCode::Char('l'));
     let expanded = render_at(&workspace, 40, 12);
-    assert!(expanded.contains("▾ Categories"), "{expanded}");
+    assert!(expanded.contains("▼  Categories"), "{expanded}");
     assert!(expanded.contains("astro-ph.CO"), "{expanded}");
 
     press(&mut workspace, KeyCode::Char('h'));
     let collapsed = render_at(&workspace, 40, 12);
-    assert!(collapsed.contains("▸ Categories"), "{collapsed}");
+    assert!(collapsed.contains("▶  Categories"), "{collapsed}");
     assert!(!collapsed.contains("astro-ph.CO"), "{collapsed}");
 
     press(&mut workspace, KeyCode::Char('l'));
@@ -523,7 +523,7 @@ fn saved_category_scrollbar_accepts_track_click_drag_wheel_and_resize() {
         .unwrap();
 
     let mut workspace = profile.workspace();
-    wait_for_screen(&mut workspace, "▸ Categories");
+    wait_for_screen(&mut workspace, "▶  Categories");
     let wide = Rect::new(0, 0, 112, 24);
     let sidebar = Rect::new(0, 0, 24, 23);
     let branch = label_in(&workspace, wide, sidebar, "Categories");
@@ -632,6 +632,100 @@ fn opening_a_dialog_during_a_scrollbar_drag_releases_the_dashboard() {
 }
 
 #[test]
+fn dashboard_insets_card_text_and_centers_the_selection_marker() {
+    let profile = TestProfile::new();
+    let workspace = saved_dashboard(&profile, &["Atlas", "Binary stars"]);
+    let wide = Rect::new(0, 0, 112, 24);
+    let heading = dashboard_label(&workspace, wide, "Saved papers");
+    let first_title = dashboard_label(&workspace, wide, "Atlas");
+    let second_title = dashboard_label(&workspace, wide, "Binary stars");
+    let pointer = dashboard_label(&workspace, wide, "❯");
+    let mut terminal = Terminal::new(TestBackend::new(wide.width, wide.height)).unwrap();
+    terminal.draw(|frame| workspace.draw(frame)).unwrap();
+    let buffer = terminal.backend().buffer();
+
+    let header_gap = Position::new(first_title.x, heading.y + 1);
+    let first_card_top = Position::new(first_title.x, heading.y + 2);
+    assert_eq!(buffer[header_gap].symbol(), " ");
+    assert_eq!(buffer[header_gap].bg, dactyl::theme::BACKGROUND);
+    assert_eq!(buffer[first_card_top].symbol(), " ");
+    assert_eq!(buffer[first_card_top].bg, dactyl::theme::SELECTION);
+    assert_eq!(first_title.y, first_card_top.y + 1);
+    assert_eq!(second_title.x, first_title.x);
+    assert_eq!(second_title.y - first_title.y, 6);
+    assert_eq!(pointer.y, first_card_top.y + 2);
+
+    let before_pointer = Position::new(pointer.x - 1, pointer.y);
+    let after_pointer = Position::new(pointer.x + 1, pointer.y);
+    for point in [before_pointer, after_pointer] {
+        assert_eq!(buffer[point].symbol(), " ");
+        assert_eq!(buffer[point].bg, dactyl::theme::SELECTION);
+    }
+}
+
+#[test]
+fn dashboard_keeps_the_first_paper_actionable_in_short_terminals() {
+    let profile = TestProfile::new();
+    let mut workspace = saved_dashboard(&profile, &["Atlas", "Binary stars"]);
+
+    for height in [4, 7, 12] {
+        let compact = Rect::new(0, 0, 44, height);
+        let title = dashboard_label(&workspace, compact, "Atlas");
+        click(&mut workspace, compact, title);
+        assert_selected(&workspace, compact, "Atlas");
+
+        press(&mut workspace, KeyCode::Down);
+        assert_selected(&workspace, compact, "Binary stars");
+        press(&mut workspace, KeyCode::Up);
+    }
+}
+
+#[test]
+fn library_navigation_uses_equal_icon_space_for_sidebar_labels() {
+    let profile = TestProfile::new();
+    let workspace = saved_dashboard(&profile, &["Atlas"]);
+    let screen = Rect::new(0, 0, 112, 24);
+    let sidebar = Rect::new(0, 0, 24, 23);
+    let mut terminal = Terminal::new(TestBackend::new(screen.width, screen.height)).unwrap();
+    terminal.draw(|frame| workspace.draw(frame)).unwrap();
+    let buffer = terminal.backend().buffer();
+
+    for (icon, label) in [("🏠", "Dashboard"), ("🔍", "Discover"), ("▶", "Categories")] {
+        let label_point = label_in(&workspace, screen, sidebar, label);
+        assert_eq!(buffer[(label_point.x - 3, label_point.y)].symbol(), icon);
+    }
+}
+
+#[test]
+fn resized_sidebar_shows_the_complete_categories_label() {
+    let profile = TestProfile::new();
+    let mut workspace = saved_dashboard(&profile, &["Atlas"]);
+    let screen = Rect::new(0, 0, 112, 24);
+    let initial_divider = Position::new(24, 8);
+    let narrow_divider = Position::new(15, initial_divider.y);
+    let _ = render_at(&workspace, screen.width, screen.height);
+
+    click(&mut workspace, screen, initial_divider);
+    mouse(
+        &mut workspace,
+        screen,
+        narrow_divider,
+        MouseEventKind::Drag(MouseButton::Left),
+    );
+    mouse(
+        &mut workspace,
+        screen,
+        narrow_divider,
+        MouseEventKind::Up(MouseButton::Left),
+    );
+
+    let sidebar = Rect::new(0, 0, narrow_divider.x, screen.height - 1);
+    let category = label_in(&workspace, screen, sidebar, "Categories");
+    click(&mut workspace, screen, category);
+    assert!(render_at(&workspace, screen.width, screen.height).contains("astro-ph.GA"));
+}
+
+#[test]
 fn dashboard_click_tracks_multiline_titles_and_ignores_the_gap() {
     let profile = TestProfile::new();
     let mut workspace = saved_dashboard(&profile, &["Atlas", "Binary stars\nin motion", "Comet"]);
@@ -641,7 +735,7 @@ fn dashboard_click_tracks_multiline_titles_and_ignores_the_gap() {
     assert_selected(&workspace, wide, "Binary stars");
 
     let third = dashboard_label(&workspace, wide, "Comet");
-    click(&mut workspace, wide, Position::new(third.x, third.y - 1));
+    click(&mut workspace, wide, Position::new(third.x, third.y - 2));
     assert_selected(&workspace, wide, "Binary stars");
 }
 

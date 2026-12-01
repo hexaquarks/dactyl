@@ -23,7 +23,8 @@ const DESTINATION_COUNT: usize = 2;
 const CATEGORY_ROW: usize = DESTINATION_COUNT;
 const FIRST_SUBJECT: usize = CATEGORY_ROW + 1;
 const DASHBOARD_LABEL: &str = "Dashboard";
-const DESTINATION_PREFIX_COLUMNS: usize = 3;
+const CATEGORY_LABEL: &str = "Categories";
+const DESTINATION_PREFIX_COLUMNS: usize = 4;
 
 #[derive(Default)]
 pub(super) struct Sidebar {
@@ -182,29 +183,24 @@ impl Sidebar {
         } else {
             Style::new().fg(theme::TEXT)
         };
-        let full_row_width = Line::raw(DASHBOARD_LABEL).width() + DESTINATION_PREFIX_COLUMNS;
+        let full_row_width = CATEGORY_LABEL.len() + DESTINATION_PREFIX_COLUMNS;
         let has_marker_space = usize::from(row.width) >= full_row_width;
-        let destination = |marker, label: &str| {
-            if has_marker_space {
-                format!(" {marker} {label}")
-            } else {
-                label.to_owned()
-            }
-        };
-        let label = match index {
-            0 => destination('⌂', DASHBOARD_LABEL),
-            1 => destination('⌕', "Discover"),
-            CATEGORY_ROW if self.categories_open => " ▾ Categories".into(),
-            CATEGORY_ROW => " ▸ Categories".into(),
-            _ => format!("    {}", subjects[index - FIRST_SUBJECT]),
+        let (icon, label) = match index {
+            0 => ("🏠", DASHBOARD_LABEL),
+            1 => ("🔍", "Discover"),
+            CATEGORY_ROW if self.categories_open => ("▼ ", CATEGORY_LABEL),
+            CATEGORY_ROW => ("▶ ", CATEGORY_LABEL),
+            _ => ("   ", subjects[index - FIRST_SUBJECT].as_str()),
         };
 
-        let text = if has_marker_space {
-            &label
+        let line = if has_marker_space {
+            Line::raw(format!(" {icon} {label}"))
+        } else if index == CATEGORY_ROW && usize::from(row.width) >= CATEGORY_LABEL.len() + 2 {
+            Line::raw(format!("{icon}{label}"))
         } else {
-            label.trim_start()
+            Line::raw(label)
         };
-        frame.render_widget(Paragraph::new(text).style(style), row);
+        frame.render_widget(Paragraph::new(line).style(style), row);
     }
 
     fn row_count(&self, subjects: &[String]) -> usize {

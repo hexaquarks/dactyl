@@ -21,6 +21,8 @@ const SIDEBAR_WIDTH: u16 = 24;
 const CHAT_PERCENT: u16 = 38;
 const UPPER_PERCENT: u16 = 55;
 const STATUS_HEIGHT: u16 = 1;
+// Keep room for two compact paper rows before adding the dashboard heading gutter.
+const MIN_DASHBOARD_HEIGHT_WITH_GUTTER: u16 = 8;
 
 #[derive(Default)]
 pub(super) struct WorkspaceLayout {
@@ -323,8 +325,7 @@ fn draw_right_pane(frame: &mut Frame, area: Rect, workspace: &Workspace) {
             None,
             theme::CHAT_LABEL,
         );
-        let content = below_header(inner, heading.height);
-        workspace.notes.draw(frame, pad_notes(content));
+        workspace.notes.draw(frame, notes_content(area));
         return;
     }
 
@@ -352,7 +353,9 @@ fn draw_right_pane(frame: &mut Frame, area: Rect, workspace: &Workspace) {
 }
 
 pub(super) fn notes_content(area: Rect) -> Rect {
-    pad_notes(below_header(pane_content(area), 1))
+    let inner = pane_content(area);
+    let header_rows = if inner.height >= 4 { 2 } else { 1 };
+    pad_notes(below_header(inner, header_rows))
 }
 
 fn pad_notes(area: Rect) -> Rect {
@@ -382,6 +385,10 @@ pub(super) fn chat_pane_content(workspace: &Workspace, area: Rect) -> Rect {
 }
 
 fn draw_title(frame: &mut Frame, area: Rect, title: &str, focused: bool) -> Rect {
+    if area.height <= 1 {
+        return area;
+    }
+
     let padded = if usize::from(area.width) >= title.len() + 2 * usize::from(theme::PANEL_PADDING) {
         area.inner(Margin::new(theme::PANEL_PADDING, 0))
     } else {
@@ -395,7 +402,12 @@ fn draw_title(frame: &mut Frame, area: Rect, title: &str, focused: bool) -> Rect
         Paragraph::new(title).style(theme::pane_title(focused)),
         title_area,
     );
-    below_header(area, title_area.height)
+    let header_rows = if area.height >= MIN_DASHBOARD_HEIGHT_WITH_GUTTER {
+        2
+    } else {
+        1
+    };
+    below_header(area, header_rows)
 }
 
 pub(super) fn draw_empty_state(frame: &mut Frame, area: Rect, message: &str) {

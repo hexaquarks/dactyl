@@ -10,6 +10,7 @@ use crate::{
     assistant::Findings,
     scrollbar::{ListRows, ListScroll, Scroll},
     theme,
+    workspace::view::below_header,
 };
 
 const FULL_SOURCE_HEADING_WIDTH: usize = "Findings  Full paper (PDF excerpts)".len();
@@ -41,7 +42,8 @@ impl Viewport {
         }
         frame.render_widget(heading, Rect::new(area.x, area.y, area.width, 1));
 
-        let body = Rect::new(area.x, area.y + 1, area.width, area.height - 1);
+        let header_rows = if area.height >= 3 { 2 } else { 1 };
+        let body = below_header(area, header_rows);
         if body.is_empty() {
             return;
         }

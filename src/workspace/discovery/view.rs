@@ -30,16 +30,18 @@ use super::{
 };
 
 const TREE_INDENT: usize = 2;
-const CATEGORY_MARKER_WIDTH: u16 = 1;
-const FAVORITE_STAR: &str = "★";
+const STAR_TARGET_COLUMNS: u16 = 2;
+const FAVORITE_STAR: &str = "⭐";
 const UNSTARRED: &str = "☆";
+// Ghostty ships this outline in its built-in Symbols Nerd Font fallback.
+const GHOSTTY_UNSTARRED: &str = "\u{f006}";
 const CATEGORY_TAB_LABELS: [(CategoryList, &str); 2] = [
     (CategoryList::All, "All"),
     (CategoryList::Favorites, "Favorites"),
 ];
 const PAPER_CURSOR_WIDTH: usize = 2;
-const CATEGORY_CONTINUATION_INDENT: &str = "  ";
 const CATEGORY_NAME_ROWS: usize = 2;
+const MIN_CATEGORY_BODY_ROWS: u16 = 3;
 const LIST_TITLE_ROWS: usize = 2;
 const LIST_TITLE_ROWS_WITH_DETAILS: usize = 4;
 const MIN_SPACED_LIST_ROWS: u16 = 8;
@@ -205,7 +207,15 @@ fn draw_tree(
     };
     let active = discovery.pane == Pane::Categories && discovery.input.is_none();
     let heading = show_heading.then(|| category_heading(discovery, area.width, active));
-    let [mut body, field] = draw_heading(frame, area, heading, "Filter", filter, editing);
+    let [mut body, field] = draw_heading(
+        frame,
+        area,
+        heading,
+        "Filter",
+        filter,
+        editing,
+        MIN_CATEGORY_BODY_ROWS,
+    );
     hits.categories.field = field;
 
     draw_category_tabs(frame, &mut body, tree.list, hits);
@@ -262,8 +272,8 @@ fn draw_tree(
     );
     for &(row, index) in &hits.categories.choices {
         let column = category_indent(discovery, index) as u16;
-        if tree.node(index).kind == Kind::Subject && column + CATEGORY_MARKER_WIDTH <= row.width {
-            let star = Rect::new(row.x + column, row.y, CATEGORY_MARKER_WIDTH, 1);
+        if tree.node(index).kind == Kind::Subject && column + STAR_TARGET_COLUMNS <= row.width {
+            let star = Rect::new(row.x + column, row.y, STAR_TARGET_COLUMNS, 1);
             hits.stars.push((star, index));
         }
     }
@@ -284,7 +294,7 @@ fn draw_category_tabs(
         return;
     }
 
-    let marker = Span::styled(FAVORITE_STAR, Style::new().fg(theme::GOLD));
+    let marker = favorite_star();
     let marker_width = marker.width() as u16 + 1;
     let show_star = body.width >= label_width + marker_width;
     let marker_columns = if show_star { marker_width } else { 0 };
@@ -332,6 +342,10 @@ fn category_indent(discovery: &Discovery, index: usize) -> usize {
     }
 }
 
+fn favorite_star() -> Span<'static> {
+    Span::styled(FAVORITE_STAR, Style::new().fg(theme::GOLD).bold())
+}
+
 fn tree_item(
     discovery: &Discovery,
     index: usize,
@@ -350,20 +364,27 @@ fn tree_item(
     };
 
     let marker = match node.kind {
-        Kind::Subject if tree.is_favorite(index) => {
-            Span::styled(FAVORITE_STAR, Style::new().fg(theme::GOLD))
+        Kind::Subject if tree.is_favorite(index) => favorite_star(),
+        Kind::Subject if discovery.ghostty_symbols => {
+            Span::styled(GHOSTTY_UNSTARRED, Style::new().fg(theme::TEXT))
         }
-        Kind::Subject => Span::styled(UNSTARRED, theme::muted()),
+        Kind::Subject => Span::styled(UNSTARRED, Style::new().fg(theme::TEXT).bold()),
         _ if !filter.trim().is_empty() || tree.is_expanded(index) => Span::raw("−"),
         _ => Span::raw("+"),
     };
     let indent = " ".repeat(category_indent(discovery, index));
-    let prefix_width = indent.len() + marker.width() + 1;
+    let marker_columns = if node.kind == Kind::Subject {
+        usize::from(STAR_TARGET_COLUMNS)
+    } else {
+        marker.width()
+    };
+    let name_padding = marker_columns - marker.width() + 1;
+    let prefix_width = indent.len() + marker_columns + 1;
     let first_line = |name: String| {
         Line::from(vec![
             Span::raw(indent.clone()),
             marker.clone(),
-            Span::raw(format!(" {name}")),
+            Span::raw(format!("{:name_padding$}{name}", "")),
         ])
         .style(style)
     };
@@ -374,12 +395,7 @@ fn tree_item(
     }
 
     let rows = usize::from(area.height).min(CATEGORY_NAME_ROWS);
-    let mut wrap = textwrap::Options::new(width);
-    if width > CATEGORY_CONTINUATION_INDENT.len() {
-        wrap = wrap.subsequent_indent(CATEGORY_CONTINUATION_INDENT);
-    }
-
-    let lines = wrapped_excerpt(node.name, wrap, rows)
+    let lines = wrapped_excerpt(node.name, width, rows)
         .into_iter()
         .enumerate()
         .map(|(row, name)| {
@@ -427,7 +443,15 @@ fn draw_results(
     } else {
         "Query".to_owned()
     };
-    let [body, field] = draw_heading(frame, area, heading, &prompt, query, editing);
+    let [body, field] = draw_heading(
+        frame,
+        area,
+        heading,
+        &prompt,
+        query,
+        editing,
+        MIN_ROWS_WITH_FEED_CONTROLS,
+    );
     hits.papers.field = field;
 
     let has_findings_room = discovery.findings.is_none()
@@ -536,6 +560,7 @@ fn draw_heading(
     prompt: &str,
     value: &str,
     editing: bool,
+    min_body_rows: u16,
 ) -> [Rect; 2] {
     let heading_rows = u16::from(title.is_some() || area.height > 1);
     let input_rows = if editing && area.height >= 8 {
@@ -543,8 +568,10 @@ fn draw_heading(
     } else {
         u16::from(editing || (!value.is_empty() && area.height >= 6))
     };
-    let [heading, input, body] = Layout::vertical([
+    let gap = u16::from(area.height > heading_rows + input_rows + min_body_rows);
+    let [heading, _, input, body] = Layout::vertical([
         Constraint::Length(heading_rows),
+        Constraint::Length(gap),
         Constraint::Length(input_rows),
         Constraint::Fill(1),
     ])
@@ -798,7 +825,7 @@ fn paper_choice_list<'a>(active: bool) -> List<'a> {
     let mut list = List::default().highlight_spacing(HighlightSpacing::Always);
     if active {
         let marker = Line::styled(
-            "› ",
+            format!("{} ", theme::LIST_POINTER),
             theme::dialog_title()
                 .bg(theme::SELECTION)
                 .add_modifier(Modifier::BOLD),
@@ -1030,9 +1057,11 @@ fn paper_item(
 }
 
 fn draw_preview(frame: &mut Frame, area: Rect, paper: &Paper) {
-    let [rule, heading, excerpt] = Layout::vertical([
+    let gap = u16::from(area.height > MIN_EXCERPT_ROWS);
+    let [rule, heading, _, excerpt] = Layout::vertical([
         Constraint::Length(1),
         Constraint::Length(1),
+        Constraint::Length(gap),
         Constraint::Fill(1),
     ])
     .areas(area);
@@ -1063,17 +1092,22 @@ fn draw_abstract(frame: &mut Frame, mut area: Rect, paper: &Paper, scroll: u16) 
     }
 
     area.width = area.width.min(ABSTRACT_MEASURE);
-    let gap = u16::from(area.height >= 6);
-    let title_rows = area.height.saturating_sub(2 + gap).min(ABSTRACT_TITLE_ROWS);
+    let heading_gap = u16::from(area.height >= 5);
+    let body_gap = u16::from(area.height >= 7);
+    let title_rows = area
+        .height
+        .saturating_sub(2 + heading_gap + body_gap)
+        .min(ABSTRACT_TITLE_ROWS);
     let title = wrapped_excerpt(
         &render_prose(&paper.title),
         usize::from(area.width),
         usize::from(title_rows),
     );
-    let [heading, title_area, _, body] = Layout::vertical([
+    let [heading, _, title_area, _, body] = Layout::vertical([
         Constraint::Length(1),
+        Constraint::Length(heading_gap),
         Constraint::Length(title.len() as u16),
-        Constraint::Length(gap),
+        Constraint::Length(body_gap),
         Constraint::Fill(1),
     ])
     .areas(area);
