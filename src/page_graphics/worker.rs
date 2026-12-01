@@ -106,7 +106,7 @@ fn prepare_page(
 
     raster::check_cancelled(cancelled)?;
 
-    let page = backend.prepare_page(&raster, key.cells)?;
+    let page = backend.prepare_region(&raster, key.cells, key.crop)?;
 
     Ok((raster, page))
 }

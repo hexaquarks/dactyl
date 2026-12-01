@@ -16,21 +16,23 @@ use kitty_graphics_protocol::{Action, Command as GraphicsCommand, DeleteTarget, 
 use ratatui::crossterm::style::Colored;
 use ratatui::{
     Frame,
+    buffer::Buffer,
     layout::{Rect, Size},
+    widgets::Widget,
 };
 #[cfg(unix)]
 use ratatui_image::picker::cap_parser::Response;
 use ratatui_image::{
-    FontSize,
+    FontSize, Image,
     picker::{
         Capability, Picker, ProtocolType,
         cap_parser::{Parser, QueryStdioOptions},
     },
-    protocol::{halfblocks::Halfblocks, kitty::Kitty},
+    protocol::{Protocol, halfblocks::Halfblocks, kitty::Kitty},
     sliced::{SlicedImage, SlicedProtocol},
 };
 
-use super::raster::MAX_IMAGE_EDGE_PIXELS;
+use super::{layout::ColumnCrop, raster::MAX_IMAGE_EDGE_PIXELS};
 
 const CAPABILITY_QUERY_TIMEOUT_MS: i32 = 500;
 // Kitty's quiet mode suppresses replies so cleanup cannot inject terminal input.
@@ -102,11 +104,21 @@ impl GraphicsBackend {
         raster: &DynamicImage,
         cells: Size,
     ) -> io::Result<PreparedPage> {
+        self.prepare_region(raster, cells, None)
+    }
+
+    pub(super) fn prepare_region(
+        &self,
+        raster: &DynamicImage,
+        cells: Size,
+        crop: Option<ColumnCrop>,
+    ) -> io::Result<PreparedPage> {
         let font = self.cell();
-        let (protocol, kitty) = match self {
+        match self {
             Self::Kitty(terminal) => {
-                // As in Texo's retained preview, upload a full page and address visible rows.
-                let image = fit_bitmap(raster, cells, font, font);
+                // Kitty scales the upload to the cell grid and addresses each visible cell.
+                let bounds = bitmap_bounds(cells, font);
+                let image = fit_bitmap(raster, cells, font, bounds, None);
                 let id = rand::random::<NonZeroU32>();
                 let kitty = Kitty::new(
                     image,
@@ -117,47 +129,81 @@ impl GraphicsBackend {
                     false,
                 )
                 .map_err(io::Error::other)?;
-                (SlicedProtocol::Kitty(kitty), Some(id))
+
+                Ok(PreparedPage::Kitty {
+                    protocol: SlicedProtocol::Kitty(kitty),
+                    id,
+                    uploaded: false,
+                })
             }
             Self::Halfblocks(_) => {
                 let halfblocks = FontSize::new(1, HALF_BLOCKS_PER_CELL);
-                let image = fit_bitmap(raster, cells, font, halfblocks);
+                let bounds = bitmap_bounds(cells, halfblocks);
+                let image = fit_bitmap(raster, cells, font, bounds, None);
                 let encoded = Halfblocks::new(image, cells).map_err(io::Error::other)?;
 
-                (SlicedProtocol::Halfblocks(encoded), None)
+                let area = Rect::from((Default::default(), cells));
+                let mut buffer = Buffer::empty(area);
+                Image::new(&Protocol::Halfblocks(encoded)).render(area, &mut buffer);
+
+                Ok(PreparedPage::Halfblocks(buffer))
             }
             Self::Fixed(picker) => {
-                let image = fit_bitmap(raster, cells, font, font);
+                let columns = crop.map_or(cells.width, |crop| crop.width);
+                let visible_cells = Size::new(columns, cells.height);
+                let bounds = (
+                    u32::from(columns) * u32::from(font.width),
+                    u32::from(cells.height) * u32::from(font.height),
+                );
+                let image = fit_bitmap(raster, cells, font, bounds, crop);
+                let protocol = SlicedProtocol::new(picker, image, Some(visible_cells))
+                    .map_err(io::Error::other)?;
 
-                (
-                    SlicedProtocol::new(picker, image, Some(cells)).map_err(io::Error::other)?,
-                    None,
-                )
+                Ok(PreparedPage::Fixed(protocol))
             }
-        };
-
-        Ok(PreparedPage {
-            protocol,
-            kitty,
-            uploaded: false,
-        })
+        }
     }
+}
+
+// An enlarged Kitty placement needs no more source detail than Poppler produced.
+// Bound the upload before allocating while keeping the placement's aspect ratio.
+fn bitmap_bounds(cells: Size, pixels_per_cell: FontSize) -> (u32, u32) {
+    let width = u32::from(cells.width) * u32::from(pixels_per_cell.width);
+    let height = u32::from(cells.height) * u32::from(pixels_per_cell.height);
+    let longest = width.max(height);
+
+    if longest <= MAX_IMAGE_EDGE_PIXELS {
+        return (width, height);
+    }
+
+    let ratio = f64::from(MAX_IMAGE_EDGE_PIXELS) / f64::from(longest);
+    let scaled = |edge| (f64::from(edge) * ratio).round().max(1.0) as u32;
+    (scaled(width), scaled(height))
 }
 
 fn fit_bitmap(
     raster: &DynamicImage,
     cells: Size,
     font: FontSize,
-    pixels_per_cell: FontSize,
+    (width, height): (u32, u32),
+    crop: Option<ColumnCrop>,
 ) -> DynamicImage {
-    let width = u32::from(cells.width) * u32::from(pixels_per_cell.width);
-    let height = u32::from(cells.height) * u32::from(pixels_per_cell.height);
     let terminal_width = f64::from(cells.width) * f64::from(font.width);
     let terminal_height = terminal_width * f64::from(raster.height()) / f64::from(raster.width());
     let image_rows = terminal_height / f64::from(font.height);
-    let image_height = (image_rows * f64::from(pixels_per_cell.height)).round() as u32;
+    let image_height = (image_rows * f64::from(height) / f64::from(cells.height)).round() as u32;
 
-    let resized = raster.resize_exact(
+    // Crop fixed protocols from the cached source before resampling. Both
+    // edges use the full page grid so adjacent crops agree on the source pixels.
+    let cropped = crop.map(|crop| {
+        let source_x = |column| u32::from(column) * raster.width() / u32::from(cells.width);
+        let left = source_x(crop.left);
+        let right = source_x(crop.left + crop.width);
+        raster.crop_imm(left, 0, (right - left).max(1), raster.height())
+    });
+
+    let source = cropped.as_ref().unwrap_or(raster);
+    let resized = source.resize_exact(
         width,
         image_height.clamp(1, height),
         imageops::FilterType::Triangle,
@@ -173,61 +219,91 @@ fn fit_bitmap(
     DynamicImage::ImageRgb8(aligned)
 }
 
-pub(super) struct PreparedPage {
-    protocol: SlicedProtocol,
-    kitty: Option<NonZeroU32>,
-    uploaded: bool,
+pub(super) enum PreparedPage {
+    Kitty {
+        protocol: SlicedProtocol,
+        id: NonZeroU32,
+        uploaded: bool,
+    },
+    Halfblocks(Buffer),
+    Fixed(SlicedProtocol),
 }
 
 impl PreparedPage {
-    pub(super) fn draw(&mut self, frame: &mut Frame, area: Rect, skip: u16) {
+    pub(super) fn draw(&mut self, frame: &mut Frame, area: Rect, skip: u16, left: u16) {
         if area.is_empty() {
             return;
         }
 
-        frame.render_widget(
-            SlicedImage::new(&self.protocol, (0, -(skip as i16)).into()),
-            area,
-        );
-        if self.kitty.is_some() {
-            add_kitty_coordinates(frame, area, skip);
-            self.uploaded = true;
+        match self {
+            Self::Halfblocks(cells) => {
+                let buffer = frame.buffer_mut();
+                for row in 0..area.height {
+                    for column in 0..area.width {
+                        buffer[(area.x + column, area.y + row)] =
+                            cells[(left + column, skip + row)].clone();
+                    }
+                }
+            }
+            Self::Fixed(SlicedProtocol::Sliced(rows)) => {
+                // Each iTerm2 row has its own image. Limit the count after skipping
+                // so a scrolled page cannot paint past the bottom of the pane.
+                for (row_area, image) in area.rows().zip(rows.iter().skip(usize::from(skip))) {
+                    frame.render_widget(Image::new(image), row_area);
+                }
+            }
+            Self::Fixed(protocol) | Self::Kitty { protocol, .. } => {
+                let image = SlicedImage::new(protocol, (0, -(skip as i16)).into());
+                frame.render_widget(image, area);
+                if let Self::Kitty { uploaded, .. } = self {
+                    add_kitty_coordinates(frame, area, skip, left);
+                    *uploaded = true;
+                }
+            }
         }
     }
 
     pub(super) fn uploaded_id(&self) -> Option<NonZeroU32> {
-        self.kitty.filter(|_| self.uploaded)
+        match self {
+            Self::Kitty {
+                id, uploaded: true, ..
+            } => Some(*id),
+            _ => None,
+        }
     }
 
     pub(super) fn can_paint_behind_dialog(&self) -> bool {
-        matches!(
-            self.protocol,
-            SlicedProtocol::Kitty(_) | SlicedProtocol::Halfblocks(_)
-        )
+        matches!(self, Self::Kitty { .. } | Self::Halfblocks(_))
     }
 }
 
-fn add_kitty_coordinates(frame: &mut Frame, area: Rect, skip: u16) {
+fn add_kitty_coordinates(frame: &mut Frame, area: Rect, skip: u16, left: u16) {
     let buffer = frame.buffer_mut();
     let first = &buffer[area.as_position()];
-    let Some((_, identity)) = first.symbol().split_once(KITTY_PLACEHOLDER) else {
+    let Some((upload, identity)) = first.symbol().split_once(KITTY_PLACEHOLDER) else {
         return;
     };
     let Some(image_mark) = identity.chars().nth(2) else {
         return;
     };
 
-    // The library supplies the upload and ID. Spell out the coordinates elsewhere
-    // so placeholders to the right of an overlay do not depend on hidden cells.
+    // Ratatui-image puts the first upload before the top-left placeholder.
+    // Keep that prefix when panning changes the first cell's source column.
     let mut symbol = String::new();
+    if left > 0 {
+        symbol.push_str(upload);
+    }
+
+    // At the left edge the library already wrote column zero on each row.
+    let first_column = if left == 0 { 1 } else { 0 };
     for row in 0..area.height {
         let row_mark = KITTY_COORDINATES[usize::from(skip + row)];
 
-        for column in 1..area.width {
-            let column_mark = KITTY_COORDINATES[usize::from(column)];
-            symbol.clear();
+        for column in first_column..area.width {
+            let column_mark = KITTY_COORDINATES[usize::from(left + column)];
             symbol.extend([KITTY_PLACEHOLDER, row_mark, column_mark, image_mark]);
             buffer[(area.x + column, area.y + row)].set_symbol(&symbol);
+            symbol.clear();
         }
     }
 }

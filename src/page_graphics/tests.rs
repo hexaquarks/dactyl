@@ -22,7 +22,12 @@ use crate::{
     pdf::{PdfCache, PdfDocument},
 };
 
-use super::{GraphicsStatus, PageGraphics, layout::DocumentLayout, raster, worker::PageSource};
+use super::{
+    GraphicsStatus, PageGraphics,
+    layout::{DocumentLayout, Zoom},
+    raster,
+    worker::PageSource,
+};
 
 const FIXTURE: &[u8] = include_bytes!("../../tests/fixtures/continuous-pages.pdf");
 const RETENTION_FIXTURE: &[u8] = include_bytes!("../../tests/fixtures/raster-retention.pdf");
@@ -64,7 +69,13 @@ fn failed_or_cancelled_render_cannot_return_another_pages_pixels() {
 fn scroll_keeps_source_position_on_resize_and_reverses_across_the_seam() {
     let pdf = load_fixture();
     let cell = FontSize::new(10, 20);
-    let layout = DocumentLayout::new(VIEWPORT.as_size(), cell, pdf.document.dimensions());
+    let layout = DocumentLayout::new(
+        VIEWPORT.as_size(),
+        cell,
+        pdf.document.dimensions(),
+        Default::default(),
+        false,
+    );
     let position = layout.scroll(ReadingPosition::default(), 11);
     let seam = layout.viewport(position);
 
@@ -78,11 +89,113 @@ fn scroll_keeps_source_position_on_resize_and_reverses_across_the_seam() {
     assert_eq!(next.pdf_scroll_row, 0);
     assert_eq!(layout.scroll(next, -3), position);
 
-    let narrow = DocumentLayout::new(Size::new(10, 6), cell, pdf.document.dimensions());
+    let narrow = DocumentLayout::new(
+        Size::new(10, 6),
+        cell,
+        pdf.document.dimensions(),
+        Default::default(),
+        false,
+    );
     let resized = narrow.viewport(position);
     assert_eq!(resized.position.page, position.page);
     assert_eq!(resized.position.pdf_scroll_row, 5);
     assert_eq!(layout.viewport(position).position, position);
+}
+
+#[test]
+fn magnified_pan_reaches_either_edge_and_keeps_both_sides_of_the_seam_aligned() {
+    let pdf = load_fixture();
+    let cell = FontSize::new(10, 20);
+    let zoom = Zoom::Percent(140);
+    let area = VIEWPORT.as_size();
+
+    for crop_in_worker in [false, true] {
+        let mut layout =
+            DocumentLayout::new(area, cell, pdf.document.dimensions(), zoom, crop_in_worker);
+        let grid = layout.key(1).unwrap().cells;
+        assert_eq!(grid.width, 28);
+
+        layout.pan(1, grid.width as i16);
+        let last_column = grid.width - area.width;
+        let last_row = i32::from(grid.height) - 1;
+        let position = layout.scroll(ReadingPosition::default(), last_row);
+        let seam = layout.viewport(position);
+        let [upper, lower] = seam.slices.as_slice() else {
+            panic!("Expected two physical pages in the viewport");
+        };
+
+        for slice in [upper, lower] {
+            let start = slice.key.crop.map_or(slice.left, |crop| crop.left);
+            assert_eq!(start, last_column);
+            assert_eq!(slice.area(VIEWPORT).width, VIEWPORT.width);
+        }
+        assert_eq!((upper.skip, upper.rows), (grid.height - 1, 1));
+        assert_eq!((lower.skip, lower.top), (0, 1));
+
+        let next = layout.scroll(position, 1);
+        assert_eq!((next.page, next.pdf_scroll_row), (2, 0));
+        assert_eq!(layout.scroll(next, -1), position);
+
+        layout.pan(1, -(grid.width as i16));
+        let first = layout.viewport(position).slices[0];
+        assert_eq!(first.key.crop.map_or(first.left, |crop| crop.left), 0);
+    }
+}
+
+#[test]
+fn zoom_out_uses_the_visible_scale_and_never_enlarges_a_landscape_page() {
+    use crate::pdf::PageDimensions;
+
+    let cell = FontSize::new(10, 20);
+    let area = Size::new(100, 25);
+    let pages = [
+        PageDimensions {
+            height_over_width: 4.0,
+        },
+        PageDimensions {
+            height_over_width: 0.5,
+        },
+    ];
+    let layout = DocumentLayout::new(area, cell, &pages, Zoom::Percent(300), false);
+    let visible = layout.viewport(ReadingPosition::default()).percent;
+    let Zoom::Percent(smaller) = layout.step_zoom(1, false) else {
+        panic!("One decrement from maximum should still be above whole-page fit");
+    };
+    assert_eq!(smaller + 20, visible);
+
+    let portrait_zoom = Zoom::Percent(60);
+    let layout = DocumentLayout::new(area, cell, &pages, portrait_zoom, false);
+    assert!(layout.step_zoom(2, false) == portrait_zoom);
+}
+
+#[test]
+fn scrolled_iterm_rows_stay_within_the_pane() {
+    use super::terminal::PreparedPage;
+    use ratatui_image::{
+        protocol::{Protocol, iterm2::Iterm2},
+        sliced::SlicedProtocol,
+    };
+
+    let area = Rect::new(2, 1, 6, 2);
+    let row_size = Size::new(area.width, 1);
+    let rows = (0..6)
+        .map(|row| {
+            Protocol::ITerm2(Iterm2 {
+                data: format!("row-{row}"),
+                size: row_size,
+                is_tmux: false,
+            })
+        })
+        .collect();
+
+    let mut page = PreparedPage::Fixed(SlicedProtocol::Sliced(rows));
+    let mut terminal = new_terminal();
+    terminal.draw(|frame| page.draw(frame, area, 2, 0)).unwrap();
+
+    let buffer = terminal.backend().buffer();
+    assert_eq!(buffer[(area.x, area.y)].symbol(), "row-2");
+    assert_eq!(buffer[(area.x, area.y + 1)].symbol(), "row-3");
+    assert_eq!(buffer[(area.x, area.bottom())].symbol(), " ");
 }
 
 #[test]
@@ -231,7 +344,13 @@ fn source_rasters_survive_neighbor_prefetch_and_new_widths() {
     let first_slice = 2;
     let second_slice = 3;
     let cell = graphics.backend.cell();
-    let layout = DocumentLayout::new(VIEWPORT.as_size(), cell, pdf.document.dimensions());
+    let layout = DocumentLayout::new(
+        VIEWPORT.as_size(),
+        cell,
+        pdf.document.dimensions(),
+        Default::default(),
+        false,
+    );
     let page_rows = u32::from(layout.key(first_slice).unwrap().cells.height);
     let position = ReadingPosition {
         page: first_slice,

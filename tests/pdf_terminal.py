@@ -271,6 +271,55 @@ def test_resume(binary, profile):
         terminal.quit()
 
 
+def test_zoom_pan_and_resume_use_the_same_physical_page(binary, profile):
+    record = create_profile(profile, source="continuous-pages.pdf", scroll_row=SCROLL_STEPS)
+
+    with launch(binary, profile) as terminal:
+        original, _ = next(graphics(terminal.wait(graphic)))
+        pane_columns = int(original[b"c"])
+        original_rows = int(original[b"r"])
+
+        terminal.send(b"+")
+        zoomed, _ = next(graphics(terminal.wait(graphic)))
+        page_columns = int(zoomed[b"c"])
+        page_rows = int(zoomed[b"r"])
+        assert page_columns == round(pane_columns * 1.2)
+
+        # The old profile only stored a row. Zoom must anchor that row before
+        # changing the grid. Both pan directions keep the uploaded image.
+        source_row = SCROLL_STEPS * page_rows // original_rows
+        right_edge = page_columns - pane_columns
+        right_origin = KITTY_PLACEHOLDER + (
+            KITTY_COORDINATES[source_row] + KITTY_COORDINATES[right_edge]
+        ).encode()
+
+        terminal.send(b"]" * right_edge)
+        right = terminal.wait(lambda data: right_origin in data and viewport_frame(data))
+        assert graphic(right) is None
+
+        terminal.send(b"[" * right_edge)
+        left = terminal.wait(lambda data: kitty_row(source_row) in data and viewport_frame(data))
+        assert graphic(left) is None
+
+        terminal.send(b"s")
+        terminal.wait(FRAME_END)
+        terminal.quit()
+
+    position = json.loads(record.read_text())["position"]
+    assert position == {
+        "page": 1,
+        "pdf_scroll_row": source_row,
+        "pdf_scroll_page_rows": page_rows,
+    }
+
+    with launch(binary, profile) as terminal:
+        restored_row = source_row * original_rows // page_rows
+        frame = terminal.wait(lambda data: graphic(data) and kitty_row(restored_row) in data)
+        restored, _ = next(graphics(frame))
+        assert int(restored[b"c"]) == pane_columns
+        terminal.quit()
+
+
 def test_resume_tracks_the_presented_page_during_a_pending_turn(binary, profile):
     record = create_profile(profile, page=2, source="continuous-pages.pdf")
     shim = profile / "shim"
@@ -523,6 +572,7 @@ if __name__ == "__main__":
         tests = (
             test_retry,
             test_resume,
+            test_zoom_pan_and_resume_use_the_same_physical_page,
             test_resume_tracks_the_presented_page_during_a_pending_turn,
             test_native_seam_contains_both_image_only_pages,
             test_wheel_advances_and_reverses_the_original_page,

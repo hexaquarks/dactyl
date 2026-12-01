@@ -26,17 +26,7 @@ const WORKER_POLL_INTERVAL: Duration = Duration::from_millis(5);
 
 #[test]
 fn discovery_opens_pdf_graphics_and_restores_the_selected_result() {
-    let profile = tempfile::tempdir().unwrap();
-    let pdf_dir = profile.path().join("pdf");
-    fs::create_dir_all(&pdf_dir).unwrap();
-
-    let id = PaperId::new("2501.01234", NonZeroU32::MIN);
-    let cached_pdf = pdf_dir.join(format!("{id}.pdf"));
-    fs::write(&cached_pdf, PDF).unwrap();
-    let mut workspace = Workspace::with_profile(profile.path().join("library"), pdf_dir).unwrap();
-    *workspace.graphics.get_mut() = PageGraphics::for_test();
-    open_discovery_result(&mut workspace, test_paper(id.clone()));
-
+    let (_profile, mut workspace, id) = open_graphics_fixture();
     let first = wait_for_pdf(&mut workspace);
     assert!(first.contains("Page 1 / 2"));
 
@@ -84,6 +74,43 @@ fn discovery_opens_pdf_graphics_and_restores_the_selected_result() {
     assert!(!results.contains(IMAGE_CELL));
     assert!(results.contains("Page graphics fixture"));
     assert_eq!(workspace.selected_paper().unwrap().id, id);
+}
+
+#[test]
+fn paper_zoom_steps_keep_the_current_page_and_fit_returns_to_its_top() {
+    let (_profile, mut workspace, _) = open_graphics_fixture();
+    assert!(wait_for_pdf(&mut workspace).contains("100%"));
+
+    let shifted_plus = KeyEvent::new(KeyCode::Char('+'), KeyModifiers::SHIFT);
+    let _ = workspace.handle_key(shifted_plus);
+    press(&mut workspace, KeyCode::Char('='));
+    wait_for_frame(&mut workspace, |frame| frame.contains("140%"));
+
+    press(&mut workspace, KeyCode::Char('-'));
+    wait_for_frame(&mut workspace, |frame| frame.contains("120%"));
+    press(&mut workspace, KeyCode::Right);
+    wait_for_frame(&mut workspace, |frame| frame.contains("Page 2 / 2  120%"));
+
+    press(&mut workspace, KeyCode::Down);
+    press(&mut workspace, KeyCode::Char('0'));
+    let position = workspace.active_document().unwrap().2;
+    assert_eq!(position.page, 2);
+    assert_eq!(position.pdf_scroll_row, 0);
+}
+
+fn open_graphics_fixture() -> (tempfile::TempDir, Workspace, PaperId) {
+    let profile = tempfile::tempdir().unwrap();
+    let pdf_dir = profile.path().join("pdf");
+    fs::create_dir_all(&pdf_dir).unwrap();
+
+    let id = PaperId::new("2501.01234", NonZeroU32::MIN);
+    let cached_pdf = pdf_dir.join(format!("{id}.pdf"));
+    fs::write(&cached_pdf, PDF).unwrap();
+    let mut workspace = Workspace::with_profile(profile.path().join("library"), pdf_dir).unwrap();
+    *workspace.graphics.get_mut() = PageGraphics::for_test();
+    open_discovery_result(&mut workspace, test_paper(id.clone()));
+
+    (profile, workspace, id)
 }
 
 fn open_discovery_result(workspace: &mut Workspace, paper: Paper) {

@@ -89,7 +89,7 @@ impl Thumbnail {
         let x = bounds.x + (bounds.width - self.size.width) / 2;
         let y = bounds.y + (bounds.height - self.size.height) / 2;
         let area = Rect::new(x, y, self.size.width, self.size.height);
-        self.page.draw(frame, area, 0);
+        self.page.draw(frame, area, 0, 0);
     }
 
     pub(crate) fn uploaded_id(&self) -> Option<NonZeroU32> {
