@@ -234,6 +234,46 @@ fn serve_pdf(path: &str) -> (String, thread::JoinHandle<String>) {
 }
 
 #[test]
+fn discovery_paste_keeps_the_full_search_draft_until_enter() {
+    let mut workspace = Workspace::default();
+    open_shortcut(&mut workspace);
+    press(&mut workspace, KeyCode::Char('/'));
+    type_text(&mut workspace, "stellar ");
+
+    assert!(workspace.accepts_paste());
+    assert!(workspace.handle_paste("evolution\r\nlow\tmetalli\x07city".into()));
+    assert!(render(&workspace, 110, 28).contains("stellar evolution low metallicity"));
+    assert!(workspace.take_discovery_update().is_none());
+
+    press(&mut workspace, KeyCode::Enter);
+    let request = workspace.take_discovery_update().unwrap();
+    assert_eq!(
+        parameter(&request, "search_query"),
+        r#"all:"stellar" AND all:"evolution" AND all:"low" AND all:"metallicity""#
+    );
+}
+
+#[test]
+fn discovery_paste_filters_categories_only_while_editing() {
+    let mut workspace = Workspace::default();
+    open_shortcut(&mut workspace);
+    let categories = render(&workspace, 110, 28);
+
+    assert!(!workspace.handle_paste("/find\nsubjects".into()));
+    assert_eq!(render(&workspace, 110, 28), categories);
+
+    press(&mut workspace, KeyCode::Char('f'));
+    assert!(workspace.accepts_paste());
+    assert!(workspace.handle_paste("Computer\nScience".into()));
+    let draft = render(&workspace, 110, 28);
+    assert!(draft.contains("Computer Science"));
+    assert!(!draft.contains("Economics"));
+
+    press(&mut workspace, KeyCode::Esc);
+    assert_eq!(render(&workspace, 110, 28), categories);
+}
+
+#[test]
 fn s2_global_and_scoped_search_keep_the_scope_and_ignore_a_stale_response() {
     let mut workspace = Workspace::default();
     open_from_navigation(&mut workspace);

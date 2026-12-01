@@ -22,7 +22,15 @@ impl Workspace {
     }
 
     pub fn accepts_paste(&self) -> bool {
-        self.accepts_provider_paste() || self.paper_pane_owns_paste()
+        // Bracket pastes on Discover lists too, so clipboard text cannot trigger picker shortcuts.
+        self.accepts_provider_paste() || self.discovery_has_focus() || self.paper_pane_owns_paste()
+    }
+
+    fn discovery_has_focus(&self) -> bool {
+        self.discover_open
+            && self.confirmation.is_none()
+            && self.shortcuts.is_none()
+            && !self.assistant.provider_dialog_open()
     }
 
     pub fn accepts_provider_paste(&self) -> bool {
@@ -34,6 +42,10 @@ impl Workspace {
             return self
                 .assistant
                 .handle_provider_dialog(Event::Paste(text), self.screen.get());
+        }
+
+        if self.discovery_has_focus() && self.discovery.handle_paste(&text) {
+            return true;
         }
 
         if self.paper_pane_owns_paste() {
