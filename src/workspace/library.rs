@@ -186,7 +186,17 @@ impl Dashboard {
                         }
                     }
                 }
-                Reply::Removed(id) => self.finish_removal(sidebar, &id),
+                Reply::Removed(id) => {
+                    self.removing.remove(&id);
+                    self.write_errors.remove(&id);
+                    self.forget_membership(sidebar, &id);
+                }
+                Reply::Missing(id) => {
+                    if matches!(self.write_errors.get(&id), Some(WriteError::Position(_))) {
+                        self.write_errors.remove(&id);
+                    }
+                    self.forget_membership(sidebar, &id);
+                }
                 Reply::RemovalFailed(id, error, saved) => {
                     self.removing.remove(&id);
                     self.removal_error = Some(format!("Could not remove {id}: {error}"));
@@ -282,8 +292,7 @@ impl Dashboard {
         }
     }
 
-    fn finish_removal(&mut self, sidebar: &mut Sidebar, id: &PaperId) {
-        self.removing.remove(id);
+    fn forget_membership(&mut self, sidebar: &mut Sidebar, id: &PaperId) {
         sidebar.adjust_for_removal(self, id);
 
         let papers = self.saved_by_subject().into_values().flatten();
@@ -291,8 +300,11 @@ impl Dashboard {
         self.selected = selection_after_removal(self.selected, surviving_rows);
 
         self.saved.remove(id);
-        self.positions.remove(id);
-        self.write_errors.remove(id);
+        // A later queued Save owns its position until its reply arrives.
+        if !self.pending.contains(id) {
+            self.positions.remove(id);
+        }
+
         self.visible_papers.get_mut().clear();
     }
 

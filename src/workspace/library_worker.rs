@@ -33,6 +33,7 @@ pub(super) enum Reply {
     Saved(PaperId, io::Result<SavedPaper>),
     Removed(PaperId),
     RemovalFailed(PaperId, io::Error, io::Result<SavedPapers>),
+    Missing(PaperId),
     PositionUpdated(PaperId, io::Result<()>),
     ChatLoaded(PaperId, io::Result<Vec<CompletedTurn>>),
     ChatCheckpointed(PaperId, io::Result<usize>),
@@ -99,8 +100,10 @@ fn run(
                 Err(error) => Reply::RemovalFailed(id, error, library.load()),
             },
             Request::UpdatePosition(id, position) => {
-                let result = library.update_position(&id, position);
-                Reply::PositionUpdated(id, result)
+                match library.update_position_if_saved(&id, position) {
+                    Ok(false) => Reply::Missing(id),
+                    result => Reply::PositionUpdated(id, result.map(|_| ())),
+                }
             }
             Request::LoadChat(id, page_count) => {
                 let result = chats.load_for_pdf(&id, page_count);
