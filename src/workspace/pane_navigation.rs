@@ -4,7 +4,8 @@ use ratatui::layout::{Position, Rect};
 use super::{Focus, Workspace, view::WorkspaceLayout};
 
 pub(super) const MIN_PANE_WIDTH: u16 = 8;
-pub(super) const MIN_UPPER_HEIGHT: u16 = 3;
+const MIN_UPPER_HEIGHT: u16 = 3;
+const PANE_BORDER_ROWS: u16 = 2;
 pub(super) const MIN_CHAT_HEIGHT: u16 = 11;
 const PANE_RESIZE_CELLS: i32 = 10;
 
@@ -176,6 +177,16 @@ impl Workspace {
         true
     }
 
+    pub(super) fn minimum_upper_height(&self) -> u16 {
+        if self.focus.get() != Focus::Navigation
+            && let Some(reader) = &self.reader
+        {
+            return PANE_BORDER_ROWS + reader.minimum_compact_height(&self.dashboard);
+        }
+
+        MIN_UPPER_HEIGHT
+    }
+
     fn resize_split(&mut self, split: Split, movement: i32) {
         let (before, after, minimum_before, minimum_after) = match split.divider {
             Divider::Sidebar | Divider::ChatHorizontal => (
@@ -187,14 +198,17 @@ impl Workspace {
             Divider::ChatVertical => (
                 split.before.height,
                 split.after.height,
-                MIN_UPPER_HEIGHT,
+                self.minimum_upper_height(),
                 MIN_CHAT_HEIGHT,
             ),
         };
         let total = before + after;
-        let size = (i32::from(before) + movement)
-            .clamp(i32::from(minimum_before), i32::from(total - minimum_after))
-            as u16;
+        let size = clamp_split_size(
+            i32::from(before) + movement,
+            total,
+            minimum_before,
+            minimum_after,
+        );
         if size == before {
             return;
         }
@@ -213,6 +227,17 @@ impl Workspace {
             Divider::ChatVertical => self.pane_sizes.upper = Some(size),
         }
     }
+}
+
+pub(super) fn clamp_split_size(
+    requested: i32,
+    total: u16,
+    minimum_before: u16,
+    minimum_after: u16,
+) -> u16 {
+    let maximum = total - minimum_after;
+    let minimum = minimum_before.min(maximum);
+    requested.clamp(i32::from(minimum), i32::from(maximum)) as u16
 }
 
 impl Split {

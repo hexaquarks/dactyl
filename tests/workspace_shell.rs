@@ -156,6 +156,101 @@ fn resize_moves_the_adjacent_divider_in_normal_and_compact_workspaces() {
 }
 
 #[test]
+fn compact_paper_resize_keeps_the_page_indicator_and_three_raster_rows() {
+    let profile = tempfile::tempdir().unwrap();
+    let title =
+        "A coastal survey of tide stations along the northern and southern shores of the Atlantic";
+    let mut workspace = offline_workspace_with_title(profile.path(), title);
+    let compact = Rect::new(0, 0, 72, 24);
+
+    wait_for_worker(&mut workspace, |workspace| {
+        text(&draw(workspace, compact.width, compact.height)).contains("Page 1 / 2")
+    });
+    prefix(&mut workspace, 'p');
+    prefix(&mut workspace, 'K');
+    let minimum = draw(&workspace, compact.width, compact.height);
+    assert_readable_paper(&minimum);
+    assert!(text(&minimum).contains("Atlantic"));
+
+    prefix(&mut workspace, 'J');
+    let expanded = draw(&workspace, compact.width, compact.height);
+    assert!(upper_pane_height(&expanded) > upper_pane_height(&minimum));
+
+    drag_divider(&mut workspace, compact, upper_pane_height(&expanded), 0);
+    assert_eq!(draw(&workspace, compact.width, compact.height), minimum);
+
+    drag_divider(
+        &mut workspace,
+        compact,
+        upper_pane_height(&minimum),
+        compact.height - 1,
+    );
+    assert_eq!(draw(&workspace, compact.width, compact.height), expanded);
+
+    // The shortest stacked workspace still has room for chat and a three-row PDF.
+    let tight = draw(&workspace, compact.width, 21);
+    assert_readable_paper(&tight);
+    assert_eq!(upper_pane_height(&tight), 9);
+}
+
+#[test]
+fn a_short_library_split_still_leaves_room_to_read_the_paper_above_chat() {
+    let profile = tempfile::tempdir().unwrap();
+    let mut workspace = offline_workspace(profile.path());
+    let (width, height) = (72, 24);
+    draw(&workspace, width, height);
+
+    prefix(&mut workspace, 't');
+    prefix(&mut workspace, 'K');
+    let library = draw(&workspace, width, height);
+    assert_eq!(upper_pane_height(&library), 3);
+
+    prefix(&mut workspace, 't');
+    wait_for_worker(&mut workspace, |workspace| {
+        text(&draw(workspace, width, height)).contains("Page 1 / 2")
+    });
+    prefix(&mut workspace, 'j');
+    prefix(&mut workspace, 'K');
+    assert_readable_paper(&draw(&workspace, width, height));
+
+    prefix(&mut workspace, 't');
+    assert_eq!(draw(&workspace, width, height), library);
+}
+
+fn upper_pane_height(screen: &Buffer) -> u16 {
+    (1..screen.area.height)
+        .find(|&row| screen[(0, row)].symbol() == "┌")
+        .expect("chat below the upper pane")
+}
+
+fn assert_readable_paper(screen: &Buffer) {
+    assert!(text(screen).contains("Page 1 / 2"), "{}", text(screen));
+
+    // The fixture's white page margin extends through every rendered PDF row.
+    let white = ratatui::style::Color::Rgb(255, 255, 255);
+    let raster_rows = (1..upper_pane_height(screen))
+        .filter(|&row| screen[(1, row)].bg == white)
+        .count();
+    assert!(raster_rows >= 3, "only {raster_rows} rendered PDF rows");
+}
+
+fn drag_divider(workspace: &mut Workspace, screen: Rect, start: u16, end: u16) {
+    for (kind, row) in [
+        (MouseEventKind::Down(MouseButton::Left), start),
+        (MouseEventKind::Drag(MouseButton::Left), end),
+        (MouseEventKind::Up(MouseButton::Left), end),
+    ] {
+        let event = MouseEvent {
+            kind,
+            column: screen.width / 2,
+            row,
+            modifiers: KeyModifiers::NONE,
+        };
+        assert!(workspace.handle_mouse(event, screen));
+    }
+}
+
+#[test]
 fn prefix_feedback_and_searchable_help_keep_the_workspace_underneath() {
     let mut workspace = Workspace::default();
     let initial = draw(&workspace, COLUMNS, ROWS);
@@ -284,6 +379,10 @@ fn click_tree_action(workspace: &mut Workspace, width: u16, height: u16, label: 
 }
 
 fn offline_workspace(profile: &Path) -> Workspace {
+    offline_workspace_with_title(profile, "Parity fixture")
+}
+
+fn offline_workspace_with_title(profile: &Path, title: &str) -> Workspace {
     let pdf = profile.join("pdf");
     std::fs::create_dir(&pdf).unwrap();
     let id = PaperId::new("2501.01234", NonZeroU32::MIN);
@@ -295,7 +394,7 @@ fn offline_workspace(profile: &Path) -> Workspace {
 
     let paper = Paper {
         id,
-        title: "Parity fixture".to_owned(),
+        title: title.to_owned(),
         authors: vec![],
         summary: String::new(),
         categories: vec!["astro-ph.GA".to_owned()],
