@@ -21,7 +21,7 @@ use crate::theme;
 
 use self::composer::DraftRows;
 use super::Assistant;
-use super::prompt::Turn;
+use super::prompt::{ExplanationLevel, Turn};
 use super::provider::has_inline_pdf_citation;
 use super::session::{Conversation, Notice};
 
@@ -91,9 +91,11 @@ impl Assistant {
             layout.padding,
             focused && !self.is_pending(),
         );
-        frame.render_widget(
-            Paragraph::new(format!(" {}", self.model_label())).style(theme::muted()),
-            layout.model,
+        draw_chat_status(
+            frame,
+            layout.status,
+            self.model_label(),
+            conversation.selected_level,
         );
     }
 
@@ -146,7 +148,7 @@ struct ChatLayout<'a> {
     history: Rect,
     feedback: Rect,
     input: Rect,
-    model: Rect,
+    status: Rect,
     padding: u16,
     compact: bool,
     draft: DraftRows<'a>,
@@ -164,8 +166,8 @@ impl<'a> ChatLayout<'a> {
             .height
             .saturating_sub(feedback_height + MIN_COMPOSER_ROWS);
         let heading_height = u16::from(remaining >= 1);
-        let model_height = u16::from(remaining >= 2);
-        let spare_rows = remaining.saturating_sub(heading_height + model_height);
+        let status_height = u16::from(remaining >= 2);
+        let spare_rows = remaining.saturating_sub(heading_height + status_height);
         let padded = inner.width >= MIN_PADDED_COMPOSER_WIDTH && spare_rows > MIN_HISTORY_ROWS;
 
         let padding = if padded && spare_rows >= MIN_HISTORY_ROWS + INPUT_VERTICAL_PADDING * 2 {
@@ -186,13 +188,13 @@ impl<'a> ChatLayout<'a> {
             draft.height().min(usize::from(capacity)) as u16
         };
 
-        let [heading, _, history, feedback_area, input, model] = Layout::vertical([
+        let [heading, _, history, feedback_area, input, status] = Layout::vertical([
             Constraint::Length(heading_height),
             Constraint::Length(header_gap),
             Constraint::Fill(1),
             Constraint::Length(feedback_height),
             Constraint::Length(composer_rows + padding * 2),
-            Constraint::Length(model_height),
+            Constraint::Length(status_height),
         ])
         .areas(inner);
 
@@ -210,7 +212,7 @@ impl<'a> ChatLayout<'a> {
             history,
             feedback: feedback_area,
             input,
-            model,
+            status,
             padding,
             compact: !padded,
             draft,
@@ -228,6 +230,32 @@ fn chat_content(area: Rect) -> Rect {
 
 fn first_row(area: Rect) -> Rect {
     Rect::new(area.x, area.y, area.width, area.height.min(1))
+}
+
+fn draw_chat_status(
+    frame: &mut Frame,
+    area: Rect,
+    model: &str,
+    selected_level: Option<ExplanationLevel>,
+) {
+    let model_area = if let Some(level) = selected_level {
+        let label = Line::styled(format!(" {}", level.label()), theme::muted());
+        let [model_area, level_area] = Layout::horizontal([
+            Constraint::Fill(1),
+            Constraint::Length(label.width() as u16),
+        ])
+        .areas(area);
+
+        frame.render_widget(label, level_area);
+        model_area
+    } else {
+        area
+    };
+
+    frame.render_widget(
+        Line::styled(format!(" {model}"), theme::muted()),
+        model_area,
+    );
 }
 
 fn feedback_capacity(area: Rect) -> u16 {

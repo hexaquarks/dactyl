@@ -295,6 +295,7 @@ fn keybindings_show_chat_level_and_transcript_controls() {
     let help = text(&draw(&workspace, COLUMNS, ROWS));
 
     for (keys, action) in [
+        ("Ctrl+J", "Focus chat or notes"),
         ("←/→", "Change level with empty draft"),
         ("Alt+←/→", "Change level while typing"),
         ("↑/↓", "Scroll transcript"),
