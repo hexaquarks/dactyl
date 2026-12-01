@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io;
 use std::path::PathBuf;
@@ -5,7 +6,7 @@ use std::path::PathBuf;
 use crossterm::event::KeyCode;
 use ratatui::{
     Frame,
-    layout::{Constraint, Layout, Rect},
+    layout::{Constraint, Layout, Position, Rect},
     style::{Style, Stylize},
     text::Line,
     widgets::{List, ListItem, ListState},
@@ -28,6 +29,7 @@ pub(super) struct Dashboard {
     worker: Option<LibraryWorker>,
     saved: SavedPapers,
     selected: usize,
+    visible_papers: RefCell<Vec<(Rect, usize)>>,
     loading: bool,
     load_error: Option<String>,
     positions: HashMap<PaperId, ReadingPosition>,
@@ -114,6 +116,15 @@ impl Dashboard {
         }
 
         None
+    }
+
+    pub(super) fn select_at(&mut self, point: Position) {
+        for &(area, paper_index) in self.visible_papers.get_mut().iter() {
+            if area.contains(point) {
+                self.selected = paper_index;
+                return;
+            }
+        }
     }
 
     pub(super) fn poll(
@@ -353,6 +364,8 @@ impl Dashboard {
     }
 
     pub(super) fn draw(&self, frame: &mut Frame, area: Rect) {
+        self.visible_papers.borrow_mut().clear();
+
         if self.loading {
             draw_empty_state(frame, area, "Loading saved papers…");
             return;
@@ -386,11 +399,13 @@ impl Dashboard {
 
     fn draw_subjects(&self, frame: &mut Frame, area: Rect) {
         let mut rows = Vec::new();
+        let mut row_targets = Vec::new();
         let mut selection = None;
         let mut paper_index = 0;
 
         for (subject, papers) in self.saved_by_subject() {
             rows.push(ListItem::new(Line::from(subject).fg(ACCENT).bold()));
+            row_targets.push((1, None));
 
             for entry in papers {
                 if paper_index == self.selected {
@@ -399,7 +414,9 @@ impl Dashboard {
 
                 let paper = &entry.paper;
                 let label = format!("{}  {}", paper.id, paper.title);
-                rows.push(ListItem::new(label));
+                let item = ListItem::new(label);
+                row_targets.push((item.height(), Some(paper_index)));
+                rows.push(item);
                 paper_index += 1;
             }
         }
@@ -409,6 +426,37 @@ impl Dashboard {
             .highlight_style(Style::new().fg(ACCENT).bg(SELECTION));
         let mut state = ListState::default().with_selected(selection);
         frame.render_stateful_widget(list, area, &mut state);
+
+        self.record_visible_papers(area, &state, row_targets);
+    }
+
+    fn record_visible_papers(
+        &self,
+        area: Rect,
+        state: &ListState,
+        mut row_targets: Vec<(usize, Option<usize>)>,
+    ) {
+        // When the list scrolls down from offset zero, it stops at the selected item.
+        // A multiline item scrolling out can leave unused space below that item.
+        if state.offset() > 0
+            && let Some(last) = state.selected()
+        {
+            row_targets.truncate(last + 1);
+        }
+
+        let mut y = area.top();
+        let mut visible = self.visible_papers.borrow_mut();
+        for (height, paper_index) in row_targets.into_iter().skip(state.offset()) {
+            if height > usize::from(area.bottom() - y) {
+                break;
+            }
+
+            let height = height as u16;
+            if let Some(index) = paper_index {
+                visible.push((Rect::new(area.x, y, area.width, height), index));
+            }
+            y += height;
+        }
     }
 
     fn load(&mut self) {

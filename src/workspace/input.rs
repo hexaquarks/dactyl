@@ -278,10 +278,13 @@ impl Workspace {
                 }
             }
             Focus::Content => {
-                let key = self.reader.as_ref().and_then(|reader| {
-                    let content = view::pane_content(area);
-                    reader.toolbar_key(content, point.x, point.y, &self.graphics.borrow())
-                });
+                let Some(reader) = &self.reader else {
+                    self.dashboard.select_at(point);
+                    return;
+                };
+
+                let content = view::pane_content(area);
+                let key = reader.toolbar_key(content, point.x, point.y, &self.graphics.borrow());
                 if let Some(key) = key {
                     self.handle_content_key(key);
                 }
