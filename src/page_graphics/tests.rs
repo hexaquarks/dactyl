@@ -10,7 +10,7 @@ use image::GenericImageView;
 use ratatui::{
     Terminal,
     backend::TestBackend,
-    layout::{Rect, Size},
+    layout::{Position, Rect, Size},
     style::Color,
     widgets::Clear,
 };
@@ -115,7 +115,7 @@ fn magnified_pan_reaches_either_edge_and_keeps_both_sides_of_the_seam_aligned() 
         let grid = layout.key(1).unwrap().cells;
         assert_eq!(grid.width, 28);
 
-        layout.pan(1, grid.width as i16);
+        layout.pan(1, i32::from(grid.width));
         let last_column = grid.width - area.width;
         let last_row = i32::from(grid.height) - 1;
         let position = layout.scroll(ReadingPosition::default(), last_row);
@@ -136,9 +136,94 @@ fn magnified_pan_reaches_either_edge_and_keeps_both_sides_of_the_seam_aligned() 
         assert_eq!((next.page, next.pdf_scroll_row), (2, 0));
         assert_eq!(layout.scroll(next, -1), position);
 
-        layout.pan(1, -(grid.width as i16));
+        layout.pan(1, -i32::from(grid.width));
         let first = layout.viewport(position).slices[0];
         assert_eq!(first.key.crop.map_or(first.left, |crop| crop.left), 0);
+    }
+}
+
+#[test]
+fn repeated_wheel_ticks_keep_the_original_point_at_triple_scale() {
+    let pdf = load_fixture();
+    let mut terminal = new_terminal();
+    let mut graphics = PageGraphics::for_test();
+    let pointer = Position::new(1, 2);
+    let mut position = ReadingPosition::default();
+
+    settle_viewport(
+        &mut terminal,
+        &mut graphics,
+        &pdf.document,
+        VIEWPORT,
+        position,
+    );
+
+    for _ in 0..10 {
+        position = graphics.zoom_at(&pdf.document, pointer, true).unwrap();
+        settle_viewport(
+            &mut terminal,
+            &mut graphics,
+            &pdf.document,
+            VIEWPORT,
+            position,
+        );
+    }
+
+    let view = graphics.displayed.as_ref().unwrap();
+    assert_eq!(view.percent, 300);
+
+    let slice = view.slices[0];
+    // At triple scale the centers of source cells (1, 2) are in cells (4, 7).
+    assert_eq!((slice.left + pointer.x, slice.skip + pointer.y), (4, 7));
+}
+
+#[test]
+fn dragging_the_narrow_side_of_a_seam_can_restore_both_crops() {
+    use crate::pdf::PageDimensions;
+
+    let dimensions = [
+        PageDimensions {
+            height_over_width: 40.0,
+        },
+        PageDimensions {
+            height_over_width: 1.0,
+        },
+    ];
+
+    for crop_in_worker in [false, true] {
+        let mut layout = DocumentLayout::new(
+            VIEWPORT.as_size(),
+            FontSize::new(10, 20),
+            &dimensions,
+            Zoom::Percent(200),
+            crop_in_worker,
+        );
+        layout.pan(2, 8);
+        let first = layout.key(1).unwrap().cells;
+        assert!(first.width < VIEWPORT.width);
+
+        let start = layout.scroll(ReadingPosition::default(), i32::from(first.height) - 2);
+        let seam = layout.viewport(start);
+        let lower_crop = |view: &super::layout::Viewport| {
+            let lower = view.slices[1];
+            lower.key.crop.map_or(lower.left, |crop| crop.left)
+        };
+        assert_eq!(lower_crop(&seam), 8);
+
+        let pointer = Position::new(VIEWPORT.width / 2, 1);
+        let hit = seam.hit(VIEWPORT, pointer).unwrap();
+        assert_eq!(hit.key.page, 1);
+        assert!(seam.hit(VIEWPORT, Position::ORIGIN).is_none());
+
+        let mut drag = layout.begin_drag(hit, VIEWPORT, pointer).unwrap();
+        let moved = Position::new(pointer.x + 1, pointer.y + 1);
+        let position = layout.drag_to(&mut drag, moved).unwrap();
+        assert_eq!(position.pdf_scroll_row + 1, start.pdf_scroll_row);
+        assert_eq!(lower_crop(&layout.viewport(position)), 8);
+
+        let restored = layout.drag_to(&mut drag, pointer).unwrap();
+        assert_eq!(restored, start);
+        assert_eq!(lower_crop(&layout.viewport(restored)), 8);
     }
 }
 

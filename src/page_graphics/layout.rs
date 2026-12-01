@@ -1,4 +1,6 @@
-use ratatui::layout::{Rect, Size};
+use std::ops::RangeInclusive;
+
+use ratatui::layout::{Position, Rect, Size};
 use ratatui_image::FontSize;
 
 use crate::library::ReadingPosition;
@@ -66,6 +68,56 @@ pub(super) struct PageSlice {
     pub(super) skip: u16,
     pub(super) left: u16,
     pub(super) rows: u16,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct PageHit {
+    pub(super) key: PageKey,
+    cell: Position,
+}
+
+pub(super) struct PageDrag {
+    page: usize,
+    pointer: Position,
+    left: i32,
+    top: u64,
+    vertical_bounds: RangeInclusive<u64>,
+}
+
+impl PageHit {
+    fn cell_at_size(self, size: Size) -> Position {
+        // Bitmap height scales with width. The last terminal row can contain padding.
+        let scale = f64::from(size.width) / f64::from(self.key.cells.width);
+        let scaled_center = |cell| ((f64::from(cell) + 0.5) * scale).floor() as u16;
+        Position::new(
+            scaled_center(self.cell.x),
+            scaled_center(self.cell.y).min(size.height - 1),
+        )
+    }
+
+    pub(super) fn still_under(self, hit: Self) -> bool {
+        self.key.page == hit.key.page && self.cell_at_size(hit.key.cells) == hit.cell
+    }
+}
+
+impl Viewport {
+    pub(super) fn hit(&self, area: Rect, point: Position) -> Option<PageHit> {
+        for slice in &self.slices {
+            let image = slice.area(area);
+            if image.contains(point) {
+                let left = slice.key.crop.map_or(slice.left, |crop| crop.left);
+                let column = left + (point.x - image.x);
+                let row = slice.skip + (point.y - image.y);
+
+                return Some(PageHit {
+                    key: slice.key,
+                    cell: Position::new(column, row),
+                });
+            }
+        }
+
+        None
+    }
 }
 
 impl DocumentLayout {
@@ -196,11 +248,86 @@ impl DocumentLayout {
         }
     }
 
-    pub(super) fn pan(&mut self, page_number: usize, columns: i16) {
-        let page = self.page(page_number);
-        let left = self.left_column(page).saturating_add_signed(columns);
+    fn anchored_offsets(&self, hit: PageHit, pointer: Position) -> (i32, u64) {
+        let page = self.page(hit.key.page);
+        let cell = hit.cell_at_size(page.size);
         let max_left = page.size.width.saturating_sub(self.area.width);
-        self.left_fraction = f64::from(left.min(max_left)) / f64::from(page.size.width);
+        let left = cell.x.saturating_sub(pointer.x).min(max_left);
+
+        let top = (page.top + u64::from(cell.y)).saturating_sub(u64::from(pointer.y));
+        (i32::from(left), top.min(self.last_top))
+    }
+
+    pub(super) fn anchor_at(&mut self, hit: PageHit, pointer: Position) -> ReadingPosition {
+        let (left, top) = self.anchored_offsets(hit, pointer);
+        self.set_left_column(hit.key.page, left);
+        self.position_at(top)
+    }
+
+    pub(super) fn begin_drag(&self, hit: PageHit, area: Rect, point: Position) -> Option<PageDrag> {
+        let cells = hit.key.cells;
+        if cells.width <= area.width && cells.height <= area.height {
+            return None;
+        }
+
+        let pointer = Position::new(point.x - area.x, point.y - area.y);
+        let (left, top) = self.anchored_offsets(hit, pointer);
+        let page = self.page(hit.key.page);
+
+        // Include the starting seam so reversing a drag can bring it back.
+        // Within a single page, stop when its near or far edge reaches the viewport.
+        let vertical_bounds = if page.size.height > self.area.height {
+            let last = page.top + u64::from(page.size.height - self.area.height);
+            page.top.min(top)..=last.max(top)
+        } else {
+            top..=top
+        };
+
+        Some(PageDrag {
+            page: hit.key.page,
+            pointer: point,
+            left,
+            top,
+            vertical_bounds,
+        })
+    }
+
+    pub(super) fn drag_to(
+        &mut self,
+        drag: &mut PageDrag,
+        point: Position,
+    ) -> Option<ReadingPosition> {
+        if drag.pointer == point {
+            return None;
+        }
+
+        let columns = i32::from(drag.pointer.x) - i32::from(point.x);
+        let rows = i64::from(drag.pointer.y) - i64::from(point.y);
+        drag.pointer = point;
+
+        drag.left = self.set_left_column(drag.page, drag.left + columns);
+        drag.top = drag
+            .top
+            .saturating_add_signed(rows)
+            .clamp(*drag.vertical_bounds.start(), *drag.vertical_bounds.end());
+        Some(self.position_at(drag.top))
+    }
+
+    pub(super) fn pan(&mut self, page_number: usize, columns: i32) {
+        let left = i32::from(self.left_column(self.page(page_number))) + columns;
+        self.set_left_column(page_number, left);
+    }
+
+    fn set_left_column(&mut self, page_number: usize, left: i32) -> i32 {
+        let page = self.page(page_number);
+        let max_left = page.size.width.saturating_sub(self.area.width);
+        let left = left.clamp(0, i32::from(max_left));
+
+        // A narrow page is centered. Keep the crop of any wider page sharing its viewport.
+        if max_left > 0 {
+            self.left_fraction = f64::from(left) / f64::from(page.size.width);
+        }
+        left
     }
 
     pub(super) fn reset_pan(&mut self) {
@@ -209,7 +336,8 @@ impl DocumentLayout {
 
     pub(super) fn restore_pan(&mut self, previous: &Self, page: usize) {
         self.left_fraction = previous.left_fraction;
-        self.pan(page, 0);
+        let page = self.page(page);
+        self.left_fraction = f64::from(self.left_column(page)) / f64::from(page.size.width);
     }
 
     fn offset(&self, position: ReadingPosition) -> u64 {

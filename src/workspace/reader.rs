@@ -156,6 +156,23 @@ impl Reader {
         None
     }
 
+    pub(super) fn zoom_at(
+        &mut self,
+        graphics: &mut PageGraphics,
+        point: Position,
+        increase: bool,
+    ) -> bool {
+        let Some(document) = self.document() else {
+            return false;
+        };
+        let Some(position) = graphics.zoom_at(document, point, increase) else {
+            return false;
+        };
+
+        self.position = position;
+        true
+    }
+
     pub(super) fn minimum_compact_height(&self, dashboard: &Dashboard) -> u16 {
         let header_rows = TOOLBAR_HEIGHT + PAGE_INDICATOR_ROWS + MAX_TITLE_ROWS;
         header_rows + self.minimum_compact_body_height(dashboard)
