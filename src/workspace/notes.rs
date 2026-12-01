@@ -237,12 +237,11 @@ fn read_sidecar(path: &Path) -> io::Result<Option<String>> {
 }
 
 fn write_sidecar(path: &Path, text: &str, saved_text: Option<&str>) -> io::Result<()> {
-    let directory = path.parent().expect("the PDF cache path has a parent");
     let lock = OpenOptions::new()
         .write(true)
         .create(true)
         .truncate(false)
-        .open(directory.join(WRITE_LOCK_FILE))?;
+        .open(path.with_file_name(WRITE_LOCK_FILE))?;
 
     // Hold the lock through replacement, but never wait for it on the UI thread.
     lock.try_lock().map_err(|error| match error {
@@ -253,6 +252,19 @@ fn write_sidecar(path: &Path, text: &str, saved_text: Option<&str>) -> io::Resul
         TryLockError::Error(error) => error,
     })?;
 
+    let result = replace_sidecar_if_unchanged(path, text, saved_text);
+
+    // A child starting during a save can still hold a copy of this file descriptor.
+    // Release the lock as soon as the save finishes, even if that copy is still open.
+    let unlocked = lock.unlock();
+    result.and(unlocked)
+}
+
+fn replace_sidecar_if_unchanged(
+    path: &Path,
+    text: &str,
+    saved_text: Option<&str>,
+) -> io::Result<()> {
     let current_text = read_sidecar(path)?;
     if current_text.as_deref() == Some(text) {
         return Ok(());
@@ -261,6 +273,7 @@ fn write_sidecar(path: &Path, text: &str, saved_text: Option<&str>) -> io::Resul
         return Err(io::Error::other("notes changed on disk"));
     }
 
+    let directory = path.parent().expect("the PDF cache path has a parent");
     let mut staged = NamedTempFile::new_in(directory)?;
 
     staged.write_all(text.as_bytes())?;

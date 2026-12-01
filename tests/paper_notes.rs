@@ -267,7 +267,8 @@ fn a_second_workspace_does_not_overwrite_notes_saved_by_the_first() {
     assert_eq!(second.handle_key(control('s')), ControlFlow::Continue(()));
 
     assert_eq!(fs::read_to_string(&path).unwrap(), "First workspace");
-    assert!(screen(&second).contains("notes changed on disk"));
+    let feedback = screen(&second);
+    assert!(feedback.contains("notes changed on disk"), "{feedback}");
 
     press(&mut second, KeyCode::Backspace);
     assert_eq!(second.handle_key(control('q')), ControlFlow::Break(()));
