@@ -1,5 +1,5 @@
 use std::cell::RefCell;
-use std::fs::{self, OpenOptions};
+use std::fs::{self, OpenOptions, TryLockError};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -204,8 +204,15 @@ fn write_sidecar(path: &Path, text: &str, saved_text: Option<&str>) -> io::Resul
         .truncate(false)
         .open(directory.join(WRITE_LOCK_FILE))?;
 
-    // Hold the lock across the comparison and replacement so two workspaces can't both win.
-    lock.lock()?;
+    // Hold the lock through replacement, but never wait for it on the UI thread.
+    lock.try_lock().map_err(|error| match error {
+        TryLockError::WouldBlock => io::Error::new(
+            io::ErrorKind::WouldBlock,
+            "notes are locked by another process",
+        ),
+        TryLockError::Error(error) => error,
+    })?;
+
     let current_text = read_sidecar(path)?;
     if current_text.as_deref() == Some(text) {
         return Ok(());

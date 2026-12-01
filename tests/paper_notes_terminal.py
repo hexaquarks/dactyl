@@ -1,6 +1,7 @@
 """Exercise Markdown notes and shutdown in a detached PTY with an offline profile."""
 
 from contextlib import contextmanager
+import fcntl
 from pathlib import Path
 import signal
 import tempfile
@@ -21,6 +22,8 @@ from pdf_terminal import (
 
 TOGGLE_NOTES = b"\x18m"
 QUIT = b"\x18q"
+SAVE = b"\x13"
+HELP = b"\x18?"
 
 
 @contextmanager
@@ -75,10 +78,40 @@ def test_sigterm_retries_after_a_failed_flush(binary, profile):
     assert sidecar.read_text() == "Draft through SIGTERM!"
 
 
+def test_held_notes_lock_keeps_help_responsive_and_allows_retry(binary, profile):
+    create_profile(profile)
+    cache = profile / "pdf"
+    sidecar = cache / f"{PAPER_ID}.notes.md"
+    draft = "Draft during lock contention"
+
+    with open_notes(binary, profile) as (terminal, process):
+        with (cache / ".notes.lock").open("wb") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            terminal.send(draft.encode() + SAVE + HELP)
+
+            output = terminal.wait(
+                lambda data: b"Keybindings" in data and FRAME_END in data[data.index(b"Keybindings"):]
+            )
+            assert b"Could not save notes: notes are locked by another process" in output
+            assert not sidecar.exists()
+
+        terminal.send(b"\r" + SAVE + HELP)
+        terminal.wait(b"Keybindings")
+        assert sidecar.read_text() == draft
+
+        terminal.send(b"\r" + QUIT)
+        terminal.wait(LEAVE_SCREEN)
+        assert process.wait(timeout=TIMEOUT) == 0
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="dactyl-notes-pty-") as temporary:
         directory = Path(temporary)
         runner = build_fixture_runner(directory)
-        for test in (test_quit_and_restart, test_sigterm_retries_after_a_failed_flush):
+        for test in (
+            test_quit_and_restart,
+            test_sigterm_retries_after_a_failed_flush,
+            test_held_notes_lock_keeps_help_responsive_and_allows_retry,
+        ):
             test(runner, directory / test.__name__)
             print(f"{test.__name__} passed")
