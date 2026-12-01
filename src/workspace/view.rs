@@ -279,11 +279,10 @@ fn draw_right_pane(frame: &mut Frame, area: Rect, workspace: &Workspace) {
             .unwrap_or(requested)
             .page
     });
-    let inner = if workspace.assistant.feedback_fits(pane_content(area)) {
-        draw_pane_border(frame, area, focused)
-    } else {
-        area
-    };
+    let inner = chat_pane_content(workspace, area);
+    if inner != area {
+        draw_pane_border(frame, area, focused);
+    }
 
     workspace.assistant.draw(
         frame,
@@ -293,6 +292,15 @@ fn draw_right_pane(frame: &mut Frame, area: Rect, workspace: &Workspace) {
         ACCENT,
         MUTED,
     );
+}
+
+pub(super) fn chat_pane_content(workspace: &Workspace, area: Rect) -> Rect {
+    let inner = pane_content(area);
+    if workspace.assistant.feedback_fits(inner) {
+        inner
+    } else {
+        area
+    }
 }
 
 fn draw_title(frame: &mut Frame, area: Rect, title: &str, focused: bool) -> Rect {

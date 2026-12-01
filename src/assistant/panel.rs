@@ -1,5 +1,6 @@
 // Adapted from Texo 0.4.0 chat_view.rs and chat_transcript.rs. See LICENSE.
 
+mod composer;
 mod markdown;
 mod math;
 
@@ -12,22 +13,22 @@ use ratatui::{
     layout::{Constraint, Layout, Margin, Position, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Padding, Paragraph, Wrap},
+    widgets::{Block, Paragraph, Wrap},
 };
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::theme;
 
+use self::composer::DraftRows;
 use super::Assistant;
 use super::prompt::Turn;
 use super::provider::has_inline_pdf_citation;
 use super::session::{Conversation, Notice};
 
 const CHAT_TITLE: &str = "dactyl / chat";
-const PROMPT: &str = "› ";
 const CONTINUATION: &str = "   ";
-const PROMPT_WIDTH: u16 = 2;
-const COMPOSER_ROWS: u16 = 1;
+const MIN_COMPOSER_ROWS: u16 = 1;
+const MAX_COMPOSER_ROWS: u16 = 6;
 const INPUT_VERTICAL_PADDING: u16 = 1;
 const MIN_PADDED_COMPOSER_WIDTH: u16 = 38;
 const MIN_PADDED_CHAT_HEIGHT: u16 = 15;
@@ -70,68 +71,46 @@ impl Assistant {
         };
 
         let feedback = self.feedback();
-        let feedback_height = line_count(&feedback, inner.width).min(feedback_capacity(inner));
-        let remaining = inner.height.saturating_sub(feedback_height + COMPOSER_ROWS);
-        let heading_height = u16::from(remaining >= 1);
-        let model_height = u16::from(remaining >= 2);
-        let spare_rows = remaining.saturating_sub(heading_height + model_height);
-        let padded = inner.width >= MIN_PADDED_COMPOSER_WIDTH && spare_rows > MIN_HISTORY_ROWS;
+        let layout = ChatLayout::new(inner, &feedback, conversation, self.is_question_pending());
 
-        let padding = if padded && spare_rows >= MIN_HISTORY_ROWS + INPUT_VERTICAL_PADDING * 2 {
-            INPUT_VERTICAL_PADDING
-        } else {
-            0
-        };
-        let header_gap = u16::from(padded && spare_rows > MIN_HISTORY_ROWS + padding * 2);
-
-        let extra_composer_rows =
-            spare_rows.saturating_sub(MIN_HISTORY_ROWS + padding * 2 + header_gap);
-        let composer_rows = if self.is_question_pending() {
-            COMPOSER_ROWS
-        } else {
-            let draft_rows = conversation.draft.split('\n').count();
-            draft_rows.min(usize::from(COMPOSER_ROWS + extra_composer_rows)) as u16
-        };
-
-        let [heading, _, history, feedback_area, input, model] = Layout::vertical([
-            Constraint::Length(heading_height),
-            Constraint::Length(header_gap),
-            Constraint::Fill(1),
-            Constraint::Length(feedback_height),
-            Constraint::Length(composer_rows + padding * 2),
-            Constraint::Length(model_height),
-        ])
-        .areas(inner);
-
-        draw_heading(frame, heading, focused, Some(page));
+        draw_heading(frame, layout.heading, focused, Some(page));
         draw_transcript(
             frame,
-            history,
+            layout.history,
             conversation,
             self.turns(),
             self.pending_question()
                 .map(|question| (question, self.pending_answer())),
-            !padded,
+            layout.compact,
         );
-        frame.render_widget(feedback, feedback_area);
+        frame.render_widget(feedback, layout.feedback);
 
-        let (draft, caret) = if self.is_question_pending() && !history.is_empty() {
-            ("", 0)
-        } else {
-            (conversation.draft.as_str(), conversation.caret)
-        };
-        draw_composer(
+        layout.draft.draw(
             frame,
-            input,
-            draft,
-            caret,
+            layout.input,
+            layout.padding,
             focused && !self.is_pending(),
-            padding,
         );
         frame.render_widget(
             Paragraph::new(format!(" {}", self.model_label())).style(theme::muted()),
-            model,
+            layout.model,
         );
+    }
+
+    pub(crate) fn place_draft_caret(&mut self, area: Rect, point: Position) {
+        if self.is_pending() {
+            return;
+        }
+
+        let feedback = self.feedback();
+        let Some(conversation) = self.conversation_mut() else {
+            return;
+        };
+
+        let layout = ChatLayout::new(chat_content(area), &feedback, conversation, false);
+        if let Some(byte) = layout.draft.byte_at(layout.input, layout.padding, point) {
+            conversation.caret = byte;
+        }
     }
 
     pub(crate) fn feedback_fits(&self, area: Rect) -> bool {
@@ -162,6 +141,83 @@ impl Assistant {
     }
 }
 
+struct ChatLayout<'a> {
+    heading: Rect,
+    history: Rect,
+    feedback: Rect,
+    input: Rect,
+    model: Rect,
+    padding: u16,
+    compact: bool,
+    draft: DraftRows<'a>,
+}
+
+impl<'a> ChatLayout<'a> {
+    fn new(
+        inner: Rect,
+        feedback: &Paragraph<'_>,
+        conversation: &'a Conversation,
+        question_pending: bool,
+    ) -> Self {
+        let feedback_height = line_count(feedback, inner.width).min(feedback_capacity(inner));
+        let remaining = inner
+            .height
+            .saturating_sub(feedback_height + MIN_COMPOSER_ROWS);
+        let heading_height = u16::from(remaining >= 1);
+        let model_height = u16::from(remaining >= 2);
+        let spare_rows = remaining.saturating_sub(heading_height + model_height);
+        let padded = inner.width >= MIN_PADDED_COMPOSER_WIDTH && spare_rows > MIN_HISTORY_ROWS;
+
+        let padding = if padded && spare_rows >= MIN_HISTORY_ROWS + INPUT_VERTICAL_PADDING * 2 {
+            INPUT_VERTICAL_PADDING
+        } else {
+            0
+        };
+        let header_gap = u16::from(padded && spare_rows > MIN_HISTORY_ROWS + padding * 2);
+
+        let extra_rows = spare_rows.saturating_sub(MIN_HISTORY_ROWS + padding * 2 + header_gap);
+        let capacity = (MIN_COMPOSER_ROWS + extra_rows).min(MAX_COMPOSER_ROWS);
+
+        let width = composer::input_block(padding).inner(inner).width;
+        let draft = DraftRows::new(&conversation.draft, conversation.caret, width);
+        let composer_rows = if question_pending {
+            MIN_COMPOSER_ROWS
+        } else {
+            draft.height().min(usize::from(capacity)) as u16
+        };
+
+        let [heading, _, history, feedback_area, input, model] = Layout::vertical([
+            Constraint::Length(heading_height),
+            Constraint::Length(header_gap),
+            Constraint::Fill(1),
+            Constraint::Length(feedback_height),
+            Constraint::Length(composer_rows + padding * 2),
+            Constraint::Length(model_height),
+        ])
+        .areas(inner);
+
+        let mut draft = if question_pending && !history.is_empty() {
+            DraftRows::new("", 0, width)
+        } else {
+            draft
+        };
+
+        let content = composer::input_block(padding).inner(input);
+        draft.fit_viewport(content.height, &conversation.draft_top_row);
+
+        Self {
+            heading,
+            history,
+            feedback: feedback_area,
+            input,
+            model,
+            padding,
+            compact: !padded,
+            draft,
+        }
+    }
+}
+
 fn chat_content(area: Rect) -> Rect {
     if area.height >= MIN_PADDED_CHAT_HEIGHT && area.width >= MIN_PADDED_COMPOSER_WIDTH {
         area.inner(Margin::new(theme::PANEL_PADDING, INPUT_VERTICAL_PADDING))
@@ -175,7 +231,7 @@ fn first_row(area: Rect) -> Rect {
 }
 
 fn feedback_capacity(area: Rect) -> u16 {
-    area.height.saturating_sub(COMPOSER_ROWS)
+    area.height.saturating_sub(MIN_COMPOSER_ROWS)
 }
 
 fn draw_heading(frame: &mut Frame, area: Rect, focused: bool, page: Option<usize>) {
@@ -558,74 +614,6 @@ fn styled_row(
         })
         .collect::<Vec<_>>();
     Line::from(spans)
-}
-
-fn input_block(padding: u16, inset: u16) -> Block<'static> {
-    Block::default()
-        .style(Style::new().bg(theme::BUTTON))
-        .padding(Padding::new(PROMPT_WIDTH + inset, inset, padding, padding))
-}
-
-fn draw_composer(
-    frame: &mut Frame,
-    area: Rect,
-    draft: &str,
-    caret: usize,
-    focused: bool,
-    padding: u16,
-) {
-    let inset = u16::from(padding > 0);
-    let block = input_block(padding, inset);
-    let content = block.inner(area);
-    frame.render_widget(block, area);
-
-    let prompt = Rect::new(
-        area.x + inset,
-        area.y + padding,
-        area.width.min(PROMPT_WIDTH),
-        1,
-    );
-    frame.render_widget(
-        Span::styled(PROMPT, Style::new().fg(theme::TEAL).bg(theme::BUTTON)),
-        prompt,
-    );
-    if content.is_empty() {
-        return;
-    }
-
-    let (text, style) = if draft.is_empty() {
-        ("Type a question", theme::muted())
-    } else {
-        (draft, Style::new().fg(theme::TEXT))
-    };
-
-    let before_caret = &draft[..caret];
-    let caret_row = before_caret.matches('\n').count();
-    let caret_line = before_caret.rsplit('\n').next().unwrap_or_default();
-    let caret_column = display_question_text(caret_line).cell_width();
-    let top_row = caret_row.saturating_sub(usize::from(content.height - 1));
-    let last_column = content.width - 1;
-    let horizontal_scroll = caret_column.saturating_sub(last_column);
-
-    let visible_lines = text.split('\n').enumerate().skip(top_row);
-    for ((row, line), y) in visible_lines.zip(content.top()..content.bottom()) {
-        let offset = if row == caret_row {
-            horizontal_scroll
-        } else {
-            0
-        };
-        let area = Rect::new(content.x, y, content.width, 1);
-        let paragraph =
-            Paragraph::new(Line::styled(display_question_text(line), style)).scroll((0, offset));
-        frame.render_widget(paragraph, area);
-    }
-
-    if focused {
-        frame.set_cursor_position(Position::new(
-            content.x + caret_column.min(last_column),
-            content.y + (caret_row - top_row) as u16,
-        ));
-    }
 }
 
 fn display_question_text(text: &str) -> Cow<'_, str> {

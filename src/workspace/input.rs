@@ -293,7 +293,12 @@ impl Workspace {
                     self.handle_content_key(key);
                 }
             }
-            Focus::Assistant => {}
+            Focus::Assistant => {
+                if !self.notes.visible && self.active_document().is_some() {
+                    let inner = view::chat_pane_content(self, area);
+                    self.assistant.place_draft_caret(inner, point);
+                }
+            }
         }
     }
 

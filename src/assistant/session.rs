@@ -611,7 +611,7 @@ impl Assistant {
         Ok(())
     }
 
-    fn conversation_mut(&mut self) -> Option<&mut Conversation> {
+    pub(super) fn conversation_mut(&mut self) -> Option<&mut Conversation> {
         let id = self.active_paper.as_ref()?;
 
         self.conversations.get_mut(id)
@@ -623,6 +623,7 @@ pub(super) struct Conversation {
     pub level: ExplanationLevel,
     pub draft: String,
     pub caret: usize,
+    pub draft_top_row: Cell<usize>,
     pub scroll: Cell<Option<u16>>,
     turns: Vec<Turn>,
     history_start: usize,
