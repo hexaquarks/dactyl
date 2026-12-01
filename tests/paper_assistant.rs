@@ -171,6 +171,53 @@ fn assistant_shortcuts_use_the_loaded_pdf_and_all_five_skills() {
 }
 
 #[test]
+fn prefixed_arrows_change_chat_level_without_moving_the_draft_caret() {
+    let profile = tempfile::tempdir().unwrap();
+    let (mut workspace, requests) = workspace(&profile);
+    workspace.open(cached_paper(&profile, 1));
+    wait_for_document(&mut workspace);
+
+    press_modified(&mut workspace, KeyCode::Right, KeyModifiers::ALT);
+    assert_eq!(workspace.active_document().unwrap().2.page, 1);
+    prefix_arrow(&mut workspace, KeyCode::Right);
+    assert_eq!(workspace.active_document().unwrap().2.page, 1);
+    press(&mut workspace, KeyCode::Right);
+    press(&mut workspace, KeyCode::Right);
+    assert_eq!(workspace.active_document().unwrap().2.page, 3);
+
+    press(&mut workspace, KeyCode::Tab);
+    press(&mut workspace, KeyCode::Left);
+    assert!(render(&workspace, 120).contains("Novice"));
+
+    for character in "Caf?".chars() {
+        press(&mut workspace, KeyCode::Char(character));
+    }
+    press(&mut workspace, KeyCode::Left);
+    prefix_arrow(&mut workspace, KeyCode::Right);
+    assert!(render(&workspace, 120).contains("Intermediate"));
+    prefix_arrow(&mut workspace, KeyCode::Left);
+    assert!(render(&workspace, 120).contains("Novice"));
+
+    press_modified(&mut workspace, KeyCode::Left, KeyModifiers::ALT);
+    press(&mut workspace, KeyCode::Char('é'));
+    explain(&mut workspace);
+    let explanation = requests.recv_timeout(WAIT_FOR_WORKER).unwrap();
+    assert!(explanation.instructions.contains("worked example"));
+
+    prefix_arrow(&mut workspace, KeyCode::Right);
+    assert!(render(&workspace, 120).contains("Novice"));
+    explanation.reply.send(Ok(cited("Evidence.", 3))).unwrap();
+    wait_for(&mut workspace, |workspace| {
+        render(workspace, 120).contains("Evidence.")
+    });
+
+    press(&mut workspace, KeyCode::Enter);
+    let question = requests.recv_timeout(WAIT_FOR_WORKER).unwrap();
+    assert_eq!(question.input["question"], "Café?");
+    assert!(question.instructions.contains("worked example"));
+}
+
+#[test]
 fn dismissing_discover_returns_to_the_existing_assistant_draft() {
     let profile = tempfile::tempdir().unwrap();
     let (mut workspace, requests) = workspace(&profile);
@@ -431,7 +478,16 @@ fn cached_paper(profile: &TempDir, version: u32) -> Paper {
 }
 
 fn press(workspace: &mut Workspace, code: KeyCode) {
-    let result = workspace.handle_key(KeyEvent::new(code, KeyModifiers::NONE));
+    press_modified(workspace, code, KeyModifiers::NONE);
+}
+
+fn prefix_arrow(workspace: &mut Workspace, arrow: KeyCode) {
+    press_modified(workspace, KeyCode::Char('x'), KeyModifiers::CONTROL);
+    press(workspace, arrow);
+}
+
+fn press_modified(workspace: &mut Workspace, code: KeyCode, modifiers: KeyModifiers) {
+    let result = workspace.handle_key(KeyEvent::new(code, modifiers));
 
     assert_eq!(
         result,

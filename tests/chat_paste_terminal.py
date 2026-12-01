@@ -18,6 +18,7 @@ WIDTH = 132
 HEIGHT = 24
 DRAFT_PREFIX = "Compare café: "
 DRAFT_SUFFIX = " in the study."
+CARET_CHARACTER = "ø"
 PASTED_TEXT = "α peaks\nβ fades"
 CARET_EDIT = " slowly"
 EXIT_MARKER = "Fixture app exited"
@@ -94,6 +95,8 @@ def exercise(binary, directory, capture_directory):
         press("C-x", "p", "Enter")
         expect("Page 1 / 2")
         press("C-j")
+        press("Left")
+        expect("Novice")
         type_text("/login")
         press("Enter", "Enter", "Down", "Enter")
         expect("Enter an API key")
@@ -107,30 +110,39 @@ def exercise(binary, directory, capture_directory):
         type_text(DRAFT_PREFIX.removeprefix(queued_draft) + DRAFT_SUFFIX)
         expect(f"› {DRAFT_PREFIX}{DRAFT_SUFFIX}", absent=(BUFFERED_KEY,), before_enter=True)
         press(*["Left"] * len(DRAFT_SUFFIX))
+        capture("before-level-change")
+
+        press("C-x", "Right")
+        expect("Intermediate", DRAFT_PREFIX + DRAFT_SUFFIX, before_enter=True)
+        capture("after-level-change")
+        type_text(CARET_CHARACTER)
+        edited_prefix = DRAFT_PREFIX + CARET_CHARACTER
+        expect("Intermediate", edited_prefix + DRAFT_SUFFIX, before_enter=True)
+        capture("after-unicode-input")
 
         tmux("set-buffer", PASTED_TEXT)
         tmux("paste-buffer", "-pt", "paste")
         first_line, last_line = PASTED_TEXT.splitlines()
-        expect(DRAFT_PREFIX + first_line, last_line + DRAFT_SUFFIX, before_enter=True)
+        expect(edited_prefix + first_line, last_line + DRAFT_SUFFIX, before_enter=True)
         assert bracketed_paste_enabled()
 
         type_text(CARET_EDIT)
         last_line += CARET_EDIT + DRAFT_SUFFIX
-        expect(DRAFT_PREFIX + first_line, last_line, before_enter=True)
+        expect(edited_prefix + first_line, last_line, before_enter=True)
         capture("before-enter")
 
         press("C-x", "?")
         expect("Keybindings", before_enter=True)
         assert not bracketed_paste_enabled()
         press("Escape")
-        expect(DRAFT_PREFIX + first_line, last_line, before_enter=True)
+        expect(edited_prefix + first_line, last_line, before_enter=True)
         assert bracketed_paste_enabled()
 
         assert not (directory / "thread").exists()
         press("Enter")
         expect(CITATION)
         question = json.loads(prompt.read_text())["question"]
-        assert question == DRAFT_PREFIX + first_line + "\n" + last_line, repr(question)
+        assert question == edited_prefix + first_line + "\n" + last_line, repr(question)
         capture("after-enter")
 
         deadline = time.monotonic() + TIMEOUT
@@ -160,7 +172,8 @@ if __name__ == "__main__":
         directory = Path(temporary)
         exercise(build_fixture_runner(directory), directory, args.capture_dir)
 
-    print("Detached PTY verified both Unicode lines and the caret edit, with no request before explicit Enter.")
+    print("Detached PTY verified Ctrl+X then Right changed the level and preserved the Unicode draft and caret.")
+    print("Both pasted Unicode lines remained editable, with no request before explicit Enter.")
     print("The mock App Server and saved transcript both contain the exact question.")
     print("A buffered fixture key was discarded when its masked dialog closed.")
     print("Bracketed paste cleared under Help and on exit.")

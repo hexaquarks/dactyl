@@ -626,6 +626,7 @@ fn transcript_reaches_the_composer_without_coaching_rows() {
         let paper = evidence(&id, &pages, 1);
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
 
+        key(&mut assistant, paper, KeyCode::Right, KeyModifiers::NONE);
         for character in "Draft".chars() {
             key(
                 &mut assistant,
@@ -634,7 +635,6 @@ fn transcript_reaches_the_composer_without_coaching_rows() {
                 KeyModifiers::NONE,
             );
         }
-        key(&mut assistant, paper, KeyCode::Right, KeyModifiers::ALT);
         key(
             &mut assistant,
             paper,
@@ -665,7 +665,7 @@ fn transcript_reaches_the_composer_without_coaching_rows() {
         assert!(screen.contains("Advanced"), "{screen}");
         assert!(screen.contains("› Draft"), "{screen}");
         assert!(screen.contains("GPT-6.2 Sol"), "{screen}");
-        for hint in ["Alt+←→", "Level:", "Ctrl+E", "Enter", "Ask", "Read"] {
+        for hint in ["prefix+", "Level:", "Ctrl+E", "Enter", "Ask", "Read"] {
             assert!(!screen.contains(hint), "{width}x{height}: {screen}");
         }
         assert!(
@@ -764,7 +764,7 @@ fn markdown_rendering_cannot_turn_model_text_into_a_physical_citation() {
 }
 
 #[test]
-fn the_chat_edits_in_place_and_can_change_levels_with_a_draft() {
+fn the_chat_edits_graphemes_in_place() {
     let (mut assistant, requests) = fake_assistant();
     let id = version(1);
     let pages = ["The paper sets a photon threshold.".to_owned()];
@@ -795,12 +795,10 @@ fn the_chat_edits_in_place_and_can_change_levels_with_a_draft() {
         KeyCode::Char('?'),
         KeyModifiers::SHIFT,
     );
-    key(&mut assistant, paper, KeyCode::Right, KeyModifiers::ALT);
     key(&mut assistant, paper, KeyCode::Enter, KeyModifiers::NONE);
 
     let request = requests.recv_timeout(FIXTURE_TIMEOUT).unwrap();
     assert_eq!(request.input["question"], "Photons?");
-    assert!(request.instructions.contains("design choices"));
 }
 
 #[test]
