@@ -10,6 +10,7 @@ use std::{
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use dactyl::{
     arxiv::{Completion, Request, parse_feed},
+    library::{Library, ReadingPosition},
     paper::PaperId,
     theme,
     workspace::Workspace,
@@ -101,6 +102,68 @@ fn enter_downloads_the_versioned_pdf_from_atom_and_escape_restores_selection() {
     assert_eq!(
         workspace.selected_paper().unwrap().id.to_string(),
         "astro-ph/9901234v2"
+    );
+}
+
+#[test]
+fn selecting_an_open_library_paper_returns_to_its_discover_result() {
+    let profile = tempfile::tempdir().unwrap();
+    let library = profile.path().join("library");
+    let cache = profile.path().join("pdf");
+    let paper = parse_feed(PAPERS).unwrap().pop().unwrap();
+    let position = ReadingPosition {
+        page: 2,
+        ..ReadingPosition::default()
+    };
+
+    Library::new(library.clone())
+        .save(paper.clone(), position)
+        .unwrap();
+    std::fs::create_dir_all(&cache).unwrap();
+    std::fs::write(cache.join("astro-ph_9901234v2.pdf"), PDF).unwrap();
+
+    let mut workspace = Workspace::with_profile(library, cache).unwrap();
+    let deadline = Instant::now() + PDF_FIXTURE_TIMEOUT;
+    loop {
+        workspace.poll();
+        let screen = render(&workspace, 120, 26);
+        if screen.contains("▾ astro-ph") {
+            break;
+        }
+
+        assert!(Instant::now() < deadline, "{screen}");
+        thread::sleep(WORKER_POLL_INTERVAL);
+    }
+
+    for _ in 0..3 {
+        press(&mut workspace, KeyCode::Down);
+    }
+    press(&mut workspace, KeyCode::Enter);
+
+    let deadline = Instant::now() + PDF_FIXTURE_TIMEOUT;
+    while workspace.active_document().is_none() {
+        workspace.poll();
+        assert!(Instant::now() < deadline, "{}", render(&workspace, 120, 26));
+        thread::sleep(WORKER_POLL_INTERVAL);
+    }
+    assert_eq!(workspace.active_document().unwrap().2.page, position.page);
+
+    open_shortcut(&mut workspace);
+    press(&mut workspace, KeyCode::Char('/'));
+    type_text(&mut workspace, "galaxy");
+    press(&mut workspace, KeyCode::Enter);
+    let request = workspace.take_discovery_update().unwrap();
+    complete(&mut workspace, request, PAPERS);
+    press(&mut workspace, KeyCode::Down);
+    assert_eq!(workspace.selected_paper().unwrap().id, paper.id);
+    press(&mut workspace, KeyCode::Enter);
+
+    assert_eq!(workspace.active_document().unwrap().2.page, position.page);
+    press(&mut workspace, KeyCode::Esc);
+    let results = render(&workspace, 120, 26);
+    assert!(
+        results.contains("› Historical survey of galaxies"),
+        "{results}"
     );
 }
 

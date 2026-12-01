@@ -404,13 +404,14 @@ impl Workspace {
         match action {
             Some(discovery::Action::Dismiss) => self.discover_open = false,
             Some(discovery::Action::OpenPaper(paper)) => {
-                // Selecting the paper already open just returns to the reader.
+                // Reuse the current reader and keep Discover as its return destination.
                 if self
                     .reader
                     .as_ref()
                     .is_some_and(|reader| reader.paper.id == paper.id)
                 {
                     self.discover_open = false;
+                    self.return_to_discover = true;
                     self.focus_pane(Focus::Content);
                 } else {
                     self.open_paper(paper, true);
