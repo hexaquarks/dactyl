@@ -320,6 +320,7 @@ impl Discovery {
             return false;
         };
 
+        let page_rows = self.hits.get_mut().abstract_body.height;
         match (key.code, key.modifiers) {
             (KeyCode::Esc, KeyModifiers::NONE) => *scroll = None,
             (KeyCode::Up | KeyCode::Char('k'), KeyModifiers::NONE) => {
@@ -328,6 +329,8 @@ impl Discovery {
             (KeyCode::Down | KeyCode::Char('j'), KeyModifiers::NONE) => {
                 *offset = offset.saturating_add(1)
             }
+            (KeyCode::PageUp, KeyModifiers::NONE) => *offset = offset.saturating_sub(page_rows),
+            (KeyCode::PageDown, KeyModifiers::NONE) => *offset = offset.saturating_add(page_rows),
             _ => {}
         }
 
@@ -365,6 +368,9 @@ impl Discovery {
                 self.pane = Pane::Papers;
                 self.queue_query(true);
             }
+            KeyCode::PageUp | KeyCode::PageDown if self.pane == Pane::Categories => {
+                self.page_categories(key == KeyCode::PageDown);
+            }
             _ if self.pane == Pane::Categories => {
                 if let Some(index) = self.tree.handle_key(key) {
                     self.subject = Some(index);
@@ -376,6 +382,19 @@ impl Discovery {
         }
 
         None
+    }
+
+    fn page_categories(&mut self, forward: bool) {
+        let categories = &mut self.hits.get_mut().categories;
+        let selected = categories
+            .items
+            .iter()
+            .position(|&index| Some(index) == self.tree.cursor)
+            .unwrap_or_default();
+
+        if let Some(next) = categories.scroll.page(selected, forward) {
+            self.tree.cursor = categories.items.get(next).copied();
+        }
     }
 
     fn handle_results_key(&mut self, key: KeyCode) -> Option<Action> {
@@ -399,6 +418,12 @@ impl Discovery {
             KeyCode::Char('i') => return self.request_findings(),
             KeyCode::PageUp | KeyCode::PageDown if self.findings.is_some() => {
                 self.hits.get_mut().findings.page(key == KeyCode::PageDown);
+            }
+            KeyCode::PageUp | KeyCode::PageDown => {
+                let scroll = &mut self.hits.get_mut().papers.scroll;
+                if let Some(next) = scroll.page(self.result_cursor, key == KeyCode::PageDown) {
+                    self.result_cursor = next;
+                }
             }
             KeyCode::Enter => return self.selected_paper().cloned().map(Action::OpenPaper),
             _ => {}

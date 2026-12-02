@@ -995,6 +995,61 @@ fn compact_abstract_scrolls_and_returns_to_the_same_result() {
     assert_eq!(workspace.selected_paper().unwrap().id, selected);
 }
 
+#[test]
+fn expanded_abstract_page_keys_scroll_wrapped_text_without_changing_papers() {
+    const SECTION_COUNT: usize = 160;
+    for (width, height) in [(130, 35), (55, 15)] {
+        let mut workspace = Workspace::default();
+        let request = browse_galaxies(&mut workspace);
+        let opening = "An earlier study of galaxy populations.";
+        let ending = "Conclusions.";
+        let body = (1..=SECTION_COUNT)
+            .map(|section| format!("Survey {section} traces the density of neighboring galaxies. "))
+            .collect::<String>();
+        let feed = PAPERS.replace(opening, &format!("{opening} {body}{ending}"));
+        complete(&mut workspace, request, &feed);
+
+        press(&mut workspace, KeyCode::Down);
+        let selected = workspace.selected_paper().unwrap().id.clone();
+        press(&mut workspace, KeyCode::Char('a'));
+        let first = render(&workspace, width, height);
+        assert!(first.contains(opening), "{first}");
+
+        press(&mut workspace, KeyCode::PageDown);
+        let second = render(&workspace, width, height);
+        assert!(!second.contains(opening), "{second}");
+        press(&mut workspace, KeyCode::PageDown);
+        assert_ne!(render(&workspace, width, height), second);
+
+        press(&mut workspace, KeyCode::PageUp);
+        assert_eq!(render(&workspace, width, height), second);
+        press(&mut workspace, KeyCode::PageUp);
+        assert_eq!(render(&workspace, width, height), first);
+        press(&mut workspace, KeyCode::PageUp);
+        assert_eq!(render(&workspace, width, height), first);
+
+        let mut last = first;
+        for _ in 0..SECTION_COUNT {
+            if last.contains(ending) {
+                break;
+            }
+            press(&mut workspace, KeyCode::PageDown);
+            last = render(&workspace, width, height);
+        }
+        assert!(last.contains(ending), "{last}");
+        press(&mut workspace, KeyCode::PageDown);
+        assert_eq!(render(&workspace, width, height), last);
+
+        press(&mut workspace, KeyCode::Esc);
+        let papers = render(&workspace, width, height);
+        assert!(
+            papers.contains("› Historical survey of galaxies"),
+            "{papers}"
+        );
+        assert_eq!(workspace.selected_paper().unwrap().id, selected);
+    }
+}
+
 fn open_from_navigation(workspace: &mut Workspace) {
     press(workspace, KeyCode::Down);
     press(workspace, KeyCode::Enter);
@@ -2028,6 +2083,101 @@ fn split_heading_controls_work_while_the_category_list_has_focus() {
     assert!(screen.contains("Hot"), "{screen}");
     assert!(screen.contains("7 days"), "{screen}");
     assert!(screen.contains('★'), "{screen}");
+}
+
+#[test]
+fn paper_page_keys_advance_by_visible_wrapped_records_and_stop_at_both_ends() {
+    const PAPERS: u32 = 26;
+    const WRAPPED_TITLES: u32 = 3;
+    for (width, height) in [(130, 35), (55, 18)] {
+        let mut workspace = Workspace::default();
+        let request = browse_galaxies(&mut workspace);
+        complete_numbered_results(&mut workspace, request, PAPERS, WRAPPED_TITLES);
+
+        let mut screen = render(&workspace, width, height);
+        for _ in 0..2 {
+            let first_unseen = (1..=PAPERS)
+                .find(|number| screen.contains(&format!("› Paper {number} ")))
+                .and_then(|selected| {
+                    (selected..=PAPERS)
+                        .find(|number| !screen.contains(&format!("Author {number}  /")))
+                })
+                .expect("the selected paper starts a viewport with more results below");
+
+            press(&mut workspace, KeyCode::PageDown);
+            screen = render(&workspace, width, height);
+            assert!(
+                screen.contains(&format!("› Paper {first_unseen} ")),
+                "{screen}"
+            );
+        }
+
+        press(&mut workspace, KeyCode::End);
+        let last = render(&workspace, width, height);
+        press(&mut workspace, KeyCode::PageDown);
+        assert_eq!(render(&workspace, width, height), last);
+
+        press(&mut workspace, KeyCode::PageUp);
+        let previous = render(&workspace, width, height);
+        assert!(!previous.contains("› Paper 26 "), "{previous}");
+
+        press(&mut workspace, KeyCode::Home);
+        let first = render(&workspace, width, height);
+        press(&mut workspace, KeyCode::PageUp);
+        assert_eq!(render(&workspace, width, height), first);
+        assert!(first.contains("› Paper 1 "), "{first}");
+        assert!(workspace.take_discovery_update().is_none());
+    }
+}
+
+#[test]
+fn category_page_keys_keep_papers_and_the_filter_draft_in_place() {
+    let mut workspace = Workspace::default();
+    let request = browse_galaxies(&mut workspace);
+    complete_numbered_results(&mut workspace, request, 26, 12);
+    let selected = workspace.selected_paper().unwrap().id.clone();
+    press(&mut workspace, KeyCode::Tab);
+    press(&mut workspace, KeyCode::Char('f'));
+    type_text(&mut workspace, "Science");
+    press(&mut workspace, KeyCode::Enter);
+
+    let mut terminal = Terminal::new(TestBackend::new(52, 18)).unwrap();
+    let (top, bottom) = scrollbar_endpoints(&workspace, &mut terminal);
+    assert_eq!(terminal.backend().buffer()[top].symbol(), "▐");
+
+    press(&mut workspace, KeyCode::PageDown);
+    scrollbar_endpoints(&workspace, &mut terminal);
+    assert_eq!(terminal.backend().buffer()[top].symbol(), "▕");
+    let second = terminal.backend().to_string();
+    press(&mut workspace, KeyCode::PageDown);
+    scrollbar_endpoints(&workspace, &mut terminal);
+    assert_ne!(terminal.backend().to_string(), second);
+
+    press(&mut workspace, KeyCode::End);
+    scrollbar_endpoints(&workspace, &mut terminal);
+    assert_eq!(terminal.backend().buffer()[bottom].symbol(), "▐");
+    let last = terminal.backend().to_string();
+    press(&mut workspace, KeyCode::PageDown);
+    scrollbar_endpoints(&workspace, &mut terminal);
+    assert_eq!(terminal.backend().to_string(), last);
+
+    press(&mut workspace, KeyCode::Home);
+    scrollbar_endpoints(&workspace, &mut terminal);
+    let first = terminal.backend().to_string();
+    press(&mut workspace, KeyCode::PageUp);
+    scrollbar_endpoints(&workspace, &mut terminal);
+    assert_eq!(terminal.backend().to_string(), first);
+
+    press(&mut workspace, KeyCode::Char('f'));
+    type_text(&mut workspace, " draft");
+    let draft = render(&workspace, 52, 18);
+    press(&mut workspace, KeyCode::PageDown);
+    assert_eq!(render(&workspace, 52, 18), draft);
+
+    press(&mut workspace, KeyCode::Esc);
+    press(&mut workspace, KeyCode::Tab);
+    assert_eq!(workspace.selected_paper().unwrap().id, selected);
+    assert!(workspace.take_discovery_update().is_none());
 }
 
 #[test]
