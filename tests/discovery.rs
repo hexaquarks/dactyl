@@ -193,7 +193,7 @@ fn selecting_an_open_library_paper_returns_to_its_discover_result() {
     loop {
         workspace.poll();
         let screen = render(&workspace, 120, 26);
-        if screen.contains("▾ astro-ph") {
+        if screen.contains("▸ Categories") {
             break;
         }
 
@@ -201,9 +201,7 @@ fn selecting_an_open_library_paper_returns_to_its_discover_result() {
         thread::sleep(WORKER_POLL_INTERVAL);
     }
 
-    for _ in 0..3 {
-        press(&mut workspace, KeyCode::Down);
-    }
+    press(&mut workspace, KeyCode::Tab);
     press(&mut workspace, KeyCode::Enter);
 
     let deadline = Instant::now() + PDF_FIXTURE_TIMEOUT;

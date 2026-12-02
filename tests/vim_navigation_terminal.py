@@ -56,12 +56,14 @@ class Screen:
 
 
 def exercise_workspace(screen, save):
-    screen.expect("PDF terminal fixture", "▾ astro-ph.GA")
-    screen.press("k", "j", "j", "h")
-    screen.expect("▸ astro-ph.GA")
-    screen.press("l")
-    screen.expect("▾ astro-ph.GA", "PDF terminal fixture")
-    screen.press("j", "Enter")
+    screen.expect("▸ Categories")
+    screen.press("k", "j", "j", "l")
+    screen.expect("▾ Categories", "astro-ph.GA")
+    screen.press("h")
+    screen.expect("▸ Categories")
+    screen.press("l", "j", "Enter")
+    screen.expect("Saved papers  /  astro-ph.GA", "PDF terminal fixture")
+    screen.press("Enter")
     screen.expect("Page 1 / 2", "▀")
     save("01-reader")
 

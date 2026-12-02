@@ -77,12 +77,10 @@ fn assistant_shortcuts_use_the_loaded_pdf_and_all_five_skills() {
         .unwrap();
     let (mut workspace, requests) = workspace(&profile);
 
+    press(&mut workspace, KeyCode::Tab);
     wait_for(&mut workspace, |workspace| {
         render(workspace, 120).contains("Synthetic reading paper")
     });
-
-    press(&mut workspace, KeyCode::Tab);
-    press(&mut workspace, KeyCode::Down);
     press(&mut workspace, KeyCode::Enter);
     wait_for_document(&mut workspace);
 

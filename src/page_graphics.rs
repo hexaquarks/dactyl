@@ -23,7 +23,7 @@ mod worker;
 
 use layout::{DocumentLayout, PageDrag, PageHit, PageKey, Viewport, Zoom};
 use terminal::{GraphicsBackend, PreparedPage, TmuxPassthrough};
-pub(crate) use thumbnail::{Thumbnail, ThumbnailRenderer};
+pub(crate) use thumbnail::{PdfRevision, Thumbnail, ThumbnailRenderer};
 use worker::RasterJob;
 
 // Retain a few recent prepared pages in addition to the pinned viewport and neighbors.
