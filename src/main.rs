@@ -1,4 +1,5 @@
 use std::io;
+use std::process::Stdio;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -12,10 +13,12 @@ use crossterm::{
         EnableFocusChange, EnableMouseCapture, Event,
     },
     execute,
+    terminal::{EnterAlternateScreen, enable_raw_mode},
 };
 use dactyl::{
     arxiv::{Client, Completion},
-    workspace::Workspace,
+    notes_tools,
+    workspace::{NotesRequest, Workspace},
 };
 use ratatui::DefaultTerminal;
 use zeroize::Zeroize;
@@ -56,7 +59,7 @@ fn run(
     drop(input_mode);
     let cleanup = workspace.stop_pdf_graphics(terminal.backend_mut());
 
-    workspace.flush_pending_notes().and(session).and(cleanup)
+    session.and(cleanup)
 }
 
 fn run_events(
@@ -72,11 +75,7 @@ fn run_events(
 
     loop {
         if shutdown_requested.swap(false, Ordering::Relaxed) {
-            if workspace.flush_pending_notes().is_ok() {
-                break;
-            }
-
-            redraw = true;
+            break;
         }
 
         let discovery_changed = update_discovery(workspace, &arxiv);
@@ -142,9 +141,92 @@ fn run_events(
             Event::Resize(_, _) => redraw = true,
             _ => {}
         }
+
+        if let Some(request) = workspace.take_notes_request() {
+            workspace.cancel_pending_input();
+            let result =
+                run_notes_tool(terminal, &request, &mut bracketed_paste, shutdown_requested)?;
+            if result.is_err() {
+                shutdown_requested.store(false, Ordering::Relaxed);
+            }
+            workspace.finish_notes_request(result);
+            redraw = true;
+        }
     }
 
     Ok(())
+}
+
+fn run_notes_tool(
+    terminal: &mut DefaultTerminal,
+    request: &NotesRequest,
+    bracketed_paste: &mut bool,
+    shutdown: &AtomicBool,
+) -> io::Result<io::Result<()>> {
+    let columns = terminal.size()?.width;
+    disable_workspace_input(terminal.backend_mut())?;
+    terminal.show_cursor()?;
+    ratatui::try_restore()?;
+
+    let result = run_with_terminal_input(request, columns, shutdown)?;
+    enable_raw_mode()?;
+    execute!(
+        terminal.backend_mut(),
+        EnterAlternateScreen,
+        EnableMouseCapture,
+        EnableFocusChange
+    )?;
+    terminal.clear()?;
+    *bracketed_paste = false;
+
+    Ok(result)
+}
+
+#[cfg(unix)]
+fn run_with_terminal_input(
+    request: &NotesRequest,
+    columns: u16,
+    shutdown: &AtomicBool,
+) -> io::Result<io::Result<()>> {
+    use std::fs::File;
+    use std::io::IsTerminal;
+    use std::os::fd::AsFd;
+
+    use nix::sys::termios::{SetArg, tcgetattr, tcsetattr};
+
+    let stdin = io::stdin();
+    // Crossterm also uses the controlling terminal when stdin is redirected.
+    let tty = if stdin.is_terminal() {
+        None
+    } else {
+        Some(File::open("/dev/tty")?)
+    };
+    let (fd, input) = if let Some(tty) = &tty {
+        (tty.as_fd(), tty.try_clone()?.into())
+    } else {
+        (stdin.as_fd(), Stdio::inherit())
+    };
+
+    let saved_mode = tcgetattr(fd)?;
+    let result = notes_tools::run(request, columns, shutdown, input);
+
+    // Restore the pre-child mode even if the child died before its own cleanup.
+    tcsetattr(fd, SetArg::TCSANOW, &saved_mode)?;
+    Ok(result)
+}
+
+#[cfg(not(unix))]
+fn run_with_terminal_input(
+    request: &NotesRequest,
+    columns: u16,
+    shutdown: &AtomicBool,
+) -> io::Result<io::Result<()>> {
+    Ok(notes_tools::run(
+        request,
+        columns,
+        shutdown,
+        Stdio::inherit(),
+    ))
 }
 
 fn update_bracketed_paste(
@@ -189,11 +271,15 @@ struct InputMode;
 
 impl Drop for InputMode {
     fn drop(&mut self) {
-        let _ = execute!(
-            io::stdout(),
-            DisableMouseCapture,
-            DisableFocusChange,
-            DisableBracketedPaste
-        );
+        let _ = disable_workspace_input(&mut io::stdout());
     }
+}
+
+fn disable_workspace_input(writer: &mut impl io::Write) -> io::Result<()> {
+    execute!(
+        writer,
+        DisableMouseCapture,
+        DisableFocusChange,
+        DisableBracketedPaste
+    )
 }

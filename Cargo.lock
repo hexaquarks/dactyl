@@ -528,7 +528,6 @@ dependencies = [
  "rand 0.10.4",
  "ratatui",
  "ratatui-image",
- "ratatui-textarea",
  "reqwest",
  "roxmltree",
  "rustix 1.1.6",
@@ -2096,19 +2095,6 @@ dependencies = [
  "self_cell",
  "thiserror 1.0.69",
  "windows",
-]
-
-[[package]]
-name = "ratatui-textarea"
-version = "0.9.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6cf7263fbb7f37caa4bcfd00fc604ff1409f70456a833fbdff99282e88fdfe92"
-dependencies = [
- "ratatui-core",
- "ratatui-crossterm",
- "ratatui-widgets",
- "unicode-segmentation",
- "unicode-width",
 ]
 
 [[package]]

@@ -8,7 +8,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from pdf_terminal import PAPER_ID, ROOT, TIMEOUT, build_fixture_runner, create_profile, terminal_environment
+from pdf_terminal import ROOT, TIMEOUT, build_fixture_runner, create_profile, terminal_environment
 
 SESSION = "vim-navigation"
 POLL_INTERVAL = 0.02
@@ -55,7 +55,7 @@ class Screen:
         raise AssertionError(f"Expected {visible!r}, excluding {absent!r}. Screen:\n{image}")
 
 
-def exercise_workspace(screen, profile, save):
+def exercise_workspace(screen, save):
     screen.expect("PDF terminal fixture", "▾ astro-ph.GA")
     screen.press("k", "j", "j", "h")
     screen.expect("▸ astro-ph.GA")
@@ -72,14 +72,7 @@ def exercise_workspace(screen, profile, save):
     screen.expect("Page 1 / 2", "▀")
 
     screen.press("C-x", "m")
-    screen.expect("Markdown notes")
-    screen.type_text(EDIT_TEXT)
-    screen.press("C-s")
-    sidecar = profile / "pdf" / f"{PAPER_ID}.notes.md"
-    deadline = time.monotonic() + TIMEOUT
-    while not sidecar.exists() and time.monotonic() < deadline:
-        time.sleep(POLL_INTERVAL)
-    assert sidecar.read_text() == EDIT_TEXT
+    screen.expect("Markdown notes", "Edit in Neovim", "Preview in Glow")
     screen.press("C-x", "m")
 
 
@@ -194,7 +187,7 @@ def verify(binary, directory, size, output):
     try:
         launch = shlex.join([str(binary), str(profile)])
         screen.tmux("new-session", "-d", "-s", SESSION, "-x", str(width), "-y", str(height), launch)
-        exercise_workspace(screen, profile, save)
+        exercise_workspace(screen, save)
         exercise_selectors(screen, save)
         assert json.loads(preferences.read_text())["model"] == "gpt-6.1-sol"
         exercise_discover_and_help(screen, save)

@@ -1,3 +1,4 @@
+use std::fs;
 use std::num::NonZeroU32;
 use std::ops::ControlFlow;
 use std::path::Path;
@@ -8,7 +9,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent,
 use dactyl::{
     library::Library,
     paper::{Paper, PaperId},
-    workspace::Workspace,
+    workspace::{NotesTool, Workspace},
 };
 use ratatui::{Terminal, backend::TestBackend, buffer::Buffer, layout::Rect};
 use time::OffsetDateTime;
@@ -41,11 +42,13 @@ fn library_and_dashboard_reclaim_the_side_pane_and_reject_its_shortcuts() {
 }
 
 #[test]
-fn reopening_the_paper_restores_its_notes_draft_and_split() {
+fn reopening_the_paper_preserves_its_notes_chat_draft_and_split() {
     for (width, height) in [(COLUMNS, ROWS), (COMPACT_COLUMNS, ROWS), (36, 15)] {
         let profile = tempfile::tempdir().unwrap();
         let mut workspace = offline_workspace(profile.path());
-        let paper = workspace.active_document().unwrap().0.clone();
+        let (paper, document, _) = workspace.active_document().unwrap();
+        let paper = paper.clone();
+        let sidecar = document.path().with_extension("notes.md");
         draw(&workspace, width, height);
         prefix(&mut workspace, if width == COLUMNS { 'H' } else { 'K' });
         let focus_chat = KeyEvent::new(KeyCode::Char('j'), KeyModifiers::CONTROL);
@@ -56,9 +59,16 @@ fn reopening_the_paper_restores_its_notes_draft_and_split() {
         assert_accented_switch(&chat, "Notes");
 
         prefix(&mut workspace, 'm');
-        assert!(workspace.handle_paste("Observation".into()));
         let notes = draw(&workspace, width, height);
         assert_accented_switch(&notes, "Chat");
+        assert!(!workspace.handle_paste("Observation".into()));
+
+        press(&mut workspace, KeyCode::Char('e'));
+        let edit = workspace.take_notes_request().unwrap();
+        assert!(matches!(edit.tool, NotesTool::Edit));
+        assert_eq!(edit.path, sidecar);
+        fs::write(&edit.path, "# Observation\n").unwrap();
+        workspace.finish_notes_request(Ok(()));
         press(&mut workspace, KeyCode::Esc);
 
         let dashboard = draw(&workspace, width, height);
@@ -71,8 +81,14 @@ fn reopening_the_paper_restores_its_notes_draft_and_split() {
         });
         let _ = workspace.handle_key(focus_chat);
         let reopened = draw(&workspace, width, height);
-        assert!(text(&reopened).contains("Observation"));
         assert_accented_switch(&reopened, "Chat");
+
+        press(&mut workspace, KeyCode::Char('p'));
+        let preview = workspace.take_notes_request().unwrap();
+        assert!(matches!(preview.tool, NotesTool::Preview));
+        assert_eq!(preview.path, sidecar);
+        assert_eq!(fs::read_to_string(preview.path).unwrap(), "# Observation\n");
+        workspace.finish_notes_request(Ok(()));
 
         prefix(&mut workspace, 'm');
         let restored = draw(&workspace, width, height);

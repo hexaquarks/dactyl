@@ -298,9 +298,7 @@ fn draw_right_pane(frame: &mut Frame, area: Rect, workspace: &Workspace) {
             theme::CHAT_LABEL,
         );
         let content = below_header(inner, heading.height);
-        workspace
-            .notes
-            .draw(frame, content, focused && !workspace.overlay_open());
+        workspace.notes.draw(frame, pad_notes(content));
         return;
     }
 
@@ -325,6 +323,27 @@ fn draw_right_pane(frame: &mut Frame, area: Rect, workspace: &Workspace) {
         ACCENT,
         MUTED,
     );
+}
+
+pub(super) fn notes_content(area: Rect) -> Rect {
+    pad_notes(below_header(pane_content(area), 1))
+}
+
+fn pad_notes(area: Rect) -> Rect {
+    if area.width > 2 * theme::PANEL_PADDING {
+        area.inner(Margin::new(theme::PANEL_PADDING, 0))
+    } else {
+        area
+    }
+}
+
+pub(super) fn notes_rows(area: Rect) -> [Rect; 3] {
+    Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Min(0),
+    ])
+    .areas(area)
 }
 
 pub(super) fn chat_pane_content(workspace: &Workspace, area: Rect) -> Rect {
@@ -474,13 +493,11 @@ fn status_message(workspace: &Workspace) -> (Line<'static>, u16, bool) {
 
     let in_library = workspace.focus.get() == Focus::Navigation
         || (workspace.focus.get() == Focus::Content && workspace.reader.is_none());
-    let error = workspace.notes.error().or_else(|| {
-        if in_library {
-            workspace.dashboard.removal_error.clone()
-        } else {
-            None
-        }
-    });
+    let error = if in_library {
+        workspace.dashboard.removal_error.clone()
+    } else {
+        None
+    };
 
     if let Some(error) = error {
         if remove_width > 0 {

@@ -78,6 +78,7 @@ path = "main.rs"
 [dependencies]
 dactyl = {{ path = {json.dumps(str(ROOT))} }}
 crossterm = "0.29"
+nix = {{ version = "0.31", features = ["term"] }}
 ratatui = {{ version = "0.30.2", default-features = false, features = ["crossterm_0_29"] }}
 signal-hook = {{ version = "0.3", default-features = false }}
 zeroize = "1"
