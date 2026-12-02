@@ -26,10 +26,9 @@ const GRAPHICS_POLL_INTERVAL: Duration = Duration::from_millis(8);
 fn main() -> io::Result<()> {
     let shutdown_requested = Arc::new(AtomicBool::new(false));
     #[cfg(unix)]
-    signal_hook::flag::register(
-        signal_hook::consts::SIGTERM,
-        Arc::clone(&shutdown_requested),
-    )?;
+    for signal in [signal_hook::consts::SIGTERM, signal_hook::consts::SIGINT] {
+        signal_hook::flag::register(signal, Arc::clone(&shutdown_requested))?;
+    }
 
     let mut workspace = Workspace::local()?;
     let session = ratatui::try_init().and_then(|terminal| {

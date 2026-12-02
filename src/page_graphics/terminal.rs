@@ -2,14 +2,12 @@ use std::{
     env,
     io::{self, IsTerminal, Write},
     num::NonZeroU32,
+    process::{Command, Stdio},
     sync::LazyLock,
 };
 
 #[cfg(unix)]
-use std::{
-    process::{Command, Stdio},
-    time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
 
 use image::{DynamicImage, Rgb, RgbImage, imageops};
 use kitty_graphics_protocol::{Action, Command as GraphicsCommand, DeleteTarget, ESC};
@@ -40,6 +38,7 @@ const NO_PROTOCOL_REPLIES: u8 = 2;
 const HALF_BLOCKS_PER_CELL: u16 = 2;
 const DEFAULT_CELL_SIZE: FontSize = FontSize::new(10, 20);
 const KITTY_PLACEHOLDER: char = '\u{10eeee}';
+const TMUX_PASSTHROUGH: &str = "allow-passthrough";
 
 // The coordinate marks and explicit Kitty placeholders follow Texo's retained_image.rs.
 static KITTY_COORDINATES: LazyLock<Vec<char>> = LazyLock::new(|| {
@@ -71,9 +70,9 @@ pub(super) enum GraphicsBackend {
 }
 
 impl GraphicsBackend {
-    pub(super) fn detect() -> Self {
+    pub(super) fn detect() -> (Self, Option<TmuxPassthrough>) {
         if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
-            return Self::fallback();
+            return (Self::fallback(), None);
         }
 
         let options = QueryStdioOptions {
@@ -82,7 +81,7 @@ impl GraphicsBackend {
             ..QueryStdioOptions::default()
         };
 
-        query_terminal(options).unwrap_or_else(Self::fallback)
+        query_terminal(options).unwrap_or_else(|| (Self::fallback(), None))
     }
 
     pub(super) fn fallback() -> Self {
@@ -327,7 +326,9 @@ impl KittyTerminal {
     }
 }
 
-fn query_terminal(options: QueryStdioOptions) -> Option<GraphicsBackend> {
+fn query_terminal(
+    options: QueryStdioOptions,
+) -> Option<(GraphicsBackend, Option<TmuxPassthrough>)> {
     let terminal_program = env::var("TERM_PROGRAM").unwrap_or_default();
     let in_herdr = terminal_program == "herdr";
     let in_tmux = !in_herdr
@@ -335,18 +336,18 @@ fn query_terminal(options: QueryStdioOptions) -> Option<GraphicsBackend> {
             || env::var("TERM").is_ok_and(|term| term.starts_with("tmux"))
             || env::var_os("TMUX_PANE").is_some());
 
-    // Keep tmux's effective passthrough option intact. Herdr reports its cell
-    // geometry in the pane's window size, even when it omits the CSI 16t reply.
     if in_herdr || in_tmux {
         if Colored::ansi_color_disabled_memoized() {
             return None;
         }
 
-        return query_multiplexer(in_tmux, options)
-            .filter(|terminal| valid_cell_size(terminal.cell))
-            .map(GraphicsBackend::Kitty);
+        return detect_multiplexer(in_tmux, options);
     }
 
+    Some((query_direct_terminal(options)?, None))
+}
+
+fn query_direct_terminal(options: QueryStdioOptions) -> Option<GraphicsBackend> {
     let picker = Picker::from_query_stdio_with_options(options).ok()?;
     let cell = picker.font_size();
     if !valid_cell_size(cell) {
@@ -375,6 +376,30 @@ fn query_terminal(options: QueryStdioOptions) -> Option<GraphicsBackend> {
     }
 }
 
+fn detect_multiplexer(
+    in_tmux: bool,
+    options: QueryStdioOptions,
+) -> Option<(GraphicsBackend, Option<TmuxPassthrough>)> {
+    // These terminals can upload images but do not support Kitty placeholders.
+    let incomplete_kitty_support = ["WEZTERM_EXECUTABLE", "KONSOLE_VERSION"]
+        .iter()
+        .any(|name| env::var_os(name).is_some_and(|value| !value.is_empty()));
+    if incomplete_kitty_support {
+        return None;
+    }
+
+    let passthrough = if in_tmux {
+        TmuxPane::current()?.prepare_graphics()?
+    } else {
+        None
+    };
+
+    let terminal =
+        query_multiplexer(in_tmux, options).filter(|terminal| valid_cell_size(terminal.cell))?;
+
+    Some((GraphicsBackend::Kitty(terminal), passthrough))
+}
+
 fn valid_cell_size(cell: FontSize) -> bool {
     cell.width > 0
         && cell.height > 0
@@ -389,14 +414,6 @@ fn query_multiplexer(_: bool, _: QueryStdioOptions) -> Option<KittyTerminal> {
 #[cfg(unix)]
 fn query_multiplexer(tmux: bool, options: QueryStdioOptions) -> Option<KittyTerminal> {
     use rustix::event::{PollFd, PollFlags, Timespec, poll};
-
-    // Like the picker, require working Kitty placeholders as well as image uploads.
-    let incomplete_kitty_support = ["WEZTERM_EXECUTABLE", "KONSOLE_VERSION"]
-        .iter()
-        .any(|name| env::var_os(name).is_some_and(|value| !value.is_empty()));
-    if incomplete_kitty_support || (tmux && tmux_passthrough_setting()? != "all") {
-        return None;
-    }
 
     let timeout = Duration::from_millis(options.timeout_ms.try_into().ok()?);
     let query = Parser::query(tmux, options);
@@ -473,27 +490,81 @@ fn window_cell_size() -> Option<FontSize> {
     valid_cell_size(cell).then_some(cell)
 }
 
-#[cfg(unix)]
-fn tmux_passthrough_setting() -> Option<String> {
-    let pane = env::var_os("TMUX_PANE")?;
-    let session = env::var("TMUX").ok()?;
-    // TMUX lists the socket path, server PID and session index. Use the pane's
-    // server explicitly because tmux may use the default socket without a tty.
-    let socket = session.rsplitn(3, ',').nth(2)?;
+struct TmuxPane {
+    socket: String,
+    id: String,
+}
 
-    // "on" can drop uploads during redraw. Check the invoking pane's effective option.
-    let output = Command::new("tmux")
-        .args(["-S", socket, "show-options", "-A", "-p", "-v", "-t"])
-        .arg(pane)
-        .arg("allow-passthrough")
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
+impl TmuxPane {
+    fn current() -> Option<Self> {
+        let id = env::var("TMUX_PANE").ok()?;
+        let pane_number = id.strip_prefix('%')?;
+        pane_number.parse::<u32>().ok()?;
 
-    if !output.status.success() {
-        return None;
+        let session = env::var("TMUX").ok()?;
+
+        // TMUX ends with the server PID and session index. The preceding socket
+        // path selects the invoking pane's server even without a control tty.
+        let socket = session.rsplitn(3, ',').nth(2)?.to_owned();
+        Some(Self { socket, id })
     }
 
-    Some(String::from_utf8(output.stdout).ok()?.trim().to_owned())
+    fn prepare_graphics(self) -> Option<Option<TmuxPassthrough>> {
+        if self.option("-Apv")?.trim() == "all" {
+            return Some(None);
+        }
+
+        if !self.option("-pv")?.trim().is_empty() || !self.has_ghostty_client()? {
+            return None;
+        }
+
+        // "on" can drop uploads during a tmux redraw. -o installs "all" only
+        // while the pane still has no explicit option of its own.
+        self.run(&["set-option", "-po", "-t", &self.id, TMUX_PASSTHROUGH, "all"])?;
+
+        Some(Some(TmuxPassthrough(self)))
+    }
+
+    fn has_ghostty_client(&self) -> Option<bool> {
+        let window = self.run(&["display-message", "-p", "-t", &self.id, "#{window_id}"])?;
+        let clients = self.run(&["list-clients", "-F", "#{window_id} #{client_termname}"])?;
+        let matching_client = format!("{} xterm-ghostty", window.trim());
+
+        Some(clients.lines().any(|client| client == matching_client))
+    }
+
+    fn option(&self, flags: &str) -> Option<String> {
+        self.run(&["show-options", flags, "-t", &self.id, TMUX_PASSTHROUGH])
+    }
+
+    fn run(&self, arguments: &[&str]) -> Option<String> {
+        let output = Command::new("tmux")
+            .args(["-S", &self.socket])
+            .args(arguments)
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            .ok()?;
+        if !output.status.success() {
+            return None;
+        }
+
+        String::from_utf8(output.stdout).ok()
+    }
+}
+
+// Keep passthrough available until both the reader and the previews have sent
+// their final image deletions. Dropping a failed probe also restores inheritance.
+pub(super) struct TmuxPassthrough(TmuxPane);
+
+impl Drop for TmuxPassthrough {
+    fn drop(&mut self) {
+        let pane = &self.0;
+        let still_enabled = format!("#{{==:#{{{TMUX_PASSTHROUGH}}},all}}");
+        let inherit = format!("set-option -pu -t {} {TMUX_PASSTHROUGH}", pane.id);
+
+        // Check and restore in the same tmux command queue so a newer "off"
+        // or "on" override survives the reader's cleanup.
+        let _ = pane.run(&["if-shell", "-F", "-t", &pane.id, &still_enabled, &inherit]);
+    }
 }
