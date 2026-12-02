@@ -1,6 +1,6 @@
-use std::{borrow::Cow, collections::HashSet};
+use std::{borrow::Cow, cell::RefCell, collections::HashSet};
 
-use crossterm::event::KeyCode;
+use crossterm::event::{KeyCode, MouseEvent};
 use ratatui::{
     Frame,
     layout::{Margin, Rect},
@@ -12,6 +12,7 @@ use ratatui::{
 use crate::{
     math::render_prose,
     paper::{Paper, PaperId},
+    scrollbar::{ListRows, ListScroll, Scroll, clamp_selection},
     theme,
 };
 
@@ -29,6 +30,7 @@ const ITEM_MARKER_WIDTH: u16 = 3;
 pub(super) struct Sidebar {
     selected: usize,
     collapsed: HashSet<String>,
+    pub(super) scroll: RefCell<ListScroll>,
 }
 
 pub(super) enum Action {
@@ -107,13 +109,23 @@ impl Sidebar {
         }
 
         let rows = self.rows(dashboard);
-        let offset = self.offset(rows.len(), content.height);
-        let index = offset + usize::from(row - content.y);
-        if index >= rows.len() {
+        let heights = ListRows::single_lines(rows.len(), content.height);
+        let visible = self.scroll.get_mut().visible(&heights, Some(self.selected));
+        let index = visible.start + usize::from(row - content.y);
+        if !visible.contains(&index) {
             return false;
         }
 
         self.selected = index;
+        true
+    }
+
+    pub(super) fn scroll_mouse(&mut self, mouse: MouseEvent) -> bool {
+        match self.scroll.get_mut().mouse(mouse) {
+            Some(Scroll::To(window)) => self.selected = clamp_selection(self.selected, &window),
+            Some(Scroll::Consumed) => {}
+            None => return false,
+        }
         true
     }
 
@@ -132,7 +144,9 @@ impl Sidebar {
     }
 
     pub(super) fn draw(&self, frame: &mut Frame, area: Rect, dashboard: &Dashboard, focused: bool) {
+        let mut scroll = self.scroll.borrow_mut();
         if area.is_empty() {
+            scroll.clear_geometry();
             return;
         }
         let (header, content) = areas(area);
@@ -148,13 +162,16 @@ impl Sidebar {
 
         let rows = self.rows(dashboard);
         let selected = self.selected.min(rows.len() - 1);
-        let offset = self.offset(rows.len(), content.height);
-        let items = rows
-            .into_iter()
-            .map(|row| self.draw_row(row, content.width));
-        let mut state = ListState::default()
-            .with_selected(Some(selected))
-            .with_offset(offset);
+        let heights = ListRows::single_lines(rows.len(), content.height);
+        let body = heights.body(content);
+        let visible = scroll.visible(&heights, Some(selected));
+        let items = rows[visible.clone()]
+            .iter()
+            .map(|&row| self.draw_row(row, body.width));
+        let selection = visible
+            .contains(&selected)
+            .then(|| selected - visible.start);
+        let mut state = ListState::default().with_selected(selection);
         frame.render_stateful_widget(
             List::new(items)
                 .style(theme::text())
@@ -164,9 +181,10 @@ impl Sidebar {
                         .bg(theme::SELECTION)
                         .add_modifier(Modifier::BOLD),
                 ),
-            content,
+            body,
             &mut state,
         );
+        scroll.draw(frame, content, heights, visible.start, false);
     }
 
     fn draw_row<'a>(&self, row: Row<'a>, width: u16) -> ListItem<'a> {
@@ -184,7 +202,17 @@ impl Sidebar {
             }
             Row::Paper(paper) => ("  ", render_prose(&paper.title), Style::default()),
         };
-        let label = sidebar_text(&title, width.saturating_sub(ITEM_MARKER_WIDTH));
+        let title_width = Span::raw(title.as_ref()).width();
+        let fits_with_less_padding = marker == "  "
+            && title_width + usize::from(ITEM_MARKER_WIDTH) == usize::from(width) + 1;
+
+        // Reclaim a padding cell when it keeps a label intact beside the track.
+        let (marker, marker_width) = if fits_with_less_padding {
+            (" ", ITEM_MARKER_WIDTH - 1)
+        } else {
+            (marker, ITEM_MARKER_WIDTH)
+        };
+        let label = sidebar_text(&title, width.saturating_sub(marker_width));
         ListItem::new(Line::from(vec![
             Span::styled(marker, style),
             Span::styled(label, style),
@@ -200,11 +228,6 @@ impl Sidebar {
             }
         }
         rows
-    }
-
-    fn offset(&self, rows: usize, height: u16) -> usize {
-        let selected = self.selected.min(rows - 1);
-        (selected + 1).saturating_sub(usize::from(height))
     }
 }
 

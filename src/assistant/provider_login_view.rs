@@ -1,3 +1,5 @@
+use std::ops::Range;
+
 use ratatui::{
     Frame,
     layout::Rect,
@@ -5,7 +7,7 @@ use ratatui::{
     widgets::{Block, Clear, Paragraph, Wrap},
 };
 
-use crate::theme;
+use crate::{scrollbar::ListRows, theme};
 
 use super::{ProviderDialog, Step};
 
@@ -49,12 +51,13 @@ impl ProviderDialog {
         (area, body)
     }
 
-    pub(super) fn first_visible(&self, rows: u16) -> usize {
-        self.selected
-            .saturating_sub(usize::from(rows.saturating_sub(1)))
+    pub(super) fn choice_window(&self, area: Rect, count: usize) -> Range<usize> {
+        let rows = ListRows::single_lines(count, area.height);
+        self.scroll.borrow().visible(&rows, Some(self.selected))
     }
 
     pub(in crate::assistant) fn draw(&self, frame: &mut Frame) {
+        self.scroll.borrow_mut().clear_geometry();
         let (area, body) = self.layout(frame.area());
         if area.is_empty() {
             return;
@@ -129,11 +132,15 @@ impl ProviderDialog {
 
     fn draw_choices(&self, frame: &mut Frame, body: Rect) {
         let list = self.choice_area(body);
-        let rows: Vec<_> = self
-            .choices()
+        let choices = self.choices();
+        let rows = ListRows::single_lines(choices.len(), list.height);
+        let mut scroll = self.scroll.borrow_mut();
+        let window = scroll.visible(&rows, Some(self.selected));
+        let lines = choices
             .into_iter()
             .enumerate()
-            .skip(self.first_visible(list.height))
+            .skip(window.start)
+            .take(window.len())
             .map(|(index, choice)| {
                 if index == self.selected {
                     Line::styled(
@@ -144,8 +151,9 @@ impl ProviderDialog {
                     Line::raw(format!("   {choice}"))
                 }
             })
-            .collect();
-        frame.render_widget(Paragraph::new(rows), list);
+            .collect::<Vec<_>>();
+        frame.render_widget(Paragraph::new(lines), rows.body(list));
+        scroll.draw(frame, list, rows, window.start, true);
 
         let feedback = Rect::new(body.x, list.bottom(), body.width, body.height - list.height);
         draw_text(frame, feedback, &self.message);

@@ -4,8 +4,14 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
-use ratatui::{Terminal, backend::TestBackend, layout::Rect};
+use crossterm::event::{
+    Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
+use ratatui::{
+    Terminal,
+    backend::TestBackend,
+    layout::{Position, Rect},
+};
 use secrecy::{ExposeSecret, SecretString};
 use serde_json::{Value, json};
 
@@ -80,6 +86,86 @@ fn control_navigation_clamps_provider_and_method_selections_and_leaves_key_entry
     assert!(dialog.contains("Enter an API key"));
     assert!(dialog.contains("› ****** "));
     assert!(!dialog.contains(navigation_letters));
+}
+
+#[test]
+fn the_method_picker_scrollbar_consumes_clicks_without_starting_sign_in() {
+    let profile = tempfile::tempdir().unwrap();
+    let mut assistant = Assistant::with_profile(profile.path().join("provider.json"));
+    submit(&mut assistant, "/login", None);
+    press(&mut assistant, KeyCode::Enter, None);
+
+    let screen = Rect::new(0, 0, 64, 4);
+    let mut terminal = Terminal::new(TestBackend::new(screen.width, screen.height)).unwrap();
+    terminal
+        .draw(|frame| assistant.draw_provider_dialog(frame))
+        .unwrap();
+    let track = scrollbar_point(&terminal, "▕");
+    assert!(assistant.handle_provider_dialog(
+        Event::Mouse(mouse_at(track, MouseEventKind::Down(MouseButton::Left))),
+        screen,
+    ));
+
+    terminal
+        .draw(|frame| assistant.draw_provider_dialog(frame))
+        .unwrap();
+    let image = terminal.backend().to_string();
+    assert!(image.contains("Choose a sign-in method"), "{image}");
+    assert!(image.contains("Use the existing Codex login"), "{image}");
+    assert_eq!(terminal.backend().buffer()[track].symbol(), "▐");
+
+    let mut tall_terminal = Terminal::new(TestBackend::new(64, 16)).unwrap();
+    tall_terminal
+        .draw(|frame| assistant.draw_provider_dialog(frame))
+        .unwrap();
+    let image = tall_terminal.backend().to_string();
+    assert!(!image.contains(['▐', '▕']), "{image}");
+}
+
+#[test]
+fn a_compact_slash_list_reserves_its_track_and_accepts_the_wheel() {
+    let mut assistant = Assistant::default();
+    type_text(&mut assistant, "/", None);
+
+    let chat = Rect::new(0, 0, 45, 3);
+    let mut terminal = Terminal::new(TestBackend::new(chat.width, chat.height)).unwrap();
+    terminal
+        .draw(|frame| assistant.draw_command_suggestions(frame, chat))
+        .unwrap();
+    let track = scrollbar_point(&terminal, "▕");
+    assert!(assistant.handle_command_mouse(mouse_at(track, MouseEventKind::ScrollDown), chat));
+    terminal
+        .draw(|frame| assistant.draw_command_suggestions(frame, chat))
+        .unwrap();
+    assert!(terminal.backend().to_string().contains("› /logout"));
+
+    assert!(assistant.handle_command_mouse(
+        mouse_at(track, MouseEventKind::Down(MouseButton::Left)),
+        chat,
+    ));
+    terminal
+        .draw(|frame| assistant.draw_command_suggestions(frame, chat))
+        .unwrap();
+    assert_eq!(terminal.backend().buffer()[track].symbol(), "▐");
+    assert!(terminal.backend().to_string().contains("/model"));
+}
+
+fn scrollbar_point(terminal: &Terminal<TestBackend>, glyph: &str) -> Position {
+    let buffer = terminal.backend().buffer();
+    buffer
+        .area
+        .positions()
+        .find(|&position| buffer[position].symbol() == glyph)
+        .unwrap()
+}
+
+fn mouse_at(position: Position, kind: MouseEventKind) -> MouseEvent {
+    MouseEvent {
+        kind,
+        column: position.x,
+        row: position.y,
+        modifiers: KeyModifiers::NONE,
+    }
 }
 
 #[test]

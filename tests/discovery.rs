@@ -1653,3 +1653,212 @@ fn split_heading_controls_work_while_the_category_list_has_focus() {
     assert!(screen.contains("7 days"), "{screen}");
     assert!(screen.contains('★'), "{screen}");
 }
+
+#[test]
+fn discover_papers_show_a_track_only_when_the_rendered_rows_overflow() {
+    let mut workspace = Workspace::default();
+    let request = browse_galaxies(&mut workspace);
+    complete_numbered_results(&mut workspace, request, 3, 2);
+
+    let compact = render(&workspace, 54, 14);
+    assert!(compact.contains('▐'), "Expected a Herdr thumb in {compact}");
+    assert!(compact.contains('▕'), "Expected a Herdr track in {compact}");
+
+    let tall = render(&workspace, 54, 100);
+    assert!(!tall.contains('▐'), "All papers should fit in {tall}");
+    assert!(!tall.contains('▕'), "All papers should fit in {tall}");
+}
+
+#[test]
+fn wrapped_paper_scrollbar_clicks_drags_and_scrolls_without_opening_a_pdf() {
+    let mut workspace = Workspace::default();
+    let request = browse_galaxies(&mut workspace);
+    complete_numbered_results(&mut workspace, request, 18, 12);
+    let mut terminal = Terminal::new(TestBackend::new(54, 18)).unwrap();
+
+    let (top, bottom) = scrollbar_endpoints(&workspace, &mut terminal);
+    assert_eq!(terminal.backend().buffer()[top].symbol(), "▐");
+    assert_eq!(terminal.backend().buffer()[bottom].symbol(), "▕");
+
+    let area = terminal.backend().buffer().area;
+    assert!(send_mouse(&mut workspace, area, bottom, LEFT_CLICK));
+    let (_, bottom) = scrollbar_endpoints(&workspace, &mut terminal);
+    assert_eq!(terminal.backend().buffer()[bottom].symbol(), "▐");
+    assert!(terminal.backend().to_string().contains("Paper 18 is short"));
+
+    assert!(send_mouse(&mut workspace, area, bottom, LEFT_CLICK));
+    let outside = Position::new(0, 0);
+    assert!(send_mouse(
+        &mut workspace,
+        area,
+        outside,
+        MouseEventKind::Drag(MouseButton::Left)
+    ));
+    assert!(send_mouse(
+        &mut workspace,
+        area,
+        outside,
+        MouseEventKind::Up(MouseButton::Left)
+    ));
+    assert!(!send_mouse(
+        &mut workspace,
+        area,
+        bottom,
+        MouseEventKind::Drag(MouseButton::Left)
+    ));
+    let (top, _) = scrollbar_endpoints(&workspace, &mut terminal);
+    assert_eq!(terminal.backend().buffer()[top].symbol(), "▐");
+    assert!(terminal.backend().to_string().contains("Paper 1 measures"));
+
+    let previous = workspace.selected_paper().unwrap().id.to_string();
+    assert!(send_mouse(
+        &mut workspace,
+        area,
+        top,
+        MouseEventKind::ScrollDown
+    ));
+    let next = workspace.selected_paper().unwrap().id.to_string();
+    assert!(
+        next > previous,
+        "Expected to advance from {previous} to {next}"
+    );
+    press(&mut workspace, KeyCode::End);
+    let (_, bottom) = scrollbar_endpoints(&workspace, &mut terminal);
+    assert_eq!(terminal.backend().buffer()[bottom].symbol(), "▐");
+    assert_eq!(
+        workspace.selected_paper().unwrap().title,
+        "Paper 18 is short"
+    );
+    assert!(workspace.active_document().is_none());
+}
+
+#[test]
+fn category_scrollbar_hides_after_filtering_and_reappears_when_cleared() {
+    let mut workspace = Workspace::default();
+    open_shortcut(&mut workspace);
+    press(&mut workspace, KeyCode::Right);
+
+    let mut terminal = Terminal::new(TestBackend::new(52, 18)).unwrap();
+    let (top, bottom) = scrollbar_endpoints(&workspace, &mut terminal);
+    let area = terminal.backend().buffer().area;
+    assert_eq!(terminal.backend().buffer()[top].symbol(), "▐");
+    assert!(send_mouse(&mut workspace, area, bottom, LEFT_CLICK));
+    let (_, bottom) = scrollbar_endpoints(&workspace, &mut terminal);
+    assert_eq!(terminal.backend().buffer()[bottom].symbol(), "▐");
+
+    assert!(send_mouse(&mut workspace, area, bottom, LEFT_CLICK));
+    assert!(send_mouse(
+        &mut workspace,
+        area,
+        top,
+        MouseEventKind::Drag(MouseButton::Left)
+    ));
+    assert!(send_mouse(
+        &mut workspace,
+        area,
+        top,
+        MouseEventKind::Up(MouseButton::Left)
+    ));
+    assert!(send_mouse(
+        &mut workspace,
+        area,
+        top,
+        MouseEventKind::ScrollDown
+    ));
+
+    press(&mut workspace, KeyCode::Char('f'));
+    type_text(&mut workspace, "Astrophysics of Galaxies");
+    press(&mut workspace, KeyCode::Enter);
+    let filtered = render(&workspace, 52, 18);
+    assert!(filtered.contains("Astrophysics of Galaxies"), "{filtered}");
+    assert!(!filtered.contains(['▐', '▕']), "{filtered}");
+
+    press(&mut workspace, KeyCode::Char('f'));
+    let _ = workspace.handle_key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
+    press(&mut workspace, KeyCode::Enter);
+    let cleared = render(&workspace, 52, 18);
+    assert!(cleared.contains('▐') && cleared.contains('▕'), "{cleared}");
+}
+
+fn scrollbar_endpoints(
+    workspace: &Workspace,
+    terminal: &mut Terminal<TestBackend>,
+) -> (Position, Position) {
+    terminal.draw(|frame| workspace.draw(frame)).unwrap();
+    let buffer = terminal.backend().buffer();
+    let x = find_label(buffer, "▐").x;
+    let mut rows = buffer
+        .area
+        .rows()
+        .map(|row| Position::new(x, row.y))
+        .filter(|&point| matches!(buffer[point].symbol(), "▐" | "▕"));
+    let first = rows.next().unwrap();
+    let last = rows.next_back().unwrap();
+    (first, last)
+}
+
+#[test]
+fn favorites_and_rank_controls_keep_the_paper_scrollbar_in_sync() {
+    let mut workspace = Workspace::default();
+    let recent = browse_galaxies(&mut workspace);
+    complete_numbered_results(&mut workspace, recent, 18, 14);
+
+    let mut terminal = Terminal::new(TestBackend::new(56, 19)).unwrap();
+    let (_, bottom) = scrollbar_endpoints(&workspace, &mut terminal);
+    let area = terminal.backend().buffer().area;
+    assert!(send_mouse(&mut workspace, area, bottom, LEFT_CLICK));
+    let selected = workspace.selected_paper().unwrap().id.clone();
+    assert!(render(&workspace, 56, 19).contains("Paper 18 is short"));
+
+    press(&mut workspace, KeyCode::Tab);
+    assert!(mouse_at(
+        &mut workspace,
+        &mut terminal,
+        "☆ Astrophysics of Galaxies",
+        LEFT_CLICK,
+    ));
+    assert!(mouse_at(
+        &mut workspace,
+        &mut terminal,
+        "Favorites",
+        LEFT_CLICK
+    ));
+    let favorites = render(&workspace, 56, 19);
+    assert!(
+        favorites.contains("★ Astrophysics of Galaxies"),
+        "{favorites}"
+    );
+    assert!(!favorites.contains(['▐', '▕']), "{favorites}");
+    assert!(workspace.take_discovery_update().is_none());
+
+    press(&mut workspace, KeyCode::Tab);
+    let (_, bottom) = scrollbar_endpoints(&workspace, &mut terminal);
+    assert_eq!(terminal.backend().buffer()[bottom].symbol(), "▐");
+    assert_eq!(workspace.selected_paper().unwrap().id, selected);
+
+    assert!(mouse_at(
+        &mut workspace,
+        &mut terminal,
+        "Recent",
+        LEFT_CLICK
+    ));
+    let popular = workspace.take_discovery_update().unwrap();
+    assert_eq!(parameter(&popular, "search_query"), "cat:astro-ph.GA");
+    complete_numbered_results(&mut workspace, popular, 18, 10);
+    let (top, _) = scrollbar_endpoints(&workspace, &mut terminal);
+    assert_eq!(terminal.backend().buffer()[top].symbol(), "▐");
+    assert!(terminal.backend().to_string().contains("Papers  1 of 18"));
+
+    assert!(mouse_at(
+        &mut workspace,
+        &mut terminal,
+        "Any date",
+        LEFT_CLICK
+    ));
+    let week = workspace.take_discovery_update().unwrap();
+    assert!(parameter(&week, "search_query").contains("submittedDate"));
+    complete(&mut workspace, week, EMPTY);
+    let filtered = render(&workspace, 56, 19);
+    assert!(filtered.contains("No papers found"), "{filtered}");
+    assert!(!filtered.contains(['▐', '▕']), "{filtered}");
+}

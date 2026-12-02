@@ -17,6 +17,7 @@ use time::OffsetDateTime;
 use crate::{
     arxiv::{Completion, Feed, FeedResults, PublicationWindow, Query, Request},
     paper::Paper,
+    scrollbar::{ListScroll, Scroll, clamp_selection},
 };
 
 use self::{
@@ -149,6 +150,7 @@ impl Discovery {
         match self.input.take() {
             Some(Input::Filter(filter)) => {
                 self.tree.set_filter(filter);
+                self.hits.get_mut().categories.scroll = ListScroll::default();
                 self.pane = Pane::Categories;
             }
             Some(Input::Search(text)) => {
@@ -169,6 +171,7 @@ impl Discovery {
     }
 
     pub(super) fn handle_key(&mut self, key: KeyEvent) -> Option<Action> {
+        self.cancel_drag();
         if self.handle_abstract_key(key) || self.handle_input(key) {
             return None;
         }
@@ -194,6 +197,28 @@ impl Discovery {
         mouse: MouseEvent,
         screen: Rect,
     ) -> (bool, Option<Action>) {
+        if self.input.is_none()
+            && let Some((pane, scroll)) = self.hits.get_mut().scrollbar(mouse, screen)
+        {
+            self.pane = pane;
+            if let Scroll::To(window) = scroll {
+                match pane {
+                    Pane::Categories => {
+                        let items = &self.hits.get_mut().categories.items;
+                        let selected = items
+                            .iter()
+                            .position(|&index| Some(index) == self.tree.cursor);
+                        let index = clamp_selection(selected.unwrap_or(window.start), &window);
+                        self.tree.cursor = items.get(index).copied();
+                    }
+                    Pane::Papers => {
+                        self.result_cursor = clamp_selection(self.result_cursor, &window)
+                    }
+                }
+            }
+            return (true, None);
+        }
+
         let Some(target) = self.hits.get_mut().target(mouse, screen) else {
             return (false, None);
         };
@@ -264,6 +289,10 @@ impl Discovery {
     fn show_category_list(&mut self, list: CategoryList) {
         self.pane = Pane::Categories;
         self.tree.show_list(list);
+    }
+
+    pub(super) fn cancel_drag(&mut self) {
+        self.hits.get_mut().cancel_drag();
     }
 
     fn begin_input(&mut self, pane: Pane) {
@@ -384,9 +413,7 @@ impl Discovery {
             Results::Idle
         };
         self.result_cursor = 0;
-        let papers = &mut self.hits.get_mut().papers;
-        papers.offset = 0;
-
+        self.hits.get_mut().papers.scroll = ListScroll::default();
         self.update = Some(Request {
             generation: self.generation,
             query,

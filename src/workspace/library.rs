@@ -1,10 +1,10 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io;
 use std::path::PathBuf;
 use std::time::Instant;
 
-use crossterm::event::KeyCode;
+use crossterm::event::{KeyCode, MouseEvent};
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Position, Rect},
@@ -17,6 +17,7 @@ use crate::conversation_storage::{CompletedTurn, ConversationStorage};
 use crate::library::{Library, ReadingPosition, SavedPaper, SavedPapers};
 use crate::math::render_prose;
 use crate::paper::{Paper, PaperId};
+use crate::scrollbar::{ListRows, ListScroll, Scroll, clamp_selection};
 use crate::theme::{ACCENT, SELECTION};
 
 use super::library_worker::{LibraryWorker, Reply, Request};
@@ -33,6 +34,11 @@ pub(super) struct Dashboard {
     saved: SavedPapers,
     selected: usize,
     visible_papers: RefCell<Vec<(Rect, usize)>>,
+    pub(super) scroll: RefCell<ListScroll>,
+
+    // Section headings occupy terminal rows without representing a paper.
+    row_papers: RefCell<Vec<Option<usize>>>,
+    showing_heading: Cell<bool>,
     loading: bool,
     pub(super) pane_save_failed: bool,
     load_error: Option<String>,
@@ -109,6 +115,15 @@ impl Dashboard {
             return None;
         }
 
+        if matches!(key, KeyCode::Up | KeyCode::Down | KeyCode::Char('j' | 'k'))
+            && self.showing_heading.replace(false)
+        {
+            if matches!(key, KeyCode::Up | KeyCode::Char('k')) {
+                self.selected = self.selected.saturating_sub(1);
+            }
+            return None;
+        }
+
         match key {
             KeyCode::Up | KeyCode::Char('k') => self.selected = self.selected.saturating_sub(1),
             KeyCode::Down | KeyCode::Char('j') => {
@@ -129,6 +144,10 @@ impl Dashboard {
     }
 
     pub(super) fn selected_paper(&self) -> Option<&Paper> {
+        if self.showing_heading.get() {
+            return None;
+        }
+
         self.saved_by_subject()
             .into_values()
             .flatten()
@@ -140,9 +159,31 @@ impl Dashboard {
         for &(area, paper_index) in self.visible_papers.get_mut().iter() {
             if area.contains(point) {
                 self.selected = paper_index;
+                self.showing_heading.set(false);
                 return;
             }
         }
+    }
+
+    pub(super) fn scroll_mouse(&mut self, mouse: MouseEvent) -> bool {
+        let Some(update) = self.scroll.get_mut().mouse(mouse) else {
+            return false;
+        };
+
+        if let Scroll::To(window) = update {
+            let row_papers = self.row_papers.get_mut();
+            let mut papers = row_papers[window.clone()].iter().flatten().copied();
+            self.showing_heading.set(false);
+            if let Some(first) = papers.next() {
+                let last = papers.next_back().unwrap_or(first);
+                self.selected = clamp_selection(self.selected, &(first..last + 1));
+            } else if let Some(&paper) = row_papers[window.start..].iter().flatten().next() {
+                // A one-line view can display a section heading by itself.
+                self.showing_heading.set(true);
+                self.selected = paper;
+            }
+        }
+        true
     }
 
     pub(super) fn remember_pane_sizes(&mut self, sizes: PaneSizes) {
@@ -285,6 +326,7 @@ impl Dashboard {
         match result {
             Ok(saved) => {
                 self.saved = saved;
+                self.showing_heading.set(false);
                 self.selected = self.selected.min(self.paper_row_count().saturating_sub(1));
                 sidebar.clamp_selection(self);
                 self.load_error = None;
@@ -299,6 +341,7 @@ impl Dashboard {
         let papers = self.saved_by_subject().into_values().flatten();
         let surviving_rows = papers.map(|entry| entry.paper.id != *id);
         self.selected = selection_after_removal(self.selected, surviving_rows);
+        self.showing_heading.set(false);
 
         self.saved.remove(id);
         // A later queued Save owns its position until its reply arrives.
@@ -307,6 +350,8 @@ impl Dashboard {
         }
 
         self.visible_papers.get_mut().clear();
+        self.scroll.get_mut().clear_geometry();
+        self.row_papers.get_mut().clear();
     }
 
     pub(super) fn load_chat(&mut self, id: &PaperId, page_count: usize, refresh: bool) {
@@ -451,8 +496,9 @@ impl Dashboard {
         }
     }
 
-    pub(super) fn draw(&self, frame: &mut Frame, area: Rect) {
+    pub(super) fn draw(&self, frame: &mut Frame, area: Rect, focused: bool) {
         self.visible_papers.borrow_mut().clear();
+        self.scroll.borrow_mut().clear_geometry();
 
         if self.loading {
             draw_empty_state(frame, area, "Loading saved papers…");
@@ -482,10 +528,10 @@ impl Dashboard {
             area
         };
 
-        self.draw_subjects(frame, list_area);
+        self.draw_subjects(frame, list_area, focused);
     }
 
-    fn draw_subjects(&self, frame: &mut Frame, area: Rect) {
+    fn draw_subjects(&self, frame: &mut Frame, area: Rect, focused: bool) {
         let mut rows = Vec::new();
         let mut row_targets = Vec::new();
         let mut selection = None;
@@ -493,7 +539,7 @@ impl Dashboard {
 
         for (subject, papers) in self.saved_by_subject() {
             rows.push(ListItem::new(Line::from(subject).fg(ACCENT).bold()));
-            row_targets.push((1, None));
+            row_targets.push(None);
 
             for entry in papers {
                 if paper_index == self.selected {
@@ -502,49 +548,53 @@ impl Dashboard {
 
                 let paper = &entry.paper;
                 let label = format!("{}  {}", paper.id, render_prose(&paper.title));
-                let item = ListItem::new(label);
-                row_targets.push((item.height(), Some(paper_index)));
+                let lines = label
+                    .lines()
+                    .take(usize::from(area.height.max(1)))
+                    .map(|line| Line::raw(line.to_owned()))
+                    .collect::<Vec<_>>();
+                let item = ListItem::new(lines);
+                row_targets.push(Some(paper_index));
                 rows.push(item);
                 paper_index += 1;
             }
         }
 
-        let list = List::new(rows)
+        let heights = ListRows::new(rows.iter().map(ListItem::height), area.height);
+        let body = heights.body(area);
+        let mut scroll = self.scroll.borrow_mut();
+        let follow_selection = selection.filter(|_| !self.showing_heading.get());
+        let window = scroll.visible_from_selection(&heights, follow_selection);
+        let selected = selection
+            .filter(|index| window.contains(index))
+            .map(|index| index - window.start);
+        if selected.is_some() {
+            self.showing_heading.set(false);
+        }
+
+        let mut y = body.y;
+        let mut visible = self.visible_papers.borrow_mut();
+        let items = rows
+            .into_iter()
+            .zip(&row_targets)
+            .skip(window.start)
+            .take(window.len())
+            .map(|(item, &paper)| {
+                let height = item.height() as u16;
+                if let Some(index) = paper {
+                    visible.push((Rect::new(body.x, y, body.width, height), index));
+                }
+                y += height;
+                item
+            });
+        let list = List::new(items)
             .highlight_symbol("▸ ")
             .highlight_style(Style::new().fg(ACCENT).bg(SELECTION));
-        let mut state = ListState::default().with_selected(selection);
-        frame.render_stateful_widget(list, area, &mut state);
+        let mut state = ListState::default().with_selected(selected);
+        frame.render_stateful_widget(list, body, &mut state);
 
-        self.record_visible_papers(area, &state, row_targets);
-    }
-
-    fn record_visible_papers(
-        &self,
-        area: Rect,
-        state: &ListState,
-        mut row_targets: Vec<(usize, Option<usize>)>,
-    ) {
-        // When the list scrolls down from offset zero, it stops at the selected item.
-        // A multiline item scrolling out can leave unused space below that item.
-        if state.offset() > 0
-            && let Some(last) = state.selected()
-        {
-            row_targets.truncate(last + 1);
-        }
-
-        let mut y = area.top();
-        let mut visible = self.visible_papers.borrow_mut();
-        for (height, paper_index) in row_targets.into_iter().skip(state.offset()) {
-            if height > usize::from(area.bottom() - y) {
-                break;
-            }
-
-            let height = height as u16;
-            if let Some(index) = paper_index {
-                visible.push((Rect::new(area.x, y, area.width, height), index));
-            }
-            y += height;
-        }
+        *self.row_papers.borrow_mut() = row_targets;
+        scroll.draw(frame, area, heights, window.start, focused);
     }
 
     fn load(&mut self) {

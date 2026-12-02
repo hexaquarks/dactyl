@@ -1,13 +1,18 @@
+use std::cell::RefCell;
+
 use crossterm::event::{Event, KeyCode, KeyModifiers, MouseButton, MouseEventKind};
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Margin, Position, Rect},
     style::Style,
     text::{Line, Span},
-    widgets::{Block, Clear, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState},
+    widgets::{Block, Clear, Paragraph},
 };
 
-use crate::theme;
+use crate::{
+    scrollbar::{ListRows, ListScroll, Scroll},
+    theme,
+};
 
 use super::keybindings::Prefix;
 
@@ -76,9 +81,14 @@ pub(super) struct ShortcutHelp {
     query: String,
     searching: bool,
     scroll: usize,
+    scrollbar: RefCell<ListScroll>,
 }
 
 impl ShortcutHelp {
+    pub(super) fn cancel_drag(&mut self) {
+        self.scrollbar.get_mut().cancel_drag();
+    }
+
     fn shortcut_lines(&self, width: u16) -> Vec<Line<'static>> {
         let query = self.query.to_lowercase();
         let key_width = KEY_COLUMN_WIDTH.min(usize::from(width / 2));
@@ -157,6 +167,17 @@ impl ShortcutHelp {
         let limit = self.shortcut_scroll_limit(content);
         self.scroll = self.scroll.min(limit);
 
+        if let Event::Key(_) = event {
+            self.scrollbar.get_mut().cancel_drag();
+        } else if let Event::Mouse(mouse) = event
+            && let Some(update) = self.scrollbar.get_mut().mouse(mouse)
+        {
+            if let Scroll::To(window) = update {
+                self.scroll = window.start;
+            }
+            return false;
+        }
+
         if let Event::Key(key) = event
             && self.searching
         {
@@ -232,26 +253,26 @@ impl ShortcutHelp {
         };
         frame.render_widget(Paragraph::new(search_text).style(theme::muted()), search);
 
-        let limit = self.shortcut_scroll_limit(content);
-        let scroll = self.scroll.min(limit);
-        frame.render_widget(
-            Paragraph::new(self.shortcut_lines(content.width)).scroll((scroll as u16, 0)),
-            content,
-        );
+        let lines = self.shortcut_lines(content.width);
+        let rows = ListRows::single_lines(lines.len(), content.height);
+        let body = rows.body(content);
+        let scroll = self
+            .scroll
+            .min(lines.len().saturating_sub(usize::from(content.height)));
+        let lines = if body.width == content.width {
+            lines
+        } else {
+            self.shortcut_lines(body.width)
+        };
+        frame.render_widget(Paragraph::new(lines).scroll((scroll as u16, 0)), body);
+        self.scrollbar
+            .borrow_mut()
+            .draw(frame, content, rows, scroll, true);
         let hint = if self.searching {
             "Enter Apply   Esc Clear"
         } else {
             "/ Search   ↑/↓ Scroll   Esc Close"
         };
         frame.render_widget(Paragraph::new(hint).style(theme::muted()), footer);
-
-        if limit > 0 && !content.is_empty() {
-            let mut state = ScrollbarState::new(limit + 1).position(scroll);
-            frame.render_stateful_widget(
-                Scrollbar::new(ScrollbarOrientation::VerticalRight),
-                Rect::new(area.right().saturating_sub(1), content.y, 1, content.height),
-                &mut state,
-            );
-        }
     }
 }
