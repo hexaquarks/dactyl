@@ -33,6 +33,13 @@ def notify(method, **params):
     emit(method=method, params=params)
 
 
+def wait_for_release(name):
+    deadline = time.monotonic() + GATE_TIMEOUT_SECONDS
+    while not (DIRECTORY / name).exists():
+        assert time.monotonic() < deadline, f"fixture {name} did not arrive"
+        time.sleep(GATE_POLL_SECONDS)
+
+
 def turn_reply(turn):
     assert turn["method"] == "turn/start"
     params = turn["params"]
@@ -46,6 +53,9 @@ def turn_reply(turn):
 
     respond(turn, turn={"id": TURN_ID, "status": "inProgress", "items": []})
     scope = {"threadId": THREAD_ID, "turnId": TURN_ID}
+
+    if (DIRECTORY / "rejection-gate").exists():
+        wait_for_release("reject-release")
 
     if (DIRECTORY / "rejected-session").exists():
         notify(
@@ -68,8 +78,10 @@ def turn_reply(turn):
     if (DIRECTORY / "invalid-page").exists():
         page += 100
     partial = "The peak is 500 nanometers" if "What peak did they measure?" in prompt else PARTIAL
+    first_text_gate = (DIRECTORY / "first-text-gate").exists()
+    answer_text = f"# {partial}." if first_text_gate else f"{partial}."
     answer = json.dumps(
-        {"passages": [{"text": f"{partial}.", "pages": [page]}], "evidence_limit": ""},
+        {"passages": [{"text": answer_text, "pages": [page]}], "evidence_limit": ""},
         separators=(",", ":"),
     )
     if (DIRECTORY / "malformed").exists():
@@ -77,13 +89,22 @@ def turn_reply(turn):
     split = answer.find(partial) + len(partial) if partial in answer else len(answer)
     item = {"type": "agentMessage", "id": ITEM_ID, "phase": "final_answer"}
     notify("item/started", item={**item, "text": ""}, **scope)
-    notify("item/agentMessage/delta", itemId=ITEM_ID, delta=answer[:split], **scope)
+
+    start = 0
+    if first_text_gate:
+        start = answer.index(partial)
+        heading_start = start - len("# ")
+        notify("item/agentMessage/delta", itemId=ITEM_ID, delta=answer[:heading_start], **scope)
+        (DIRECTORY / "structural-delta").touch()
+        wait_for_release("heading-release")
+        notify("item/agentMessage/delta", itemId=ITEM_ID, delta=answer[heading_start:start], **scope)
+        (DIRECTORY / "heading-delta").touch()
+        wait_for_release("first-text-release")
+
+    notify("item/agentMessage/delta", itemId=ITEM_ID, delta=answer[start:split], **scope)
 
     if (DIRECTORY / "gate").exists():
-        deadline = time.monotonic() + GATE_TIMEOUT_SECONDS
-        while not (DIRECTORY / "release").exists():
-            assert time.monotonic() < deadline, "fixture release did not arrive"
-            time.sleep(GATE_POLL_SECONDS)
+        wait_for_release("release")
 
     notify("item/agentMessage/delta", itemId=ITEM_ID, delta=answer[split:], **scope)
     notify("item/completed", item={**item, "text": answer}, **scope)

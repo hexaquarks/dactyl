@@ -225,12 +225,24 @@ impl Workspace {
             self.load_reader_chat(reader_changed);
         }
         let assistant_changed = self.poll_assistant();
+        let thinking_changed = self.assistant.advance_thinking(now) && self.chat_feedback_visible();
 
         dashboard_changed
             || preview_changed
             || reader_changed
             || graphics_changed
             || assistant_changed
+            || thinking_changed
+    }
+
+    fn chat_feedback_visible(&self) -> bool {
+        if self.notes.visible {
+            return false;
+        }
+
+        let chat = self.workspace_layout(self.screen.get()).chat;
+        // The feedback needs a row in addition to the composer.
+        chat.width > 0 && chat.height > 1
     }
 
     fn poll_library(&mut self) -> bool {

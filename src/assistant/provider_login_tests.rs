@@ -707,7 +707,7 @@ fn native_http_streams_show_text_while_the_completion_is_held() {
             .unwrap();
         let screen = terminal.backend().to_string();
         assert!(
-            screen.contains("The peak is 500") && screen.contains("Waiting for reply"),
+            screen.contains("The peak is 500") && screen.contains("Streaming"),
             "{screen}"
         );
         assert!(!screen.contains("[PDF p. 1]"), "{screen}");

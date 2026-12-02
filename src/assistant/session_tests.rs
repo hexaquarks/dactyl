@@ -134,7 +134,8 @@ fn a_pending_delta_renders_before_completion_and_disappears_on_switch() {
         .unwrap();
     let screen = terminal.backend().to_string();
     assert!(screen.contains("A telescope saw 10 photons"), "{screen}");
-    assert!(screen.contains("Waiting for reply"), "{screen}");
+    assert!(screen.contains("Streaming"), "{screen}");
+    assert!(!screen.contains("Thinking"), "{screen}");
     assert!(assistant.turns().is_empty());
 
     updates.clear();
@@ -830,7 +831,7 @@ fn a_submitted_question_appears_in_history_and_cancel_restores_the_draft() {
     let pending = terminal.backend().to_string();
     assert!(pending.contains("> q"));
     assert!(!pending.contains("› q"));
-    assert!(pending.contains("Waiting for reply"));
+    assert!(pending.contains("Thinking"));
 
     key(&mut assistant, paper, KeyCode::Esc, KeyModifiers::NONE);
     terminal

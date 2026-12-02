@@ -4,13 +4,30 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import shutil
 import subprocess
 import tempfile
 import time
 
-from pdf_terminal import PAPER_ID, ROOT, TIMEOUT, build_fixture_runner, create_profile, terminal_environment
+from pdf_terminal import (
+    FOCUS_PDF,
+    FRAME_END,
+    KITTY_COMMAND,
+    KITTY_PLACEHOLDER,
+    KITTY_REPLY,
+    LEAVE_SCREEN,
+    PAPER_ID,
+    PROBE,
+    RIGHT,
+    ROOT,
+    TIMEOUT,
+    build_fixture_runner,
+    create_profile,
+    run_in_pty,
+    terminal_environment,
+)
 
 
 SCREEN_POLL_SECONDS = 0.05
@@ -20,8 +37,11 @@ SECOND_TITLE = "Second paper version"
 QUESTION = "What did the detector see?"
 PARTIAL = "The fixture reports ten photons"
 CITATION = "[PDF p. 1]"
-WAITING = "Waiting for reply"
+THINKING = "Thinking"
+STREAMING = "Streaming"
 NAVIGATION_QUESTION = "Can I browse while this is pending?"
+BRAILLE_GLYPH = re.compile(r"[\u2801-\u28ff]")
+MIN_SPINNER_UPDATES = 4
 
 
 def add_second_version(profile, first_record):
@@ -47,6 +67,19 @@ def codex_fixture(directory):
     shutil.copyfile(ROOT / "tests/fixtures/assistant/codex_app_server.py", directory / "codex_app_server.py")
 
 
+def fixture_environment(directory, terminal):
+    environment = terminal_environment(terminal)
+    for name in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "CODEX_API_KEY"):
+        environment.pop(name, None)
+    for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
+        environment[name] = "http://127.0.0.1:9"
+    environment.pop("NO_PROXY", None)
+    environment.pop("no_proxy", None)
+    environment["CODEX_HOME"] = str(directory / "codex-home")
+    environment["PATH"] = os.pathsep.join([str(directory), environment["PATH"]])
+    return environment
+
+
 def stream_in_terminal(binary, directory, capture_directory):
     profile = directory / "profile"
     first_record = create_profile(profile)
@@ -56,16 +89,7 @@ def stream_in_terminal(binary, directory, capture_directory):
     release = directory / "release"
     invalid_page = directory / "invalid-page"
     socket = directory / "terminal.sock"
-
-    environment = terminal_environment("xterm-256color")
-    for name in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "CODEX_API_KEY"):
-        environment.pop(name, None)
-    for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
-        environment[name] = "http://127.0.0.1:9"
-    environment.pop("NO_PROXY", None)
-    environment.pop("no_proxy", None)
-    environment["CODEX_HOME"] = str(directory / "codex-home")
-    environment["PATH"] = os.pathsep.join([str(directory), environment["PATH"]])
+    environment = fixture_environment(directory, "xterm-256color")
 
     def tmux(*arguments, check=True):
         return subprocess.run(
@@ -87,7 +111,7 @@ def stream_in_terminal(binary, directory, capture_directory):
         while time.monotonic() < deadline:
             screen = tmux("capture-pane", "-pt", "stream")
             if all(text in screen for text in visible) and all(text not in screen for text in absent):
-                return
+                return screen
 
             time.sleep(SCREEN_POLL_SECONDS)
 
@@ -97,6 +121,22 @@ def stream_in_terminal(binary, directory, capture_directory):
         if capture_directory is not None:
             frame = tmux("capture-pane", "-ept", "stream")
             (capture_directory / f"{name}.ansi").write_text(frame)
+
+    def wait_for_thinking_frame_after(delta_file, previous_screen):
+        def marker(screen):
+            line = next(line for line in screen.splitlines() if THINKING in line)
+            return line.split(THINKING)[0]
+
+        previous_marker = marker(previous_screen)
+        deadline = time.monotonic() + TIMEOUT
+        while time.monotonic() < deadline:
+            screen = expect(THINKING, absent=(PARTIAL, STREAMING, CITATION))
+            if delta_file.exists() and marker(screen) != previous_marker:
+                return screen
+
+            time.sleep(SCREEN_POLL_SECONDS)
+
+        raise AssertionError(f"Thinking stopped after fixture delta {delta_file.name}")
 
     try:
         launch = shlex.join([str(binary), str(profile)])
@@ -110,26 +150,64 @@ def stream_in_terminal(binary, directory, capture_directory):
         capture("question")
 
         gate.touch()
+        (directory / "first-text-gate").touch()
+        submitted = time.monotonic()
         press("Enter")
-        expect(PARTIAL, WAITING, absent=(CITATION,))
+        first = expect(THINKING, QUESTION, absent=(PARTIAL, STREAMING, CITATION))
+        first_visible_ms = (time.monotonic() - submitted) * 1000
+        capture("thinking")
+
+        after_structure = wait_for_thinking_frame_after(directory / "structural-delta", first)
+        capture("thinking-next")
+
+        (directory / "heading-release").touch()
+        wait_for_thinking_frame_after(directory / "heading-delta", after_structure)
+        navigation_started = time.monotonic()
+        press("C-x", "p", "PageDown")
+        expect("Page 2 / 2", THINKING, absent=(PARTIAL, STREAMING))
+        navigation_ms = (time.monotonic() - navigation_started) * 1000
+        print(f"Detached tmux submit to Thinking: {first_visible_ms:.0f} ms; pending page turn: {navigation_ms:.0f} ms")
+        press("PageUp")
+        expect("Page 1 / 2", THINKING)
+        press("C-j", "Escape")
+        expect("Request cancelled.", f"› {QUESTION}", absent=(THINKING, STREAMING, PARTIAL))
+        capture("thinking-cancelled")
+
+        press("Enter")
+        expect(THINKING, absent=("Request cancelled.", PARTIAL))
+        (directory / "first-text-release").touch()
+        expect(PARTIAL, STREAMING, absent=(THINKING, CITATION))
         assert not release.exists()
         capture("streaming")
 
         press("Escape")
-        expect("Request cancelled.", f"› {QUESTION}", absent=(PARTIAL, WAITING, CITATION))
+        expect("Request cancelled.", f"› {QUESTION}", absent=(PARTIAL, THINKING, STREAMING, CITATION))
         release.touch()
         capture("cancelled")
 
+        (directory / "rejected-session").touch()
+        (directory / "rejection-gate").touch()
+        press("Enter")
+        expect(THINKING, absent=(PARTIAL, STREAMING))
+        (directory / "reject-release").touch()
+        expect("Codex sign-in rejected.", f"› {QUESTION}", absent=(THINKING, STREAMING, PARTIAL))
+        capture("thinking-failed")
+        (directory / "rejected-session").unlink()
+        (directory / "rejection-gate").unlink()
+
         invalid_page.touch()
         press("Enter")
-        expect("invalid reply or", "page reference.", f"› {QUESTION}", absent=(PARTIAL, WAITING, CITATION))
+        expect("invalid reply or", "page reference.", f"› {QUESTION}", absent=(PARTIAL, THINKING, STREAMING, CITATION))
         invalid_page.unlink()
         release.unlink()
+        (directory / "first-text-release").unlink()
 
         press("Enter")
-        expect(PARTIAL, WAITING, absent=(CITATION,))
+        expect(THINKING, absent=(PARTIAL, STREAMING))
+        (directory / "first-text-release").touch()
+        expect(PARTIAL, STREAMING, absent=(THINKING, CITATION))
         release.touch()
-        expect(f"{PARTIAL}.", CITATION, absent=(WAITING,))
+        expect(f"{PARTIAL}.", CITATION, absent=(THINKING, STREAMING))
         capture("finalized")
 
         for question in (
@@ -140,36 +218,80 @@ def stream_in_terminal(binary, directory, capture_directory):
         ):
             type_text(question)
             press("Enter")
-            expect(f"> {question}", CITATION, absent=(WAITING,))
+            expect(f"> {question}", CITATION, absent=(THINKING, STREAMING))
 
         release.unlink()
         type_text(NAVIGATION_QUESTION)
         press("Enter")
-        expect(NAVIGATION_QUESTION, WAITING, absent=(f"> {QUESTION}",))
+        expect(NAVIGATION_QUESTION, STREAMING, absent=(f"> {QUESTION}", THINKING))
         # Two viewport heights reach the first turn even with blank lines between turns.
         press(*(["Up"] * (2 * TERMINAL_ROWS)))
-        expect(f"> {QUESTION}", WAITING, absent=(NAVIGATION_QUESTION,))
+        expect(f"> {QUESTION}", STREAMING, absent=(NAVIGATION_QUESTION, THINKING))
         capture("pending-history")
 
         press("C-x", "p", "PageDown")
-        expect("Page 2 / 2", WAITING)
+        expect("Page 2 / 2", STREAMING)
         press("C-j", "Escape")
-        expect("Request cancelled.", f"› {NAVIGATION_QUESTION}", absent=(WAITING,))
+        expect("Request cancelled.", f"› {NAVIGATION_QUESTION}", absent=(THINKING, STREAMING))
         capture("navigation-cancelled")
 
         press("C-x", "p", "PageUp")
         expect("Page 1 / 2")
 
         press("C-j", "Enter")
-        expect(NAVIGATION_QUESTION, WAITING)
+        expect(NAVIGATION_QUESTION, STREAMING)
         press("C-x", "p", "Escape")
-        expect(TITLE, SECOND_TITLE, absent=(PARTIAL, WAITING, CITATION))
+        expect(TITLE, SECOND_TITLE, absent=(PARTIAL, THINKING, STREAMING, CITATION))
         press("Down", "Enter")
-        expect("Page 1 / 2", SECOND_TITLE, absent=(PARTIAL, WAITING, CITATION, NAVIGATION_QUESTION))
+        expect("Page 1 / 2", SECOND_TITLE, absent=(PARTIAL, THINKING, STREAMING, CITATION, NAVIGATION_QUESTION))
         release.touch()
         capture("switched")
     finally:
         tmux("kill-server", check=False)
+
+
+def thinking_keeps_the_pdf_pixels_steady(binary, directory, capture_directory):
+    directory.mkdir()
+    profile = directory / "profile"
+    create_profile(profile)
+    codex_fixture(directory)
+    (directory / "first-text-gate").touch()
+    environment = fixture_environment(directory, "xterm-kitty")
+
+    def has_animation_frames(data):
+        glyphs = BRAILLE_GLYPH.findall(data.decode(errors="replace"))
+        return data.endswith(FRAME_END) and len(glyphs) >= MIN_SPINNER_UPDATES
+
+    with run_in_pty([binary, profile], environment, rows=24, columns=132) as (terminal, process):
+        terminal.wait(PROBE)
+        terminal.send(KITTY_REPLY)
+        terminal.wait(TITLE.encode())
+        terminal.send(FOCUS_PDF + b"\r")
+        terminal.image()
+
+        terminal.send(b"\x0a" + QUESTION.encode() + b"\r")
+        terminal.wait(THINKING.encode())
+
+        # Observe several synchronized frames while the first readable text remains gated.
+        updates = terminal.wait(has_animation_frames)
+        glyphs = BRAILLE_GLYPH.findall(updates.decode())
+        assert len(set(glyphs)) >= MIN_SPINNER_UPDATES
+        assert (directory / "structural-delta").exists()
+        assert KITTY_COMMAND.search(updates) is None
+        assert KITTY_PLACEHOLDER not in updates
+
+        if capture_directory is not None:
+            (capture_directory / "thinking-kitty-wire.bin").write_bytes(updates)
+
+        print(f"Kitty PTY: {len(glyphs)} spinner updates, {len(updates)} bytes, no PDF updates")
+
+        terminal.send(b"\x1b")
+        terminal.wait(b"Request cancelled.")
+        terminal.send(FOCUS_PDF + b"q")
+        terminal.wait(b"Quit & discard")
+        terminal.send(RIGHT + b"\r")
+        terminal.wait(LEAVE_SCREEN)
+        assert process.wait(timeout=TIMEOUT) == 0
 
 
 if __name__ == "__main__":
@@ -181,6 +303,8 @@ if __name__ == "__main__":
 
     with tempfile.TemporaryDirectory(prefix="dactyl-stream-", dir="/tmp") as temporary:
         directory = Path(temporary)
-        stream_in_terminal(build_fixture_runner(directory), directory, args.capture_dir)
+        binary = build_fixture_runner(directory)
+        stream_in_terminal(binary, directory, args.capture_dir)
+        thinking_keeps_the_pdf_pixels_steady(binary, directory / "kitty", args.capture_dir)
 
     print("Detached tmux verified Codex streaming, transcript navigation, focus, cancel, citations, and paper isolation.")
