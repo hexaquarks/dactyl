@@ -82,7 +82,8 @@ fn scroll_keeps_source_position_on_resize_and_reverses_across_the_seam() {
     assert_eq!(seam.position.page, 1);
     assert_eq!(seam.slices.len(), 2);
     assert_eq!((seam.slices[0].skip, seam.slices[0].rows), (11, 3));
-    assert_eq!((seam.slices[1].top, seam.slices[1].rows), (3, 3));
+    assert_eq!((seam.slices[1].top, seam.slices[1].rows), (4, 2));
+    assert!(seam.hit(VIEWPORT, Position::new(0, 3)).is_none());
 
     let next = layout.scroll(position, 3);
     assert_eq!(next.page, 2);
@@ -100,6 +101,64 @@ fn scroll_keeps_source_position_on_resize_and_reverses_across_the_seam() {
     assert_eq!(resized.position.page, position.page);
     assert_eq!(resized.position.pdf_scroll_row, 5);
     assert_eq!(layout.viewport(position).position, position);
+}
+
+#[test]
+fn page_gutters_only_separate_visible_physical_pages() {
+    let cell = FontSize::new(10, 20);
+    let area = Size::new(20, 10);
+    let short_page = crate::pdf::PageDimensions {
+        height_over_width: 0.25,
+    };
+    let layout = DocumentLayout::new(area, cell, &[short_page; 3], Zoom::default(), false);
+    let first = ReadingPosition::default();
+
+    let viewport = layout.viewport(first);
+    let placements: Vec<_> = viewport
+        .slices
+        .iter()
+        .map(|slice| (slice.key.page, slice.top, slice.rows))
+        .collect();
+    assert_eq!(placements, [(1, 0, 3), (2, 4, 3), (3, 8, 2)]);
+
+    let last = layout.scroll(first, i32::MAX);
+    let viewport = layout.viewport(last);
+    assert_eq!((last.page, last.pdf_scroll_row), (3, 0));
+    assert_eq!(viewport.slices.len(), 1);
+    assert_eq!((viewport.slices[0].top, viewport.slices[0].rows), (0, 3));
+
+    let short_view = Size::new(area.width, 4);
+    let layout = DocumentLayout::new(short_view, cell, &[short_page; 2], Zoom::default(), false);
+    assert_eq!(layout.viewport(first).slices.len(), 1);
+
+    let next_row = layout.scroll(first, 1);
+    let viewport = layout.viewport(next_row);
+    assert_eq!(viewport.slices.len(), 2);
+    assert_eq!((viewport.slices[1].top, viewport.slices[1].rows), (3, 1));
+
+    let single = DocumentLayout::new(area, cell, &[short_page], Zoom::default(), false);
+    let viewport = single.viewport(first);
+    assert_eq!(viewport.slices.len(), 1);
+    assert_eq!((viewport.slices[0].top, viewport.slices[0].rows), (0, 3));
+}
+
+#[test]
+fn lower_page_keeps_its_pointer_anchor_across_a_gutter() {
+    let pdf = load_fixture();
+    let cell = FontSize::new(10, 20);
+    let dimensions = pdf.document.dimensions();
+    let area = VIEWPORT.as_size();
+    let mut layout = DocumentLayout::new(area, cell, dimensions, Zoom::default(), false);
+    let position = layout.scroll(ReadingPosition::default(), 11);
+    let pointer = Position::new(10, 4);
+    let hit = layout.viewport(position).hit(VIEWPORT, pointer).unwrap();
+    assert_eq!(hit.key.page, 2);
+    assert_eq!(layout.anchor_at(hit, pointer), position);
+
+    let mut zoomed = DocumentLayout::new(area, cell, dimensions, Zoom::Percent(140), false);
+    let anchored = zoomed.anchor_at(hit, pointer);
+    let new_hit = zoomed.viewport(anchored).hit(VIEWPORT, pointer).unwrap();
+    assert!(hit.still_under(new_hit));
 }
 
 #[test]
@@ -130,7 +189,7 @@ fn magnified_pan_reaches_either_edge_and_keeps_both_sides_of_the_seam_aligned() 
             assert_eq!(slice.area(VIEWPORT).width, VIEWPORT.width);
         }
         assert_eq!((upper.skip, upper.rows), (grid.height - 1, 1));
-        assert_eq!((lower.skip, lower.top), (0, 1));
+        assert_eq!((lower.skip, lower.top), (0, 2));
 
         let next = layout.scroll(position, 1);
         assert_eq!((next.page, next.pdf_scroll_row), (2, 0));
@@ -300,6 +359,12 @@ fn fallback_draws_both_image_only_pages_in_one_frame() {
         panic!("Missing red page")
     };
     assert!(red > green && red > blue, "Wrong upper page color");
+
+    for column in 0..VIEWPORT.width {
+        let cell = &buffer[(column, 3)];
+        assert_eq!(cell.symbol(), " ");
+        assert_eq!(cell.bg, Color::Reset);
+    }
 
     let Color::Rgb(red, green, blue) = buffer[(9, 4)].bg else {
         panic!("Missing green page")

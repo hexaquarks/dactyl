@@ -11,6 +11,7 @@ use super::{raster::MAX_IMAGE_EDGE_PIXELS, terminal::coordinate_limit};
 const FIT_WIDTH_PERCENT: u16 = 100;
 const MAX_ZOOM_PERCENT: u16 = 300;
 const ZOOM_STEP_PERCENT: u16 = 20;
+const PAGE_GUTTER_ROWS: u64 = 1;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Zoom {
@@ -31,11 +32,14 @@ pub(super) struct DocumentLayout {
     left_fraction: f64,
     crop_in_worker: bool,
     pages: Vec<PageLayout>,
-    last_top: u64,
+    last_content_top: u64,
+    last_display_top: u64,
 }
 
 struct PageLayout {
-    top: u64,
+    // Scroll and saved positions count only physical page rows.
+    content_top: u64,
+    display_top: u64,
     size: Size,
     percent: u16,
     fit_percent: u16,
@@ -129,21 +133,26 @@ impl DocumentLayout {
         zoom: Zoom,
         crop_in_worker: bool,
     ) -> Self {
-        let mut top = 0;
+        let mut content_top = 0;
         let pages: Vec<_> = pages
             .iter()
-            .map(|dimensions| {
-                let page = PageLayout::new(top, area, font, *dimensions, zoom);
-                top += u64::from(page.size.height);
+            .enumerate()
+            .map(|(index, dimensions)| {
+                let display_top = content_top + index as u64 * PAGE_GUTTER_ROWS;
+                let page = PageLayout::new(content_top, display_top, area, font, *dimensions, zoom);
+                content_top += u64::from(page.size.height);
 
                 page
             })
             .collect();
 
-        let final_page_top = pages.last().map_or(0, |page| page.top);
-        let last_top = top
+        let final_page_top = pages.last().map_or(0, |page| page.content_top);
+        let last_content_top = content_top
             .saturating_sub(u64::from(area.height))
             .max(final_page_top);
+        let gutter_rows = pages
+            .last()
+            .map_or(0, |page| page.display_top - page.content_top);
 
         Self {
             area,
@@ -151,32 +160,35 @@ impl DocumentLayout {
             left_fraction: 0.0,
             crop_in_worker,
             pages,
-            last_top,
+            last_content_top,
+            last_display_top: last_content_top + gutter_rows,
         }
     }
 
     pub(super) fn scroll(&self, position: ReadingPosition, rows: i32) -> ReadingPosition {
         let target = self
-            .offset(position)
+            .content_offset(position)
             .saturating_add_signed(i64::from(rows))
-            .min(self.last_top);
+            .min(self.last_content_top);
 
-        self.position_at(target)
+        self.position_at(target, |page| page.content_top)
     }
 
     pub(super) fn viewport(&self, position: ReadingPosition) -> Viewport {
-        let offset = self.offset(position);
-        let position = self.position_at(offset);
-        let bottom = offset + u64::from(self.area.height);
+        let content_offset = self.content_offset(position);
+        let position = self.position_at(content_offset, |page| page.content_top);
+        let first_page = &self.pages[position.page - 1];
+        let display_offset = first_page.display_top + u64::from(position.pdf_scroll_row);
+        let bottom = display_offset + u64::from(self.area.height);
         let mut slices = Vec::new();
 
         for (index, page) in self.pages.iter().enumerate().skip(position.page - 1) {
-            if page.top >= bottom {
+            if page.display_top >= bottom {
                 break;
             }
 
-            let top = page.top.max(offset);
-            let end = (page.top + u64::from(page.size.height)).min(bottom);
+            let top = page.display_top.max(display_offset);
+            let end = (page.display_top + u64::from(page.size.height)).min(bottom);
             slices.push(PageSlice {
                 key: self.page_key(index, page),
                 left: if self.crop_in_worker {
@@ -184,17 +196,16 @@ impl DocumentLayout {
                 } else {
                     self.left_column(page)
                 },
-                top: (top - offset) as u16,
-                skip: (top - page.top) as u16,
+                top: (top - display_offset) as u16,
+                skip: (top - page.display_top) as u16,
                 rows: (end - top) as u16,
             });
         }
 
-        let percent = self.pages[position.page - 1].percent;
         Viewport {
             size: self.area,
             position,
-            percent,
+            percent: first_page.percent,
             slices,
         }
     }
@@ -256,14 +267,14 @@ impl DocumentLayout {
         let max_left = page.size.width.saturating_sub(self.area.width);
         let left = cell.x.saturating_sub(pointer.x).min(max_left);
 
-        let top = (page.top + u64::from(cell.y)).saturating_sub(u64::from(pointer.y));
-        (i32::from(left), top.min(self.last_top))
+        let top = (page.display_top + u64::from(cell.y)).saturating_sub(u64::from(pointer.y));
+        (i32::from(left), top.min(self.last_display_top))
     }
 
     pub(super) fn anchor_at(&mut self, hit: PageHit, pointer: Position) -> ReadingPosition {
         let (left, top) = self.anchored_offsets(hit, pointer);
         self.set_left_column(hit.key.page, left);
-        self.position_at(top)
+        self.position_at(top, |page| page.display_top)
     }
 
     pub(super) fn begin_drag(&self, hit: PageHit, area: Rect, point: Position) -> Option<PageDrag> {
@@ -279,8 +290,8 @@ impl DocumentLayout {
         // Include the starting seam so reversing a drag can bring it back.
         // Within a single page, stop when its near or far edge reaches the viewport.
         let vertical_bounds = if page.size.height > self.area.height {
-            let last = page.top + u64::from(page.size.height - self.area.height);
-            page.top.min(top)..=last.max(top)
+            let last = page.display_top + u64::from(page.size.height - self.area.height);
+            page.display_top.min(top)..=last.max(top)
         } else {
             top..=top
         };
@@ -312,7 +323,7 @@ impl DocumentLayout {
             .top
             .saturating_add_signed(rows)
             .clamp(*drag.vertical_bounds.start(), *drag.vertical_bounds.end());
-        Some(self.position_at(drag.top))
+        Some(self.position_at(drag.top, |page| page.display_top))
     }
 
     pub(super) fn pan(&mut self, page_number: usize, columns: i32) {
@@ -342,7 +353,7 @@ impl DocumentLayout {
         self.left_fraction = f64::from(self.left_column(page)) / f64::from(page.size.width);
     }
 
-    fn offset(&self, position: ReadingPosition) -> u64 {
+    fn content_offset(&self, position: ReadingPosition) -> u64 {
         let page_index = position.page.clamp(1, self.pages.len()) - 1;
         let page = &self.pages[page_index];
         let page_rows = u64::from(page.size.height);
@@ -353,17 +364,22 @@ impl DocumentLayout {
             local = (local * page_rows).div_euclid(u64::from(position.pdf_scroll_page_rows));
         }
 
-        (page.top + local.min(page_rows - 1)).min(self.last_top)
+        (page.content_top + local.min(page_rows - 1)).min(self.last_content_top)
     }
 
-    fn position_at(&self, offset: u64) -> ReadingPosition {
-        let index = self.pages.partition_point(|page| page.top <= offset) - 1;
+    fn position_at(&self, offset: u64, page_top: impl Fn(&PageLayout) -> u64) -> ReadingPosition {
+        let index = self.pages.partition_point(|page| page_top(page) <= offset) - 1;
         let page = &self.pages[index];
+        let page_rows = u64::from(page.size.height);
+
+        // A pointer anchor can land on the gutter. Keep the preceding page's
+        // last row visible so the viewport and saved position start on paper.
+        let row = (offset - page_top(page)).min(page_rows - 1);
 
         ReadingPosition {
             page: index + 1,
-            pdf_scroll_row: (offset - page.top) as u32,
-            pdf_scroll_page_rows: u32::from(page.size.height),
+            pdf_scroll_row: row as u32,
+            pdf_scroll_page_rows: page_rows as u32,
         }
     }
 }
@@ -388,7 +404,14 @@ impl PageSlice {
 }
 
 impl PageLayout {
-    fn new(top: u64, area: Size, font: FontSize, page: PageDimensions, zoom: Zoom) -> Self {
+    fn new(
+        content_top: u64,
+        display_top: u64,
+        area: Size,
+        font: FontSize,
+        page: PageDimensions,
+        zoom: Zoom,
+    ) -> Self {
         let rows_per_column =
             page.height_over_width * f64::from(font.width) / f64::from(font.height);
         let grid_limit = coordinate_limit();
@@ -424,7 +447,8 @@ impl PageLayout {
         let height = ((f64::from(width) * rows_per_column).ceil() as u16).clamp(1, max_rows);
 
         Self {
-            top,
+            content_top,
+            display_top,
             size: Size::new(width, height),
             percent,
             fit_percent,
