@@ -280,6 +280,10 @@ impl PageGraphics {
         }
     }
 
+    pub(crate) fn is_occluded(&self) -> bool {
+        self.occluded
+    }
+
     /// Draw all visible page slices together. A cold page never partially replaces a frame.
     pub(crate) fn draw(
         &mut self,
@@ -326,12 +330,14 @@ impl PageGraphics {
 
         self.keep_pages(&candidates);
 
+        let status = self.paint_displayed(frame, area);
         if self.can_retry {
+            self.painted_area = Rect::ZERO;
             self.end_drag();
             return GraphicsStatus::Failed;
         }
 
-        self.paint_displayed(frame, area)
+        status
     }
 
     fn paint_displayed(&mut self, frame: &mut Frame, area: Rect) -> GraphicsStatus {

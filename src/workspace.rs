@@ -7,6 +7,7 @@ mod library_worker;
 mod notes;
 mod pane_navigation;
 mod pane_sizes;
+mod pdf_loading;
 mod pdf_loads;
 mod reader;
 mod shortcut_help;
@@ -60,6 +61,7 @@ pub struct Workspace {
     discovery: discovery::Discovery,
     reader: Option<reader::Reader>,
     pdf_loads: Option<PdfLoads>,
+    pdf_loading: pdf_loading::PdfLoading,
     graphics: RefCell<PageGraphics>,
     assistant: Assistant,
     notes: Notes,
@@ -86,6 +88,7 @@ impl Default for Workspace {
             discovery: discovery::Discovery::default(),
             reader: None,
             pdf_loads: None,
+            pdf_loading: pdf_loading::PdfLoading::default(),
             graphics: RefCell::default(),
             assistant: Assistant::default(),
             notes: Notes::default(),
@@ -246,6 +249,7 @@ impl Workspace {
             || graphics_changed
             || assistant_changed
             || thinking_changed
+            || self.pdf_loading.needs_redraw(now)
     }
 
     fn chat_feedback_visible(&self) -> bool {
@@ -363,7 +367,9 @@ impl Workspace {
             self.focus.set(self.last_work_pane);
         }
 
+        self.pdf_loading.begin_frame(Instant::now());
         view::draw(frame, self);
+        self.pdf_loading.end_frame();
     }
 
     fn overlay_open(&self) -> bool {

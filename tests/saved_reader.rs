@@ -887,13 +887,22 @@ fn wait_for_screen(workspace: &mut Workspace, expected: &str) {
 }
 
 fn wait_until_screen(workspace: &mut Workspace, ready: impl Fn(&str) -> bool) {
+    wait_until_screen_at(workspace, SCREEN_WIDTH, SCREEN_HEIGHT, ready);
+}
+
+fn wait_until_screen_at(
+    workspace: &mut Workspace,
+    width: u16,
+    height: u16,
+    ready: impl Fn(&str) -> bool,
+) -> String {
     let deadline = Instant::now() + WAIT_FOR_WORKER;
 
     loop {
         workspace.poll();
-        let screen = render(workspace);
+        let screen = render_at(workspace, width, height);
         if ready(&screen) {
-            return;
+            return screen;
         }
 
         assert!(Instant::now() < deadline, "Unexpected screen:\n{screen}");
@@ -912,9 +921,34 @@ fn a_held_download_shows_progress_until_original_pixels_arrive() {
     let (_, connection) = server.accept();
     wait_for_screen(&mut workspace, "Downloading PDF");
 
+    let screen = wait_until_screen_at(&mut workspace, 124, 28, |screen| {
+        screen.chars().any(is_pdf_spinner)
+    });
+    let rows: Vec<_> = screen.lines().collect();
+    let spinner = rows
+        .iter()
+        .enumerate()
+        .find_map(|(row, cells)| {
+            cells
+                .chars()
+                .position(is_pdf_spinner)
+                .map(|column| (row, column))
+        })
+        .expect("visible PDF spinner");
+    let label_row = rows[spinner.0 + 1];
+    let label = label_row.find("Downloading PDF").unwrap();
+    let label_center = label_row[..label].chars().count() + "Downloading PDF…".chars().count() / 2;
+    assert!(spinner.1.abs_diff(label_center) <= 1);
+
     respond_pdf(connection, PDF);
     wait_for_screen(&mut workspace, PAGE_ONE);
-    assert!(!render(&workspace).contains("Downloading PDF"));
+    let ready = render(&workspace);
+    assert!(!ready.contains("Downloading PDF"));
+    assert!(!ready.chars().any(is_pdf_spinner));
+}
+
+fn is_pdf_spinner(glyph: char) -> bool {
+    "◐◓◑◒".contains(glyph)
 }
 
 #[test]

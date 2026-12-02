@@ -19,6 +19,7 @@ use crate::pdf::PdfDocument;
 use crate::theme;
 
 use super::library::Dashboard;
+use super::pdf_loading::{PdfLoading, Surface};
 use super::view::draw_empty_state;
 
 const MIN_COMPACT_PDF_ROWS: u16 = 3;
@@ -190,6 +191,7 @@ impl Reader {
         stacked_above_chat: bool,
         dashboard: &Dashboard,
         graphics: &mut PageGraphics,
+        loading: &PdfLoading,
     ) {
         self.toolbar_keys.borrow_mut().clear();
         if area.is_empty() {
@@ -234,11 +236,13 @@ impl Reader {
                 } else {
                     "Opening PDF…"
                 };
-                draw_empty_state(frame, body, message);
+                if !graphics.is_occluded() {
+                    loading.draw(frame, body, Surface::Reader, &self.paper.id, Some(message));
+                }
                 GraphicsStatus::Loading
             }
             LoadState::Ready(document) => {
-                self.draw_page(frame, body, document, dashboard, graphics)
+                self.draw_page(frame, body, document, dashboard, graphics, loading)
             }
             LoadState::Failed(error) => {
                 graphics.clear();
@@ -356,6 +360,7 @@ impl Reader {
         document: &PdfDocument,
         dashboard: &Dashboard,
         graphics: &mut PageGraphics,
+        loading: &PdfLoading,
     ) -> GraphicsStatus {
         let page_area = if let Some(error) = dashboard.write_error(&self.paper.id) {
             let [notice, page] =
@@ -368,9 +373,19 @@ impl Reader {
 
         let status = graphics.draw(frame, page_area, document, self.position);
         match status {
-            GraphicsStatus::Pdf => {}
-            GraphicsStatus::Loading => draw_empty_state(frame, page_area, "Rendering PDF…"),
-            GraphicsStatus::Failed => draw_empty_state(frame, page_area, "Could not render PDF."),
+            GraphicsStatus::Loading if !graphics.is_occluded() => {
+                loading.draw(
+                    frame,
+                    page_area,
+                    Surface::Reader,
+                    &self.paper.id,
+                    Some("Rendering PDF…"),
+                );
+            }
+            GraphicsStatus::Failed if graphics.displayed_position().is_none() => {
+                draw_empty_state(frame, page_area, "Could not render PDF.");
+            }
+            _ => {}
         }
 
         status

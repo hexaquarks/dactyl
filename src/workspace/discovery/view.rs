@@ -9,8 +9,16 @@ use ratatui::{
 };
 
 use crate::{
-    arxiv::Feed, math::render_prose, paper::Paper, scrollbar::ListRows, taxonomy::Kind, theme,
-    workspace::view::draw_empty_state,
+    arxiv::Feed,
+    math::render_prose,
+    paper::Paper,
+    scrollbar::ListRows,
+    taxonomy::Kind,
+    theme,
+    workspace::{
+        pdf_loading::{PdfLoading, Surface},
+        view::draw_empty_state,
+    },
 };
 
 use super::{
@@ -59,6 +67,7 @@ pub(in crate::workspace) fn draw(
     screen: Rect,
     discovery: &Discovery,
     thumbnail_visible: bool,
+    loading: &PdfLoading,
 ) {
     let layout = FormLayout::new(screen);
     let pane = discovery.visible_pane();
@@ -97,7 +106,12 @@ pub(in crate::workspace) fn draw(
         );
         let label = match preview.draw(frame, image, paper) {
             Status::Ready => "PDF page 1",
-            Status::Loading => "Loading preview…",
+            Status::Loading { active } => {
+                if active {
+                    loading.draw(frame, image, Surface::Discover, &paper.id, None);
+                }
+                "Loading preview…"
+            }
             Status::Unavailable if caption.width == COMPACT_THUMBNAIL_WIDTH => "No preview",
             Status::Unavailable => "PDF preview unavailable",
         };

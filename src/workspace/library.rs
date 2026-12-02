@@ -23,6 +23,7 @@ use thumbnails::Thumbnails;
 
 use super::library_worker::{LibraryWorker, Reply, Request};
 use super::pane_sizes::PaneSizes;
+use super::pdf_loading::PdfLoading;
 use super::sidebar::Sidebar;
 use super::view::draw_empty_state;
 
@@ -468,6 +469,7 @@ impl Dashboard {
         area: Rect,
         focused: bool,
         previews_visible: bool,
+        loading: &PdfLoading,
     ) {
         if self.loading {
             self.hide();
@@ -506,6 +508,7 @@ impl Dashboard {
             &self.saved,
             focused,
             thumbnails.as_deref_mut(),
+            loading,
         );
     }
 

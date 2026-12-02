@@ -45,7 +45,7 @@ struct Job {
 }
 
 pub(in crate::workspace) enum Status {
-    Loading,
+    Loading { active: bool },
     Ready,
     Unavailable,
 }
@@ -123,7 +123,13 @@ impl Preview {
                 Status::Ready
             }
             Some(None) => Status::Unavailable,
-            None => Status::Loading,
+            None => {
+                let active = self
+                    .job
+                    .as_ref()
+                    .is_some_and(|job| job.key == key && !job.is_cancelled());
+                Status::Loading { active }
+            }
         }
     }
 
@@ -162,11 +168,10 @@ impl Preview {
             let key = request.key.clone();
             match Job::spawn(cache.clone(), self.renderer.clone(), request) {
                 Ok(job) => self.job = Some(job),
-                Err(_) => {
-                    self.cache(key, None);
-                    return true;
-                }
+                Err(_) => self.cache(key, None),
             }
+
+            return true;
         }
 
         refreshed
@@ -183,7 +188,7 @@ impl Preview {
             Err(TryRecvError::Disconnected) => None,
         };
         let key = job.key.clone();
-        let interrupted = thumbnail.is_none() && job.cancelled.load(Ordering::Relaxed);
+        let interrupted = job.is_cancelled();
         self.job = None;
         if interrupted {
             return false;
@@ -256,6 +261,10 @@ impl Job {
 
     fn cancel(&self) {
         self.cancelled.store(true, Ordering::Relaxed);
+    }
+
+    fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Relaxed)
     }
 }
 

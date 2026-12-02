@@ -212,7 +212,13 @@ pub(super) fn draw(frame: &mut Frame, workspace: &Workspace) {
 
     if workspace.discover_open {
         let thumbnail_visible = workspace.shortcuts.is_none() && workspace.confirmation.is_none();
-        discovery::view::draw(frame, area, &workspace.discovery, thumbnail_visible);
+        discovery::view::draw(
+            frame,
+            area,
+            &workspace.discovery,
+            thumbnail_visible,
+            &workspace.pdf_loading,
+        );
     }
     if let Some(help) = &workspace.shortcuts {
         help.draw(frame);
@@ -274,6 +280,7 @@ fn draw_paper(frame: &mut Frame, layout: &WorkspaceLayout, workspace: &Workspace
             stacked_above_chat,
             &workspace.dashboard,
             &mut workspace.graphics.borrow_mut(),
+            &workspace.pdf_loading,
         );
     } else {
         let title = workspace
@@ -286,9 +293,13 @@ fn draw_paper(frame: &mut Frame, layout: &WorkspaceLayout, workspace: &Workspace
             title.as_deref().unwrap_or(library::TITLE),
             focused,
         );
-        workspace
-            .dashboard
-            .draw(frame, content, focused, !workspace.overlay_open());
+        workspace.dashboard.draw(
+            frame,
+            content,
+            focused,
+            !workspace.overlay_open(),
+            &workspace.pdf_loading,
+        );
     }
 }
 
