@@ -1,4 +1,8 @@
-"""Exercise Discover and the visible PDF through a private Herdr inside tmux."""
+"""Exercise Discover and the visible PDF through a private Herdr inside tmux.
+
+Set DACTYL_GHOSTTY_SURFACE to the local windowless Ghostty harness to check
+rendered PNG frames with FFmpeg. The default run checks tmux's composed cells.
+"""
 
 from contextlib import contextmanager
 import json
@@ -103,10 +107,16 @@ def launch_host(tmux, environment, directory, ghostty):
             yield None
         return
 
-    from PIL import Image
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        raise RuntimeError("The windowless Ghostty smoke requires FFmpeg on PATH")
+
+    # Ghostty launches via login on macOS, so set the private shell environment again.
+    private_vars = ("HOME", "SHELL", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME")
+    private_launch = ["/usr/bin/env", *(f"{name}={environment[name]}" for name in private_vars), *tmux]
 
     with (directory / "ghostty.log").open("w") as log, subprocess.Popen(
-        [ghostty, shlex.join(tmux), str(GHOSTTY_WIDTH), str(GHOSTTY_HEIGHT)],
+        [ghostty, shlex.join(private_launch), str(GHOSTTY_WIDTH), str(GHOSTTY_HEIGHT)],
         env=environment,
         cwd=directory,
         stdin=subprocess.PIPE,
@@ -127,10 +137,15 @@ def launch_host(tmux, environment, directory, ghostty):
         def snapshot():
             path = directory / "frame.png"
             assert ask(f"snapshot {path}") == "OK"
-            with Image.open(path) as image:
-                # The center excludes the status bars, sidebar, and reader heading.
-                page = image.crop((300, 140, 810, 780)).convert("RGB")
-                return sum(red(pixel) for pixel in page.get_flattened_data())
+
+            # Crop to the reader body, excluding the status bars, sidebar, and heading.
+            image = subprocess.check_output(
+                [ffmpeg, "-v", "error", "-i", str(path), "-vf", "crop=510:640:300:140",
+                 "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
+                timeout=TIMEOUT,
+            )
+            rgb = iter(image)
+            return sum(red(pixel) for pixel in zip(rgb, rgb, rgb, strict=True))
 
         try:
             assert reply() == "READY"
@@ -216,6 +231,12 @@ def test_nested_herdr_retains_visible_pdf_pixels(directory):
                 else:
                     eventually(outer_red_cells, lambda count: count >= MIN_RED_CELLS, label)
 
+            observe_red = snapshot or outer_red_cells
+            minimum_red = MIN_RED_PIXELS if snapshot else MIN_RED_CELLS
+
+            def page_hidden(label):
+                eventually(observe_red, lambda count: count < minimum_red, label)
+
             herdr("pane", "send-keys", pane, "Enter")
             visible_page("PDF pixels on first open")
 
@@ -224,9 +245,15 @@ def test_nested_herdr_retains_visible_pdf_pixels(directory):
             herdr("pane", "send-keys", pane, "Escape")
             visible_page("PDF pixels after returning from Discover")
 
+            herdr("workspace", "create", "--cwd", str(directory), "--label", "Other workspace", "--focus")
+            page_hidden("PDF pixels still showing in the other Herdr workspace")
+            reader_pane = json.loads(herdr("pane", "get", pane))["result"]["pane"]
+            herdr("workspace", "focus", reader_pane["workspace_id"])
+            visible_page("PDF pixels after switching Herdr workspaces")
+
             run(tmux, "new-window", "-d", "-n", "away", "/bin/sh")
             run(tmux, "select-window", "-t", "reader:away")
-            assert outer_red_cells() < MIN_RED_CELLS
+            page_hidden("PDF pixels still showing in the other tmux window")
             run(tmux, "select-window", "-t", "reader:0")
             visible_page("PDF pixels after switching tmux windows")
         finally:

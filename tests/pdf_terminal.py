@@ -483,6 +483,27 @@ def test_herdr_scroll_repositions_retained_page(binary, profile):
         terminal.quit()
 
 
+def test_herdr_dialog_restores_the_native_placement(binary, profile):
+    create_profile(profile)
+    with launch(binary, profile, rows=45, columns=154, herdr=True) as terminal:
+        opened = terminal.wait(herdr_placement_frame)
+        (placement,) = herdr_placements(opened)
+        hide = b"a=d,i=" + placement[b"i"] + b",p=" + placement[b"p"] + b",q=2,d=i;"
+
+        terminal.send(b"\x18?")
+        help_frame = terminal.wait(
+            lambda data: b"Keybindings" in data and hide in data and FRAME_END in data,
+        )
+        assert "▀".encode() in opened
+        assert graphic(help_frame) is None
+
+        terminal.send(b"\x1b")
+        restored = terminal.wait(herdr_placement_frame)
+        assert placement in herdr_placements(restored)
+        assert graphic(restored) is None, "Closing Help should reuse the retained page"
+        terminal.quit()
+
+
 def test_herdr_resize_replays_placement_after_clear(binary, profile):
     create_profile(profile, page=2)
     with launch(binary, profile, herdr=True, rows=40) as terminal:
@@ -917,6 +938,7 @@ if __name__ == "__main__":
             test_help_does_not_retire_or_reupload_displayed_pages,
             test_herdr_uses_kitty_without_opt_in,
             test_herdr_scroll_repositions_retained_page,
+            test_herdr_dialog_restores_the_native_placement,
             test_herdr_resize_replays_placement_after_clear,
             test_text_extraction_failure_keeps_the_raster_reader,
             *tmux_tests,
