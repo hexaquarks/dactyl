@@ -2,7 +2,6 @@
 
 mod composer;
 mod markdown;
-mod math;
 
 use std::borrow::Cow;
 use std::ops::Range;

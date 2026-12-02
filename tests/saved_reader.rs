@@ -226,6 +226,41 @@ fn compact_dashboard_distinguishes_versions_of_a_long_title() {
 }
 
 #[test]
+fn saved_paper_math_survives_offline_reopen_and_removal_preview() {
+    let profile = TestProfile::new();
+    let title = r"Bounds for $x_1$";
+    let rendered_title = "Bounds for x₁";
+    let mut workspace = saved_dashboard(&profile, &[title]);
+    press(&mut workspace, KeyCode::Enter);
+
+    let wide = Rect::new(0, 0, 132, 42);
+    let dashboard_label_text = "2501.01234v1  Bounds for x₁";
+    let dashboard = render_at(&workspace, wide.width, wide.height);
+    assert!(dashboard.contains(dashboard_label_text), "{dashboard}");
+    assert!(dashboard.contains("    Bounds for x₁"), "{dashboard}");
+    assert!(!dashboard.contains(title), "{dashboard}");
+
+    let saved_row = dashboard_label(&workspace, wide, dashboard_label_text);
+    click(&mut workspace, wide, saved_row);
+    press(&mut workspace, KeyCode::Delete);
+    let confirmation = render_at(&workspace, 72, 28);
+    assert!(
+        confirmation.contains("Remove from Library?"),
+        "{confirmation}"
+    );
+    assert!(confirmation.contains(rendered_title), "{confirmation}");
+
+    press(&mut workspace, KeyCode::Esc);
+    press(&mut workspace, KeyCode::Enter);
+    wait_for_screen(&mut workspace, PAGE_ONE);
+
+    let reader = render_at(&workspace, 72, 28);
+    assert!(reader.contains(rendered_title), "{reader}");
+    assert!(!reader.contains(title), "{reader}");
+    assert_eq!(workspace.active_document().unwrap().0.title, title);
+}
+
+#[test]
 fn dashboard_click_selects_the_visible_paper_for_enter() {
     let profile = TestProfile::new();
     let mut workspace = saved_dashboard(&profile, &["Atlas", "Binary stars"]);

@@ -10,7 +10,9 @@ use ratatui::{
     },
 };
 
-use crate::{paper::Paper, taxonomy::Kind, theme, workspace::view::draw_empty_state};
+use crate::{
+    math::render_prose, paper::Paper, taxonomy::Kind, theme, workspace::view::draw_empty_state,
+};
 
 use super::{
     Discovery, Input, Pane, Results,
@@ -575,7 +577,7 @@ fn draw_paper_layout(frame: &mut Frame, area: Rect, paper: &Paper) -> (Rect, Opt
 
 fn draw_paper_details(frame: &mut Frame, area: Rect, paper: &Paper) -> [Rect; 2] {
     let title = wrapped_excerpt(
-        &paper.title,
+        &render_prose(&paper.title),
         usize::from(area.width),
         MAX_DETAILS_TITLE_ROWS,
     );
@@ -596,7 +598,7 @@ fn draw_paper_details(frame: &mut Frame, area: Rect, paper: &Paper) -> [Rect; 2]
     );
     if !paper.summary.is_empty() {
         let lines = wrapped_excerpt(
-            &paper.summary,
+            &render_prose(&paper.summary),
             usize::from(abstract_area.width),
             usize::from(abstract_area.height),
         );
@@ -728,7 +730,7 @@ fn paper_item(
     } else {
         theme::dialog()
     };
-    let mut lines: Vec<_> = wrapped_excerpt(&paper.title, width, title_rows)
+    let mut lines: Vec<_> = wrapped_excerpt(&render_prose(&paper.title), width, title_rows)
         .into_iter()
         .map(|title| Line::styled(title, title_style))
         .collect();
@@ -775,7 +777,7 @@ fn draw_preview(frame: &mut Frame, area: Rect, paper: &Paper) {
         heading,
     );
 
-    let lines = wrapped_excerpt(text, width, capacity)
+    let lines = wrapped_excerpt(&render_prose(text), width, capacity)
         .into_iter()
         .map(|line| Line::styled(line, theme::muted()))
         .collect::<Vec<_>>();
@@ -791,7 +793,7 @@ fn draw_abstract(frame: &mut Frame, mut area: Rect, paper: &Paper, scroll: u16) 
     let gap = u16::from(area.height >= 6);
     let title_rows = area.height.saturating_sub(2 + gap).min(ABSTRACT_TITLE_ROWS);
     let title = wrapped_excerpt(
-        &paper.title,
+        &render_prose(&paper.title),
         usize::from(area.width),
         usize::from(title_rows),
     );
@@ -814,7 +816,7 @@ fn draw_abstract(frame: &mut Frame, mut area: Rect, paper: &Paper, scroll: u16) 
     } else {
         &paper.summary
     };
-    let abstract_text = Paragraph::new(text)
+    let abstract_text = Paragraph::new(render_prose(text))
         .style(theme::muted())
         .wrap(Wrap { trim: true });
 

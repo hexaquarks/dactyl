@@ -1,8 +1,8 @@
 // Adapted from Texo 0.4.0 chat_markdown.rs. See the repository LICENSE.
 
-use std::ops::Range;
+use std::{borrow::Cow, ops::Range};
 
-use super::math::{self, MathMode};
+use crate::math::{self, MathMode};
 use crate::theme;
 use pulldown_cmark::{BlockQuoteKind, CodeBlockKind, CowStr, Event, Options, Parser, Tag, TagEnd};
 use ratatui::buffer::CellWidth;
@@ -13,7 +13,6 @@ const TAB_SPACES: &str = "    ";
 const LIST_INDENT: &str = "  ";
 const QUOTE_INDENT: &str = "│ ";
 const BLOCK_BREAKS: usize = 2;
-const MAX_MATH_BYTES: usize = 4_096;
 
 #[derive(Clone)]
 pub(super) struct Markdown {
@@ -39,19 +38,21 @@ impl Markdown {
     }
 
     fn parse_with_fences(source: &str, width: usize, show_code_fences: bool) -> Self {
-        let mut renderer = Renderer {
-            source,
-            width,
-            show_code_fences,
-            ..Renderer::default()
-        };
         let options = Options::ENABLE_STRIKETHROUGH
             | Options::ENABLE_TASKLISTS
             | Options::ENABLE_TABLES
             | Options::ENABLE_GFM
             | Options::ENABLE_MATH;
 
-        for (event, range) in Parser::new_ext(source, options).into_offset_iter() {
+        let parser_source = normalize_tex_delimiters(source, options);
+        let mut renderer = Renderer {
+            source,
+            width,
+            show_code_fences,
+            ..Renderer::default()
+        };
+
+        for (event, range) in Parser::new_ext(&parser_source, options).into_offset_iter() {
             renderer.render(event, range);
         }
 
@@ -63,6 +64,84 @@ impl Markdown {
         renderer.write(source);
         renderer.finish()
     }
+}
+
+/// CommonMark treats TeX's bracket delimiters as escaped punctuation. Only
+/// translate matching escapes in prose, leaving code and link destinations intact.
+fn normalize_tex_delimiters(source: &str, options: Options) -> Cow<'_, str> {
+    if !source.contains(r"\(") && !source.contains(r"\[") {
+        return Cow::Borrowed(source);
+    }
+
+    let mut normalized = Cow::Borrowed(source);
+    let mut opening = None;
+    for (event, range) in Parser::new_ext(source, options).into_offset_iter() {
+        match event {
+            Event::Text(_) => {}
+            // Operators such as a*b*c can resemble emphasis inside a formula.
+            Event::SoftBreak
+            | Event::HardBreak
+            | Event::Start(Tag::Emphasis | Tag::Strong | Tag::Strikethrough)
+            | Event::End(TagEnd::Emphasis | TagEnd::Strong | TagEnd::Strikethrough) => continue,
+            _ => {
+                opening = None;
+                continue;
+            }
+        }
+
+        let Some((start, delimiter)) = tex_delimiter_at_text_start(source, range.start) else {
+            continue;
+        };
+
+        match delimiter {
+            r"\(" => opening = Some((start, r"\)")),
+            r"\[" => opening = Some((start, r"\]")),
+            closing => {
+                let Some((open, expected)) = opening.take() else {
+                    continue;
+                };
+                if closing != expected {
+                    continue;
+                }
+
+                let open_end = open + closing.len();
+                let body = &source[open_end..start];
+                // A raw dollar at either edge can merge into the replacement delimiter.
+                if body.starts_with('$') || ends_with_unescaped_dollar(body) {
+                    continue;
+                }
+
+                // Two dollars keep byte offsets identical so the renderer
+                // can recover the original math mode and delimiters.
+                let text = normalized.to_mut();
+                text.replace_range(open..open_end, "$$");
+                text.replace_range(start..start + closing.len(), "$$");
+            }
+        }
+    }
+
+    normalized
+}
+
+fn ends_with_unescaped_dollar(body: &str) -> bool {
+    let Some(prefix) = body.strip_suffix('$') else {
+        return false;
+    };
+
+    let backslashes = prefix
+        .bytes()
+        .rev()
+        .take_while(|&byte| byte == b'\\')
+        .count();
+    backslashes.is_multiple_of(2)
+}
+
+fn tex_delimiter_at_text_start(source: &str, offset: usize) -> Option<(usize, &str)> {
+    // CommonMark omits the consumed backslash from the text event's range.
+    let start = offset.checked_sub(1)?;
+    let delimiter = source.get(start..=offset)?;
+
+    matches!(delimiter, r"\(" | r"\[" | r"\)" | r"\]").then_some((start, delimiter))
 }
 
 #[derive(Default)]
@@ -105,6 +184,9 @@ impl<'a> Renderer<'a> {
                     fence.content_end = range.end;
                     fence.content.push_str(&text);
                 } else {
+                    if tex_delimiter_at_text_start(self.source, range.start).is_some() {
+                        self.write("\\");
+                    }
                     self.write(&text);
                 }
             }
@@ -112,7 +194,9 @@ impl<'a> Renderer<'a> {
             Event::Code(code) => self.write_styled(&code, code_style()),
             Event::InlineMath(body) => self.write_math(&body, MathMode::Inline, range),
             Event::DisplayMath(body) => {
-                let mode = if self.lists.is_empty() && self.quote_colors.is_empty() {
+                let mode = if self.source[range.clone()].starts_with(r"\(") {
+                    MathMode::Inline
+                } else if self.lists.is_empty() && self.quote_colors.is_empty() {
                     MathMode::Display
                 } else {
                     MathMode::NestedDisplay
@@ -383,14 +467,19 @@ impl<'a> Renderer<'a> {
     fn write_math(&mut self, body: &str, mode: MathMode, range: Range<usize>) {
         let style = Style::new().fg(theme::TEAL);
         let inline = mode == MathMode::Inline;
-        // A lone dollar beside the event can belong to an unfinished display opener or closer.
-        let complete_delimiters = !self.source[..range.start].ends_with('$')
-            && !self.source[range.end..].starts_with('$');
+        let (open, close) = match self.source[range.clone()].get(..2) {
+            Some(r"\(") => (r"\(", r"\)"),
+            Some(r"\[") => (r"\[", r"\]"),
+            _ if inline => ("$", "$"),
+            _ => ("$$", "$$"),
+        };
 
-        if complete_delimiters
-            && body.len() <= MAX_MATH_BYTES
-            && let Some(layout) = math::render(body, mode)
-        {
+        // A lone dollar beside the event can belong to an unfinished display opener or closer.
+        let complete_delimiters = open.starts_with('\\')
+            || (!self.source[..range.start].ends_with('$')
+                && !self.source[range.end..].starts_with('$'));
+
+        if complete_delimiters && let Some(layout) = math::render(body, mode) {
             let width = layout
                 .required_width
                 .unwrap_or_else(|| math::display_width(&layout.text));
@@ -407,8 +496,7 @@ impl<'a> Renderer<'a> {
         }
 
         // The parser retains TeX escapes and strips surrounding quote or list markers.
-        let delimiter = if inline { "$" } else { "$$" };
-        let source = format!("{delimiter}{body}{delimiter}");
+        let source = format!("{open}{body}{close}");
         self.write_styled(&source, style);
     }
 

@@ -15,6 +15,7 @@ use ratatui::{
 
 use crate::conversation_storage::{CompletedTurn, ConversationStorage};
 use crate::library::{Library, ReadingPosition, SavedPaper, SavedPapers};
+use crate::math::render_prose;
 use crate::paper::{Paper, PaperId};
 use crate::theme::{ACCENT, SELECTION};
 
@@ -500,7 +501,7 @@ impl Dashboard {
                 }
 
                 let paper = &entry.paper;
-                let label = format!("{}  {}", paper.id, paper.title);
+                let label = format!("{}  {}", paper.id, render_prose(&paper.title));
                 let item = ListItem::new(label);
                 row_targets.push((item.height(), Some(paper_index)));
                 rows.push(item);
