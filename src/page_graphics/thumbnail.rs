@@ -64,7 +64,9 @@ impl ThumbnailRenderer {
     pub(super) fn new(backend: &GraphicsBackend) -> Self {
         // Kitty's placeholders and half blocks stay inside the dialog's cells.
         match backend {
-            GraphicsBackend::Kitty(_) => Self(backend.clone()),
+            GraphicsBackend::Kitty(terminal) | GraphicsBackend::Herdr(terminal) => {
+                Self(GraphicsBackend::Kitty(*terminal))
+            }
             _ => Self(GraphicsBackend::Halfblocks(backend.cell())),
         }
     }

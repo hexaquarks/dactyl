@@ -117,7 +117,7 @@ def graphics(data, frame_end=FRAME_END):
     chunks = []
     for command in KITTY_COMMAND.finditer(data):
         fields = dict(item.split(b"=", 1) for item in command[1].split(b",") if b"=" in item)
-        if fields.get(b"a") == b"T":
+        if fields.get(b"a") in (b"T", b"t") and b"f" in fields:
             header = fields
             chunks = [command[2]]
         elif chunks and b"m" in fields:
@@ -139,11 +139,17 @@ def graphic(data, frame_end=FRAME_END):
 
 
 class Terminal:
-    def __init__(self, fd):
+    def __init__(self, fd, pid):
         self.fd = fd
+        self.pid = pid
 
     def send(self, keys):
         os.write(self.fd, keys)
+
+    def resize(self, rows, columns):
+        termios.tcsetwinsize(self.fd, (rows, columns))
+        # The runner reads from a PTY slave but does not own its controlling terminal.
+        os.kill(self.pid, signal.SIGWINCH)
 
     def wait(self, match):
         output = bytearray()
@@ -209,7 +215,7 @@ def run_in_pty(command, environment, rows, columns):
             command, stdin=slave, stdout=slave, stderr=slave, env=environment,
         ) as process:
             try:
-                yield Terminal(master), process
+                yield Terminal(master, process.pid), process
             finally:
                 if process.poll() is None:
                     process.kill()
@@ -436,9 +442,56 @@ def test_help_does_not_retire_or_reupload_displayed_pages(binary, profile):
 def test_herdr_uses_kitty_without_opt_in(binary, profile):
     create_profile(profile, page=2)
     with launch(binary, profile, herdr=True, reply=KITTY_WITHOUT_CELL_SIZE) as terminal:
-        pixels = terminal.image()
+        opened = terminal.wait(herdr_placement_frame)
+        pixels = graphic(opened)
         green = sum(g > r and g > b for r, g, b, _ in zip(*[iter(pixels)] * 4))
         assert green > 100, "Expected the landscape figure's green pixels"
+        terminal.quit()
+
+
+def herdr_placement_frame(data):
+    place = data.find(b"\x1b_Ga=p,")
+    return place >= 0 and data.find(FRAME_END, place) >= 0
+
+
+def herdr_placements(data):
+    return [
+        dict(field.split(b"=") for field in command[1].split(b","))
+        for command in KITTY_COMMAND.finditer(data)
+        if command[1].startswith(b"a=p,")
+    ]
+
+
+def test_herdr_scroll_repositions_retained_page(binary, profile):
+    create_profile(profile, source="continuous-pages.pdf")
+    with launch(binary, profile, herdr=True) as terminal:
+        opened = terminal.wait(herdr_placement_frame)
+        assert graphic(opened) is not None
+        placements = herdr_placements(opened)
+        assert len(placements) == 1, "Herdr should get one cropped placement for the visible page"
+        image_id = placements[0][b"i"]
+
+        terminal.send(DOWN)
+        scrolled = terminal.wait(herdr_placement_frame)
+        moved = herdr_placements(scrolled)
+        assert len(moved) == 1
+        assert moved[0][b"i"] == image_id
+        assert int(moved[0][b"y"]) > 0
+        assert graphic(scrolled) is None, "A warm scroll retransmitted the page"
+        terminal.quit()
+
+
+def test_herdr_resize_replays_placement_after_clear(binary, profile):
+    create_profile(profile, page=2)
+    with launch(binary, profile, herdr=True, rows=40) as terminal:
+        opened = terminal.wait(herdr_placement_frame)
+        (placement,) = herdr_placements(opened)
+
+        terminal.resize(rows=41, columns=108)
+        resized = terminal.wait(herdr_placement_frame)
+        (restored,) = herdr_placements(resized)
+        assert placement == restored, "The resize should keep the same page geometry"
+        assert graphic(resized) == graphic(opened), "The clear must replay the original page pixels"
         terminal.quit()
 
 
@@ -678,6 +731,8 @@ if __name__ == "__main__":
             test_wheel_advances_and_reverses_the_original_page,
             test_help_does_not_retire_or_reupload_displayed_pages,
             test_herdr_uses_kitty_without_opt_in,
+            test_herdr_scroll_repositions_retained_page,
+            test_herdr_resize_replays_placement_after_clear,
             test_text_extraction_failure_keeps_the_raster_reader,
             *tmux_tests,
         )

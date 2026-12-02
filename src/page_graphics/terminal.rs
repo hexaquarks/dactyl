@@ -16,6 +16,7 @@ use ratatui::{
     Frame,
     buffer::Buffer,
     layout::{Rect, Size},
+    style::{Color, Style},
     widgets::Widget,
 };
 #[cfg(unix)]
@@ -30,11 +31,11 @@ use ratatui_image::{
     sliced::{SlicedImage, SlicedProtocol},
 };
 
-use super::{layout::ColumnCrop, raster::MAX_IMAGE_EDGE_PIXELS};
+use super::{herdr::HerdrPage, layout::ColumnCrop, raster::MAX_IMAGE_EDGE_PIXELS};
 
 const CAPABILITY_QUERY_TIMEOUT_MS: i32 = 500;
 // Kitty's quiet mode suppresses replies so cleanup cannot inject terminal input.
-const NO_PROTOCOL_REPLIES: u8 = 2;
+pub(super) const NO_PROTOCOL_REPLIES: u8 = 2;
 const HALF_BLOCKS_PER_CELL: u16 = 2;
 const DEFAULT_CELL_SIZE: FontSize = FontSize::new(10, 20);
 const KITTY_PLACEHOLDER: char = '\u{10eeee}';
@@ -65,6 +66,7 @@ pub(super) struct KittyTerminal {
 #[derive(Clone)]
 pub(super) enum GraphicsBackend {
     Kitty(KittyTerminal),
+    Herdr(KittyTerminal),
     Fixed(Picker),
     Halfblocks(FontSize),
 }
@@ -92,7 +94,7 @@ impl GraphicsBackend {
 
     pub(super) fn cell(&self) -> FontSize {
         match self {
-            Self::Kitty(terminal) => terminal.cell,
+            Self::Kitty(terminal) | Self::Herdr(terminal) => terminal.cell,
             Self::Fixed(picker) => picker.font_size(),
             Self::Halfblocks(font) => *font,
         }
@@ -114,6 +116,12 @@ impl GraphicsBackend {
     ) -> io::Result<PreparedPage> {
         let font = self.cell();
         match self {
+            Self::Herdr(terminal) => {
+                let bounds = bitmap_bounds(cells, font);
+                let image = fit_bitmap(raster, cells, font, bounds, None);
+
+                HerdrPage::new(image, cells, terminal.compress).map(PreparedPage::Herdr)
+            }
             Self::Kitty(terminal) => {
                 // Kitty scales the upload to the cell grid and addresses each visible cell.
                 let bounds = bitmap_bounds(cells, font);
@@ -224,6 +232,7 @@ pub(super) enum PreparedPage {
         id: NonZeroU32,
         uploaded: bool,
     },
+    Herdr(HerdrPage),
     Halfblocks(Buffer),
     Fixed(SlicedProtocol),
 }
@@ -235,6 +244,12 @@ impl PreparedPage {
         }
 
         match self {
+            Self::Herdr(_) => {
+                // The retained placement shows through these cells until a dialog paints over them.
+                frame
+                    .buffer_mut()
+                    .set_style(area, Style::new().bg(Color::Reset));
+            }
             Self::Halfblocks(cells) => {
                 let buffer = frame.buffer_mut();
                 for row in 0..area.height {
@@ -267,12 +282,16 @@ impl PreparedPage {
             Self::Kitty {
                 id, uploaded: true, ..
             } => Some(*id),
+            Self::Herdr(image) => image.uploaded_id(),
             _ => None,
         }
     }
 
     pub(super) fn can_paint_behind_dialog(&self) -> bool {
-        matches!(self, Self::Kitty { .. } | Self::Halfblocks(_))
+        matches!(
+            self,
+            Self::Kitty { .. } | Self::Herdr(_) | Self::Halfblocks(_)
+        )
     }
 }
 
@@ -396,8 +415,13 @@ fn detect_multiplexer(
 
     let terminal =
         query_multiplexer(in_tmux, options).filter(|terminal| valid_cell_size(terminal.cell))?;
+    let backend = if in_tmux {
+        GraphicsBackend::Kitty(terminal)
+    } else {
+        GraphicsBackend::Herdr(terminal)
+    };
 
-    Some((GraphicsBackend::Kitty(terminal), passthrough))
+    Some((backend, passthrough))
 }
 
 fn valid_cell_size(cell: FontSize) -> bool {

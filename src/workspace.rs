@@ -153,7 +153,7 @@ impl Workspace {
     }
 
     pub fn flush_pdf_graphics(&mut self, writer: &mut impl Write) -> io::Result<()> {
-        self.graphics.get_mut().flush_retired(writer)?;
+        self.graphics.get_mut().flush(writer)?;
         self.discovery.preview.get_mut().flush_retired(writer)?;
         self.dashboard.thumbnails.get_mut().flush_retired(writer)
     }

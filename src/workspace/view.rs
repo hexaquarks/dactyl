@@ -183,10 +183,11 @@ pub(super) fn draw(frame: &mut Frame, workspace: &Workspace) {
     let area = frame.area();
     let layout = workspace.workspace_layout(area);
     frame.render_widget(Block::default().style(theme::text()), area);
-    workspace
-        .graphics
-        .borrow_mut()
-        .set_occluded(workspace.overlay_open() || layout.paper.is_empty());
+    {
+        let mut graphics = workspace.graphics.borrow_mut();
+        graphics.begin_frame(area.as_size());
+        graphics.set_occluded(workspace.overlay_open() || layout.paper.is_empty());
+    }
 
     workspace.dashboard.begin_frame();
     workspace.sidebar.draw(

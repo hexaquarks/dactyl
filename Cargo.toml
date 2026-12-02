@@ -9,6 +9,7 @@ codex-mermaid = { git = "https://github.com/openai/codex.git", rev = "3d86e43b07
 crossterm = "0.29"
 directories = "6"
 eventsource-stream = "0.2"
+flate2 = "1"
 futures-util = { version = "0.3", default-features = false }
 image = { version = "0.25", default-features = false, features = ["pnm", "png"] }
 keyring = { version = "3.6.3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }

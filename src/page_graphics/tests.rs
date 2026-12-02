@@ -343,7 +343,7 @@ fn overlay_keeps_uncovered_placeholders_and_the_same_uploaded_ids() {
     assert_eq!(beside_dialog.chars().count(), 4);
 
     let mut deletes = Vec::new();
-    graphics.flush_retired(&mut deletes).unwrap();
+    graphics.flush(&mut deletes).unwrap();
     assert!(deletes.is_empty());
 
     graphics.set_occluded(false);
