@@ -92,6 +92,7 @@ fn run_events(
 
         if !discard_buffered_paste {
             update_bracketed_paste(terminal, workspace.accepts_paste(), &mut bracketed_paste)?;
+
             if redraw {
                 io::stdout().sync_update(|_| -> io::Result<()> {
                     terminal.draw(|frame| workspace.draw(frame))?;
@@ -100,6 +101,8 @@ fn run_events(
                 workspace.record_pdf_presentation();
                 redraw = false;
             }
+
+            workspace.recover_pdf_uploads(terminal.backend_mut())?;
 
             let poll_interval = if workspace.pdf_graphics_pending() {
                 GRAPHICS_POLL_INTERVAL
