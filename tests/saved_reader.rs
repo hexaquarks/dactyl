@@ -127,7 +127,30 @@ fn dashboard_reopens_the_saved_version_offline_with_page_and_scroll_position() {
     wait_for_screen(&mut workspace, PAGE_ONE);
 
     press(&mut workspace, KeyCode::Char('s'));
-    wait_for_screen(&mut workspace, "Saved");
+    wait_for_screen(&mut workspace, "✓ Saved");
+    let narrow = render_at(&workspace, 24, 12);
+    assert!(
+        narrow.contains(PAGE_ONE) && narrow.contains("Saved"),
+        "{narrow}"
+    );
+    assert!(!narrow.contains('✓'), "{narrow}");
+
+    let version = first.id.to_string();
+    let version_before_icon = (25..=54).any(|width| {
+        let tight = render_at(&workspace, width, 12);
+        let roomier = render_at(&workspace, width + 1, 12);
+        tight.contains(&version)
+            && tight.contains("Saved")
+            && !tight.contains('✓')
+            && roomier.contains(&version)
+            && roomier.contains("✓ Saved")
+    });
+    assert!(
+        version_before_icon,
+        "The paper version takes priority over the marker"
+    );
+
+    render(&workspace);
     press(&mut workspace, KeyCode::Char('s'));
     press(&mut workspace, KeyCode::Down);
     press(&mut workspace, KeyCode::Down);

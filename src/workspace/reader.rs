@@ -18,7 +18,7 @@ use crate::paper::Paper;
 use crate::pdf::PdfDocument;
 use crate::theme;
 
-use super::library::Dashboard;
+use super::library::{Dashboard, SAVED_STATUS};
 use super::pdf_loading::{PdfLoading, Surface};
 use super::view::draw_empty_state;
 
@@ -27,6 +27,7 @@ const PAGE_INDICATOR_ROWS: u16 = 1;
 const MAX_TITLE_ROWS: u16 = 2;
 const CONTROL_GAP: u16 = 1;
 const SHORTCUT_EXTRA_COLUMNS: u16 = 5;
+const SAVED_WITH_ICON: &str = "✓ Saved";
 
 pub(super) struct Reader {
     pub paper: Paper,
@@ -309,15 +310,33 @@ impl Reader {
         // A shortcut adds a leading space, two separating spaces, the key, and a trailing space.
         let show_shortcuts = minimum_width + shortcut_count * SHORTCUT_EXTRA_COLUMNS <= area.width;
         let controls_start = area.left().saturating_add(label_width + CONTROL_GAP);
+        let with_version = format!("{label}  {}", self.paper.id);
+        let version_width = Line::raw(&with_version).width();
         let mut right = area.right();
 
         for (name, key) in controls.into_iter().flatten() {
-            let text = match key {
+            let mut text = match key {
                 Some(key) if show_shortcuts => format!(" {name}  {key} "),
                 _ => name.to_owned(),
             };
+            let available = right.saturating_sub(controls_start);
+            if name == SAVED_STATUS && retry.is_none() {
+                let plain_width = Line::raw(name).width();
+                let icon_width = Line::raw(SAVED_WITH_ICON).width();
+                let version_extra = version_width.saturating_sub(usize::from(label_width));
+                // Spend spare columns on the marker only after preserving visible version metadata.
+                let reserve = if plain_width + version_extra <= usize::from(available) {
+                    version_extra
+                } else {
+                    0
+                };
+                if icon_width + reserve <= usize::from(available) {
+                    text = SAVED_WITH_ICON.to_owned();
+                }
+            }
+
             let width = Line::raw(&text).width() as u16;
-            if width > right.saturating_sub(controls_start) {
+            if width > available {
                 continue;
             }
 
@@ -336,8 +355,7 @@ impl Reader {
             width: right.saturating_sub(area.left()),
             ..area
         };
-        let with_version = format!("{label}  {}", self.paper.id);
-        let details = if Line::raw(&with_version).width() <= usize::from(info.width) {
+        let details = if version_width <= usize::from(info.width) {
             with_version
         } else {
             label

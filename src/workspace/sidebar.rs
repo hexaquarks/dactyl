@@ -22,6 +22,8 @@ const SECTION_HEADER_GAP: u16 = 1;
 const DESTINATION_COUNT: usize = 2;
 const CATEGORY_ROW: usize = DESTINATION_COUNT;
 const FIRST_SUBJECT: usize = CATEGORY_ROW + 1;
+const DASHBOARD_LABEL: &str = "Dashboard";
+const DESTINATION_PREFIX_COLUMNS: usize = 3;
 
 #[derive(Default)]
 pub(super) struct Sidebar {
@@ -180,18 +182,27 @@ impl Sidebar {
         } else {
             Style::new().fg(theme::TEXT)
         };
+        let full_row_width = Line::raw(DASHBOARD_LABEL).width() + DESTINATION_PREFIX_COLUMNS;
+        let has_marker_space = usize::from(row.width) >= full_row_width;
+        let destination = |marker, label: &str| {
+            if has_marker_space {
+                format!(" {marker} {label}")
+            } else {
+                label.to_owned()
+            }
+        };
         let label = match index {
-            0 => "   Dashboard".into(),
-            1 => "   Discover".into(),
+            0 => destination('⌂', DASHBOARD_LABEL),
+            1 => destination('⌕', "Discover"),
             CATEGORY_ROW if self.categories_open => " ▾ Categories".into(),
             CATEGORY_ROW => " ▸ Categories".into(),
             _ => format!("    {}", subjects[index - FIRST_SUBJECT]),
         };
 
-        let text = if usize::from(row.width) < "   Dashboard".len() {
-            label.trim_start()
-        } else {
+        let text = if has_marker_space {
             &label
+        } else {
+            label.trim_start()
         };
         frame.render_widget(Paragraph::new(text).style(style), row);
     }

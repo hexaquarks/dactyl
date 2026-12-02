@@ -28,6 +28,7 @@ use super::sidebar::Sidebar;
 use super::view::draw_empty_state;
 
 pub(super) const TITLE: &str = "Saved papers";
+pub(super) const SAVED_STATUS: &str = "Saved";
 const WORKER_UNAVAILABLE: &str = "Library worker is unavailable";
 
 #[derive(Default)]
@@ -443,7 +444,7 @@ impl Dashboard {
         } else if self.removing.contains(id) {
             Some("Removing…")
         } else if self.saved.position(id).is_some() {
-            Some("Saved")
+            Some(SAVED_STATUS)
         } else {
             None
         }

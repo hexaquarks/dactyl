@@ -31,6 +31,8 @@ use super::{
 
 const TREE_INDENT: usize = 2;
 const CATEGORY_MARKER_WIDTH: u16 = 1;
+const FAVORITE_STAR: &str = "★";
+const UNSTARRED: &str = "☆";
 const CATEGORY_TAB_LABELS: [(CategoryList, &str); 2] = [
     (CategoryList::All, "All"),
     (CategoryList::Favorites, "Favorites"),
@@ -274,19 +276,25 @@ fn draw_category_tabs(
 ) {
     let gap = 1;
     let [(_, all), (_, favorites)] = CATEGORY_TAB_LABELS;
-    let label_width = (all.len() + favorites.len()) as u16 + gap;
+    let all_width = Line::raw(all).width() as u16;
+    let favorites_width = Line::raw(favorites).width() as u16;
+    let label_width = all_width + favorites_width + gap;
     if body.height < 2 || body.width < label_width {
         return;
     }
 
-    let padding = u16::from(body.width >= label_width + 4);
-    let tab_width = |label: &str| label.len() as u16 + 2 * padding;
+    let marker = Span::styled(FAVORITE_STAR, Style::new().fg(theme::GOLD));
+    let marker_width = marker.width() as u16 + 1;
+    let show_star = body.width >= label_width + marker_width;
+    let marker_columns = if show_star { marker_width } else { 0 };
+    let padding = u16::from(body.width >= label_width + marker_columns + 4);
+
     let [toolbar, remaining] =
         Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(*body);
     let [all_area, _, favorites_area, _] = Layout::horizontal([
-        Constraint::Length(tab_width(all)),
+        Constraint::Length(all_width + 2 * padding),
         Constraint::Length(gap),
-        Constraint::Length(tab_width(favorites)),
+        Constraint::Length(favorites_width + marker_columns + 2 * padding),
         Constraint::Fill(1),
     ])
     .areas(toolbar);
@@ -304,8 +312,12 @@ fn draw_category_tabs(
             theme::muted()
         };
 
-        let label = format!("{label:^width$}", width = usize::from(area.width));
-        frame.render_widget(Line::styled(label, style), area);
+        let mut line = Line::raw(label);
+        if list == CategoryList::Favorites && show_star {
+            line = Line::from(vec![marker.clone(), Span::raw(" "), Span::raw(label)]);
+        }
+
+        frame.render_widget(Paragraph::new(line.centered()).style(style), area);
         hits.category_tabs[slot] = (area, list);
     }
 
@@ -337,8 +349,10 @@ fn tree_item(
     };
 
     let marker = match node.kind {
-        Kind::Subject if tree.is_favorite(index) => Span::styled("★", Style::new().fg(theme::GOLD)),
-        Kind::Subject => Span::styled("☆", theme::muted()),
+        Kind::Subject if tree.is_favorite(index) => {
+            Span::styled(FAVORITE_STAR, Style::new().fg(theme::GOLD))
+        }
+        Kind::Subject => Span::styled(UNSTARRED, theme::muted()),
         _ if !filter.trim().is_empty() || tree.is_expanded(index) => Span::raw("−"),
         _ => Span::raw("+"),
     };
@@ -1062,7 +1076,6 @@ const ABSTRACT_HINT: Binding = ("a", "Abstract");
 const OPEN_HINT: Binding = ("Enter", "Open");
 const CLOSE_HINT: Binding = ("Esc", "Close");
 const BROWSE_HINT: Binding = ("j/k", "Browse");
-const STAR_HINT: Binding = ("s", "Star");
 const CATEGORY_LIST_HINT: Binding = ("v", "Lists");
 
 fn help_line(discovery: &Discovery, width: usize, split: bool) -> Line<'static> {
@@ -1106,12 +1119,15 @@ fn help_line(discovery: &Discovery, width: usize, split: bool) -> Line<'static> 
                 primary.push(("Enter", "Choose"));
             }
 
-            let subject_focused = discovery
-                .tree
-                .cursor
-                .is_some_and(|index| discovery.tree.node(index).kind == Kind::Subject);
-            if subject_focused {
-                secondary.push(STAR_HINT);
+            if let Some(index) = discovery.tree.cursor
+                && discovery.tree.node(index).kind == Kind::Subject
+            {
+                let action = if discovery.tree.is_favorite(index) {
+                    "Unstar"
+                } else {
+                    "Star"
+                };
+                secondary.push(("s", action));
             }
 
             primary.push(dismiss);
