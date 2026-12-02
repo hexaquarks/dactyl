@@ -7,9 +7,15 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use crossterm::event::{
+    KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
 use dactyl::{
     arxiv::{Completion, FeedResults, Request, parse_feed},
+    assistant::{
+        Answer, AnswerFuture, AnswerProgress, AssistantError, AssistantPrompt, AssistantTransport,
+        Passage,
+    },
     library::{Library, ReadingPosition},
     paper::PaperId,
     theme,
@@ -28,7 +34,344 @@ const EMPTY: &str = include_str!("fixtures/arxiv/empty.xml");
 const PDF: &[u8] = include_bytes!("fixtures/physical-pages.pdf");
 const PDF_FIXTURE_TIMEOUT: Duration = Duration::from_secs(5);
 const WORKER_POLL_INTERVAL: Duration = Duration::from_millis(5);
+const UNEXPECTED_REQUEST_WAIT: Duration = Duration::from_millis(100);
 const API_ERROR: &str = include_str!("fixtures/arxiv/error.xml");
+
+#[test]
+fn findings_are_explicit_and_preserve_the_selected_paper() {
+    let (mut workspace, requests) = findings_workspace(Workspace::default());
+    let paper_id = workspace.selected_paper().unwrap().id.clone();
+
+    workspace.poll();
+    assert!(requests.try_recv().is_err());
+    press(&mut workspace, KeyCode::Char('i'));
+    let request = requests.recv_timeout(PDF_FIXTURE_TIMEOUT).unwrap();
+
+    assert_eq!(request.input["paper_version"], paper_id.to_string());
+    assert!(request.input["abstract"].is_string());
+    assert!(request.input.get("earlier_dialogue").is_none());
+    let finding = "The sample revealed a second galaxy population.";
+    request.finish(Ok(finding_answer(finding, vec![]))).unwrap();
+
+    let screen = wait_for_finding(&mut workspace, finding);
+    assert!(screen.contains("Abstract only"), "{screen}");
+    assert!(!screen.contains("[PDF p."), "{screen}");
+    assert_eq!(workspace.selected_paper().unwrap().id, paper_id);
+
+    assert_eq!(
+        workspace.handle_key(KeyEvent::new_with_kind(
+            KeyCode::Char('i'),
+            KeyModifiers::NONE,
+            KeyEventKind::Repeat,
+        )),
+        ControlFlow::Continue(())
+    );
+    assert!(requests.recv_timeout(UNEXPECTED_REQUEST_WAIT).is_err());
+    press(&mut workspace, KeyCode::Char('i'));
+    assert!(requests.recv_timeout(UNEXPECTED_REQUEST_WAIT).is_err());
+}
+
+#[test]
+fn a_late_stop_click_cannot_restart_findings() {
+    let (mut workspace, requests) = findings_workspace(Workspace::default());
+    press(&mut workspace, KeyCode::Char('i'));
+    let request = requests.recv_timeout(PDF_FIXTURE_TIMEOUT).unwrap();
+    let mut terminal = Terminal::new(TestBackend::new(120, 32)).unwrap();
+    let stop = find_label_after_draw(&workspace, &mut terminal, "Stop [Esc]");
+    let screen = terminal.backend().buffer().area;
+
+    request
+        .finish(Ok(finding_answer("Answer completed.", vec![])))
+        .unwrap();
+    wait_for_finding(&mut workspace, "Answer completed.");
+    assert!(send_mouse(&mut workspace, screen, stop, LEFT_CLICK));
+    assert!(requests.recv_timeout(UNEXPECTED_REQUEST_WAIT).is_err());
+    assert_eq!(
+        workspace.selected_paper().unwrap().id.to_string(),
+        "2501.01234v3"
+    );
+}
+
+#[test]
+fn findings_click_uses_cached_physical_pages_without_touching_reader_chat() {
+    let profile = tempfile::tempdir().unwrap();
+    let cache = profile.path().join("pdf");
+    std::fs::create_dir(&cache).unwrap();
+    std::fs::write(cache.join("2501.01234v3.pdf"), PDF).unwrap();
+    let workspace = Workspace::with_profile(profile.path().join("library"), cache).unwrap();
+    let (mut workspace, requests) = findings_workspace(workspace);
+    let paper_id = workspace.selected_paper().unwrap().id.clone();
+    press(&mut workspace, KeyCode::Enter);
+    wait_for_finding(&mut workspace, "Page 1 / 3");
+    assert_eq!(
+        workspace.handle_key(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::CONTROL)),
+        ControlFlow::Continue(())
+    );
+    type_text(&mut workspace, "A draft to keep");
+    open_shortcut(&mut workspace);
+
+    let mut terminal = Terminal::new(TestBackend::new(120, 32)).unwrap();
+    assert!(mouse_at(
+        &mut workspace,
+        &mut terminal,
+        "Findings [i]",
+        LEFT_CLICK,
+    ));
+    let request = requests.recv_timeout(PDF_FIXTURE_TIMEOUT).unwrap();
+    assert_eq!(request.input["paper_version"], paper_id.to_string());
+    assert!(request.input.get("abstract").is_none());
+    assert!(request.input.get("earlier_dialogue").is_none());
+    let pages = request.input["excerpts"].as_array().unwrap();
+    assert!(pages.iter().any(|excerpt| excerpt["pdf_page"] == 3));
+    assert!(!pages.iter().any(|excerpt| excerpt["pdf_page"] == 2));
+
+    let finding = "The third physical page follows a blank page.";
+    request
+        .finish(Ok(finding_answer(finding, vec![3])))
+        .unwrap();
+    let screen = wait_for_finding(&mut workspace, "[PDF p. 3]");
+    assert!(screen.contains("Full paper (PDF excerpts)"), "{screen}");
+    assert!(screen.contains(finding), "{screen}");
+
+    press(&mut workspace, KeyCode::Esc);
+    press(&mut workspace, KeyCode::Esc);
+    let reader = render(&workspace, 120, 32);
+    assert!(reader.contains("A draft to keep"), "{reader}");
+    assert!(!reader.contains(finding), "{reader}");
+    assert_eq!(workspace.active_document().unwrap().0.id, paper_id);
+}
+
+#[test]
+fn switching_papers_and_stopping_findings_drop_in_flight_replies() {
+    let (mut workspace, requests) = findings_workspace(Workspace::default());
+    press(&mut workspace, KeyCode::Char('i'));
+    let first = requests.recv_timeout(PDF_FIXTURE_TIMEOUT).unwrap();
+    first.push(r#"{"passages":[{"text":"Old findings body"#);
+    wait_for_finding(&mut workspace, "Old findings body");
+
+    press(&mut workspace, KeyCode::Down);
+    let screen = render(&workspace, 120, 32);
+    assert!(screen.contains("2 of 2"), "{screen}");
+    assert!(!screen.contains("Old findings body"), "{screen}");
+    let _ = first.finish(Ok(finding_answer("Late findings", vec![])));
+    assert!(requests.try_recv().is_err());
+
+    press(&mut workspace, KeyCode::Char('i'));
+    let second = requests.recv_timeout(PDF_FIXTURE_TIMEOUT).unwrap();
+    assert_eq!(second.input["paper_version"], "astro-ph/9901234v2");
+    let mut terminal = Terminal::new(TestBackend::new(55, 18)).unwrap();
+    assert!(mouse_at(
+        &mut workspace,
+        &mut terminal,
+        "Stop [Esc]",
+        LEFT_CLICK,
+    ));
+    let _ = second.finish(Ok(finding_answer("Cancelled findings body", vec![])));
+    let screen = wait_for_finding(&mut workspace, "Request cancelled.");
+    assert!(screen.contains("2 of 2"), "{screen}");
+    assert!(!screen.contains("Late findings"), "{screen}");
+    assert!(!screen.contains("Cancelled findings body"), "{screen}");
+}
+
+#[test]
+fn offline_and_provider_errors_allow_an_explicit_retry() {
+    let (mut workspace, requests) = findings_workspace(Workspace::default());
+
+    for (outcome, message) in [
+        (
+            Err(AssistantError::ProviderNetwork),
+            "Could not reach the provider.",
+        ),
+        (
+            Err(AssistantError::CodexSessionRejected),
+            "Codex sign-in rejected.",
+        ),
+        (
+            Ok(finding_answer("Invalid abstract citation", vec![1])),
+            "The provider returned an invalid reply",
+        ),
+    ] {
+        press(&mut workspace, KeyCode::Char('i'));
+        let request = requests.recv_timeout(PDF_FIXTURE_TIMEOUT).unwrap();
+        request.finish(outcome).unwrap();
+
+        let screen = wait_for_finding(&mut workspace, message);
+        assert!(screen.contains("1 of 2"), "{screen}");
+        assert!(!screen.contains("Streaming"), "{screen}");
+        assert!(requests.try_recv().is_err());
+        press(&mut workspace, KeyCode::Esc);
+    }
+}
+
+#[test]
+fn findings_without_evidence_never_reach_the_provider() {
+    let (sender, requests) = std::sync::mpsc::channel();
+    let mut workspace = Workspace::default().with_assistant_transport(FindingsFixture(sender));
+    let request = browse_galaxies(&mut workspace);
+    let mut papers = parse_feed(PAPERS).unwrap();
+    papers[0].summary.clear();
+    workspace.finish_discovery(Completion {
+        generation: request.generation,
+        result: Ok(FeedResults::Papers(papers)),
+    });
+
+    press(&mut workspace, KeyCode::Char('i'));
+    wait_for_finding(
+        &mut workspace,
+        "No abstract or readable PDF text is available.",
+    );
+    assert!(requests.try_recv().is_err());
+}
+
+#[test]
+fn compact_findings_scroll_by_track_drag_and_page_key() {
+    let (mut workspace, requests) = findings_workspace(Workspace::default());
+    press(&mut workspace, KeyCode::Char('i'));
+    let request = requests.recv_timeout(PDF_FIXTURE_TIMEOUT).unwrap();
+    let response = [
+        "Start of findings.",
+        "The next section explains which populations are present and how the authors separated them.",
+        "The final section explains how the distribution could affect later observations and calibration.",
+        "End of findings.",
+    ];
+    request
+        .finish(Ok(finding_answer(&response.join("\n\n"), vec![])))
+        .unwrap();
+    wait_for_finding(&mut workspace, "Start of findings.");
+
+    let mut terminal = Terminal::new(TestBackend::new(55, 18)).unwrap();
+    let heading = find_label_after_draw(&workspace, &mut terminal, "Abstract only");
+    let buffer = terminal.backend().buffer();
+    let findings_position = |symbol| {
+        buffer
+            .area
+            .rows()
+            .filter(|row| row.y > heading.y)
+            .flat_map(|row| row.positions())
+            .find(|&point| buffer[point].symbol() == symbol)
+            .expect("the findings scrollbar is below its evidence heading")
+    };
+    let thumb = findings_position("▐");
+    let track = findings_position("▕");
+    let screen = buffer.area;
+    assert!(track.y > thumb.y);
+    assert!(send_mouse(&mut workspace, screen, thumb, LEFT_CLICK));
+    let below_track = Position::new(thumb.x, screen.bottom() - 1);
+    assert!(send_mouse(
+        &mut workspace,
+        screen,
+        below_track,
+        MouseEventKind::Drag(MouseButton::Left),
+    ));
+    assert!(send_mouse(
+        &mut workspace,
+        screen,
+        below_track,
+        MouseEventKind::Up(MouseButton::Left),
+    ));
+    let bottom = render(&workspace, 55, 18);
+    assert!(bottom.contains("End of findings."), "{bottom}");
+
+    press(&mut workspace, KeyCode::PageUp);
+    press(&mut workspace, KeyCode::PageUp);
+    let top = render(&workspace, 55, 18);
+    assert!(top.contains("Start of findings."), "{top}");
+    assert!(!top.contains("End of findings."), "{top}");
+
+    let wide = render(&workspace, 132, 42);
+    assert!(wide.contains("End of findings."), "{wide}");
+    assert!(!wide.contains('▐'), "{wide}");
+
+    let heading = find_label_after_draw(&workspace, &mut terminal, "Abstract only");
+    let paper_track = Position::new(thumb.x, heading.y - 1);
+    assert_eq!(terminal.backend().buffer()[paper_track].symbol(), "▕");
+    assert!(send_mouse(&mut workspace, screen, paper_track, LEFT_CLICK));
+    let selected = render(&workspace, 55, 18);
+    assert!(selected.contains("Papers  2 of 2"), "{selected}");
+    assert!(!selected.contains("Abstract only"), "{selected}");
+    assert!(requests.try_recv().is_err());
+}
+
+fn wait_for_finding(workspace: &mut Workspace, expected: &str) -> String {
+    let deadline = Instant::now() + PDF_FIXTURE_TIMEOUT;
+    loop {
+        workspace.poll();
+        let screen = render(workspace, 120, 32);
+        if screen.contains(expected) {
+            return screen;
+        }
+
+        assert!(Instant::now() < deadline, "Expected {expected:?}\n{screen}");
+        thread::sleep(WORKER_POLL_INTERVAL);
+    }
+}
+
+fn findings_workspace(
+    workspace: Workspace,
+) -> (Workspace, std::sync::mpsc::Receiver<FindingsRequest>) {
+    let (sender, requests) = std::sync::mpsc::channel();
+    let mut workspace = workspace.with_assistant_transport(FindingsFixture(sender));
+    let request = browse_galaxies(&mut workspace);
+    complete(&mut workspace, request, PAPERS);
+
+    (workspace, requests)
+}
+
+fn finding_answer(text: &str, pages: Vec<usize>) -> Answer {
+    Answer {
+        passages: vec![Passage {
+            text: text.to_owned(),
+            pages,
+        }],
+        evidence_limit: String::new(),
+    }
+}
+
+struct FindingsRequest {
+    input: serde_json::Value,
+    progress: AnswerProgress,
+    outcome: tokio::sync::oneshot::Sender<Result<Answer, AssistantError>>,
+}
+
+impl FindingsRequest {
+    fn push(&self, delta: &str) {
+        self.progress.push(delta).unwrap();
+    }
+
+    fn finish(
+        self,
+        result: Result<Answer, AssistantError>,
+    ) -> Result<(), Result<Answer, AssistantError>> {
+        self.outcome.send(result)
+    }
+}
+
+struct FindingsFixture(std::sync::mpsc::Sender<FindingsRequest>);
+
+impl AssistantTransport for FindingsFixture {
+    fn answer<'a>(&'a self, _: &'a AssistantPrompt) -> AnswerFuture<'a> {
+        panic!("Findings must use streaming");
+    }
+
+    fn answer_streaming<'a>(
+        &'a self,
+        prompt: &'a AssistantPrompt,
+        progress: AnswerProgress,
+    ) -> AnswerFuture<'a> {
+        let (outcome, reply) = tokio::sync::oneshot::channel();
+        let input = serde_json::from_str(&prompt.input).unwrap();
+        assert!(
+            self.0
+                .send(FindingsRequest {
+                    input,
+                    progress,
+                    outcome
+                })
+                .is_ok()
+        );
+        Box::pin(async { reply.await.unwrap_or(Err(AssistantError::Unavailable)) })
+    }
+}
 
 #[test]
 fn fresh_papers_offers_subject_selection_or_search_without_requesting_a_feed() {

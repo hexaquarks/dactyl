@@ -30,6 +30,7 @@ const MIN_RULE_HEIGHT: u16 = 9;
 const CANCEL_WIDTH: u16 = 12;
 const BUTTON_GAP: u16 = 2;
 const BUTTON_PADDING: u16 = 4;
+const FINDINGS_BUTTON_WIDTH: u16 = 15;
 
 pub(super) struct FormLayout {
     area: Rect,
@@ -125,36 +126,47 @@ impl FormLayout {
         frame.render_widget(Paragraph::new(help), self.help);
     }
 
-    pub(super) fn button_areas(&self, action: Option<&str>) -> [Rect; 2] {
+    pub(super) fn button_areas(&self, action: Option<&str>, show_findings: bool) -> [Rect; 3] {
         let row = self.buttons;
         let action_width = action.map_or(0, |label| {
             (label.chars().count() as u16 + BUTTON_PADDING).min(row.width / 2)
         });
-        let gap = if action.is_some() { BUTTON_GAP } else { 0 };
-        let cancel_width = CANCEL_WIDTH.min(row.width.saturating_sub(action_width + gap));
-        let cancel = Rect::new(
+        let primary = button_from_right(row, row.right(), action_width);
+        let right = if action.is_some() {
+            primary.x.saturating_sub(BUTTON_GAP)
+        } else {
             row.right()
-                .saturating_sub(action_width + cancel_width + gap),
-            row.y,
-            cancel_width,
-            row.height,
-        );
-        let action = Rect::new(
-            row.right().saturating_sub(action_width),
-            row.y,
-            action_width,
-            row.height,
-        );
-        [cancel, action]
+        };
+        let available = right.saturating_sub(row.x);
+        let has_findings =
+            show_findings && available >= CANCEL_WIDTH + BUTTON_GAP + FINDINGS_BUTTON_WIDTH;
+        let findings = if has_findings {
+            button_from_right(row, right, FINDINGS_BUTTON_WIDTH)
+        } else {
+            Rect::default()
+        };
+        let cancel_edge = if has_findings {
+            findings.x - BUTTON_GAP
+        } else {
+            right
+        };
+        let cancel_width = CANCEL_WIDTH.min(cancel_edge.saturating_sub(row.x));
+        let cancel = button_from_right(row, cancel_edge, cancel_width);
+
+        [cancel, primary, findings]
     }
 
     pub(super) fn draw_buttons(
         frame: &mut Frame,
-        [cancel, primary]: [Rect; 2],
+        [cancel, primary, findings]: [Rect; 3],
         cancel_label: &str,
         action: Option<&str>,
+        findings_label: Option<&str>,
     ) {
         draw_button(frame, cancel, cancel_label, false);
+        if let Some(label) = findings_label {
+            draw_button(frame, findings, label, false);
+        }
         if let Some(label) = action {
             draw_button(frame, primary, label, true);
         }
@@ -167,6 +179,10 @@ impl FormLayout {
     pub(super) fn compact_title(&self) -> bool {
         !self.bordered
     }
+}
+
+fn button_from_right(row: Rect, right: u16, width: u16) -> Rect {
+    Rect::new(right.saturating_sub(width), row.y, width, row.height)
 }
 
 fn draw_button(frame: &mut Frame, area: Rect, label: &str, focused: bool) {

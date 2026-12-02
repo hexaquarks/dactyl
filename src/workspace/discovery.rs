@@ -1,4 +1,5 @@
 mod favorites;
+mod findings_view;
 mod form;
 mod mouse;
 pub(super) mod preview;
@@ -8,6 +9,7 @@ pub(super) mod view;
 use std::{
     cell::{Cell, RefCell},
     path::Path,
+    time::Instant,
 };
 
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEvent, MouseEventKind};
@@ -16,6 +18,7 @@ use time::OffsetDateTime;
 
 use crate::{
     arxiv::{Completion, Feed, FeedResults, PublicationWindow, Query, Request},
+    assistant::Findings,
     paper::Paper,
     scrollbar::{ListScroll, Scroll, clamp_selection},
 };
@@ -40,6 +43,7 @@ pub(super) struct Discovery {
     results: Results,
     result_cursor: usize,
     abstract_scroll: Cell<Option<u16>>,
+    findings: Option<Findings>,
     hits: RefCell<mouse::HitAreas>,
     pub(super) preview: RefCell<preview::Preview>,
 }
@@ -47,6 +51,7 @@ pub(super) struct Discovery {
 pub(super) enum Action {
     Dismiss,
     OpenPaper(Paper),
+    RequestFindings(Paper),
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -181,6 +186,7 @@ impl Discovery {
                 self.pane = self.pane.other();
             }
             (KeyCode::Char('v'), _) if key.kind == KeyEventKind::Repeat => {}
+            (KeyCode::Char('i'), _) if key.kind != KeyEventKind::Press => {}
             (KeyCode::Char('s'), _)
                 if self.pane == Pane::Categories && key.kind == KeyEventKind::Repeat => {}
             (code, KeyModifiers::NONE | KeyModifiers::SHIFT) => {
@@ -197,6 +203,10 @@ impl Discovery {
         mouse: MouseEvent,
         screen: Rect,
     ) -> (bool, Option<Action>) {
+        if self.hits.get_mut().scroll_findings(mouse, screen) {
+            return (true, None);
+        }
+
         if self.input.is_none()
             && let Some((pane, scroll)) = self.hits.get_mut().scrollbar(mouse, screen)
         {
@@ -244,6 +254,7 @@ impl Discovery {
                 None
             }
             _ if self.input.is_some() => None,
+            Target::Findings => self.request_findings(),
             Target::Feed => {
                 self.cycle_feed();
                 None
@@ -296,6 +307,7 @@ impl Discovery {
     }
 
     fn begin_input(&mut self, pane: Pane) {
+        self.clear_findings();
         self.input = Some(match pane {
             Pane::Categories => Input::Filter(self.tree.filter.clone()),
             Pane::Papers => Input::Search(self.text.clone()),
@@ -324,6 +336,7 @@ impl Discovery {
 
     fn handle_picker_key(&mut self, key: KeyCode) -> Option<Action> {
         match key {
+            KeyCode::Esc if self.findings.is_some() => self.dismiss_findings(),
             KeyCode::Esc => return Some(Action::Dismiss),
             KeyCode::Char('/') => self.begin_input(Pane::Papers),
             KeyCode::Char('f') => self.begin_input(Pane::Categories),
@@ -380,7 +393,12 @@ impl Discovery {
             KeyCode::Home => self.result_cursor = 0,
             KeyCode::End => self.result_cursor = papers.len().saturating_sub(1),
             KeyCode::Char('a') if self.selected_paper().is_some() => {
+                self.clear_findings();
                 self.abstract_scroll.set(Some(0));
+            }
+            KeyCode::Char('i') => return self.request_findings(),
+            KeyCode::PageUp | KeyCode::PageDown if self.findings.is_some() => {
+                self.hits.get_mut().findings.page(key == KeyCode::PageDown);
             }
             KeyCode::Enter => return self.selected_paper().cloned().map(Action::OpenPaper),
             _ => {}
@@ -405,6 +423,7 @@ impl Discovery {
             return;
         }
 
+        self.clear_findings();
         self.generation += 1;
         self.active_query = query.clone();
         self.results = if query.is_some() {
@@ -443,6 +462,53 @@ impl Discovery {
             Results::Loaded(papers) => papers.get(self.result_cursor),
             _ => None,
         }
+    }
+
+    fn request_findings(&self) -> Option<Action> {
+        // Legacy terminals report held keys as presses. Keep the reply open until dismissed.
+        if self.pane != Pane::Papers || self.findings.is_some() {
+            return None;
+        }
+
+        self.selected_paper().cloned().map(Action::RequestFindings)
+    }
+
+    pub(super) fn findings_pending(&self) -> bool {
+        self.findings.as_ref().is_some_and(Findings::is_pending)
+    }
+
+    fn dismiss_findings(&mut self) {
+        if self.findings.as_mut().is_some_and(Findings::cancel) {
+            self.hits.get_mut().findings = findings_view::Viewport::default();
+        } else {
+            self.clear_findings();
+        }
+    }
+
+    pub(super) fn clear_findings(&mut self) {
+        self.findings = None;
+        self.hits.get_mut().findings = findings_view::Viewport::default();
+    }
+
+    pub(super) fn discard_mismatched_findings(&mut self) {
+        if let Some(findings) = &self.findings
+            && self
+                .selected_paper()
+                .is_none_or(|paper| paper.id != findings.paper_id)
+        {
+            self.clear_findings();
+        }
+    }
+
+    pub(super) fn set_findings(&mut self, findings: Findings) {
+        self.findings = Some(findings);
+        self.hits.get_mut().findings = findings_view::Viewport::default();
+    }
+
+    pub(super) fn poll_findings(&mut self, now: Instant) -> bool {
+        self.findings
+            .as_mut()
+            .is_some_and(|findings| findings.poll(now))
     }
 
     fn can_retry(&self) -> bool {

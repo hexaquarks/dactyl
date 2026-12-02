@@ -1,6 +1,9 @@
 mod answer_progress;
 mod commands;
+mod findings;
 mod prompt;
+
+pub(crate) use findings::Findings;
 
 #[cfg(test)]
 mod prompt_tests;

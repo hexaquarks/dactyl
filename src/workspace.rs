@@ -27,7 +27,7 @@ use directories::ProjectDirs;
 use ratatui::{Frame, layout::Rect};
 
 use crate::arxiv::{Completion, Request};
-use crate::assistant::{Assistant, AssistantTransport, PaperEvidence, ReplyUpdate};
+use crate::assistant::{Assistant, AssistantTransport, Findings, PaperEvidence, ReplyUpdate};
 use crate::library::ReadingPosition;
 use crate::page_graphics::PageGraphics;
 use crate::paper::{Paper, PaperId};
@@ -152,7 +152,7 @@ impl Workspace {
     }
 
     pub fn assistant_reply_pending(&self) -> bool {
-        self.assistant.is_pending()
+        self.assistant.is_pending() || self.discovery.findings_pending()
     }
 
     pub fn flush_pdf_graphics(&mut self, writer: &mut impl Write) -> io::Result<()> {
@@ -192,6 +192,7 @@ impl Workspace {
     fn open_paper(&mut self, paper: Paper, return_to_discover: bool) {
         self.notes.detach();
         self.discover_open = false;
+        self.discovery.clear_findings();
         self.discovery.preview.get_mut().hide();
         self.return_to_discover = return_to_discover;
         self.zoom = None;
@@ -241,6 +242,7 @@ impl Workspace {
         }
         let assistant_changed = self.poll_assistant();
         let thinking_changed = self.assistant.advance_thinking(now) && self.chat_feedback_visible();
+        let findings_changed = self.discovery.poll_findings(now);
 
         dashboard_changed
             || preview_changed
@@ -249,6 +251,7 @@ impl Workspace {
             || graphics_changed
             || assistant_changed
             || thinking_changed
+            || findings_changed
             || self.pdf_loading.needs_redraw(now)
     }
 
@@ -430,9 +433,14 @@ impl Workspace {
     }
 
     fn apply_discovery_action(&mut self, action: Option<discovery::Action>) {
+        self.discovery.discard_mismatched_findings();
         match action {
-            Some(discovery::Action::Dismiss) => self.discover_open = false,
+            Some(discovery::Action::Dismiss) => {
+                self.discovery.clear_findings();
+                self.discover_open = false;
+            }
             Some(discovery::Action::OpenPaper(paper)) => {
+                self.discovery.clear_findings();
                 // Reuse the current reader and keep Discover as its return destination.
                 if self
                     .reader
@@ -446,8 +454,20 @@ impl Workspace {
                     self.open_paper(paper, true);
                 }
             }
+            Some(discovery::Action::RequestFindings(paper)) => self.request_findings(paper),
             None => {}
         }
+    }
+
+    fn request_findings(&mut self, paper: Paper) {
+        let document = self
+            .active_document()
+            .filter(|(open, _, _)| open.id == paper.id)
+            .map(|(_, document, _)| document.clone());
+        let cache = self.pdf_loads.as_ref().map(|loads| loads.cache().clone());
+        let findings = Findings::request(&mut self.assistant, paper, document, cache);
+
+        self.discovery.set_findings(findings);
     }
 
     fn handle_content_key(&mut self, key: KeyCode) {

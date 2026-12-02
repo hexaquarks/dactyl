@@ -61,6 +61,14 @@ const MIN_DRAFT_COLUMNS: u16 = 6;
 const PROMPT_GAP: &str = "  ";
 const FEED_CONTROL_GAP: u16 = 2;
 const MIN_ROWS_WITH_FEED_CONTROLS: u16 = 4;
+const INLINE_FINDINGS_WIDTH: u16 = 13;
+const MIN_INLINE_FINDINGS_COLUMNS: u16 = 32;
+const SHORT_FINDINGS_WIDTH: u16 = 10;
+const MIN_SHORT_FINDINGS_COLUMNS: u16 = 26;
+const MIN_FINDINGS_COLUMNS: u16 = 70;
+const FINDINGS_LIST_WIDTH: u16 = 30;
+const MIN_FINDINGS_LIST_ROWS: u16 = 3;
+const MIN_COMPACT_FINDINGS_ROWS_WITH_FILTERS: u16 = 15;
 
 pub(in crate::workspace) fn draw(
     frame: &mut Frame,
@@ -73,15 +81,31 @@ pub(in crate::workspace) fn draw(
     let pane = discovery.visible_pane();
     let [categories, papers] = layout.content_areas(pane);
     let split = !categories.is_empty() && !papers.is_empty();
+    let (cancel, action) = button_labels(discovery);
+    let has_findings_action = can_show_findings(discovery);
+    let mut findings =
+        (has_findings_action && discovery.findings.is_none()).then_some("Findings [i]");
+    let mut buttons = layout.button_areas(action, has_findings_action);
+    if findings.is_some() && buttons[2].is_empty() {
+        let width = if papers.width >= MIN_INLINE_FINDINGS_COLUMNS {
+            INLINE_FINDINGS_WIDTH
+        } else if papers.width >= MIN_SHORT_FINDINGS_COLUMNS && !layout.compact_title() {
+            findings = Some("Findings");
+            SHORT_FINDINGS_WIDTH
+        } else {
+            0
+        };
+        buttons[2] = Rect::new(papers.right() - width, papers.y, width, 1);
+    }
+
+    if findings.is_none() {
+        buttons[2] = Rect::default();
+    }
     let help = help_line(discovery, layout.help_width(), split);
     layout.draw(frame, pane, help);
 
-    let (cancel, action) = button_labels(discovery);
     let mut hits = discovery.hits.borrow_mut();
-    let buttons = layout.button_areas(action);
     hits.reset(screen, buttons);
-    FormLayout::draw_buttons(frame, buttons, cancel, action);
-
     let mut preview = discovery.preview.borrow_mut();
     if let Some(scroll) = discovery.abstract_scroll.get()
         && let Some(paper) = discovery.selected_paper()
@@ -89,13 +113,15 @@ pub(in crate::workspace) fn draw(
         let (scroll, body) = draw_abstract(frame, layout.body, paper, scroll);
         hits.abstract_body = body;
         discovery.abstract_scroll.set(Some(scroll));
+        FormLayout::draw_buttons(frame, buttons, cancel, action, findings);
         preview.hide();
         return;
     }
 
     let show_heading = !layout.compact_title();
     draw_tree(frame, categories, discovery, show_heading, &mut hits);
-    let thumbnail = draw_results(frame, papers, discovery, show_heading, &mut hits.papers);
+    let thumbnail = draw_results(frame, papers, discovery, show_heading, &mut hits);
+    FormLayout::draw_buttons(frame, buttons, cancel, action, findings);
     if thumbnail_visible
         && let Some([image, caption]) = thumbnail
         && let Some(paper) = discovery.selected_paper()
@@ -121,6 +147,13 @@ pub(in crate::workspace) fn draw(
     }
 }
 
+fn can_show_findings(discovery: &Discovery) -> bool {
+    discovery.pane == Pane::Papers
+        && discovery.input.is_none()
+        && discovery.abstract_scroll.get().is_none()
+        && discovery.selected_paper().is_some()
+}
+
 fn button_labels(discovery: &Discovery) -> (&'static str, Option<&'static str>) {
     if discovery.abstract_scroll.get().is_some() {
         return ("Back", None);
@@ -128,19 +161,26 @@ fn button_labels(discovery: &Discovery) -> (&'static str, Option<&'static str>) 
     if discovery.input.is_some() {
         return ("Cancel", Some("Apply"));
     }
+    let dismiss = if discovery.findings_pending() {
+        "Stop [Esc]"
+    } else if discovery.findings.is_some() {
+        "Back [Esc]"
+    } else {
+        "Cancel"
+    };
     if discovery.pane == Pane::Categories && discovery.tree.cursor.is_some() {
-        return ("Cancel", Some("Choose"));
+        return (dismiss, Some("Choose"));
     }
     if discovery.pane == Pane::Papers {
         if discovery.selected_paper().is_some() {
-            return ("Cancel", Some("Open"));
+            return (dismiss, Some("Open"));
         }
         if discovery.can_retry() {
-            return ("Cancel", Some("Retry"));
+            return (dismiss, Some("Retry"));
         }
     }
 
-    ("Cancel", None)
+    (dismiss, None)
 }
 
 fn draw_tree(
@@ -344,7 +384,7 @@ fn draw_results(
     area: Rect,
     discovery: &Discovery,
     show_heading: bool,
-    panel: &mut Panel,
+    hits: &mut HitAreas,
 ) -> Option<[Rect; 2]> {
     if area.is_empty() {
         return None;
@@ -362,18 +402,25 @@ fn draw_results(
         "Query".to_owned()
     };
     let [body, field] = draw_heading(frame, area, heading, &prompt, query, editing);
-    panel.field = field;
+    hits.papers.field = field;
 
-    let body = if discovery.input.is_none() && body.height >= MIN_ROWS_WITH_FEED_CONTROLS {
-        draw_feed_controls(frame, body, discovery, panel)
+    let has_findings_room = discovery.findings.is_none()
+        || body.width >= MIN_FINDINGS_COLUMNS
+        || body.height >= MIN_COMPACT_FINDINGS_ROWS_WITH_FILTERS;
+    let body = if discovery.input.is_none()
+        && body.height >= MIN_ROWS_WITH_FEED_CONTROLS
+        && has_findings_room
+    {
+        draw_feed_controls(frame, body, discovery, &mut hits.papers)
     } else {
         body
     };
-    let body = if discovery.active_query.is_some() && !editing && body.height > 3 {
-        draw_scope(frame, body, discovery)
-    } else {
-        body
-    };
+    let body =
+        if discovery.active_query.is_some() && !editing && body.height > 3 && has_findings_room {
+            draw_scope(frame, body, discovery)
+        } else {
+            body
+        };
 
     match &discovery.results {
         Results::Idle => {
@@ -391,7 +438,7 @@ fn draw_results(
         Results::NoRankedMatches => {
             draw_empty_state(frame, body, "Matching papers have no ranking here")
         }
-        Results::Loaded(papers) => return draw_papers(frame, body, discovery, papers, panel),
+        Results::Loaded(papers) => return draw_papers(frame, body, discovery, papers, hits),
         Results::Failed(reason) => {
             let message = vec![
                 Line::styled("Could not load papers", Style::new().fg(theme::ERROR)),
@@ -631,14 +678,20 @@ fn draw_papers(
     area: Rect,
     discovery: &Discovery,
     papers: &[Paper],
-    panel: &mut Panel,
+    hits: &mut HitAreas,
 ) -> Option<[Rect; 2]> {
     if area.is_empty() {
         return None;
     }
 
     let paper = discovery.selected_paper()?;
-    let (list, thumbnail) = draw_paper_layout(frame, area, paper);
+    let (list, thumbnail) = if let Some(findings) = &discovery.findings {
+        let [list, reply] = findings_layout(frame, area);
+        hits.findings.draw(frame, reply, findings);
+        (list, None)
+    } else {
+        draw_paper_layout(frame, area, paper)
+    };
 
     let active = discovery.pane == Pane::Papers && discovery.input.is_none();
     let gap = u16::from(list.height >= MIN_SPACED_LIST_ROWS);
@@ -670,11 +723,36 @@ fn draw_papers(
         items,
         Some(discovery.result_cursor),
         paper_list,
-        panel,
+        &mut hits.papers,
         active,
     );
 
     thumbnail
+}
+
+fn findings_layout(frame: &mut Frame, area: Rect) -> [Rect; 2] {
+    if area.width >= MIN_FINDINGS_COLUMNS {
+        let [list, gutter, findings] = Layout::horizontal([
+            Constraint::Length(FINDINGS_LIST_WIDTH),
+            Constraint::Length(DETAILS_GUTTER),
+            Constraint::Fill(1),
+        ])
+        .areas(area);
+
+        let divider = Rect::new(gutter.x + gutter.width / 2, gutter.y, 1, gutter.height);
+        frame.render_widget(
+            Block::default()
+                .borders(Borders::LEFT)
+                .border_style(theme::muted()),
+            divider,
+        );
+        return [list, findings];
+    }
+
+    let list_rows = (area.height / 3)
+        .max(MIN_FINDINGS_LIST_ROWS)
+        .min(area.height.saturating_sub(2));
+    Layout::vertical([Constraint::Length(list_rows), Constraint::Fill(1)]).areas(area)
 }
 
 fn paper_choice_list<'a>(active: bool) -> List<'a> {
@@ -1001,6 +1079,13 @@ fn help_line(discovery: &Discovery, width: usize, split: bool) -> Line<'static> 
 
     let pane = discovery.pane;
     let has_selected_paper = discovery.selected_paper().is_some();
+    let dismiss = if discovery.findings_pending() {
+        ("Esc", "Stop")
+    } else if discovery.findings.is_some() {
+        ("Esc", "Back")
+    } else {
+        CLOSE_HINT
+    };
 
     // Both panes are labeled in the split view. Keep room for actions on a selected paper.
     let tab = if split && pane == Pane::Papers && has_selected_paper {
@@ -1029,7 +1114,7 @@ fn help_line(discovery: &Discovery, width: usize, split: bool) -> Line<'static> 
                 secondary.push(STAR_HINT);
             }
 
-            primary.push(CLOSE_HINT);
+            primary.push(dismiss);
             secondary.push(CATEGORY_LIST_HINT);
             let full_actions: Vec<_> = primary.iter().chain(&secondary).copied().collect();
             if compact_shortcuts(&full_actions, true).width() > width {
@@ -1049,7 +1134,7 @@ fn help_line(discovery: &Discovery, width: usize, split: bool) -> Line<'static> 
                 secondary.push(BROWSE_HINT);
             }
 
-            primary.extend([tab, CLOSE_HINT]);
+            primary.extend([tab, dismiss]);
             if discovery.subject.is_some() {
                 secondary.push(("g", "All arXiv"));
             }

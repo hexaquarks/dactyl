@@ -3,7 +3,7 @@ use ratatui::layout::{Position, Rect};
 
 use crate::scrollbar::{ListScroll, Scroll};
 
-use super::{Pane, tree::CategoryList};
+use super::{Pane, findings_view::Viewport, tree::CategoryList};
 
 pub(super) enum Target {
     Cancel,
@@ -16,24 +16,30 @@ pub(super) enum Target {
     Choice(Pane, usize),
     Scroll(Pane),
     Abstract,
+    Findings,
 }
 
 #[derive(Default)]
 pub(super) struct HitAreas {
     screen: Rect,
-    buttons: [Rect; 2],
+    buttons: [Rect; 3],
     pub(super) categories: Panel,
     pub(super) category_tabs: [(Rect, CategoryList); 2],
     pub(super) stars: Vec<(Rect, usize)>,
     pub(super) papers: Panel,
     pub(super) abstract_body: Rect,
+    pub(super) findings: Viewport,
 }
 
 impl HitAreas {
-    pub(super) fn reset(&mut self, screen: Rect, buttons: [Rect; 2]) {
+    pub(super) fn reset(&mut self, screen: Rect, buttons: [Rect; 3]) {
+        if self.screen != screen {
+            self.findings.end_drag();
+        }
         self.screen = screen;
         self.buttons = buttons;
         self.abstract_body = Rect::default();
+        self.findings.clear_geometry();
         self.categories.clear();
         self.category_tabs = [(Rect::default(), CategoryList::All); 2];
         self.stars.clear();
@@ -74,15 +80,32 @@ impl HitAreas {
     pub(super) fn cancel_drag(&mut self) {
         self.categories.scroll.cancel_drag();
         self.papers.scroll.cancel_drag();
+        self.findings.end_drag();
+    }
+
+    pub(super) fn scroll_findings(&mut self, mouse: MouseEvent, screen: Rect) -> bool {
+        if self.screen != screen || !self.findings.mouse(mouse) {
+            return false;
+        }
+
+        if mouse.kind == MouseEventKind::Down(MouseButton::Left) {
+            self.categories.scroll.cancel_drag();
+            self.papers.scroll.cancel_drag();
+        }
+
+        true
     }
 
     fn click(&self, position: Position) -> Option<Target> {
-        let [cancel, primary] = self.buttons;
+        let [cancel, primary, findings] = self.buttons;
         if cancel.contains(position) {
             return Some(Target::Cancel);
         }
         if primary.contains(position) {
             return Some(Target::Primary);
+        }
+        if findings.contains(position) {
+            return Some(Target::Findings);
         }
 
         if self.papers.feed.contains(position) {
@@ -117,7 +140,6 @@ impl HitAreas {
         if self.abstract_body.contains(position) {
             return Some(Target::Abstract);
         }
-
         self.panels()
             .into_iter()
             .find(|(_, panel)| {

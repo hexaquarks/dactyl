@@ -54,6 +54,10 @@ impl PdfLoads {
         }
     }
 
+    pub(super) fn cache(&self) -> &PdfCache {
+        &self.cache
+    }
+
     pub(super) fn request(&mut self, paper: &Paper, mode: LoadMode) {
         self.queued = None;
         if self.active.iter().any(|job| job.request.id == paper.id) {
