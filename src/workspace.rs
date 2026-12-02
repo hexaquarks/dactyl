@@ -161,7 +161,7 @@ impl Workspace {
         self.dashboard.thumbnails.get_mut().flush_retired(writer)
     }
 
-    pub fn recover_pdf_uploads(&mut self, writer: &mut impl Write) -> io::Result<()> {
+    pub fn recover_pdf_uploads(&mut self, writer: &mut impl Write) -> io::Result<bool> {
         self.graphics.get_mut().recover_uploads(writer)
     }
 

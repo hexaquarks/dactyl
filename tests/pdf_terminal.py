@@ -671,6 +671,79 @@ def test_ghostty_tmux_replays_the_same_raster_after_output_is_discarded(binary, 
         assert_default_tmux_global_option(base)
 
 
+def test_ghostty_tmux_retains_the_previous_view_until_a_seam_upload_settles(binary, profile):
+    scroll_steps = 15
+    min_reader_columns = 20
+    record = create_profile(profile, source="continuous-pages.pdf", scroll_row=SEAM_ROW - scroll_steps)
+    counter, shim = tmux_discard_counter(profile)
+
+    def saved_row():
+        return json.loads(record.read_text())["position"]["pdf_scroll_row"]
+
+    def reader_uploads(data):
+        return [
+            (header, pixels)
+            for header, pixels in graphics(data, frame_end=b"")
+            if int(header[b"c"]) >= min_reader_columns
+        ]
+
+    with ghostty_tmux_session(binary, profile, extra_path=shim) as (terminal, base, _):
+        wire = profile / "child.ansi"
+        pipe = "cat > " + shlex.quote(str(wire))
+        subprocess.run([*base, "pipe-pane", "-t", "graphics:0.0", pipe], check=True, timeout=TIMEOUT)
+
+        terminal.send(b"\r")
+        terminal.wait(PROBE)
+        terminal.send(KITTY_REPLY)
+        terminal.wait(lambda data: b"Dashboard" in data and FRAME_END in data)
+        terminal.send(FOCUS_PDF + b"\r")
+        terminal.wait(reader_uploads)
+
+        start_offset = wire.stat().st_size
+
+        def scroll_wire():
+            return wire.read_bytes()[start_offset:]
+
+        def incoming_uploads():
+            data = scroll_wire()
+            data = data.replace(b"\x1bPtmux;\x1b\x1b_G", b"\x1b_G")
+            data = data.replace(b"\x1b\x1b\\\x1b\\", b"\x1b\\")
+            return reader_uploads(data)
+
+        terminal.send(b"j" * scroll_steps)
+        terminal.wait(lambda _: incoming_uploads())
+        initial_header, initial_pixels = incoming_uploads()[0]
+        counter.write_text("unavailable\n")
+
+        # The original viewport survives loss of the verified viewer.
+        terminal.wait(b"Retry")
+        assert saved_row() < SEAM_ROW
+        assert kitty_row(0) not in scroll_wire()
+
+        counter.write_text("0\n")
+        terminal.send(b"r")
+        terminal.wait(lambda _: len(incoming_uploads()) >= 2)
+        retry_header, retry_pixels = incoming_uploads()[1]
+        assert retry_header[b"i"] != initial_header[b"i"]
+        assert retry_pixels == initial_pixels
+
+        counter.write_text("1\n")
+        time.sleep(0.08)
+        assert saved_row() < SEAM_ROW
+        assert kitty_row(0) not in scroll_wire()
+
+        terminal.wait(lambda _: incoming_uploads().count((retry_header, retry_pixels)) >= 2)
+        terminal.wait(lambda _: kitty_row(0) in scroll_wire())
+
+        deadline = time.monotonic() + TIMEOUT
+        while saved_row() != SEAM_ROW:
+            assert time.monotonic() < deadline, "Recovered seam was never presented"
+            time.sleep(0.01)
+
+        terminal.send(b"q")
+        terminal.wait(b"DACTYL_EXIT=0")
+
+
 def test_ghostty_tmux_replays_a_retained_page_after_a_failed_turn(binary, profile):
     record = create_profile(profile, page=2, source="continuous-pages.pdf")
     counter, shim = tmux_discard_counter(profile)
@@ -820,6 +893,7 @@ if __name__ == "__main__":
         ghostty_tmux_tests = (
             test_ghostty_tmux_forwards_the_direct_page_raster,
             test_ghostty_tmux_replays_the_same_raster_after_output_is_discarded,
+            test_ghostty_tmux_retains_the_previous_view_until_a_seam_upload_settles,
             test_ghostty_tmux_replays_a_retained_page_after_a_failed_turn,
             test_ghostty_tmux_interrupt_restores_pane_inheritance,
             test_ghostty_tmux_failed_probe_restores_pane_inheritance,
