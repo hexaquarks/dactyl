@@ -31,10 +31,8 @@ use super::{
 
 const TREE_INDENT: usize = 2;
 const STAR_TARGET_COLUMNS: u16 = 2;
-const FAVORITE_STAR: &str = "⭐";
+const FAVORITE_STAR: &str = "★";
 const UNSTARRED: &str = "☆";
-// Ghostty ships this outline in its built-in Symbols Nerd Font fallback.
-const GHOSTTY_UNSTARRED: &str = "\u{f006}";
 const CATEGORY_TAB_LABELS: [(CategoryList, &str); 2] = [
     (CategoryList::All, "All"),
     (CategoryList::Favorites, "Favorites"),
@@ -294,8 +292,12 @@ fn draw_category_tabs(
         return;
     }
 
-    let marker = favorite_star();
-    let marker_width = marker.width() as u16 + 1;
+    let favorites_with_star = Line::from(vec![
+        Span::raw(FAVORITE_STAR),
+        Span::raw("  "),
+        Span::raw(favorites),
+    ]);
+    let marker_width = favorites_with_star.width() as u16 - favorites_width;
     let show_star = body.width >= label_width + marker_width;
     let marker_columns = if show_star { marker_width } else { 0 };
     let padding = u16::from(body.width >= label_width + marker_columns + 4);
@@ -323,10 +325,11 @@ fn draw_category_tabs(
             theme::muted()
         };
 
-        let mut line = Line::raw(label);
-        if list == CategoryList::Favorites && show_star {
-            line = Line::from(vec![marker.clone(), Span::raw(" "), Span::raw(label)]);
-        }
+        let line = if list == CategoryList::Favorites && show_star {
+            favorites_with_star.clone()
+        } else {
+            Line::raw(label)
+        };
 
         frame.render_widget(Paragraph::new(line.centered()).style(style), area);
         hits.category_tabs[slot] = (area, list);
@@ -340,10 +343,6 @@ fn category_indent(discovery: &Discovery, index: usize) -> usize {
         CategoryList::All => discovery.tree.depth(index) * TREE_INDENT,
         CategoryList::Favorites => 0,
     }
-}
-
-fn favorite_star() -> Span<'static> {
-    Span::styled(FAVORITE_STAR, Style::new().fg(theme::GOLD).bold())
 }
 
 fn tree_item(
@@ -364,11 +363,8 @@ fn tree_item(
     };
 
     let marker = match node.kind {
-        Kind::Subject if tree.is_favorite(index) => favorite_star(),
-        Kind::Subject if discovery.ghostty_symbols => {
-            Span::styled(GHOSTTY_UNSTARRED, Style::new().fg(theme::TEXT))
-        }
-        Kind::Subject => Span::styled(UNSTARRED, Style::new().fg(theme::TEXT).bold()),
+        Kind::Subject if tree.is_favorite(index) => Span::raw(FAVORITE_STAR),
+        Kind::Subject => Span::raw(UNSTARRED),
         _ if !filter.trim().is_empty() || tree.is_expanded(index) => Span::raw("−"),
         _ => Span::raw("+"),
     };

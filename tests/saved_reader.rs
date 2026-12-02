@@ -690,10 +690,108 @@ fn library_navigation_uses_equal_icon_space_for_sidebar_labels() {
     terminal.draw(|frame| workspace.draw(frame)).unwrap();
     let buffer = terminal.backend().buffer();
 
-    for (icon, label) in [("🏠", "Dashboard"), ("🔍", "Discover"), ("▶", "Categories")] {
+    for (icon, label) in [("■", "Dashboard"), ("◉", "Discover"), ("▶", "Categories")] {
         let label_point = label_in(&workspace, screen, sidebar, label);
         assert_eq!(buffer[(label_point.x - 3, label_point.y)].symbol(), icon);
     }
+}
+
+#[test]
+fn library_subtitles_share_selection_and_click_targets_with_their_labels() {
+    use dactyl::theme;
+
+    let profile = TestProfile::new();
+    for (width, height) in [(112, 24), (48, 18)] {
+        let mut workspace = saved_dashboard(&profile, &["Atlas"]);
+        press(&mut workspace, KeyCode::Tab);
+
+        let screen = Rect::new(0, 0, width, height);
+        let sidebar = Rect::new(0, 0, 24, height - 1);
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        let saved = label_in(&workspace, screen, sidebar, "Saved");
+        let browse = label_in(&workspace, screen, sidebar, "Browse");
+        let topics = label_in(&workspace, screen, sidebar, "Topics");
+        for (label, subtitle) in [
+            ("Dashboard", saved),
+            ("Discover", browse),
+            ("Categories", topics),
+        ] {
+            let title = label_in(&workspace, screen, sidebar, label);
+            assert_eq!(subtitle, Position::new(title.x, title.y + 1));
+        }
+
+        click(&mut workspace, screen, saved);
+        assert!(render_at(&workspace, width, height).contains("Atlas"));
+        press(&mut workspace, KeyCode::Tab);
+        press(&mut workspace, KeyCode::Down);
+        terminal.draw(|frame| workspace.draw(frame)).unwrap();
+        let buffer = terminal.backend().buffer();
+        let discover = Position::new(browse.x, browse.y - 1);
+        assert_eq!(buffer[discover].bg, theme::ACCENT);
+        assert_eq!(buffer[browse].bg, theme::ACCENT);
+        assert_ne!(buffer[browse].fg, buffer[discover].fg);
+        assert_eq!(buffer[topics].fg, theme::MUTED);
+
+        click(&mut workspace, screen, browse);
+        let picker = render_at(&workspace, width, height);
+        assert!(picker.contains("Computer Science"), "{picker}");
+        press(&mut workspace, KeyCode::Esc);
+
+        click(&mut workspace, screen, topics);
+        let first_subject = label_in(&workspace, screen, sidebar, "astro-ph.CO");
+        assert_eq!(first_subject.y, topics.y + 1);
+
+        let galaxies = label_in(&workspace, screen, sidebar, "astro-ph.GA");
+        click(&mut workspace, screen, galaxies);
+        assert!(render_at(&workspace, width, height).contains("Saved papers  /  astro-ph.GA"));
+    }
+}
+
+#[test]
+fn short_sidebar_expansion_leaves_room_for_the_first_subject() {
+    let profile = TestProfile::new();
+    for (width, height, first_subject) in [
+        (48, 14, "astro-ph.CO"),
+        (12, 14, "astro-ph.C"),
+        (12, 15, "astro-ph.C"),
+    ] {
+        let mut workspace = saved_dashboard(&profile, &["Atlas"]);
+        press(&mut workspace, KeyCode::Tab);
+
+        let screen = Rect::new(0, 0, width, height);
+        let categories = label_in(&workspace, screen, screen, "Categories");
+        click(&mut workspace, screen, categories);
+
+        let expanded = render_at(&workspace, width, screen.height);
+        assert!(expanded.contains("Dashboard"), "{expanded}");
+        assert!(expanded.contains("Categories"), "{expanded}");
+        assert!(expanded.contains(first_subject), "{expanded}");
+    }
+}
+
+#[test]
+fn short_library_keeps_all_destinations_reachable_with_single_line_entries() {
+    let profile = TestProfile::new();
+    let mut workspace = saved_dashboard(&profile, &["Atlas"]);
+    let screen = Rect::new(0, 0, 48, 4);
+    press(&mut workspace, KeyCode::Tab);
+
+    let menu = render_at(&workspace, screen.width, screen.height);
+    assert!(menu.contains("Dashboard"), "{menu}");
+    assert!(menu.contains("Discover"), "{menu}");
+    assert!(menu.contains("Categories"), "{menu}");
+    assert!(!menu.contains("Browse"), "{menu}");
+
+    press(&mut workspace, KeyCode::Down);
+    press(&mut workspace, KeyCode::Enter);
+    assert!(render_at(&workspace, screen.width, screen.height).contains("Computer Science"));
+    press(&mut workspace, KeyCode::Esc);
+    press(&mut workspace, KeyCode::Down);
+    press(&mut workspace, KeyCode::Right);
+    press(&mut workspace, KeyCode::Down);
+    press(&mut workspace, KeyCode::Down);
+    let expanded = render_at(&workspace, screen.width, screen.height);
+    assert!(expanded.contains("astro-ph.GA"), "{expanded}");
 }
 
 #[test]

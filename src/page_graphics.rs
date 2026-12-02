@@ -25,7 +25,6 @@ mod worker;
 
 use herdr::HerdrPlacement;
 use layout::{DocumentLayout, PageDrag, PageHit, PageKey, Viewport, Zoom};
-pub(crate) use terminal::has_ghostty_symbols;
 use terminal::{GraphicsBackend, PreparedPage, TmuxPassthrough, UploadCheck};
 pub(crate) use thumbnail::{PdfRevision, Thumbnail, ThumbnailRenderer};
 use worker::RasterJob;

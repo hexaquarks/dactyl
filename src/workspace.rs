@@ -388,7 +388,6 @@ impl Workspace {
 
     fn show_discovery(&mut self) {
         self.graphics.get_mut().set_occluded(true);
-        self.discovery.refresh_terminal_symbols();
         self.discover_open = true;
     }
 

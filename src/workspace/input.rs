@@ -389,7 +389,7 @@ impl Workspace {
 
         match focus {
             Focus::Navigation => {
-                if self.sidebar.select_at(point, self.dashboard.subjects())
+                if self.sidebar.select_at(point)
                     && let Some(action) = self.sidebar.activate(self.dashboard.subjects())
                 {
                     self.apply_sidebar_action(action);

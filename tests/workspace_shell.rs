@@ -23,21 +23,25 @@ const WAIT_FOR_WORKER: Duration = Duration::from_secs(5);
 const WORKER_POLL_INTERVAL: Duration = Duration::from_millis(5);
 
 #[test]
-fn sidebar_icons_share_two_columns_and_keep_destination_labels_at_narrow_widths() {
+fn sidebar_glyphs_keep_labels_aligned_in_normal_and_narrow_layouts() {
     let mut workspace = Workspace::default();
     for (width, height) in [(COLUMNS, ROWS), (COMPACT_COLUMNS, 18)] {
         let sidebar = draw(&workspace, width, height);
         let screen = text(&sidebar);
-        assert!(screen.contains("🏠  Dashboard"), "{screen}");
-        assert!(screen.contains("🔍  Discover"), "{screen}");
+        assert!(screen.contains("■  Dashboard"), "{screen}");
+        assert!(screen.contains("◉  Discover"), "{screen}");
 
         let discover_icon = sidebar
             .area
             .positions()
-            .find(|&point| sidebar[point].symbol() == "🔍")
+            .find(|&point| sidebar[point].symbol() == "◉")
             .unwrap();
-        let dashboard_icon = (discover_icon.x, discover_icon.y - 1);
-        assert_eq!(sidebar[dashboard_icon].symbol(), "🏠");
+        let dashboard_icon = (discover_icon.x, discover_icon.y - 2);
+        assert_eq!(sidebar[dashboard_icon].symbol(), "■");
+
+        for glyph in ["■", "◉"] {
+            assert_eq!(ratatui::text::Span::raw(glyph).width(), 1);
+        }
 
         let click = MouseEvent {
             kind: MouseEventKind::Down(MouseButton::Left),
@@ -54,7 +58,7 @@ fn sidebar_icons_share_two_columns_and_keep_destination_labels_at_narrow_widths(
     let narrow = text(&draw(&workspace, 12, 15));
     assert!(narrow.contains("Dashboard"), "{narrow}");
     assert!(narrow.contains("Discover"), "{narrow}");
-    assert!(!narrow.contains(['🏠', '🔍']), "{narrow}");
+    assert!(!narrow.contains(['■', '◉']), "{narrow}");
 }
 
 #[test]
@@ -663,8 +667,8 @@ fn mouse_activates_the_pdf_toolbar_in_the_same_interior_as_rendering() {
         .lines()
         .enumerate()
         .find_map(|(row, line)| {
-            let index = line.find("Save")?;
-            Some((row, line[..index].chars().count()))
+            let index = line.find(" Save  s ")?;
+            Some((row, line[..index].chars().count() + 1))
         })
         .expect("PDF toolbar includes a Save button");
 
@@ -676,15 +680,28 @@ fn mouse_activates_the_pdf_toolbar_in_the_same_interior_as_rendering() {
     };
     assert!(workspace.handle_mouse(click, screen));
 
+    let saving = text(&draw(&workspace, COLUMNS, ROWS));
+    assert!(saving.contains("Saving…"), "{saving}");
     wait_for_worker(&mut workspace, |workspace| {
-        text(&draw(workspace, COLUMNS, ROWS)).contains("Saved")
+        text(&draw(workspace, COLUMNS, ROWS)).contains("✓ Saved")
     });
 
     let saved_screen = text(&draw(&workspace, COLUMNS, ROWS));
     assert!(!saved_screen.contains(" Save  s "));
 
-    let saved = Library::new(profile.path().join("library")).load().unwrap();
-    assert_eq!(saved.entries().len(), 1);
+    let library = Library::new(profile.path().join("library"));
+    let first_save = library.load().unwrap();
+    assert_eq!(first_save.entries().len(), 1);
+
+    press(&mut workspace, KeyCode::Char('s'));
+    let resaving = text(&draw(&workspace, COLUMNS, ROWS));
+    assert!(resaving.contains("Saving…"), "{resaving}");
+    wait_for_worker(&mut workspace, |workspace| {
+        text(&draw(workspace, COLUMNS, ROWS)).contains("✓ Saved")
+    });
+
+    let second_save = library.load().unwrap();
+    assert_eq!(second_save.entries(), first_save.entries());
 }
 
 #[test]
