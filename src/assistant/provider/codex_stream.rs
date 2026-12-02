@@ -1,5 +1,6 @@
 use std::fs::File;
 
+use reqwest::StatusCode;
 use serde_json::{Map, Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{ChildStdin, ChildStdout, Command};
@@ -292,9 +293,10 @@ impl TurnReply {
         }
 
         let method = message["method"].as_str();
-        if method == Some("turn/completed") && params["turn"]["id"] == turn_id {
-            if params["turn"]["status"] != "completed" {
-                return Err(AssistantError::CodexFailed);
+        let turn = &params["turn"];
+        if method == Some("turn/completed") && turn["id"] == turn_id {
+            if turn["status"] != "completed" {
+                return Err(codex_turn_error(&turn["error"]["codexErrorInfo"]));
             }
 
             let text = self
@@ -348,6 +350,26 @@ impl TurnReply {
 
         Ok(None)
     }
+}
+
+fn codex_turn_error(info: &Value) -> AssistantError {
+    // Only use structured error codes. Provider messages can include credentials or request data.
+    let stream_errors = [
+        "httpConnectionFailed",
+        "responseStreamConnectionFailed",
+        "responseStreamDisconnected",
+        "responseTooManyFailedAttempts",
+    ];
+    let unauthorized = u64::from(StatusCode::UNAUTHORIZED.as_u16());
+    if info == "unauthorized"
+        || stream_errors
+            .iter()
+            .any(|kind| info[kind]["httpStatusCode"].as_u64() == Some(unauthorized))
+    {
+        return AssistantError::CodexSessionRejected;
+    }
+
+    AssistantError::CodexFailed
 }
 
 fn is_final_agent_message(item: &Value) -> bool {

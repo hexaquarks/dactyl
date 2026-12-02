@@ -358,17 +358,25 @@ fn short_assistant_shows_complete_provider_recovery_guidance() {
     let request = requests.recv_timeout(WAIT_FOR_WORKER).unwrap();
     request
         .reply
-        .send(Err(AssistantError::CodexFailed))
+        .send(Err(AssistantError::CodexSessionRejected))
         .unwrap();
 
     wait_for(&mut workspace, |workspace| {
-        render(workspace, 40).contains("retry.")
+        render(workspace, 40).contains("Codex sign-in rejected.")
     });
     for height in 6..=12 {
         let screen = render_at(&workspace, 40, height);
+        let words: Vec<_> = screen
+            .split(|character: char| character.is_whitespace() || matches!(character, '│' | '"'))
+            .filter(|word| !word.is_empty())
+            .collect();
+        let text = words.join(" ");
 
-        assert!(screen.contains("Codex could not answer."), "{screen}");
-        assert!(screen.contains("retry."), "height {height}: {screen}");
+        assert!(text.contains("Codex sign-in rejected."), "{screen}");
+        assert!(
+            text.contains("In /login, choose Sign in with ChatGPT."),
+            "height {height}: {screen}"
+        );
         assert!(screen.contains("› Type a question"), "{screen}");
     }
 }

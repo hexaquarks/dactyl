@@ -200,8 +200,13 @@ impl ProviderDialog {
                 }
                 MouseEventKind::Down(MouseButton::Left) => {
                     let (_, body) = self.layout(screen);
+                    let point = Position::new(mouse.column, mouse.row);
+                    if self.step == Step::Message {
+                        return self.close_button(body).contains(point);
+                    }
+
                     let body = self.choice_area(body);
-                    if !body.contains(Position::new(mouse.column, mouse.row)) {
+                    if !body.contains(point) {
                         return false;
                     }
 

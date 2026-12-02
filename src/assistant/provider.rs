@@ -113,6 +113,7 @@ pub struct Passage {
 pub enum AssistantError {
     MissingCodex,
     LoginRequired,
+    CodexSessionRejected,
     CodexFailed,
     TimedOut,
     InvalidReply,
@@ -142,9 +143,10 @@ impl fmt::Display for AssistantError {
             Self::LoginRequired => {
                 formatter.write_str("Sign in with ChatGPT using codex login, then retry.")
             }
-            Self::CodexFailed => formatter.write_str(
-                "Codex could not answer. Check your connection and Codex access, then retry.",
-            ),
+            Self::CodexSessionRejected => formatter
+                .write_str("Codex sign-in rejected. In /login, choose Sign in with ChatGPT."),
+            Self::CodexFailed => formatter
+                .write_str("Codex could not finish the request. Check the Codex CLI and retry."),
             Self::TimedOut => formatter.write_str("Codex timed out. Try again."),
             Self::InvalidReply => formatter
                 .write_str("The provider returned an invalid reply or page reference. Try again."),
@@ -326,8 +328,10 @@ impl Codex {
             r#"model_provider="openai""#,
             "-c",
             r#"chatgpt_base_url="https://chatgpt.com/backend-api/""#,
+            // An explicit model endpoint overrides Codex's auth-based default routing.
+            // Keep inherited endpoint overrides from sending paper excerpts to a different host.
             "-c",
-            r#"openai_base_url="https://api.openai.com/v1""#,
+            r#"openai_base_url="https://chatgpt.com/backend-api/codex""#,
             "-c",
             r#"web_search="disabled""#,
             "-c",

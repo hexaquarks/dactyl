@@ -12,10 +12,20 @@ use super::{ProviderDialog, Step};
 const DIALOG_WIDTH: u16 = 62;
 const MESSAGE_ROWS: u16 = 3;
 const ERROR_ROWS: u16 = 2;
+const CLOSE_BUTTON_LABEL: &str = " Close ";
 
 impl ProviderDialog {
     pub(super) fn layout(&self, screen: Rect) -> (Rect, Rect) {
-        let rows = (self.choices().len() as u16).max(MESSAGE_ROWS);
+        let width = screen.width.min(DIALOG_WIDTH);
+        let rows = if self.step == Step::Message {
+            let message = Paragraph::new(self.message.as_str()).wrap(Wrap { trim: false });
+            let text_width = width.saturating_sub(2).max(1);
+            let message_rows = message.line_count(text_width);
+
+            u16::try_from(message_rows.saturating_add(1)).unwrap_or(u16::MAX)
+        } else {
+            self.choices().len() as u16
+        };
         let extra = if !self.message.is_empty()
             && matches!(
                 self.step,
@@ -25,8 +35,9 @@ impl ProviderDialog {
         } else {
             0
         };
-        let width = screen.width.min(DIALOG_WIDTH);
-        let height = screen.height.min(rows + 2 + extra);
+        let height = screen
+            .height
+            .min(rows.max(MESSAGE_ROWS).saturating_add(2 + extra));
         let area = Rect::new(
             screen.x + (screen.width - width) / 2,
             screen.y + (screen.height - height) / 2,
@@ -66,13 +77,32 @@ impl ProviderDialog {
         );
 
         match self.step {
-            Step::Message => draw_text(frame, body, &self.message),
+            Step::Message => self.draw_message(frame, body),
             Step::ConnectingCodex => draw_text(frame, body, "Waiting for Codex sign-in…"),
             Step::LoadingModels => draw_text(frame, body, "Loading available models…"),
             Step::Saving => draw_text(frame, body, "Saving provider preferences…"),
             Step::EnterKey => self.draw_key(frame, body),
             _ => self.draw_choices(frame, body),
         }
+    }
+
+    fn draw_message(&self, frame: &mut Frame, body: Rect) {
+        let button = self.close_button(body);
+        let message = Rect {
+            height: body.height.saturating_sub(button.height),
+            ..body
+        };
+        draw_text(frame, message, &self.message);
+
+        let style = theme::dialog().fg(theme::BACKGROUND).bg(theme::ACCENT);
+        frame.render_widget(Paragraph::new(CLOSE_BUTTON_LABEL).style(style), button);
+    }
+
+    pub(super) fn close_button(&self, body: Rect) -> Rect {
+        let width = body.width.min(CLOSE_BUTTON_LABEL.len() as u16);
+        let height = u16::from(body.height > 1);
+
+        Rect::new(body.right() - width, body.bottom() - height, width, height)
     }
 
     fn draw_key(&self, frame: &mut Frame, body: Rect) {

@@ -72,12 +72,23 @@ def test_slash_login(binary, directory):
     def type_text(text):
         tmux("send-keys", "-t", "paper-chat", "-l", text)
 
+    def click_label(screen, label):
+        for row, line in enumerate(screen.splitlines(), start=1):
+            if label in line:
+                column = line.index(label) + 1
+                for event in ("M", "m"):
+                    data = f"\x1b[<0;{column};{row}{event}".encode()
+                    tmux("send-keys", "-Ht", "paper-chat", *data.hex(" ").split())
+                return
+
+        raise AssertionError(f"No {label!r} to click in:\n{screen}")
+
     def expect_screen(*visible, absent=()):
         deadline = time.monotonic() + TIMEOUT
         while time.monotonic() < deadline:
             screen = tmux("capture-pane", "-pt", "paper-chat")
             if all(text in screen for text in visible) and all(text not in screen for text in absent):
-                return
+                return screen
             time.sleep(SCREEN_POLL_SECONDS)
 
         raise AssertionError(f"Expected {visible!r}, excluding {absent!r}. Screen:\n{screen}")
@@ -123,7 +134,7 @@ def test_slash_login(binary, directory):
             "model": "gpt-6.2-sol",
             "key_source": "saved",
         }
-        press("Escape")
+        press("Enter")
 
         type_text("/model")
         press("Enter")
@@ -151,8 +162,11 @@ def test_slash_login(binary, directory):
         assert browser_log.read_text() == "fixture-browser-login\n"
         browser_revision = json.loads(preferences_path.read_text())["credential_revision"]
         assert UUID(browser_revision).version == 4 and browser_revision != initial_revision
-        press("Escape")
+        tmux("resize-window", "-t", "paper-chat", "-x", "40", "-y", "16")
+        success = expect_screen("Connected to ChatGPT / Codex with", "gpt-6.2-sol.", "Close")
+        click_label(success, "Close")
         expect_screen("Ctrl-x m Notes", absent=("Connected to",))
+        tmux("resize-window", "-t", "paper-chat", "-x", "120", "-y", "24")
         expect_screen("Page 1 / 2", "GPT-6.2 Sol")
 
         press("C-j")
@@ -175,4 +189,4 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="dactyl-login-", dir="/tmp") as temporary:
         directory = Path(temporary)
         test_slash_login(build_fixture_runner(directory), directory)
-    print("Detached PTY verified slash suggestions, Codex sign-in, model selection and masked key paste")
+    print("Detached tmux verified Codex sign-in, keyboard and compact mouse dismissal, model selection, and masked paste.")
