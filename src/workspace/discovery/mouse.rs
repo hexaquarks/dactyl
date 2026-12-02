@@ -1,7 +1,7 @@
 use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::{Position, Rect};
 
-use super::Pane;
+use super::{Pane, tree::CategoryList};
 
 pub(super) enum Target {
     Cancel,
@@ -9,6 +9,8 @@ pub(super) enum Target {
     Feed,
     Date,
     Field(Pane),
+    CategoryList(CategoryList),
+    Star(usize),
     Choice(Pane, usize),
     Scroll(Pane),
     Abstract,
@@ -19,6 +21,8 @@ pub(super) struct HitAreas {
     screen: Rect,
     buttons: [Rect; 2],
     pub(super) categories: Panel,
+    pub(super) category_tabs: [(Rect, CategoryList); 2],
+    pub(super) stars: Vec<(Rect, usize)>,
     pub(super) papers: Panel,
     pub(super) abstract_body: Rect,
 }
@@ -29,6 +33,8 @@ impl HitAreas {
         self.buttons = buttons;
         self.abstract_body = Rect::default();
         self.categories.clear();
+        self.category_tabs = [(Rect::default(), CategoryList::All); 2];
+        self.stars.clear();
         self.papers.clear();
     }
 
@@ -59,6 +65,15 @@ impl HitAreas {
         }
         if self.papers.date.contains(position) {
             return Some(Target::Date);
+        }
+
+        for (area, list) in self.category_tabs {
+            if area.contains(position) {
+                return Some(Target::CategoryList(list));
+            }
+        }
+        if let Some(index) = choice_at(&self.stars, position) {
+            return Some(Target::Star(index));
         }
 
         for (pane, panel) in self.panels() {
@@ -110,9 +125,13 @@ impl Panel {
     }
 
     fn choice_at(&self, position: Position) -> Option<usize> {
-        self.choices
-            .iter()
-            .find(|(area, _)| area.contains(position))
-            .map(|&(_, index)| index)
+        choice_at(&self.choices, position)
     }
+}
+
+fn choice_at(choices: &[(Rect, usize)], position: Position) -> Option<usize> {
+    choices
+        .iter()
+        .find(|(area, _)| area.contains(position))
+        .map(|&(_, index)| index)
 }

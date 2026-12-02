@@ -1,12 +1,33 @@
-use std::collections::HashSet;
+use std::{collections::HashSet, path::Path};
 
 use crossterm::event::KeyCode;
 
 use crate::taxonomy::{Kind, Node, Taxonomy};
 
+use super::favorites::Favorites;
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum CategoryList {
+    #[default]
+    All,
+    Favorites,
+}
+
+impl CategoryList {
+    pub(super) fn other(self) -> Self {
+        match self {
+            Self::All => Self::Favorites,
+            Self::Favorites => Self::All,
+        }
+    }
+}
+
 pub(super) struct SubjectTree {
     taxonomy: Taxonomy,
     expanded: HashSet<usize>,
+    favorites: Favorites,
+    all_cursor: Option<usize>,
+    pub(super) list: CategoryList,
     pub(super) filter: String,
     pub(super) cursor: Option<usize>,
 }
@@ -16,6 +37,9 @@ impl Default for SubjectTree {
         Self {
             taxonomy: Taxonomy::official(),
             expanded: HashSet::new(),
+            favorites: Favorites::default(),
+            all_cursor: None,
+            list: CategoryList::All,
             filter: String::new(),
             cursor: Some(0),
         }
@@ -23,6 +47,13 @@ impl Default for SubjectTree {
 }
 
 impl SubjectTree {
+    pub(super) fn with_profile(library: &Path) -> Self {
+        Self {
+            favorites: Favorites::with_profile(library),
+            ..Self::default()
+        }
+    }
+
     pub(super) fn node(&self, index: usize) -> &Node {
         &self.taxonomy.nodes()[index]
     }
@@ -36,7 +67,69 @@ impl SubjectTree {
     }
 
     pub(super) fn visible(&self, filter: &str) -> Vec<usize> {
-        self.taxonomy.visible(&self.expanded, filter)
+        if self.list == CategoryList::All {
+            return self.taxonomy.visible(&self.expanded, filter);
+        }
+
+        let candidates = if filter.trim().is_empty() {
+            (0..self.taxonomy.nodes().len()).collect()
+        } else {
+            self.taxonomy.visible(&self.expanded, filter)
+        };
+
+        candidates
+            .into_iter()
+            .filter(|&index| self.is_favorite(index))
+            .collect()
+    }
+
+    pub(super) fn is_favorite(&self, index: usize) -> bool {
+        let node = self.node(index);
+        node.kind == Kind::Subject && self.favorites.contains(node.code)
+    }
+
+    pub(super) fn favorites_error(&self) -> Option<&'static str> {
+        self.favorites.error
+    }
+
+    pub(super) fn show_list(&mut self, list: CategoryList) {
+        if list == self.list {
+            return;
+        }
+
+        self.list = list;
+        if list == CategoryList::Favorites {
+            self.all_cursor = self.cursor;
+        } else {
+            self.cursor = self.all_cursor.take();
+        }
+
+        let visible = self.visible(&self.filter);
+        if self.cursor.is_none_or(|index| !visible.contains(&index)) {
+            self.cursor = visible.first().copied();
+        }
+    }
+
+    pub(super) fn toggle_favorite(&mut self, index: usize) {
+        let node = self.node(index);
+        if node.kind != Kind::Subject {
+            return;
+        }
+
+        let previous_position = self.cursor.and_then(|cursor| {
+            self.visible(&self.filter)
+                .iter()
+                .position(|&index| index == cursor)
+        });
+        self.favorites.toggle(node.code);
+
+        if self.list == CategoryList::Favorites {
+            let visible = self.visible(&self.filter);
+            if self.cursor.is_some_and(|cursor| !visible.contains(&cursor)) {
+                let position = previous_position.unwrap_or_default();
+                self.cursor = visible.get(position).or_else(|| visible.last()).copied();
+            }
+        }
     }
 
     pub(super) fn set_filter(&mut self, filter: String) {
@@ -65,7 +158,9 @@ impl SubjectTree {
             KeyCode::Down | KeyCode::Char('j') => self.move_cursor(true),
             KeyCode::Home => self.cursor = self.visible(&self.filter).first().copied(),
             KeyCode::End => self.cursor = self.visible(&self.filter).last().copied(),
-            KeyCode::Left | KeyCode::Char('h') => self.collapse_or_go_to_parent(),
+            KeyCode::Left | KeyCode::Char('h') if self.list == CategoryList::All => {
+                self.collapse_or_go_to_parent();
+            }
             KeyCode::Right | KeyCode::Char('l') => {
                 if let Some(index) = self.cursor
                     && self.node(index).kind != Kind::Subject

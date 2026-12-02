@@ -107,7 +107,7 @@ impl Workspace {
     pub fn with_profile(library_dir: PathBuf, cache_dir: PathBuf) -> io::Result<Self> {
         let assistant = Assistant::with_profile(library_dir.join("assistant/provider.json"));
         let cache = PdfCache::new(cache_dir);
-        let mut discovery = discovery::Discovery::default();
+        let mut discovery = discovery::Discovery::with_profile(&library_dir);
         *discovery.preview.get_mut() = discovery::preview::Preview::with_cache(cache.clone());
 
         let sizes_path = PaneSizes::path(&library_dir);

@@ -1387,3 +1387,269 @@ fn clicking_the_feed_and_date_controls_keeps_compact_empty_states_distinct() {
         "{no_ranked_matches}"
     );
 }
+
+#[test]
+fn discover_favorites_survive_restart_and_open_the_saved_subject() {
+    let profile = tempfile::tempdir().unwrap();
+    let reopen = || {
+        Workspace::with_profile(profile.path().join("library"), profile.path().join("pdf")).unwrap()
+    };
+    let mut workspace = reopen();
+    focus_galaxies(&mut workspace);
+
+    press(&mut workspace, KeyCode::Char('s'));
+    assert!(render(&workspace, 100, 28).contains('★'));
+    assert!(workspace.take_discovery_update().is_none());
+
+    let mut workspace = reopen();
+    open_shortcut(&mut workspace);
+    press(&mut workspace, KeyCode::Char('v'));
+    let favorites = render(&workspace, 36, 15);
+    assert!(
+        favorites.contains("★ Astrophysics of Galaxies"),
+        "{favorites}"
+    );
+    assert!(!favorites.contains("Computer Science"), "{favorites}");
+    press(&mut workspace, KeyCode::Enter);
+    let request = workspace.take_discovery_update().unwrap();
+    assert_eq!(parameter(&request, "search_query"), "cat:astro-ph.GA");
+
+    press(&mut workspace, KeyCode::Tab);
+    press(&mut workspace, KeyCode::Char('s'));
+    let empty = render(&workspace, 36, 15);
+    assert!(empty.contains("No favorites yet"), "{empty}");
+
+    let mut workspace = reopen();
+    open_shortcut(&mut workspace);
+    press(&mut workspace, KeyCode::Char('v'));
+    assert!(render(&workspace, 36, 15).contains("No favorites yet"));
+}
+
+#[test]
+fn discover_star_click_and_wheel_keep_wrapped_subject_hit_targets_separate() {
+    let mut workspace = Workspace::default();
+    open_shortcut(&mut workspace);
+    let mut terminal = Terminal::new(TestBackend::new(24, 15)).unwrap();
+    assert!(mouse_at(
+        &mut workspace,
+        &mut terminal,
+        "+ Computer Science",
+        LEFT_CLICK
+    ));
+
+    let outline = find_label_after_draw(&workspace, &mut terminal, "☆ Artificial");
+    let buffer = terminal.backend().buffer();
+    assert!(send_mouse(
+        &mut workspace,
+        buffer.area,
+        outline,
+        MouseEventKind::ScrollDown
+    ));
+    assert!(workspace.take_discovery_update().is_none());
+    assert!(render(&workspace, 24, 15).contains("Categories  cs.AI"));
+
+    assert!(mouse_at(
+        &mut workspace,
+        &mut terminal,
+        "☆ Artificial",
+        LEFT_CLICK
+    ));
+    assert!(workspace.take_discovery_update().is_none());
+
+    let star = find_label_after_draw(&workspace, &mut terminal, "★ Artificial");
+    assert_eq!(terminal.backend().buffer()[star].fg, theme::GOLD);
+    assert!(mouse_at(
+        &mut workspace,
+        &mut terminal,
+        "Favorites",
+        LEFT_CLICK
+    ));
+    assert!(mouse_at(
+        &mut workspace,
+        &mut terminal,
+        "★ Artificial",
+        LEFT_CLICK
+    ));
+    let empty = render(&workspace, 24, 15);
+    assert!(empty.contains("No favorites yet"), "{empty}");
+
+    assert!(mouse_at(&mut workspace, &mut terminal, "All", LEFT_CLICK));
+    assert!(mouse_at(
+        &mut workspace,
+        &mut terminal,
+        "Intelligence",
+        LEFT_CLICK
+    ));
+    let request = workspace.take_discovery_update().unwrap();
+    assert_eq!(parameter(&request, "search_query"), "cat:cs.AI");
+}
+
+fn find_label_after_draw(
+    workspace: &Workspace,
+    terminal: &mut Terminal<TestBackend>,
+    label: &str,
+) -> Position {
+    terminal.draw(|frame| workspace.draw(frame)).unwrap();
+    find_label(terminal.backend().buffer(), label)
+}
+
+#[test]
+fn a_star_from_an_older_workspace_still_adds_the_subject() {
+    let profile = tempfile::tempdir().unwrap();
+    let reopen = || {
+        Workspace::with_profile(profile.path().join("library"), profile.path().join("pdf")).unwrap()
+    };
+
+    let mut first = reopen();
+    let mut second = reopen();
+    for workspace in [&mut first, &mut second] {
+        focus_galaxies(workspace);
+        press(workspace, KeyCode::Char('s'));
+    }
+
+    let mut restarted = reopen();
+    open_shortcut(&mut restarted);
+    press(&mut restarted, KeyCode::Char('v'));
+    assert!(render(&restarted, 36, 15).contains("★ Astrophysics of Galaxies"));
+}
+
+#[test]
+fn favorites_tabs_are_visible_and_clickable_at_sixteen_columns() {
+    let mut workspace = Workspace::default();
+    open_shortcut(&mut workspace);
+    let mut terminal = Terminal::new(TestBackend::new(16, 15)).unwrap();
+
+    assert!(mouse_at(
+        &mut workspace,
+        &mut terminal,
+        "Favorites",
+        LEFT_CLICK
+    ));
+    assert!(render(&workspace, 16, 15).contains("No favorites yet"));
+    assert!(mouse_at(&mut workspace, &mut terminal, "All", LEFT_CLICK));
+}
+
+#[test]
+fn changing_category_lists_preserves_ranked_scopes_and_active_filters() {
+    for (width, height) in [(100, 28), (55, 16)] {
+        let mut workspace = Workspace::default();
+        focus_galaxies(&mut workspace);
+        press(&mut workspace, KeyCode::Char('s'));
+        press(&mut workspace, KeyCode::Up);
+        press(&mut workspace, KeyCode::Char('s'));
+        assert!(workspace.take_discovery_update().is_none());
+
+        press(&mut workspace, KeyCode::Char('f'));
+        type_text(&mut workspace, "Galaxies");
+        press(&mut workspace, KeyCode::Enter);
+
+        press(&mut workspace, KeyCode::Enter);
+        press(&mut workspace, KeyCode::Char('/'));
+        type_text(&mut workspace, "spiral");
+        press(&mut workspace, KeyCode::Enter);
+        press(&mut workspace, KeyCode::Char('d'));
+
+        for mode in ["Popular", "Hot"] {
+            press(&mut workspace, KeyCode::Char('s'));
+            let request = workspace.take_discovery_update().unwrap();
+            let query = parameter(&request, "search_query");
+            assert!(
+                query.starts_with("cat:astro-ph.GA AND (all:\"spiral\") AND submittedDate:"),
+                "{query}"
+            );
+
+            press(&mut workspace, KeyCode::Char('v'));
+            let favorites = render(&workspace, width, height);
+            assert!(favorites.contains("Galaxies"), "{favorites}");
+            assert_eq!(favorites.matches('★').count(), 1, "{favorites}");
+            assert!(!favorites.contains("Planetary"), "{favorites}");
+            assert!(workspace.take_discovery_update().is_none());
+
+            complete(&mut workspace, request, PAPERS);
+            press(&mut workspace, KeyCode::Char('v'));
+            assert!(workspace.take_discovery_update().is_none());
+            press(&mut workspace, KeyCode::Enter);
+            assert!(workspace.take_discovery_update().is_none());
+
+            let results = render(&workspace, width, height);
+            assert!(results.contains(mode), "{results}");
+            assert!(results.contains("7 days"), "{results}");
+            assert!(workspace.selected_paper().is_some());
+        }
+
+        press(&mut workspace, KeyCode::Char('v'));
+        press(&mut workspace, KeyCode::Char('f'));
+        let clear_filter = KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL);
+        assert_eq!(
+            workspace.handle_key(clear_filter),
+            ControlFlow::Continue(())
+        );
+        type_text(&mut workspace, "astro-ph.EP");
+        press(&mut workspace, KeyCode::Enter);
+        press(&mut workspace, KeyCode::Enter);
+
+        let different_subject = workspace.take_discovery_update().unwrap();
+        let query = parameter(&different_subject, "search_query");
+        assert!(
+            query.starts_with("cat:astro-ph.EP AND (all:\"spiral\") AND submittedDate:"),
+            "{query}"
+        );
+        let results = render(&workspace, width, height);
+        assert!(results.contains("Hot"), "{results}");
+        assert!(results.contains("7 days"), "{results}");
+    }
+}
+
+#[test]
+fn split_heading_controls_work_while_the_category_list_has_focus() {
+    let mut workspace = Workspace::default();
+    focus_galaxies(&mut workspace);
+    press(&mut workspace, KeyCode::Char('s'));
+    let mut terminal = Terminal::new(TestBackend::new(100, 28)).unwrap();
+
+    assert!(mouse_at(
+        &mut workspace,
+        &mut terminal,
+        "Favorites",
+        LEFT_CLICK
+    ));
+    assert!(workspace.take_discovery_update().is_none());
+    let categories = render(&workspace, 100, 28);
+    assert!(categories.contains("Recent"), "{categories}");
+    assert!(!categories.contains("s  Recent"), "{categories}");
+
+    assert!(mouse_at(
+        &mut workspace,
+        &mut terminal,
+        "Recent",
+        LEFT_CLICK
+    ));
+    let popular = workspace.take_discovery_update().unwrap();
+    complete(&mut workspace, popular, EMPTY);
+    let papers = render(&workspace, 100, 28);
+    assert!(papers.contains("s  Popular"), "{papers}");
+
+    press(&mut workspace, KeyCode::Char('v'));
+    assert!(mouse_at(
+        &mut workspace,
+        &mut terminal,
+        "Any date",
+        LEFT_CLICK
+    ));
+    let dated = workspace.take_discovery_update().unwrap();
+    assert!(parameter(&dated, "search_query").contains("submittedDate:"));
+    assert!(render(&workspace, 100, 28).contains("Popular"));
+
+    press(&mut workspace, KeyCode::Char('v'));
+    assert!(mouse_at(
+        &mut workspace,
+        &mut terminal,
+        "Popular",
+        LEFT_CLICK
+    ));
+    assert!(workspace.take_discovery_update().is_some());
+    let screen = render(&workspace, 100, 28);
+    assert!(screen.contains("Hot"), "{screen}");
+    assert!(screen.contains("7 days"), "{screen}");
+    assert!(screen.contains('★'), "{screen}");
+}
