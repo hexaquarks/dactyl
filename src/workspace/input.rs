@@ -359,9 +359,7 @@ impl Workspace {
                     return;
                 };
 
-                let content = view::pane_content(area);
-                let key = reader.toolbar_key(content, point.x, point.y, &self.graphics.borrow());
-                if let Some(key) = key {
+                if let Some(key) = reader.toolbar_key(point) {
                     self.handle_content_key(key);
                 } else {
                     self.graphics.get_mut().begin_drag(point);

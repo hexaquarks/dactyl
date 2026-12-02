@@ -1,11 +1,11 @@
 // Preview controls adapted from Texo 0.4.0 workspace_view.rs and pdf_toolbar.rs. See LICENSE.
 
-use std::io;
+use std::{cell::RefCell, io};
 
 use crossterm::event::KeyCode;
 use ratatui::{
     Frame,
-    layout::{Constraint, Layout, Position, Rect},
+    layout::{Constraint, Layout, Margin, Position, Rect},
     style::{Style, Stylize},
     text::Line,
     widgets::{Paragraph, Wrap},
@@ -23,16 +23,14 @@ use super::view::draw_empty_state;
 const MIN_COMPACT_PDF_ROWS: u16 = 3;
 const PAGE_INDICATOR_ROWS: u16 = 1;
 const MAX_TITLE_ROWS: u16 = 2;
-const TOOLBAR_HEIGHT: u16 = 2;
-const BUTTON_GAP: u16 = 1;
-const TOOLBAR_LEFT_PADDING: u16 = 1;
-const MIN_TOOLBAR_WIDTH: u16 = 18;
-const MIN_TOOLBAR_HEIGHT: u16 = 6;
+const CONTROL_GAP: u16 = 1;
+const SHORTCUT_EXTRA_COLUMNS: u16 = 5;
 
 pub(super) struct Reader {
     pub paper: Paper,
     pub position: ReadingPosition,
     state: LoadState,
+    toolbar_keys: RefCell<Vec<(Rect, char)>>,
 }
 
 enum LoadState {
@@ -50,6 +48,7 @@ impl Reader {
     pub(super) fn new(paper: Paper) -> Self {
         Self {
             paper,
+            toolbar_keys: RefCell::default(),
             state: LoadState::Loading { downloading: false },
             position: ReadingPosition::default(),
         }
@@ -174,7 +173,7 @@ impl Reader {
     }
 
     pub(super) fn minimum_compact_height(&self, dashboard: &Dashboard) -> u16 {
-        let header_rows = TOOLBAR_HEIGHT + PAGE_INDICATOR_ROWS + MAX_TITLE_ROWS;
+        let header_rows = PAGE_INDICATOR_ROWS + MAX_TITLE_ROWS;
         header_rows + self.minimum_compact_body_height(dashboard)
     }
 
@@ -191,14 +190,18 @@ impl Reader {
         dashboard: &Dashboard,
         graphics: &mut PageGraphics,
     ) {
+        self.toolbar_keys.borrow_mut().clear();
         if area.is_empty() {
             return;
         }
 
-        let toolbar_height = self.toolbar_height(area);
+        // Shrink the gutters in very narrow panes so the heading still has a cell.
+        let padding = theme::PANEL_PADDING.min(area.width.saturating_sub(1) / 2);
+        let padded = area.inner(Margin::new(padding, 0));
         let details_rows = u16::from(area.height > 1);
         let title = Paragraph::new(self.paper.title.as_str())
             .style(theme::text().bold())
+            .centered()
             .wrap(Wrap { trim: true });
 
         // At the shortest split, give the PDF its third row before wrapping the title.
@@ -207,23 +210,20 @@ impl Reader {
         } else {
             1
         };
-        let title_capacity = area
-            .height
-            .saturating_sub(toolbar_height + details_rows + body_rows);
+        let title_capacity = area.height.saturating_sub(details_rows + body_rows);
         let title_rows = title
-            .line_count(area.width)
+            .line_count(padded.width)
             .min(usize::from(MAX_TITLE_ROWS)) as u16;
         let title_rows = title_rows.min(title_capacity);
 
-        let [toolbar, details, heading, body] = Layout::vertical([
-            Constraint::Length(toolbar_height),
-            Constraint::Length(details_rows),
+        let [heading, details, body] = Layout::vertical([
             Constraint::Length(title_rows),
+            Constraint::Length(details_rows),
             Constraint::Fill(1),
         ])
         .areas(area);
 
-        frame.render_widget(title, heading);
+        frame.render_widget(title, heading.inner(Margin::new(padding, 0)));
 
         let status = match &self.state {
             LoadState::Loading { downloading } => {
@@ -246,11 +246,10 @@ impl Reader {
             }
         };
 
-        self.draw_preview_title(frame, details, dashboard, graphics, status);
-        self.draw_toolbar(frame, toolbar, graphics);
+        self.draw_controls(frame, details, dashboard, graphics, status);
     }
 
-    fn draw_preview_title(
+    fn draw_controls(
         &self,
         frame: &mut Frame,
         area: Rect,
@@ -272,106 +271,81 @@ impl Reader {
             (GraphicsStatus::Pdf, None) => return,
         };
 
-        let paper = &self.paper.id;
-        let full = format!("{label}  {paper}");
-        let saved = dashboard.save_status(paper);
-        let with_save_status = saved.map(|saved| format!("{full}  {saved}"));
-        let available = usize::from(area.width);
+        if area.is_empty() {
+            return;
+        }
 
-        let label = if let Some(with_save_status) = with_save_status
-            && Line::raw(with_save_status.as_str()).width() <= available
-        {
-            with_save_status
-        } else if Line::raw(full.as_str()).width() <= available {
-            full
+        let save = if let Some(status) = dashboard.save_status(&self.paper.id) {
+            Some((status, None))
+        } else if self.document().is_some() {
+            Some(("Save", Some('s')))
+        } else {
+            None
+        };
+        let retry = (self.can_retry() || graphics.can_retry()).then_some(("Retry", Some('r')));
+        let controls = [retry, save];
+
+        // Keep page and zoom visible, then fit action labels before gutters and shortcuts.
+        let label_width = Line::raw(&label).width() as u16;
+        let minimum_width = controls
+            .iter()
+            .flatten()
+            .fold(label_width, |width, (name, _)| {
+                width + CONTROL_GAP + Line::raw(*name).width() as u16
+            });
+        let padding = theme::PANEL_PADDING.min(area.width.saturating_sub(minimum_width) / 2);
+        let area = area.inner(Margin::new(padding, 0));
+
+        let shortcut_count = controls
+            .iter()
+            .flatten()
+            .filter(|(_, key)| key.is_some())
+            .count() as u16;
+        // A shortcut adds a leading space, two separating spaces, the key, and a trailing space.
+        let show_shortcuts = minimum_width + shortcut_count * SHORTCUT_EXTRA_COLUMNS <= area.width;
+        let controls_start = area.left().saturating_add(label_width + CONTROL_GAP);
+        let mut right = area.right();
+
+        for (name, key) in controls.into_iter().flatten() {
+            let text = match key {
+                Some(key) if show_shortcuts => format!(" {name}  {key} "),
+                _ => name.to_owned(),
+            };
+            let width = Line::raw(&text).width() as u16;
+            if width > right.saturating_sub(controls_start) {
+                continue;
+            }
+
+            let rect = Rect::new(right - width, area.y, width, 1);
+            let style = if let Some(key) = key {
+                self.toolbar_keys.borrow_mut().push((rect, key));
+                Style::new().fg(theme::TEXT).bg(theme::BUTTON)
+            } else {
+                theme::muted()
+            };
+            frame.render_widget(Paragraph::new(text).style(style), rect);
+            right = rect.left().saturating_sub(CONTROL_GAP);
+        }
+
+        let info = Rect {
+            width: right.saturating_sub(area.left()),
+            ..area
+        };
+        let with_version = format!("{label}  {}", self.paper.id);
+        let details = if Line::raw(&with_version).width() <= usize::from(info.width) {
+            with_version
         } else {
             label
         };
-
-        frame.render_widget(Paragraph::new(label).style(theme::pane_title(true)), area);
+        frame.render_widget(Paragraph::new(details).style(theme::muted()), info);
     }
 
-    fn toolbar_height(&self, area: Rect) -> u16 {
-        if !self.is_loading()
-            && area.width >= MIN_TOOLBAR_WIDTH
-            && area.height >= MIN_TOOLBAR_HEIGHT
-        {
-            TOOLBAR_HEIGHT
-        } else {
-            0
-        }
-    }
-
-    fn toolbar_layout(
-        &self,
-        area: Rect,
-        graphics: &PageGraphics,
-    ) -> Vec<(Rect, ToolbarButton, String)> {
-        if area.is_empty() {
-            return Vec::new();
-        }
-
-        let mut buttons = Vec::new();
-        if self.can_retry() || graphics.can_retry() {
-            buttons.push(ToolbarButton {
-                title: "Retry",
-                key: 'r',
-            });
-        }
-        if self.document().is_some() {
-            buttons.push(ToolbarButton {
-                title: "Save",
-                key: 's',
-            });
-        }
-
-        let width = area.width.saturating_sub(TOOLBAR_LEFT_PADDING);
-        let full_width = buttons
+    pub(super) fn toolbar_key(&self, point: Position) -> Option<KeyCode> {
+        self.toolbar_keys
+            .borrow()
             .iter()
-            .map(|button| button.label(true).len())
-            .sum::<usize>()
-            + buttons.len().saturating_sub(1) * usize::from(BUTTON_GAP);
-        let show_shortcuts = full_width <= usize::from(width);
-        let mut x = area.x + TOOLBAR_LEFT_PADDING.min(area.width);
-        let mut layout = Vec::new();
-
-        for button in buttons {
-            let label = button.label(show_shortcuts);
-            let label_width = label.len() as u16;
-            if x.saturating_add(label_width) > area.right() {
-                break;
-            }
-
-            layout.push((Rect::new(x, area.y, label_width, 1), button, label));
-            x += label_width + BUTTON_GAP;
-        }
-
-        layout
-    }
-
-    pub(super) fn toolbar_key(
-        &self,
-        area: Rect,
-        column: u16,
-        row: u16,
-        graphics: &PageGraphics,
-    ) -> Option<KeyCode> {
-        let toolbar = Rect {
-            height: self.toolbar_height(area),
-            ..area
-        };
-        self.toolbar_layout(toolbar, graphics)
-            .into_iter()
-            .find(|(rect, _, _)| rect.contains(Position::new(column, row)))
-            .map(|(_, button, _)| KeyCode::Char(button.key))
-    }
-
-    fn draw_toolbar(&self, frame: &mut Frame, area: Rect, graphics: &PageGraphics) {
-        let style = Style::new().fg(theme::BACKGROUND).bg(theme::GREEN).bold();
-
-        for (rect, _, label) in self.toolbar_layout(area, graphics) {
-            frame.render_widget(Paragraph::new(label).style(style), rect);
-        }
+            .find(|(rect, _)| rect.contains(point))
+            .map(|(_, key)| KeyCode::Char(*key))
     }
 
     fn draw_page(
@@ -399,20 +373,5 @@ impl Reader {
         }
 
         status
-    }
-}
-
-struct ToolbarButton {
-    title: &'static str,
-    key: char,
-}
-
-impl ToolbarButton {
-    fn label(&self, show_shortcut: bool) -> String {
-        if show_shortcut {
-            format!(" {}  {} ", self.title, self.key)
-        } else {
-            format!(" {} ", self.title)
-        }
     }
 }

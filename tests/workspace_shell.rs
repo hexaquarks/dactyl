@@ -378,6 +378,69 @@ fn keybindings_show_chat_level_and_transcript_controls() {
 }
 
 #[test]
+fn paper_heading_centers_wrapped_lines_and_keeps_controls_on_one_row() {
+    let profile = tempfile::tempdir().unwrap();
+    let title = "Measuring ocean tides from a moving observatory at sea";
+    let mut workspace = offline_workspace_with_title(profile.path(), title);
+    wait_for_worker(&mut workspace, |workspace| {
+        text(&draw(workspace, COLUMNS, ROWS)).contains("Page 1 / 2")
+    });
+
+    let screen = draw(&workspace, COLUMNS, ROWS);
+    let paper_row = |row| {
+        (SIDEBAR_WIDTH + 1..CHAT_LEFT - 1)
+            .map(|column| screen[(column, row)].symbol())
+            .collect::<String>()
+    };
+
+    let first = paper_row(1);
+    let second = paper_row(2);
+    assert_eq!(format!("{} {}", first.trim(), second.trim()), title);
+    for line in [first, second] {
+        let left_padding = line.len() - line.trim_start().len();
+        let right_padding = line.len() - line.trim_end().len();
+        assert!(left_padding >= 2 && right_padding >= 2, "{line:?}");
+        assert!(left_padding.abs_diff(right_padding) <= 1, "{line:?}");
+    }
+
+    let controls = paper_row(3);
+    for expected in ["Page 1 / 2", "%", "Save"] {
+        assert!(controls.contains(expected), "{controls}");
+    }
+}
+
+#[test]
+fn narrow_reader_preserves_zoom_and_the_save_target_before_padding() {
+    let profile = tempfile::tempdir().unwrap();
+    let mut workspace = offline_workspace(profile.path());
+    let columns = 23;
+    wait_for_worker(&mut workspace, |workspace| {
+        text(&draw(workspace, columns, ROWS)).contains("Page 1 / 2")
+    });
+
+    let screen = text(&draw(&workspace, columns, ROWS));
+    let (row, controls) = screen
+        .lines()
+        .enumerate()
+        .find(|(_, line)| line.contains("Page 1 / 2"))
+        .unwrap();
+    assert!(controls.contains("100%"), "{controls}");
+    let save = controls.find("Save").expect("narrow reader shows Save");
+    let column = controls[..save].chars().count() as u16;
+    let click = MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column,
+        row: row as u16,
+        modifiers: KeyModifiers::NONE,
+    };
+    assert!(workspace.handle_mouse(click, Rect::new(0, 0, columns, ROWS)));
+
+    wait_for_worker(&mut workspace, |workspace| {
+        text(&draw(workspace, columns + 1, ROWS)).contains("Saved")
+    });
+}
+
+#[test]
 fn mouse_activates_the_pdf_toolbar_in_the_same_interior_as_rendering() {
     let profile = tempfile::tempdir().unwrap();
     let mut workspace = offline_workspace(profile.path());
@@ -403,6 +466,9 @@ fn mouse_activates_the_pdf_toolbar_in_the_same_interior_as_rendering() {
     wait_for_worker(&mut workspace, |workspace| {
         text(&draw(workspace, COLUMNS, ROWS)).contains("Saved")
     });
+
+    let saved_screen = text(&draw(&workspace, COLUMNS, ROWS));
+    assert!(!saved_screen.contains(" Save  s "));
 
     let saved = Library::new(profile.path().join("library")).load().unwrap();
     assert_eq!(saved.entries().len(), 1);
