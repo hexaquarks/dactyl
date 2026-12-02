@@ -15,7 +15,7 @@ use time::OffsetDateTime;
 
 use super::Workspace;
 use crate::{
-    arxiv::Completion,
+    arxiv::{Completion, FeedResults},
     page_graphics::PageGraphics,
     paper::{Paper, PaperId},
 };
@@ -188,7 +188,7 @@ fn open_discovery_result(workspace: &mut Workspace, paper: Paper) {
     let request = workspace.take_discovery_update().unwrap();
     workspace.finish_discovery(Completion {
         generation: request.generation,
-        result: Ok(vec![paper]),
+        result: Ok(FeedResults::Papers(vec![paper])),
     });
 
     press(workspace, KeyCode::Enter);

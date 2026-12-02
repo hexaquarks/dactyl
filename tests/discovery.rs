@@ -9,7 +9,7 @@ use std::{
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use dactyl::{
-    arxiv::{Completion, Request, parse_feed},
+    arxiv::{Completion, FeedResults, Request, parse_feed},
     library::{Library, ReadingPosition},
     paper::PaperId,
     theme,
@@ -700,7 +700,9 @@ fn parameter(request: &Request, name: &str) -> String {
 fn complete(workspace: &mut Workspace, request: Request, fixture: &str) {
     workspace.finish_discovery(Completion {
         generation: request.generation,
-        result: parse_feed(fixture).map_err(|error| error.to_string()),
+        result: parse_feed(fixture)
+            .map(FeedResults::Papers)
+            .map_err(|error| error.to_string()),
     });
 }
 
@@ -1095,7 +1097,7 @@ fn complete_numbered_results(
 
     workspace.finish_discovery(Completion {
         generation: request.generation,
-        result: Ok(papers),
+        result: Ok(FeedResults::Papers(papers)),
     });
 }
 
@@ -1321,4 +1323,67 @@ fn a_stalled_preview_does_not_delay_the_next_cached_paper() {
     );
     drop(stalled_connection);
     assert!(!profile.path().join("pdf/2501.01234v3.pdf").exists());
+}
+
+#[test]
+fn feed_and_date_controls_preserve_scope_and_ignore_superseded_results() {
+    let mut workspace = Workspace::default();
+    let recent = browse_galaxies(&mut workspace);
+
+    press(&mut workspace, KeyCode::Char('s'));
+    let popular = workspace.take_discovery_update().expect("Popular request");
+    assert_eq!(parameter(&popular, "search_query"), "cat:astro-ph.GA");
+    assert!(render(&workspace, 100, 28).contains("Popular"));
+
+    press(&mut workspace, KeyCode::Char('s'));
+    let hot = workspace.take_discovery_update().expect("Hot request");
+    press(&mut workspace, KeyCode::Char('d'));
+    let filtered = workspace.take_discovery_update().expect("Date request");
+    assert!(parameter(&filtered, "search_query").contains("cat:astro-ph.GA AND submittedDate:["));
+
+    complete(&mut workspace, filtered, EMPTY);
+    complete(&mut workspace, hot, PAPERS);
+    complete(&mut workspace, popular, PAPERS);
+    complete(&mut workspace, recent, PAPERS);
+
+    let screen = render(&workspace, 55, 15);
+    assert!(screen.contains("Hot"), "{screen}");
+    assert!(screen.contains("7 days"), "{screen}");
+    assert!(screen.contains("No papers found"), "{screen}");
+    assert!(workspace.selected_paper().is_none());
+}
+
+#[test]
+fn clicking_the_feed_and_date_controls_keeps_compact_empty_states_distinct() {
+    let mut workspace = Workspace::default();
+    browse_galaxies(&mut workspace);
+    let mut terminal = Terminal::new(TestBackend::new(55, 16)).unwrap();
+    mouse_at(&mut workspace, &mut terminal, "Recent", LEFT_CLICK);
+    let popular = workspace.take_discovery_update().unwrap();
+    workspace.finish_discovery(Completion {
+        generation: popular.generation,
+        result: Ok(FeedResults::ScoresUnavailable),
+    });
+
+    let missing_scores = render(&workspace, 55, 16);
+    assert!(missing_scores.contains("Hugging Face"), "{missing_scores}");
+    assert!(
+        missing_scores.contains("No Hugging Face scores"),
+        "{missing_scores}"
+    );
+
+    mouse_at(&mut workspace, &mut terminal, "Any date", LEFT_CLICK);
+    let filtered = workspace.take_discovery_update().unwrap();
+    assert!(parameter(&filtered, "search_query").contains("submittedDate"));
+    workspace.finish_discovery(Completion {
+        generation: filtered.generation,
+        result: Ok(FeedResults::NoRankedMatches),
+    });
+
+    let no_ranked_matches = render(&workspace, 55, 16);
+    assert!(no_ranked_matches.contains("7 days"), "{no_ranked_matches}");
+    assert!(
+        no_ranked_matches.contains("Matching papers have no ranking"),
+        "{no_ranked_matches}"
+    );
 }

@@ -9,10 +9,17 @@ use std::{
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::{Terminal, backend::TestBackend};
 use reqwest::Url;
+use time::{Date, Month};
 
-use super::{Client, MIN_REQUEST_INTERVAL, Request};
-use crate::{arxiv::Query, workspace::Workspace};
+use super::{Client, FeedResults, MIN_REQUEST_INTERVAL, Request};
+use crate::{
+    arxiv::{Feed, PublicationWindow, Query},
+    workspace::Workspace,
+};
 
+const PAPERS: &str = include_str!("../../../tests/fixtures/arxiv/papers.xml");
+const RANKING: &str =
+    r#"[{"paper":{"id":"2501.01234","upvotes":20,"submittedOnDailyAt":"2025-01-06T00:00:00Z"}}]"#;
 const EMPTY_FEED: &str = include_str!("../../../tests/fixtures/arxiv/empty.xml");
 const ERROR_FEED: &str = include_str!("../../../tests/fixtures/arxiv/error.xml");
 const FIXTURE_TIMEOUT: Duration = Duration::from_secs(8);
@@ -22,14 +29,14 @@ fn queued_searches_share_one_rate_limit_and_only_the_latest_is_sent() {
     static RATE_LIMIT: Mutex<Option<Instant>> = Mutex::new(None);
 
     let (endpoint, requests) = serve([("200 OK", EMPTY_FEED), ("400 Bad Request", ERROR_FEED)]);
-    let browser = Client::spawn(endpoint, &RATE_LIMIT).unwrap();
+    let browser = Client::spawn(endpoint.clone(), endpoint, &RATE_LIMIT).unwrap();
 
     submit(&browser, 1, Some("astro-ph.GA"), "");
     let (first_request, first_start) = requests.recv_timeout(FIXTURE_TIMEOUT).unwrap();
     assert!(first_request.contains("cat%3Aastro-ph.GA"));
     let first = browser.completions.recv_timeout(FIXTURE_TIMEOUT).unwrap();
     assert_eq!(first.generation, 1);
-    assert!(first.result.unwrap().is_empty());
+    assert!(matches!(first.result.unwrap(), FeedResults::Papers(papers) if papers.is_empty()));
 
     submit(&browser, 2, Some("cs.AI"), "research");
     submit(&browser, 3, None, "final search");
@@ -54,7 +61,7 @@ fn a_non_atom_http_error_reports_the_status() {
     static RATE_LIMIT: Mutex<Option<Instant>> = Mutex::new(None);
 
     let (endpoint, _requests) = serve([("503 Service Unavailable", "<html>Unavailable</html>")]);
-    let browser = Client::spawn(endpoint, &RATE_LIMIT).unwrap();
+    let browser = Client::spawn(endpoint.clone(), endpoint, &RATE_LIMIT).unwrap();
     submit(&browser, 1, None, "galaxies");
 
     let completion = browser.completions.recv_timeout(FIXTURE_TIMEOUT).unwrap();
@@ -72,7 +79,7 @@ fn compact_discover_retries_a_failed_http_request_with_the_same_query() {
         ("503 Service Unavailable", "<html>Unavailable</html>"),
         ("200 OK", EMPTY_FEED),
     ]);
-    let browser = Client::spawn(endpoint, &RATE_LIMIT).unwrap();
+    let browser = Client::spawn(endpoint.clone(), endpoint, &RATE_LIMIT).unwrap();
     let mut workspace = Workspace::default();
     let shortcut = KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL);
     assert!(workspace.handle_key(shortcut).is_continue());
@@ -131,7 +138,18 @@ fn submit(client: &Client, generation: u64, category: Option<&str>, text: &str) 
 }
 
 fn serve(
-    responses: impl IntoIterator<Item = (&'static str, &'static str)> + Send + 'static,
+    responses: impl IntoIterator<Item = (&'static str, impl AsRef<str> + Send + 'static)>
+    + Send
+    + 'static,
+) -> (Url, mpsc::Receiver<(String, Instant)>) {
+    serve_before_response(responses, || {})
+}
+
+fn serve_before_response(
+    responses: impl IntoIterator<Item = (&'static str, impl AsRef<str> + Send + 'static)>
+    + Send
+    + 'static,
+    before_response: impl Fn() + Send + 'static,
 ) -> (Url, mpsc::Receiver<(String, Instant)>) {
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let endpoint = Url::parse(&format!(
@@ -159,6 +177,9 @@ fn serve(
             }
 
             let _ = sender.send((request, Instant::now()));
+            before_response();
+            let body = body.as_ref();
+
             write!(
                 stream,
                 "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -169,4 +190,162 @@ fn serve(
     });
 
     (endpoint, requests)
+}
+
+#[test]
+fn monthly_votes_and_weekly_votes_per_day_reorder_versioned_atom_results() {
+    static RATE_LIMIT: Mutex<Option<Instant>> = Mutex::new(None);
+    const SCORES: &str = r#"[
+        {"paper":{"id":"2501.01234","upvotes":40,"submittedOnDailyAt":"2025-01-06T00:00:00Z"}},
+        {"paper":{"id":"astro-ph/9901234","upvotes":18,"submittedOnDailyAt":"2025-01-10T00:00:00Z"}},
+        {"paper":{"id":"unscored"}},
+        {"paper":{"id":"missing-metadata","upvotes":100,"submittedOnDailyAt":"2025-01-10T00:00:00Z"}}
+    ]"#;
+    let missing_scores = vec!["{}"; 50].join(",");
+    let full_page = format!("[{missing_scores}]");
+
+    let (arxiv, metadata_requests) = serve([("200 OK", PAPERS), ("200 OK", PAPERS)]);
+    let (daily, ranking_requests) = serve([
+        ("200 OK", full_page),
+        ("200 OK", SCORES.to_owned()),
+        ("200 OK", SCORES.to_owned()),
+    ]);
+    let client = Client::spawn(arxiv, daily, &RATE_LIMIT).unwrap();
+    let today = Date::from_calendar_date(2025, Month::January, 10).unwrap();
+
+    for (feed, period, first) in [
+        (Feed::Popular, "month=2025-01", "2501.01234v3"),
+        (Feed::Hot, "week=2025-W02", "astro-ph/9901234v2"),
+    ] {
+        let query = Query::for_feed(None, "", feed, PublicationWindow::Any, today);
+        client
+            .submit(Request {
+                generation: 1,
+                query,
+            })
+            .unwrap();
+
+        let completion = client.completions.recv_timeout(FIXTURE_TIMEOUT).unwrap();
+        let FeedResults::Papers(papers) = completion.result.unwrap() else {
+            panic!("expected ranked papers");
+        };
+        assert_eq!(papers.len(), 2);
+        assert_eq!(papers[0].id.to_string(), first);
+
+        let (source_request, _) = ranking_requests.recv_timeout(FIXTURE_TIMEOUT).unwrap();
+        assert!(source_request.contains(period), "{source_request}");
+        assert!(source_request.contains("limit=50&p=0"), "{source_request}");
+        if feed == Feed::Popular {
+            let (next_page, _) = ranking_requests.recv_timeout(FIXTURE_TIMEOUT).unwrap();
+            assert!(next_page.contains("limit=50&p=1"), "{next_page}");
+        }
+
+        let (metadata_request, _) = metadata_requests.recv_timeout(FIXTURE_TIMEOUT).unwrap();
+        assert!(metadata_request.contains("id_list="));
+        assert!(!metadata_request.contains("unscored"));
+    }
+}
+
+#[test]
+fn an_empty_voting_period_does_not_fall_back_to_a_recent_feed() {
+    static RATE_LIMIT: Mutex<Option<Instant>> = Mutex::new(None);
+    let (arxiv, metadata_requests) = serve([("200 OK", PAPERS)]);
+    let (daily, ranking_requests) = serve([("200 OK", "[]")]);
+    let client = Client::spawn(arxiv, daily, &RATE_LIMIT).unwrap();
+
+    submit_ranked(&client, Some("astro-ph.GA"));
+    let completion = client.completions.recv_timeout(FIXTURE_TIMEOUT).unwrap();
+
+    assert!(matches!(
+        completion.result.unwrap(),
+        FeedResults::ScoresUnavailable
+    ));
+    assert!(
+        ranking_requests
+            .try_recv()
+            .unwrap()
+            .0
+            .contains("week=2025-W02")
+    );
+    assert!(ranking_requests.try_recv().is_err());
+    assert!(metadata_requests.try_recv().is_err());
+}
+
+#[test]
+fn empty_ranked_joins_distinguish_a_topic_without_scores_from_a_topic_without_papers() {
+    for (probe_result, has_unranked_paper) in [(EMPTY_FEED, false), (PAPERS, true)] {
+        // Keep the two scenarios independent while still checking spacing for each arXiv join/probe.
+        static EMPTY_LIMIT: Mutex<Option<Instant>> = Mutex::new(None);
+        static UNSCORED_LIMIT: Mutex<Option<Instant>> = Mutex::new(None);
+        let rate_limit = if has_unranked_paper {
+            &UNSCORED_LIMIT
+        } else {
+            &EMPTY_LIMIT
+        };
+        let (arxiv, metadata_requests) = serve([("200 OK", EMPTY_FEED), ("200 OK", probe_result)]);
+        let (daily, _ranking_requests) = serve([("200 OK", RANKING)]);
+        let client = Client::spawn(arxiv, daily, rate_limit).unwrap();
+
+        submit_ranked(&client, Some("astro-ph.GA"));
+
+        let (join, join_started) = metadata_requests.recv_timeout(FIXTURE_TIMEOUT).unwrap();
+        let (probe, probe_started) = metadata_requests.recv_timeout(FIXTURE_TIMEOUT).unwrap();
+        assert!(join.contains("id_list=2501.01234"));
+        assert!(join.contains("cat%3Aastro-ph.GA"));
+        assert!(join.contains("submittedDate"));
+        assert!(probe.contains("cat%3Aastro-ph.GA") && probe.contains("submittedDate"));
+        assert!(probe.contains("max_results=1") && !probe.contains("id_list"));
+        assert!(
+            probe_started.duration_since(join_started)
+                >= MIN_REQUEST_INTERVAL - Duration::from_millis(100)
+        );
+
+        let result = client
+            .completions
+            .recv_timeout(FIXTURE_TIMEOUT)
+            .unwrap()
+            .result
+            .unwrap();
+        if has_unranked_paper {
+            assert!(matches!(result, FeedResults::NoRankedMatches));
+        } else {
+            assert!(matches!(result, FeedResults::Papers(papers) if papers.is_empty()));
+        }
+    }
+}
+
+#[test]
+fn a_category_change_during_the_score_lookup_skips_the_old_metadata_join() {
+    static RATE_LIMIT: Mutex<Option<Instant>> = Mutex::new(None);
+    let (release, gate) = mpsc::channel();
+    let (arxiv, metadata_requests) = serve([("200 OK", EMPTY_FEED)]);
+    let (daily, ranking_requests) = serve_before_response([("200 OK", RANKING)], move || {
+        gate.recv_timeout(FIXTURE_TIMEOUT).unwrap();
+    });
+    let client = Client::spawn(arxiv, daily, &RATE_LIMIT).unwrap();
+
+    submit_ranked(&client, Some("astro-ph.GA"));
+    ranking_requests.recv_timeout(FIXTURE_TIMEOUT).unwrap();
+    submit(&client, 2, Some("cs.AI"), "");
+    release.send(()).unwrap();
+
+    let (metadata, _) = metadata_requests.recv_timeout(FIXTURE_TIMEOUT).unwrap();
+    assert!(metadata.contains("cat%3Acs.AI"), "{metadata}");
+    assert!(!metadata.contains("id_list"), "{metadata}");
+
+    let result = client.completions.recv_timeout(FIXTURE_TIMEOUT).unwrap();
+    assert_eq!(result.generation, 2);
+    assert!(client.try_completion().is_none());
+}
+
+fn submit_ranked(client: &Client, category: Option<&str>) {
+    let today = Date::from_calendar_date(2025, Month::January, 10).unwrap();
+    let query = Query::for_feed(category, "", Feed::Hot, PublicationWindow::Week, today);
+
+    client
+        .submit(Request {
+            generation: 1,
+            query,
+        })
+        .unwrap();
 }

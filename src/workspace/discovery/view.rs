@@ -11,7 +11,8 @@ use ratatui::{
 };
 
 use crate::{
-    math::render_prose, paper::Paper, taxonomy::Kind, theme, workspace::view::draw_empty_state,
+    arxiv::Feed, math::render_prose, paper::Paper, taxonomy::Kind, theme,
+    workspace::view::draw_empty_state,
 };
 
 use super::{
@@ -46,6 +47,8 @@ const ABSTRACT_MEASURE: u16 = 76;
 const ABSTRACT_TITLE_ROWS: u16 = 3;
 const MIN_DRAFT_COLUMNS: u16 = 6;
 const PROMPT_GAP: &str = "  ";
+const FEED_CONTROL_GAP: u16 = 2;
+const MIN_ROWS_WITH_FEED_CONTROLS: u16 = 4;
 
 pub(in crate::workspace) fn draw(
     frame: &mut Frame,
@@ -254,6 +257,11 @@ fn draw_results(
     let [body, field] = draw_heading(frame, area, heading, &prompt, query, editing);
     panel.field = field;
 
+    let body = if discovery.input.is_none() && body.height >= MIN_ROWS_WITH_FEED_CONTROLS {
+        draw_feed_controls(frame, body, discovery, panel)
+    } else {
+        body
+    };
     let body = if discovery.active_query.is_some() && !editing && body.height > 3 {
         draw_scope(frame, body, discovery)
     } else {
@@ -269,6 +277,12 @@ fn draw_results(
         Results::Loading => draw_empty_state(frame, body, "Loading papers…"),
         Results::Loaded(papers) if papers.is_empty() => {
             draw_empty_state(frame, body, "No papers found")
+        }
+        Results::ScoresUnavailable => {
+            draw_empty_state(frame, body, "No Hugging Face scores for this period")
+        }
+        Results::NoRankedMatches => {
+            draw_empty_state(frame, body, "Matching papers have no ranking here")
         }
         Results::Loaded(papers) => return draw_papers(frame, body, discovery, papers, panel),
         Results::Failed(reason) => {
@@ -424,6 +438,52 @@ fn draw_input_line(frame: &mut Frame, area: Rect, prompt: &str, value: &str, edi
     }
 }
 
+fn draw_feed_controls(
+    frame: &mut Frame,
+    area: Rect,
+    discovery: &Discovery,
+    panel: &mut Panel,
+) -> Rect {
+    let feed_label = match discovery.feed {
+        Feed::Recent if !discovery.text.is_empty() => "Relevance",
+        Feed::Recent => "Recent",
+        Feed::Popular => "Popular",
+        Feed::Hot => "Hot",
+    };
+    let feed = feed_control("s", feed_label);
+    let date = feed_control("d", &discovery.publication_window.label());
+    let feed_width = feed.width() as u16;
+    let date_width = date.width() as u16;
+
+    if area.width < feed_width + FEED_CONTROL_GAP + date_width {
+        return area;
+    }
+
+    let [toolbar, body] =
+        Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(area);
+    panel.feed = Rect::new(toolbar.x, toolbar.y, feed_width, toolbar.height);
+    panel.date = Rect::new(
+        panel.feed.right() + FEED_CONTROL_GAP,
+        toolbar.y,
+        date_width,
+        toolbar.height,
+    );
+    frame.render_widget(feed, panel.feed);
+    frame.render_widget(date, panel.date);
+
+    body
+}
+
+fn feed_control(key: &str, label: &str) -> Line<'static> {
+    Line::from(vec![
+        theme::keycap(key),
+        Span::styled(
+            format!(" {label} "),
+            theme::dialog_title().bg(theme::SELECTION),
+        ),
+    ])
+}
+
 fn draw_scope(frame: &mut Frame, area: Rect, discovery: &Discovery) -> Rect {
     let scope = discovery.subject.map_or_else(
         || "All arXiv".to_owned(),
@@ -432,19 +492,23 @@ fn draw_scope(frame: &mut Frame, area: Rect, discovery: &Discovery) -> Rect {
             format!("{} ({})", node.name, node.code)
         },
     );
-    let mode = if discovery.text.is_empty() {
-        "Recent"
-    } else {
-        "Search"
+    let ranking = match discovery.feed {
+        Feed::Recent => None,
+        Feed::Popular => Some("Hugging Face monthly picks by votes (max 100)"),
+        Feed::Hot => Some("Hugging Face weekly picks by votes/day (max 100)"),
     };
-    let text = format!("{mode} / {scope}");
+    let mut text = scope;
+    if let Some(ranking) = ranking {
+        text.push_str(" / ");
+        text.push_str(ranking);
+    }
+
     let lines = Paragraph::new(text.as_str())
         .style(theme::muted())
         .wrap(Wrap { trim: true });
     let scope_rows = lines.line_count(area.width).min(2) as u16;
-    let gap = u16::from(area.height >= 12);
     let [context, body] =
-        Layout::vertical([Constraint::Length(scope_rows + gap), Constraint::Fill(1)]).areas(area);
+        Layout::vertical([Constraint::Length(scope_rows), Constraint::Fill(1)]).areas(area);
 
     frame.render_widget(lines, context);
 

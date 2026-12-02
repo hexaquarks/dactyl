@@ -9,7 +9,10 @@ use reqwest::{Url, blocking::Client as HttpClient, redirect::Policy, retry};
 
 use crate::paper::Paper;
 
-use super::{FeedError, Query, parse_feed};
+use super::{
+    Feed, FeedError, Query, parse_feed,
+    ranking::{DAILY_PAPERS_ENDPOINT, Ranking},
+};
 
 const API_ENDPOINT: &str = "https://export.arxiv.org/api/query";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
@@ -27,7 +30,14 @@ pub struct Request {
 #[derive(Debug)]
 pub struct Completion {
     pub generation: u64,
-    pub result: Result<Vec<Paper>, String>,
+    pub result: Result<FeedResults, String>,
+}
+
+#[derive(Debug)]
+pub enum FeedResults {
+    Papers(Vec<Paper>),
+    ScoresUnavailable,
+    NoRankedMatches,
 }
 
 pub struct Client {
@@ -38,7 +48,9 @@ pub struct Client {
 impl Client {
     pub fn start() -> io::Result<Self> {
         let endpoint = Url::parse(API_ENDPOINT).expect("arXiv endpoint is a valid URL");
-        Self::spawn(endpoint, &LAST_REQUEST)
+        let daily_papers =
+            Url::parse(DAILY_PAPERS_ENDPOINT).expect("Daily Papers endpoint is a valid URL");
+        Self::spawn(endpoint, daily_papers, &LAST_REQUEST)
     }
 
     pub fn submit(&self, request: Request) -> Result<(), mpsc::SendError<Request>> {
@@ -49,13 +61,17 @@ impl Client {
         self.completions.try_recv().ok()
     }
 
-    fn spawn(endpoint: Url, rate_limit: &'static Mutex<Option<Instant>>) -> io::Result<Self> {
+    fn spawn(
+        endpoint: Url,
+        daily_papers: Url,
+        rate_limit: &'static Mutex<Option<Instant>>,
+    ) -> io::Result<Self> {
         let (updates, incoming) = mpsc::channel();
         let (outgoing, completions) = mpsc::channel();
 
         thread::Builder::new()
             .name("arxiv-discovery".into())
-            .spawn(move || run(incoming, outgoing, endpoint, rate_limit))?;
+            .spawn(move || run(incoming, outgoing, endpoint, daily_papers, rate_limit))?;
 
         Ok(Self {
             updates,
@@ -68,6 +84,7 @@ fn run(
     incoming: mpsc::Receiver<Request>,
     outgoing: mpsc::Sender<Completion>,
     endpoint: Url,
+    daily_papers: Url,
     rate_limit: &Mutex<Option<Instant>>,
 ) {
     let http = HttpClient::builder()
@@ -77,13 +94,16 @@ fn run(
         .retry(retry::never())
         .build();
 
-    while let Ok(mut request) = incoming.recv() {
+    let mut superseding_request = None;
+    while let Ok(mut request) = superseding_request
+        .take()
+        .map_or_else(|| incoming.recv(), Ok)
+    {
         if request.query.is_none() {
             continue;
         }
 
-        // Keep one request in flight across clients. Re-read updates during the wait so
-        // superseded searches and cancellation never consume an additional request.
+        // Keep one arXiv request in flight across clients. Read updates until the rate limit clears.
         let mut last_start = rate_limit.lock().unwrap_or_else(|error| error.into_inner());
         let ready_at = last_start.map_or_else(Instant::now, |start| start + MIN_REQUEST_INTERVAL);
 
@@ -100,13 +120,34 @@ fn run(
             continue;
         };
 
-        let url = query.url(&endpoint);
-        *last_start = Some(Instant::now());
-        let result = match &http {
-            Ok(http) => fetch(http, url),
-            Err(error) => Err(format!("Could not initialize arXiv HTTP client: {error}")),
+        let mut superseded = |wait| match incoming.recv_timeout(wait) {
+            Ok(update) => {
+                superseding_request = Some(incoming.try_iter().last().unwrap_or(update));
+                true
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => true,
+            Err(mpsc::RecvTimeoutError::Timeout) => false,
+        };
+        let outcome = match &http {
+            Ok(http) => discover(
+                http,
+                &query,
+                &endpoint,
+                &daily_papers,
+                &mut last_start,
+                &mut superseded,
+            ),
+            Err(error) => Err(format!(
+                "Could not initialize discovery HTTP client: {error}"
+            )),
         };
         drop(last_start);
+
+        let result = match outcome {
+            Ok(Some(results)) => Ok(results),
+            Ok(None) => continue,
+            Err(error) => Err(error),
+        };
 
         let completion = Completion {
             generation: request.generation,
@@ -116,6 +157,57 @@ fn run(
             return;
         }
     }
+}
+
+fn discover(
+    http: &HttpClient,
+    query: &Query,
+    endpoint: &Url,
+    daily_papers: &Url,
+    last_start: &mut Option<Instant>,
+    superseded: &mut impl FnMut(Duration) -> bool,
+) -> Result<Option<FeedResults>, String> {
+    if query.feed == Feed::Recent {
+        *last_start = Some(Instant::now());
+        let papers = fetch(http, query.url(endpoint))?;
+
+        return Ok(Some(FeedResults::Papers(papers)));
+    }
+
+    let Some(ranking) = Ranking::fetch(http, daily_papers, query, || superseded(Duration::ZERO))?
+    else {
+        return Ok(None);
+    };
+    if superseded(Duration::ZERO) {
+        return Ok(None);
+    }
+    let Some(url) = ranking.metadata_url(query, endpoint) else {
+        return Ok(Some(FeedResults::ScoresUnavailable));
+    };
+
+    let start = Instant::now();
+    *last_start = Some(start);
+    let papers = ranking.order(fetch(http, url)?);
+    if !papers.is_empty() || !query.has_scope() {
+        return Ok(Some(FeedResults::Papers(papers)));
+    }
+
+    // An empty join can also mean the topic has papers outside Daily Papers coverage.
+    // Ask arXiv for one unranked match only when needed to tell the two states apart.
+    let wait = (start + MIN_REQUEST_INTERVAL).saturating_duration_since(Instant::now());
+    if superseded(wait) {
+        return Ok(None);
+    }
+
+    *last_start = Some(Instant::now());
+    let matches = fetch(http, query.probe_url(endpoint))?;
+    let result = if matches.is_empty() {
+        FeedResults::Papers(matches)
+    } else {
+        FeedResults::NoRankedMatches
+    };
+
+    Ok(Some(result))
 }
 
 fn fetch(http: &HttpClient, url: Url) -> Result<Vec<Paper>, String> {

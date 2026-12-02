@@ -8,9 +8,10 @@ use std::cell::{Cell, RefCell};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind};
 use ratatui::layout::Rect;
+use time::OffsetDateTime;
 
 use crate::{
-    arxiv::{Completion, Query, Request},
+    arxiv::{Completion, Feed, FeedResults, PublicationWindow, Query, Request},
     paper::Paper,
 };
 
@@ -23,6 +24,8 @@ pub(super) struct Discovery {
     subject: Option<usize>,
     text: String,
     input: Option<Input>,
+    feed: Feed,
+    publication_window: PublicationWindow,
     active_query: Option<Query>,
     generation: u64,
     update: Option<Request>,
@@ -72,6 +75,8 @@ enum Results {
     Idle,
     Loading,
     Loaded(Vec<Paper>),
+    ScoresUnavailable,
+    NoRankedMatches,
     Failed(String),
 }
 
@@ -197,6 +202,8 @@ impl Discovery {
                 None
             }
             _ if self.input.is_some() => None,
+            Target::Feed => self.handle_picker_key(KeyCode::Char('s')),
+            Target::Date => self.handle_picker_key(KeyCode::Char('d')),
             Target::Field(pane) => {
                 self.begin_input(pane);
                 None
@@ -252,6 +259,16 @@ impl Discovery {
             KeyCode::Esc => return Some(Action::Dismiss),
             KeyCode::Char('/') => self.begin_input(Pane::Papers),
             KeyCode::Char('f') => self.begin_input(Pane::Categories),
+            KeyCode::Char('s') => {
+                self.feed = self.feed.next();
+                self.pane = Pane::Papers;
+                self.queue_query(false);
+            }
+            KeyCode::Char('d') => {
+                self.publication_window = self.publication_window.next();
+                self.pane = Pane::Papers;
+                self.queue_query(false);
+            }
             KeyCode::Char('g') => {
                 self.subject = None;
                 self.pane = Pane::Papers;
@@ -307,7 +324,13 @@ impl Discovery {
     }
 
     fn queue_query(&mut self, retry: bool) {
-        let query = Query::new(self.subject_code(), &self.text);
+        let query = Query::for_feed(
+            self.subject_code(),
+            &self.text,
+            self.feed,
+            self.publication_window,
+            OffsetDateTime::now_utc().date(),
+        );
         if !retry && self.active_query == query {
             return;
         }
@@ -320,6 +343,9 @@ impl Discovery {
             Results::Idle
         };
         self.result_cursor = 0;
+        let papers = &mut self.hits.get_mut().papers;
+        papers.offset = 0;
+
         self.update = Some(Request {
             generation: self.generation,
             query,
@@ -336,7 +362,9 @@ impl Discovery {
         }
 
         self.results = match completion.result {
-            Ok(papers) => Results::Loaded(papers),
+            Ok(FeedResults::Papers(papers)) => Results::Loaded(papers),
+            Ok(FeedResults::ScoresUnavailable) => Results::ScoresUnavailable,
+            Ok(FeedResults::NoRankedMatches) => Results::NoRankedMatches,
             Err(error) => Results::Failed(error),
         };
         true
