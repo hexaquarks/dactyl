@@ -593,8 +593,13 @@ fn compact_pane_shows_the_question_draft_and_physical_page_citation() {
         .unwrap();
 
     let screen = terminal.backend().to_string();
-    assert!(screen.contains("dactyl / chat"));
-    assert_eq!(terminal.backend().buffer()[(0, 0)].fg, crate::theme::ACCENT);
+    let switch = "Ctrl-x m Notes";
+    assert!(screen.contains(switch));
+    let shortcut_column = 22 - switch.len() as u16;
+    assert_eq!(
+        terminal.backend().buffer()[(shortcut_column, 0)].fg,
+        crate::theme::ACCENT
+    );
     assert!(screen.contains("Intermediate"));
     assert!(screen.contains("[PDF p. 1]"));
     assert!(screen.contains("• Ten photons."));

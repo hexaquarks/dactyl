@@ -85,7 +85,9 @@ def test_slash_login(binary, directory):
     try:
         launch = shlex.join([str(binary), str(profile)])
         tmux("new-session", "-d", "-s", "paper-chat", "-x", "120", "-y", "24", launch)
-        expect_screen("PDF terminal fixture")
+        expect_screen("PDF terminal fixture", absent=("dactyl / chat",))
+        press("C-x", "p", "Enter")
+        expect_screen("Page 1 / 2", "Ctrl-x m Notes")
         press("C-j")
         type_text("/")
         expect_screen(SELECTED_LOGIN, "/logout", "/model")
@@ -105,7 +107,7 @@ def test_slash_login(binary, directory):
         press("Enter")
         expect_screen("Choose a provider", "OpenAI / ChatGPT", "Anthropic / Claude")
         press("Escape")
-        expect_screen("No paper open", absent=("Choose a provider", "/logout"))
+        expect_screen("Ctrl-x m Notes", absent=("Choose a provider", "/logout"))
 
         type_text("/login")
         press("Enter", "Enter")
@@ -127,7 +129,7 @@ def test_slash_login(binary, directory):
         press("Enter")
         expect_screen("Choose a model", "› gpt-6.2-sol", "gpt-6.1-sol")
         press("Down", "Enter")
-        expect_screen("No paper open", absent=("Choose a model", "Provider settings"))
+        expect_screen("Ctrl-x m Notes", absent=("Choose a model", "Provider settings"))
         preferences = json.loads(preferences_path.read_text())
         assert preferences["model"] == "gpt-6.1-sol"
         assert preferences["credential_revision"] == initial_revision
@@ -150,8 +152,7 @@ def test_slash_login(binary, directory):
         browser_revision = json.loads(preferences_path.read_text())["credential_revision"]
         assert UUID(browser_revision).version == 4 and browser_revision != initial_revision
         press("Escape")
-        expect_screen("No paper open", absent=("Connected to",))
-        press("C-x", "p", "Enter")
+        expect_screen("Ctrl-x m Notes", absent=("Connected to",))
         expect_screen("Page 1 / 2", "GPT-6.2 Sol")
 
         press("C-j")

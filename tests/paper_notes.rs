@@ -78,7 +78,7 @@ fn notes_paste_requires_a_loaded_editor_with_focus_and_no_overlay() {
     let notes = profile.notes_path(1);
     fs::write(&notes, [0xff]).unwrap();
     open(&mut workspace, profile.paper(1));
-    press_control(&mut workspace, 'j');
+    toggle_notes(&mut workspace);
     assert!(screen(&workspace).contains("Could not load notes"));
     assert!(!workspace.accepts_paste());
 

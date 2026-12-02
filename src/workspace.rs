@@ -182,6 +182,7 @@ impl Workspace {
         self.discover_open = false;
         self.discovery.preview.get_mut().hide();
         self.return_to_discover = return_to_discover;
+        self.zoom = None;
         self.assistant.select_paper(None);
         self.graphics.get_mut().clear();
 
@@ -369,6 +370,8 @@ impl Workspace {
         }
 
         self.reader = None;
+        self.last_work_pane = Focus::Content;
+        self.zoom = None;
         self.graphics.get_mut().clear();
         self.assistant.select_paper(None);
 

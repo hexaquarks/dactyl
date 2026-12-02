@@ -197,6 +197,10 @@ impl Workspace {
     }
 
     fn toggle_notes(&mut self) {
+        if self.active_document().is_none() {
+            return;
+        }
+
         self.notes.visible = !self.notes.visible;
         self.attach_notes();
         self.focus_pane(Focus::Assistant);
