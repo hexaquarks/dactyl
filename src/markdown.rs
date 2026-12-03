@@ -7,6 +7,7 @@ use crate::theme;
 use pulldown_cmark::{BlockQuoteKind, CodeBlockKind, CowStr, Event, Options, Parser, Tag, TagEnd};
 use ratatui::buffer::CellWidth;
 use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span};
 use unicode_segmentation::UnicodeSegmentation;
 
 const TAB_SPACES: &str = "    ";
@@ -15,25 +16,29 @@ const QUOTE_INDENT: &str = "│ ";
 const BLOCK_BREAKS: usize = 2;
 
 #[derive(Clone)]
-pub(super) struct Markdown {
-    pub(super) text: String,
-    pub(super) styles: Vec<StyledText>,
+pub(crate) struct Markdown {
+    pub(crate) text: String,
+    styles: Vec<StyledText>,
     /// Byte offsets in `text` where a fitted display math row begins.
-    pub(super) fitted_row_starts: Vec<usize>,
+    fitted_row_starts: Vec<usize>,
 }
 
 #[derive(Clone)]
-pub(super) struct StyledText {
-    pub(super) bytes: Range<usize>,
-    pub(super) style: Style,
+pub(crate) struct StyledText {
+    pub(crate) bytes: Range<usize>,
+    pub(crate) style: Style,
 }
 
 impl Markdown {
-    pub(super) fn parse(source: &str, width: usize) -> Self {
+    pub(crate) fn rows(&self, width: usize) -> Vec<Line<'static>> {
+        wrap_text(&self.text, width, &self.styles, &self.fitted_row_starts)
+    }
+
+    pub(crate) fn parse(source: &str, width: usize) -> Self {
         Self::parse_with_fences(source, width, false)
     }
 
-    pub(super) fn parse_partial(source: &str, width: usize) -> Self {
+    pub(crate) fn parse_partial(source: &str, width: usize) -> Self {
         Self::parse_with_fences(source, width, true)
     }
 
@@ -59,7 +64,7 @@ impl Markdown {
         renderer.finish()
     }
 
-    pub(super) fn literal(source: &str) -> Self {
+    pub(crate) fn literal(source: &str) -> Self {
         let mut renderer = Renderer::default();
         renderer.write(source);
         renderer.finish()
@@ -625,4 +630,121 @@ impl VisibleFence<'_> {
             None
         }
     }
+}
+
+pub(crate) fn wrap_text(
+    text: &str,
+    width: usize,
+    styles: &[StyledText],
+    fitted_row_starts: &[usize],
+) -> Vec<Line<'static>> {
+    let mut rows = Vec::new();
+    let mut line_start = 0;
+    let options = textwrap::Options::new(width)
+        .word_splitter(textwrap::WordSplitter::NoHyphenation)
+        .break_words(false);
+
+    for physical_line in text.split_inclusive('\n') {
+        let paragraph = physical_line.trim_end_matches('\n');
+        if fitted_row_starts.binary_search(&line_start).is_ok() {
+            // Preserve math rows already fitted to the terminal's grapheme widths.
+            rows.push(styled_row(
+                text,
+                styles,
+                line_start,
+                line_start + paragraph.len(),
+            ));
+        } else {
+            for bytes in paragraph_rows(paragraph, &options) {
+                rows.push(styled_row(
+                    text,
+                    styles,
+                    line_start + bytes.start,
+                    line_start + bytes.end,
+                ));
+            }
+        }
+
+        line_start += physical_line.len();
+    }
+
+    rows
+}
+
+fn paragraph_rows(paragraph: &str, options: &textwrap::Options<'_>) -> Vec<Range<usize>> {
+    let mut rows = Vec::new();
+    let mut source_graphemes = paragraph.grapheme_indices(true).peekable();
+    let mut next_byte = 0;
+
+    for wrapped in textwrap::wrap(paragraph, options) {
+        // With no inserted hyphens or indentation, each wrapped row is a source slice.
+        let skipped = paragraph[next_byte..]
+            .find(wrapped.as_ref())
+            .expect("wrapped transcript text is a source slice");
+        let start = next_byte + skipped;
+        let end = start + wrapped.len();
+        next_byte = end;
+
+        // Skip only whole clusters when word wrapping has trimmed whitespace.
+        while source_graphemes
+            .next_if(|(offset, grapheme)| offset + grapheme.len() <= start)
+            .is_some()
+        {}
+        let graphemes =
+            std::iter::from_fn(|| source_graphemes.next_if(|(offset, _)| *offset < end));
+        append_grapheme_rows(&mut rows, graphemes, options.width);
+    }
+
+    if rows.is_empty() {
+        rows.push(0..0);
+    }
+
+    rows
+}
+
+fn append_grapheme_rows<'a>(
+    rows: &mut Vec<Range<usize>>,
+    graphemes: impl Iterator<Item = (usize, &'a str)>,
+    width: usize,
+) {
+    let mut graphemes = graphemes.peekable();
+    let Some(&(start, _)) = graphemes.peek() else {
+        return;
+    };
+
+    let mut current = start..start;
+    let mut columns = 0;
+
+    for (offset, grapheme) in graphemes {
+        let grapheme_width = usize::from(grapheme.cell_width());
+        if columns > 0 && columns + grapheme_width > width {
+            rows.push(current);
+            current = offset..offset;
+            columns = 0;
+        }
+
+        current.end = offset + grapheme.len();
+        columns += grapheme_width;
+    }
+
+    rows.push(current);
+}
+
+fn styled_row(text: &str, styles: &[StyledText], start: usize, end: usize) -> Line<'static> {
+    if styles.is_empty() {
+        return Line::raw(text[start..end].to_owned());
+    }
+
+    let first = styles.partition_point(|span| span.bytes.end <= start);
+    let spans = styles[first..]
+        .iter()
+        .take_while(|span| span.bytes.start < end)
+        .map(|span| {
+            let start = span.bytes.start.max(start);
+            let end = span.bytes.end.min(end);
+
+            Span::styled(text[start..end].to_owned(), span.style)
+        })
+        .collect::<Vec<_>>();
+    Line::from(spans)
 }

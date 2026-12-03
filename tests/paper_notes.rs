@@ -1,14 +1,14 @@
+use std::fs;
 use std::ops::ControlFlow;
 use std::path::PathBuf;
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
-use std::{fs, io};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use dactyl::assistant::{Answer, AnswerFuture, AssistantPrompt, AssistantTransport, Passage};
 use dactyl::paper::{Paper, PaperId};
-use dactyl::workspace::{NotesTool, Workspace};
+use dactyl::workspace::Workspace;
 use ratatui::{Terminal, backend::TestBackend};
 use tempfile::TempDir;
 use time::OffsetDateTime;
@@ -18,80 +18,135 @@ const PDF: &[u8] = include_bytes!("fixtures/physical-pages.pdf");
 const TIMEOUT: Duration = Duration::from_secs(5);
 
 #[test]
-fn notes_offer_tools_only_for_the_open_paper_and_keep_chat_paste_private() {
+fn notes_open_for_the_loaded_paper_and_accept_a_multiline_draft() {
     let profile = Profile::new();
     let mut workspace = profile.workspace();
     toggle_notes(&mut workspace);
-    press(&mut workspace, KeyCode::Char('e'));
     assert!(!screen(&workspace).contains("Markdown notes"));
-    assert!(workspace.take_notes_request().is_none());
 
     open(&mut workspace, profile.paper(1));
     toggle_notes(&mut workspace);
-    let view = screen(&workspace);
-    assert!(view.contains("Neovim"), "{view}");
-    assert!(view.contains("Glow"), "{view}");
-    assert!(!workspace.handle_paste("Private notes".into()));
-    assert!(workspace.take_notes_request().is_none());
+    let markdown = "# Methods\n\n- **Control** (λ)\n    indented\n";
+    assert!(workspace.accepts_paste());
+    assert!(workspace.handle_paste(markdown.into()));
+    assert!(screen(&workspace).contains("**Control**"));
 
+    wait_for(&mut workspace, |_| profile.notes_path(1).exists());
+    assert_eq!(fs::read_to_string(profile.notes_path(1)).unwrap(), markdown);
     toggle_notes(&mut workspace);
-    assert!(!screen(&workspace).contains("Private notes"));
-    assert!(!profile.notes_path(1).exists());
+    assert!(!screen(&workspace).contains("Control"));
 }
 
 #[test]
-fn note_tools_receive_the_open_paper_version_and_require_notes_focus() {
+fn preview_preserves_bytes_caret_and_undo_without_interpreting_pdf_citations() {
+    let profile = Profile::new();
+    let path = profile.notes_path(1);
+    let markdown = "# Methods\r\n\r\n**Control** [PDF p. 2]  \r\n";
+    fs::write(&path, markdown).unwrap();
+    let mut workspace = profile.workspace();
+    open(&mut workspace, profile.paper(1));
+
+    prefix(&mut workspace, 'v');
+    assert!(!screen(&workspace).contains("Markdown notes"));
+    toggle_notes(&mut workspace);
+
+    press(&mut workspace, KeyCode::Right);
+    prefix(&mut workspace, 'v');
+    let preview = screen(&workspace);
+    assert!(preview.contains("Control [PDF p. 2]"), "{preview}");
+    assert!(!preview.contains("**Control**"), "{preview}");
+    assert!(!workspace.handle_paste("Ignored in preview".into()));
+    assert_eq!(fs::read_to_string(&path).unwrap(), markdown);
+
+    press(&mut workspace, KeyCode::Esc);
+    press(&mut workspace, KeyCode::Char('!'));
+    assert!(screen(&workspace).contains("#! Methods"));
+    prefix(&mut workspace, 'v');
+    prefix(&mut workspace, 'v');
+    press_control(&mut workspace, 'u');
+    assert!(screen(&workspace).contains("# Methods"));
+    press_control(&mut workspace, 's');
+    assert_eq!(fs::read_to_string(&path).unwrap(), markdown);
+}
+
+#[test]
+fn conflict_keeps_the_draft_and_prevents_switching_papers() {
+    let profile = Profile::new();
+    let path = profile.notes_path(1);
+    fs::write(&path, "# Original").unwrap();
+    let mut workspace = profile.workspace();
+    open(&mut workspace, profile.paper(1));
+    toggle_notes(&mut workspace);
+
+    fs::write(&path, "# External edit").unwrap();
+    workspace.handle_paste("Draft ".into());
+    let next_paper = profile.paper(2);
+    workspace.open(next_paper.clone());
+    wait_for_document(&mut workspace, &profile.paper(1).id);
+
+    let view = screen_at(&workspace, 48, 12);
+    assert!(view.contains("notes changed on"), "{view}");
+    assert!(view.contains("disk"), "{view}");
+    assert!(view.contains("Draft # Original"), "{view}");
+    assert_eq!(fs::read_to_string(&path).unwrap(), "# External edit");
+    assert!(!profile.notes_path(2).exists());
+
+    prefix(&mut workspace, 'S');
+    assert!(screen(&workspace).contains("Draft kept"));
+    let recovery = fs::read_dir(profile.cache_dir())
+        .unwrap()
+        .filter_map(Result::ok)
+        .find(|file| {
+            file.file_name()
+                .to_string_lossy()
+                .starts_with(".dactyl-notes-")
+        })
+        .expect("notes recovery copy");
+    assert_eq!(
+        fs::read_to_string(recovery.path()).unwrap(),
+        "Draft # Original"
+    );
+
+    open(&mut workspace, next_paper);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "# External edit");
+}
+
+#[test]
+fn very_short_notes_keep_the_draft_and_preview_visible() {
     let profile = Profile::new();
     let mut workspace = profile.workspace();
     open(&mut workspace, profile.paper(1));
     toggle_notes(&mut workspace);
 
-    press(&mut workspace, KeyCode::Char('e'));
-    let request = workspace.take_notes_request().unwrap();
-    assert!(matches!(request.tool, NotesTool::Edit));
-    assert_eq!(request.path, profile.notes_path(1));
+    assert!(workspace.handle_paste("# Visible draft".into()));
+    let editor = screen_at(&workspace, 48, 5);
+    assert!(editor.contains("# Visible draft"), "{editor}");
 
-    open(&mut workspace, profile.paper(2));
-    press_control(&mut workspace, 'j');
-    press(&mut workspace, KeyCode::Char('p'));
-    let request = workspace.take_notes_request().unwrap();
-    assert!(matches!(request.tool, NotesTool::Preview));
-    assert_eq!(request.path, profile.notes_path(2));
-
-    press_control(&mut workspace, 'x');
-    press(&mut workspace, KeyCode::Char('?'));
-    press(&mut workspace, KeyCode::Char('e'));
-    assert!(workspace.take_notes_request().is_none());
+    prefix(&mut workspace, 'v');
+    let preview = screen_at(&workspace, 48, 5);
+    assert!(preview.contains("Visible draft"), "{preview}");
+    assert!(!preview.contains("# Visible draft"), "{preview}");
 }
 
 #[test]
-fn a_short_notes_pane_can_scroll_to_the_end_of_recovery_feedback() {
+fn forced_terminal_cleanup_keeps_a_recovery_copy_if_the_sidecar_changed() {
     let profile = Profile::new();
+    let path = profile.notes_path(1);
+    fs::write(&path, "Original").unwrap();
     let mut workspace = profile.workspace();
     open(&mut workspace, profile.paper(1));
     toggle_notes(&mut workspace);
 
-    let feedback = [
-        "Could not save notes",
-        "Notes changed on disk",
-        "Draft kept at",
-        "/temporary/profile/",
-        "pdf/",
-        ".dactyl-notes-test/",
-        "draft.notes.md",
-    ];
-    workspace.finish_notes_request(Err(io::Error::other(feedback.join("\n"))));
+    assert!(workspace.handle_paste("Local draft ".into()));
+    fs::write(&path, "External edit").unwrap();
+    let error = workspace.finish_notes().unwrap_err().to_string();
 
-    let initial = screen_at(&workspace, 48, 12);
-    assert!(initial.contains("Could not save notes"), "{initial}");
-    assert!(!initial.contains("draft.notes.md"), "{initial}");
-
-    for _ in &feedback {
-        press(&mut workspace, KeyCode::Down);
-    }
-
-    let scrolled = screen_at(&workspace, 48, 12);
-    assert!(scrolled.contains("draft.notes.md"), "{scrolled}");
+    let (_, recovery_path) = error.rsplit_once("Draft kept at ").expect(&error);
+    assert_eq!(
+        fs::read_to_string(recovery_path).unwrap(),
+        "Local draft Original"
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), "External edit");
 }
 
 #[test]
@@ -241,11 +296,12 @@ fn screen_at(workspace: &Workspace, columns: u16, rows: u16) -> String {
 }
 
 fn toggle_notes(workspace: &mut Workspace) {
-    assert_eq!(
-        workspace.handle_key(control('x')),
-        ControlFlow::Continue(())
-    );
-    press(workspace, KeyCode::Char('m'));
+    prefix(workspace, 'm');
+}
+
+fn prefix(workspace: &mut Workspace, action: char) {
+    press_control(workspace, 'x');
+    press(workspace, KeyCode::Char(action));
 }
 
 fn control(character: char) -> KeyEvent {

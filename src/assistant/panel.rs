@@ -1,10 +1,8 @@
 // Adapted from Texo 0.4.0 chat_view.rs and chat_transcript.rs. See LICENSE.
 
 mod composer;
-mod markdown;
 
 use std::borrow::Cow;
-use std::ops::Range;
 
 use ratatui::{
     Frame,
@@ -16,6 +14,7 @@ use ratatui::{
 };
 use unicode_segmentation::UnicodeSegmentation;
 
+use crate::markdown::{self, wrap_text};
 use crate::theme;
 
 use self::composer::DraftRows;
@@ -539,12 +538,7 @@ fn append_markdown_rows(
     if leading_gap {
         rows.push(Line::default());
     }
-    rows.extend(wrap_text(
-        &markdown.text,
-        width,
-        &markdown.styles,
-        &markdown.fitted_row_starts,
-    ));
+    rows.extend(markdown.rows(width));
 }
 
 fn protect_citation_text(source: &str, markdown: markdown::Markdown) -> markdown::Markdown {
@@ -561,128 +555,6 @@ fn protect_citation_text(source: &str, markdown: markdown::Markdown) -> markdown
     } else {
         markdown
     }
-}
-
-fn wrap_text(
-    text: &str,
-    width: usize,
-    styles: &[markdown::StyledText],
-    fitted_row_starts: &[usize],
-) -> Vec<Line<'static>> {
-    let mut rows = Vec::new();
-    let mut line_start = 0;
-    let options = textwrap::Options::new(width)
-        .word_splitter(textwrap::WordSplitter::NoHyphenation)
-        .break_words(false);
-
-    for physical_line in text.split_inclusive('\n') {
-        let paragraph = physical_line.trim_end_matches('\n');
-        if fitted_row_starts.binary_search(&line_start).is_ok() {
-            // Preserve math rows already fitted to the terminal's grapheme widths.
-            rows.push(styled_row(
-                text,
-                styles,
-                line_start,
-                line_start + paragraph.len(),
-            ));
-        } else {
-            for bytes in paragraph_rows(paragraph, &options) {
-                rows.push(styled_row(
-                    text,
-                    styles,
-                    line_start + bytes.start,
-                    line_start + bytes.end,
-                ));
-            }
-        }
-
-        line_start += physical_line.len();
-    }
-
-    rows
-}
-
-fn paragraph_rows(paragraph: &str, options: &textwrap::Options<'_>) -> Vec<Range<usize>> {
-    let mut rows = Vec::new();
-    let mut source_graphemes = paragraph.grapheme_indices(true).peekable();
-    let mut next_byte = 0;
-
-    for wrapped in textwrap::wrap(paragraph, options) {
-        // With no inserted hyphens or indentation, each wrapped row is a source slice.
-        let skipped = paragraph[next_byte..]
-            .find(wrapped.as_ref())
-            .expect("wrapped transcript text is a source slice");
-        let start = next_byte + skipped;
-        let end = start + wrapped.len();
-        next_byte = end;
-
-        // Skip only whole clusters when word wrapping has trimmed whitespace.
-        while source_graphemes
-            .next_if(|(offset, grapheme)| offset + grapheme.len() <= start)
-            .is_some()
-        {}
-        let graphemes =
-            std::iter::from_fn(|| source_graphemes.next_if(|(offset, _)| *offset < end));
-        append_grapheme_rows(&mut rows, graphemes, options.width);
-    }
-
-    if rows.is_empty() {
-        rows.push(0..0);
-    }
-
-    rows
-}
-
-fn append_grapheme_rows<'a>(
-    rows: &mut Vec<Range<usize>>,
-    graphemes: impl Iterator<Item = (usize, &'a str)>,
-    width: usize,
-) {
-    let mut graphemes = graphemes.peekable();
-    let Some(&(start, _)) = graphemes.peek() else {
-        return;
-    };
-
-    let mut current = start..start;
-    let mut columns = 0;
-
-    for (offset, grapheme) in graphemes {
-        let grapheme_width = usize::from(grapheme.cell_width());
-        if columns > 0 && columns + grapheme_width > width {
-            rows.push(current);
-            current = offset..offset;
-            columns = 0;
-        }
-
-        current.end = offset + grapheme.len();
-        columns += grapheme_width;
-    }
-
-    rows.push(current);
-}
-
-fn styled_row(
-    text: &str,
-    styles: &[markdown::StyledText],
-    start: usize,
-    end: usize,
-) -> Line<'static> {
-    if styles.is_empty() {
-        return Line::raw(text[start..end].to_owned());
-    }
-
-    let first = styles.partition_point(|span| span.bytes.end <= start);
-    let spans = styles[first..]
-        .iter()
-        .take_while(|span| span.bytes.start < end)
-        .map(|span| {
-            let start = span.bytes.start.max(start);
-            let end = span.bytes.end.min(end);
-
-            Span::styled(text[start..end].to_owned(), span.style)
-        })
-        .collect::<Vec<_>>();
-    Line::from(spans)
 }
 
 fn display_question_text(text: &str) -> Cow<'_, str> {

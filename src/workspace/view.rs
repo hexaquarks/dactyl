@@ -312,20 +312,32 @@ fn draw_right_pane(frame: &mut Frame, area: Rect, workspace: &Workspace) {
 
     let focused = workspace.focus.get() == Focus::Assistant;
     if workspace.notes.visible {
-        let inner = draw_pane_border(frame, area, focused);
+        let inner = notes_inner(area);
+        if inner != area {
+            draw_pane_border(frame, area, focused);
+        }
+
         let heading = Rect {
-            height: inner.height.min(1),
+            height: u16::from(inner.height > 1),
             ..inner
         };
         theme::draw_paper_side_heading(
             frame,
             heading,
-            "Markdown notes",
+            if usize::from(heading.width) >= "Markdown notes Ctrl-x m Chat".len() {
+                "Markdown notes"
+            } else {
+                "Notes"
+            },
             focused,
             None,
             theme::CHAT_LABEL,
         );
-        workspace.notes.draw(frame, notes_content(area));
+        workspace.notes.draw(
+            frame,
+            notes_content(area),
+            focused && !workspace.overlay_open(),
+        );
         return;
     }
 
@@ -353,9 +365,19 @@ fn draw_right_pane(frame: &mut Frame, area: Rect, workspace: &Workspace) {
 }
 
 pub(super) fn notes_content(area: Rect) -> Rect {
-    let inner = pane_content(area);
-    let header_rows = if inner.height >= 4 { 2 } else { 1 };
+    let inner = notes_inner(area);
+    let header_rows = match inner.height {
+        0 | 1 => 0,
+        2 | 3 => 1,
+        _ => 2,
+    };
+
     pad_notes(below_header(inner, header_rows))
+}
+
+fn notes_inner(area: Rect) -> Rect {
+    let inner = pane_content(area);
+    if inner.height >= 2 { inner } else { area }
 }
 
 fn pad_notes(area: Rect) -> Rect {
@@ -364,15 +386,6 @@ fn pad_notes(area: Rect) -> Rect {
     } else {
         area
     }
-}
-
-pub(super) fn notes_rows(area: Rect) -> [Rect; 3] {
-    Layout::vertical([
-        Constraint::Length(1),
-        Constraint::Length(1),
-        Constraint::Min(0),
-    ])
-    .areas(area)
 }
 
 pub(super) fn chat_pane_content(workspace: &Workspace, area: Rect) -> Rect {
@@ -453,7 +466,7 @@ impl StatusBar {
         let pdf = format!("{prefix} p");
         let full_help = theme::shortcuts(&[(&help, "Shortcuts")]);
         let short_help = theme::shortcuts(&[(&help, "Help")]);
-        let (message, remove_width, has_error) = status_message(workspace);
+        let (message, remove_width, has_error) = status_message(workspace, layout.chat);
         let error_needs_space = has_error && message.width() + short_help.width() > width;
 
         let (mut controls, help_width) = if error_needs_space {
@@ -522,7 +535,7 @@ impl StatusBar {
     }
 }
 
-fn status_message(workspace: &Workspace) -> (Line<'static>, u16, bool) {
+fn status_message(workspace: &Workspace, right_pane: Rect) -> (Line<'static>, u16, bool) {
     let mut message = Line::default();
     if !workspace.overlay_open() && workspace.selected_library_paper().is_some() {
         message = theme::shortcuts(&[("Del", "Remove")]);
@@ -531,7 +544,10 @@ fn status_message(workspace: &Workspace) -> (Line<'static>, u16, bool) {
 
     let in_library = workspace.focus.get() == Focus::Navigation
         || (workspace.focus.get() == Focus::Content && workspace.reader.is_none());
-    let error = if in_library {
+    let notes_need_status = !workspace.notes.visible || notes_content(right_pane).height <= 1;
+    let error = if notes_need_status && let Some(error) = workspace.notes.error() {
+        Some(error)
+    } else if in_library {
         workspace.dashboard.removal_error.clone()
     } else {
         None

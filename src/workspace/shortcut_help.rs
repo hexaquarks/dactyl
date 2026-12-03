@@ -73,7 +73,15 @@ const BINDINGS: &[(&str, &str, &str)] = &[
         "↑ or Ctrl+P",
         "Select previous item",
     ),
-    ("Notes", "e / p", "Edit in Neovim / Preview in Glow"),
+    (
+        "Notes",
+        "Ctrl-x v",
+        "Switch between Markdown preview and editing",
+    ),
+    ("Notes", "Ctrl+s", "Save now or retry a note"),
+    ("Notes", "Ctrl-x Shift+S", "Keep a copy after a save error"),
+    ("Notes", "Ctrl+u / Ctrl+r", "Undo / redo"),
+    ("Notes", "Esc", "Return from preview to editing"),
 ];
 
 #[derive(Default)]
