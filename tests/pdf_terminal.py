@@ -44,6 +44,7 @@ FOCUS_PDF = b"\x18p"
 
 def build_fixture_runner(directory, discovery_feed=None):
     # Run the production event loop with an isolated library and PDF cache.
+    name = "dactyl-pdf-terminal-fixture"
     source = (ROOT / "src/main.rs").read_text()
     local = "let mut workspace = Workspace::local()?;"
     isolated = """let profile = std::path::PathBuf::from(std::env::args_os().nth(1).unwrap());
@@ -51,6 +52,7 @@ def build_fixture_runner(directory, discovery_feed=None):
     assert source.count(local) == 1
     source = source.replace(local, isolated)
     if discovery_feed is not None:
+        name = "dactyl-pdf-discovery-fixture"
         source = source.replace("    let arxiv = Client::start()?;\n", "")
         start = source.index("fn update_discovery(")
         end = source.index("\n}\n\n", start) + len("\n}\n\n")
@@ -67,12 +69,12 @@ def build_fixture_runner(directory, discovery_feed=None):
     (directory / "main.rs").write_text(source)
     (directory / "Cargo.toml").write_text(f"""
 [package]
-name = "dactyl-pdf-terminal-fixture"
+name = "{name}"
 version = "0.0.0"
 edition = "2024"
 
 [[bin]]
-name = "dactyl-pdf-terminal-fixture"
+name = "{name}"
 path = "main.rs"
 
 [dependencies]
@@ -90,7 +92,7 @@ zeroize = "1"
          "--target-dir", str(target)],
         check=True,
     )
-    return target / "release" / "dactyl-pdf-terminal-fixture"
+    return target / "release" / name
 
 
 def create_profile(directory, page=1, source="graphics-pages.pdf", scroll_row=0):
@@ -478,6 +480,27 @@ def test_herdr_scroll_repositions_retained_page(binary, profile):
         assert moved[0][b"i"] == image_id
         assert int(moved[0][b"y"]) > 0
         assert graphic(scrolled) is None, "A warm scroll retransmitted the page"
+        terminal.quit()
+
+
+def test_herdr_dialog_restores_the_native_placement(binary, profile):
+    create_profile(profile)
+    with launch(binary, profile, rows=45, columns=154, herdr=True) as terminal:
+        opened = terminal.wait(herdr_placement_frame)
+        (placement,) = herdr_placements(opened)
+        hide = b"a=d,i=" + placement[b"i"] + b",p=" + placement[b"p"] + b",q=2,d=i;"
+
+        terminal.send(b"\x18?")
+        help_frame = terminal.wait(
+            lambda data: b"Keybindings" in data and hide in data and FRAME_END in data,
+        )
+        assert "▀".encode() in opened
+        assert graphic(help_frame) is None
+
+        terminal.send(b"\x1b")
+        restored = terminal.wait(herdr_placement_frame)
+        assert placement in herdr_placements(restored)
+        assert graphic(restored) is None, "Closing Help should reuse the retained page"
         terminal.quit()
 
 
@@ -887,9 +910,11 @@ def assert_tmux_passthrough(base, setting, inherited, pane="graphics:0.0"):
 
 
 if __name__ == "__main__":
-    with tempfile.TemporaryDirectory(prefix="dactyl-pdf-pty-") as temporary:
+    from nested_reader_terminal import test_nested_herdr_retains_visible_pdf_pixels
+
+    nested_smoke = test_nested_herdr_retains_visible_pdf_pixels
+    with tempfile.TemporaryDirectory(prefix="dactyl-pdf-pty-", dir="/tmp") as temporary:
         directory = Path(temporary)
-        runner = build_fixture_runner(directory)
         ghostty_tmux_tests = (
             test_ghostty_tmux_forwards_the_direct_page_raster,
             test_ghostty_tmux_replays_the_same_raster_after_output_is_discarded,
@@ -913,12 +938,14 @@ if __name__ == "__main__":
             test_help_does_not_retire_or_reupload_displayed_pages,
             test_herdr_uses_kitty_without_opt_in,
             test_herdr_scroll_repositions_retained_page,
+            test_herdr_dialog_restores_the_native_placement,
             test_herdr_resize_replays_placement_after_clear,
             test_text_extraction_failure_keeps_the_raster_reader,
             *tmux_tests,
         )
 
-        for test in tests:
+        runner = None
+        for test in (*tests, nested_smoke):
             if sys.argv[1:] and test.__name__ not in sys.argv[1:]:
                 continue
 
@@ -934,5 +961,15 @@ if __name__ == "__main__":
                     print(f"{test.__name__} skipped. xterm-ghostty terminfo is unavailable.")
                     continue
 
-            test(runner, directory / test.__name__)
+            if test is nested_smoke:
+                if not shutil.which("herdr") or not shutil.which("tmux"):
+                    print(f"{test.__name__} skipped. Herdr and tmux are required.")
+                    continue
+
+                test(directory / "nested")
+            else:
+                if runner is None:
+                    runner = build_fixture_runner(directory)
+                test(runner, directory / test.__name__)
+
             print(f"{test.__name__} passed")

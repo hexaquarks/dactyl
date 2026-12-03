@@ -280,7 +280,7 @@ impl PageGraphics {
         self.herdr_screen = screen;
         self.herdr_placements.clear();
         for (_, page) in self.prepared.iter_mut() {
-            if let PreparedPage::Herdr(image) = page {
+            if let PreparedPage::Herdr { image, .. } = page {
                 image.invalidate_upload();
             }
         }
@@ -562,7 +562,10 @@ impl PageGraphics {
 
     fn flush_herdr_placements(&mut self, writer: &mut impl Write) -> io::Result<()> {
         let mut next = Vec::new();
-        if !self.displayed_area.is_empty()
+        // A dialog paints over the cell raster. Hide the native layer until
+        // the dialog closes so it cannot cover the dialog.
+        if !self.occluded
+            && !self.displayed_area.is_empty()
             && let Some(displayed) = &self.displayed
         {
             for slice in &displayed.slices {
@@ -571,12 +574,13 @@ impl PageGraphics {
                     continue;
                 }
 
-                let Some(PreparedPage::Herdr(page)) = self.prepared.peek_mut(&slice.key) else {
+                let Some(PreparedPage::Herdr { image, .. }) = self.prepared.peek_mut(&slice.key)
+                else {
                     unreachable!("displayed Herdr page retained");
                 };
-                let placement = page.placement(area, slice.skip, slice.left);
+                let placement = image.placement(area, slice.skip, slice.left);
                 if !self.herdr_placements.contains(&placement) {
-                    page.upload(writer)?;
+                    image.upload(writer)?;
                     placement.show(writer)?;
                 }
                 next.push(placement);

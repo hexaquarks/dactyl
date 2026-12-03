@@ -14,7 +14,6 @@ use ratatui::{
     Frame,
     buffer::Buffer,
     layout::{Rect, Size},
-    style::{Color, Style},
     widgets::Widget,
 };
 #[cfg(unix)]
@@ -123,8 +122,10 @@ impl GraphicsBackend {
             Self::Herdr(terminal) => {
                 let bounds = bitmap_bounds(cells, font);
                 let image = fit_bitmap(raster, cells, font, bounds, None);
+                let fallback = prepare_halfblocks(raster, cells, font)?;
+                let image = HerdrPage::new(image, cells, terminal.compress)?;
 
-                HerdrPage::new(image, cells, terminal.compress).map(PreparedPage::Herdr)
+                Ok(PreparedPage::Herdr { image, fallback })
             }
             Self::Kitty(terminal) => {
                 // Kitty scales the upload to the cell grid and addresses each visible cell.
@@ -149,16 +150,7 @@ impl GraphicsBackend {
                 })
             }
             Self::Halfblocks(_) => {
-                let halfblocks = FontSize::new(1, HALF_BLOCKS_PER_CELL);
-                let bounds = bitmap_bounds(cells, halfblocks);
-                let image = fit_bitmap(raster, cells, font, bounds, None);
-                let encoded = Halfblocks::new(image, cells).map_err(io::Error::other)?;
-
-                let area = Rect::from((Default::default(), cells));
-                let mut buffer = Buffer::empty(area);
-                Image::new(&Protocol::Halfblocks(encoded)).render(area, &mut buffer);
-
-                Ok(PreparedPage::Halfblocks(buffer))
+                prepare_halfblocks(raster, cells, font).map(PreparedPage::Halfblocks)
             }
             Self::Fixed(picker) => {
                 let columns = crop.map_or(cells.width, |crop| crop.width);
@@ -175,6 +167,19 @@ impl GraphicsBackend {
             }
         }
     }
+}
+
+fn prepare_halfblocks(raster: &DynamicImage, cells: Size, font: FontSize) -> io::Result<Buffer> {
+    let halfblocks = FontSize::new(1, HALF_BLOCKS_PER_CELL);
+    let bounds = bitmap_bounds(cells, halfblocks);
+    let image = fit_bitmap(raster, cells, font, bounds, None);
+    let encoded = Halfblocks::new(image, cells).map_err(io::Error::other)?;
+
+    let area = Rect::from((Default::default(), cells));
+    let mut buffer = Buffer::empty(area);
+    Image::new(&Protocol::Halfblocks(encoded)).render(area, &mut buffer);
+
+    Ok(buffer)
 }
 
 // An enlarged Kitty placement needs no more source detail than Poppler produced.
@@ -238,7 +243,10 @@ pub(super) enum PreparedPage {
         uploaded: bool,
         recovery: Option<UploadRecovery>,
     },
-    Herdr(HerdrPage),
+    Herdr {
+        image: HerdrPage,
+        fallback: Buffer,
+    },
     Halfblocks(Buffer),
     Fixed(SlicedProtocol),
 }
@@ -311,13 +319,10 @@ impl PreparedPage {
         }
 
         match self {
-            Self::Herdr(_) => {
-                // The retained placement shows through these cells until a dialog paints over them.
-                frame
-                    .buffer_mut()
-                    .set_style(area, Style::new().bg(Color::Reset));
+            Self::Herdr {
+                fallback: cells, ..
             }
-            Self::Halfblocks(cells) => {
+            | Self::Halfblocks(cells) => {
                 let buffer = frame.buffer_mut();
                 for row in 0..area.height {
                     for column in 0..area.width {
@@ -352,7 +357,7 @@ impl PreparedPage {
             Self::Kitty {
                 id, uploaded: true, ..
             } => Some(*id),
-            Self::Herdr(image) => image.uploaded_id(),
+            Self::Herdr { image, .. } => image.uploaded_id(),
             _ => None,
         }
     }
@@ -360,7 +365,7 @@ impl PreparedPage {
     pub(super) fn can_paint_behind_dialog(&self) -> bool {
         matches!(
             self,
-            Self::Kitty { .. } | Self::Herdr(_) | Self::Halfblocks(_)
+            Self::Kitty { .. } | Self::Herdr { .. } | Self::Halfblocks(_)
         )
     }
 

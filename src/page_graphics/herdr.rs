@@ -19,8 +19,6 @@ use super::terminal::NO_PROTOCOL_REPLIES;
 
 // Each physical page has at most one visible slice.
 const PAGE_PLACEMENT_ID: u32 = 1;
-// Kitty draws this layer under explicit cell backgrounds, including dialog backgrounds.
-const BELOW_CELL_BACKGROUND: i32 = -1_073_741_825;
 
 pub(super) struct HerdrPage {
     id: NonZeroU32,
@@ -109,13 +107,14 @@ pub(super) struct HerdrPlacement {
 impl HerdrPlacement {
     pub(super) fn show(self, writer: &mut impl Write) -> io::Result<()> {
         let (x, y, width, height) = self.source;
+        // Kitty's default layer covers the cell raster when the outer terminal
+        // renders the placement. The cells still show when the host drops Kitty packets.
         let command = GraphicsCommand::builder()
             .action(Action::Place)
             .image_id(self.id.get())
             .placement_id(PAGE_PLACEMENT_ID)
             .source_rect(x, y, width, height)
             .display_area(u32::from(self.area.width), u32::from(self.area.height))
-            .z_index(BELOW_CELL_BACKGROUND)
             .cursor_policy(CursorPolicy::NoMove)
             .quiet(NO_PROTOCOL_REPLIES)
             .build();
