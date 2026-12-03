@@ -28,18 +28,18 @@ fn sidebar_glyphs_keep_labels_aligned_in_normal_and_narrow_layouts() {
     for (width, height) in [(COLUMNS, ROWS), (COMPACT_COLUMNS, 18)] {
         let sidebar = draw(&workspace, width, height);
         let screen = text(&sidebar);
-        assert!(screen.contains("■  Dashboard"), "{screen}");
-        assert!(screen.contains("◉  Discover"), "{screen}");
+        assert!(screen.contains("⌂  Dashboard"), "{screen}");
+        assert!(screen.contains("⌕  Discover"), "{screen}");
 
         let discover_icon = sidebar
             .area
             .positions()
-            .find(|&point| sidebar[point].symbol() == "◉")
+            .find(|&point| sidebar[point].symbol() == "⌕")
             .unwrap();
         let dashboard_icon = (discover_icon.x, discover_icon.y - 2);
-        assert_eq!(sidebar[dashboard_icon].symbol(), "■");
+        assert_eq!(sidebar[dashboard_icon].symbol(), "⌂");
 
-        for glyph in ["■", "◉"] {
+        for glyph in ["⌂", "⌕"] {
             assert_eq!(ratatui::text::Span::raw(glyph).width(), 1);
         }
 
@@ -58,7 +58,7 @@ fn sidebar_glyphs_keep_labels_aligned_in_normal_and_narrow_layouts() {
     let narrow = text(&draw(&workspace, 12, 15));
     assert!(narrow.contains("Dashboard"), "{narrow}");
     assert!(narrow.contains("Discover"), "{narrow}");
-    assert!(!narrow.contains(['■', '◉']), "{narrow}");
+    assert!(!narrow.contains(['⌂', '⌕']), "{narrow}");
 }
 
 #[test]

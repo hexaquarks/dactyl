@@ -12,6 +12,7 @@ mod pdf_loads;
 mod reader;
 mod shortcut_help;
 mod sidebar;
+mod text;
 mod view;
 
 #[cfg(test)]

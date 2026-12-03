@@ -56,13 +56,13 @@ class Screen:
 
 
 def exercise_workspace(screen, save):
-    screen.expect("▶  Categories")
+    screen.expect("≡  Categories  +")
     screen.press("k", "j", "j", "l")
-    screen.expect("▼  Categories", "astro-ph.GA")
+    screen.expect("≡  Categories  −", "Astrophysics of", "Galaxies")
     screen.press("h")
-    screen.expect("▶  Categories")
+    screen.expect("≡  Categories  +")
     screen.press("l", "j", "Enter")
-    screen.expect("Saved papers  /  astro-ph.GA", "PDF terminal fixture")
+    screen.expect("Saved papers", "Astrophysics of Galaxies", "PDF terminal fixture")
     screen.press("Enter")
     screen.expect("Page 1 / 2", "▀")
     save("01-reader")
@@ -128,7 +128,7 @@ def exercise_discover_and_help(screen, save):
     screen.press("l")
     screen.expect("− Computer Science")
     screen.press("j")
-    screen.expect("Artificial", "Intelligence", "cs.AI")
+    screen.expect("Artificial", "Intelligence", absent=("cs.AI",))
     screen.press("h", "h")
     screen.expect("+ Computer Science", absent=("› +", "cs.AI"))
 

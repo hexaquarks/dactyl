@@ -11,10 +11,11 @@ use ratatui::{
 
 use crate::{
     scrollbar::{ListRows, ListScroll, Scroll, clamp_selection},
+    taxonomy::Taxonomy,
     theme,
 };
 
-use super::{input::move_list_selection, view::below_header};
+use super::{input::move_list_selection, text::wrapped_excerpt, view::below_header};
 
 const CONTENT_INSET: u16 = 1;
 const HEADER_HEIGHT: u16 = 4;
@@ -25,6 +26,9 @@ const FIRST_SUBJECT: usize = CATEGORY_ROW + 1;
 const DASHBOARD_LABEL: &str = "Dashboard";
 const CATEGORY_LABEL: &str = "Categories";
 const DESTINATION_PREFIX_COLUMNS: usize = 4;
+const COMPACT_PREFIX_COLUMNS: usize = 2;
+const SUBJECT_INDENT_COLUMNS: usize = DESTINATION_PREFIX_COLUMNS + 1;
+const DISCLOSURE_COLUMNS: usize = 3;
 const ENTRY_WITH_SUBTITLE_HEIGHT: u16 = 2;
 
 #[derive(Default)]
@@ -150,32 +154,45 @@ impl Sidebar {
             header,
         );
 
-        let count = self.row_count(subjects);
-        let root_entries = count.min(FIRST_SUBJECT);
-        // Leave room for the first child before expansion, and for a scrollbar beside the labels.
-        let first_child_height = u16::from(!subjects.is_empty());
-        let minimum_height = root_entries as u16 * ENTRY_WITH_SUBTITLE_HEIGHT + first_child_height;
-        let subtitles =
-            content.height >= minimum_height && usize::from(content.width) > CATEGORY_LABEL.len();
-        let entry_height = |index| {
-            if subtitles && index < FIRST_SUBJECT {
-                ENTRY_WITH_SUBTITLE_HEIGHT
-            } else {
-                1
-            }
-        };
+        if content.is_empty() {
+            scroll.clear_geometry();
+            scroll.cancel_drag();
+            return;
+        }
 
-        let heights = ListRows::new(
-            (0..count).map(|index| usize::from(entry_height(index))),
-            content.height,
-        );
+        let roots = self.row_count(subjects).min(FIRST_SUBJECT);
+        let subject_rows = usize::from(content.height).saturating_sub(roots).max(1);
+        // Size the first child with room for the scrollbar that may appear on expansion.
+        let narrow_width = usize::from(content.width.saturating_sub(1).max(1));
+        let first_subject_height = subjects.first().map_or(0, |code| {
+            subject_lines(code, narrow_width, subject_rows).len()
+        });
+        let subtitle_height =
+            roots * usize::from(ENTRY_WITH_SUBTITLE_HEIGHT) + first_subject_height;
+        let subtitles = usize::from(content.height) >= subtitle_height
+            && usize::from(content.width) > CATEGORY_LABEL.len();
+
+        let entries_at =
+            |area: Rect| self.entries(area.width.into(), subjects, roots, subtitles, subject_rows);
+        let mut entries = entries_at(content);
+        let mut heights = ListRows::new(entries.iter().map(Vec::len), content.height);
         let body = heights.body(content);
+        if body != content {
+            entries = entries_at(body);
+            heights = ListRows::new(entries.iter().map(Vec::len), body.height);
+        }
+
         let window = scroll.visible(&heights, Some(self.selected));
 
         let mut y = body.y;
-        for index in window.clone() {
-            let entry = Rect::new(body.x, y, body.width, entry_height(index));
-            self.draw_entry(frame, entry, index, focused, subjects);
+        for (index, lines) in entries
+            .into_iter()
+            .enumerate()
+            .take(window.end)
+            .skip(window.start)
+        {
+            let entry = Rect::new(body.x, y, body.width, lines.len() as u16);
+            self.draw_entry(frame, entry, index, focused, lines);
             visible_entries.push((index, entry));
             y = entry.bottom();
         }
@@ -184,13 +201,67 @@ impl Sidebar {
         scroll.draw(frame, content, heights, window.start, false);
     }
 
+    fn entries(
+        &self,
+        width: usize,
+        subjects: &[String],
+        roots: usize,
+        subtitles: bool,
+        subject_rows: usize,
+    ) -> Vec<Vec<String>> {
+        let prefix = if width >= CATEGORY_LABEL.len() + DESTINATION_PREFIX_COLUMNS {
+            DESTINATION_PREFIX_COLUMNS
+        } else if width >= CATEGORY_LABEL.len() + COMPACT_PREFIX_COLUMNS {
+            COMPACT_PREFIX_COLUMNS
+        } else {
+            0
+        };
+
+        let mut entries = Vec::with_capacity(self.row_count(subjects));
+        for (index, (icon, label, subtitle)) in [
+            ("⌂", DASHBOARD_LABEL, "Saved"),
+            ("⌕", "Discover", "Browse"),
+            ("≡", CATEGORY_LABEL, "Topics"),
+        ]
+        .into_iter()
+        .enumerate()
+        .take(roots)
+        {
+            let mut title = match prefix {
+                DESTINATION_PREFIX_COLUMNS => format!(" {icon}  {label}"),
+                COMPACT_PREFIX_COLUMNS => format!("{icon} {label}"),
+                _ => label.to_owned(),
+            };
+            if index == CATEGORY_ROW && width >= prefix + label.len() + DISCLOSURE_COLUMNS {
+                title.push_str(if self.categories_open { "  −" } else { "  +" });
+            }
+
+            let mut lines = vec![title];
+            if subtitles {
+                lines.push(format!("{:prefix$}{subtitle}", ""));
+            }
+
+            entries.push(lines);
+        }
+
+        if self.categories_open {
+            entries.extend(
+                subjects
+                    .iter()
+                    .map(|code| subject_lines(code, width, subject_rows)),
+            );
+        }
+
+        entries
+    }
+
     fn draw_entry(
         &self,
         frame: &mut Frame,
         entry: Rect,
         index: usize,
         focused: bool,
-        subjects: &[String],
+        lines: Vec<String>,
     ) {
         let selected = index == self.selected;
         let style = if selected && focused {
@@ -200,39 +271,25 @@ impl Sidebar {
         } else {
             Style::new().fg(theme::TEXT)
         };
-        let (icon, label, subtitle) = match index {
-            0 => ("■ ", DASHBOARD_LABEL, "Saved"),
-            1 => ("◉ ", "Discover", "Browse"),
-            CATEGORY_ROW if self.categories_open => ("▼ ", CATEGORY_LABEL, "Topics"),
-            CATEGORY_ROW => ("▶ ", CATEGORY_LABEL, "Topics"),
-            _ => ("   ", subjects[index - FIRST_SUBJECT].as_str(), ""),
-        };
-
-        let width = usize::from(entry.width);
-        let full_row_width = CATEGORY_LABEL.len() + DESTINATION_PREFIX_COLUMNS;
-        let (title, indent) = if width >= full_row_width {
-            (format!(" {icon} {label}"), DESTINATION_PREFIX_COLUMNS)
-        } else if index == CATEGORY_ROW && width >= CATEGORY_LABEL.len() + 2 {
-            (format!("{icon}{label}"), 2)
+        let subtitle_color = if selected && focused {
+            theme::DIVIDER
         } else {
-            (label.to_owned(), 0)
+            theme::MUTED
         };
-
-        let mut lines = vec![Line::raw(title)];
-        if entry.height == ENTRY_WITH_SUBTITLE_HEIGHT {
-            let subtitle_color = if selected && focused {
-                theme::DIVIDER
-            } else {
-                theme::MUTED
-            };
-            let subtitle_style = Style::new()
-                .fg(subtitle_color)
-                .remove_modifier(Modifier::BOLD);
-            lines.push(Line::styled(
-                format!("{:indent$}{subtitle}", ""),
-                subtitle_style,
-            ));
-        }
+        let subtitle_style = Style::new()
+            .fg(subtitle_color)
+            .remove_modifier(Modifier::BOLD);
+        let lines = lines
+            .into_iter()
+            .enumerate()
+            .map(|(row, line)| {
+                if index < FIRST_SUBJECT && row > 0 {
+                    Line::styled(line, subtitle_style)
+                } else {
+                    Line::raw(line)
+                }
+            })
+            .collect::<Vec<_>>();
 
         frame.render_widget(Paragraph::new(lines).style(style), entry);
     }
@@ -251,13 +308,32 @@ impl Sidebar {
     }
 }
 
+fn subject_lines(code: &str, width: usize, rows: usize) -> Vec<String> {
+    let label = Taxonomy::bundled().subject_label(code);
+    let indent = width
+        .saturating_sub(CATEGORY_LABEL.len())
+        .min(SUBJECT_INDENT_COLUMNS);
+
+    wrapped_excerpt(&label, width - indent, rows)
+        .into_iter()
+        .map(|line| format!("{:indent$}{line}", ""))
+        .collect()
+}
+
 fn areas(area: Rect) -> (Rect, Rect) {
     let full_header = HEADER_HEIGHT + SECTION_HEADER_GAP;
     if area.height < full_header + 3 {
         return (Rect::default(), area);
     }
 
-    let inner = area.inner(Margin::new(CONTENT_INSET, 1));
+    // In a narrow sidebar keep the longest destination clear of the scrollbar.
+    let label_and_track = CATEGORY_LABEL.len() as u16 + 1;
+    let extra_columns = area.width.saturating_sub(label_and_track);
+    let left = extra_columns.min(CONTENT_INSET);
+    let right = (extra_columns - left).min(CONTENT_INSET);
+    let mut inner = area.inner(Margin::new(0, 1));
+    inner.x += left;
+    inner.width -= left + right;
     let header = Rect {
         height: HEADER_HEIGHT,
         ..inner

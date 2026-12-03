@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
@@ -17,6 +19,7 @@ use crate::{
     theme,
     workspace::{
         pdf_loading::{PdfLoading, Surface},
+        text::{truncate, wrapped_excerpt},
         view::{below_header, draw_empty_state},
     },
 };
@@ -38,8 +41,8 @@ const CATEGORY_TAB_LABELS: [(CategoryList, &str); 2] = [
     (CategoryList::Favorites, "Favorites"),
 ];
 const PAPER_CURSOR_WIDTH: usize = 2;
-const CATEGORY_NAME_ROWS: usize = 2;
 const MIN_CATEGORY_BODY_ROWS: u16 = 3;
+const MIN_CATEGORY_ROWS_AFTER_GAP: u16 = 2;
 const LIST_TITLE_ROWS: usize = 2;
 const LIST_TITLE_ROWS_WITH_DETAILS: usize = 4;
 const MIN_COMPACT_PAPER_LIST_ROWS: u16 = 2 * (LIST_TITLE_ROWS as u16 + 1);
@@ -62,6 +65,11 @@ const ABSTRACT_MEASURE: u16 = 76;
 const ABSTRACT_TITLE_ROWS: u16 = 3;
 const MIN_DRAFT_COLUMNS: u16 = 6;
 const PROMPT_GAP: &str = "  ";
+const MIN_BORDERED_FIELD_PANEL_ROWS: u16 = 8;
+const FIELD_PADDING_COLUMNS: u16 = 1;
+// Leave a row each for the heading, query, wrapped scope, and results.
+const MIN_WRAPPED_SEARCH_SCOPE_PANEL_ROWS: u16 = 4;
+const MAX_BROWSE_SCOPE_ROWS: u16 = 2;
 const FEED_CONTROL_GAP: u16 = 2;
 const MIN_ROWS_WITH_FEED_CONTROLS: u16 = 4;
 const ANNOUNCEMENTS_SOURCE: &str = "arXiv daily announcements";
@@ -205,7 +213,7 @@ fn draw_tree(
         _ => &tree.filter,
     };
     let active = discovery.pane == Pane::Categories && discovery.input.is_none();
-    let heading = show_heading.then(|| category_heading(discovery, area.width, active));
+    let heading = show_heading.then(|| section_title(Pane::Categories));
     let [mut body, field] = draw_heading(
         frame,
         area,
@@ -222,7 +230,7 @@ fn draw_tree(
     let error = tree.favorites_error();
 
     let has_controls = !field.is_empty() || body != before_tabs;
-    let reserved_rows = CATEGORY_NAME_ROWS as u16 + u16::from(error.is_some());
+    let reserved_rows = MIN_CATEGORY_ROWS_AFTER_GAP + u16::from(error.is_some());
     if has_controls && body.height > reserved_rows {
         body = below_header(body, 1);
     }
@@ -400,8 +408,12 @@ fn tree_item(
         return ListItem::new(first_line(String::new()));
     }
 
-    let rows = usize::from(area.height).min(CATEGORY_NAME_ROWS);
-    let lines = wrapped_excerpt(node.name, width, rows)
+    let name = if tree.list == CategoryList::Favorites {
+        tree.subject_label(index)
+    } else {
+        node.name.into()
+    };
+    let lines = wrapped_excerpt(&name, width, usize::from(area.height))
         .into_iter()
         .enumerate()
         .map(|(row, name)| {
@@ -444,10 +456,10 @@ fn draw_results(
     } else {
         show_heading.then(|| papers_heading(discovery, area.width))
     };
-    let prompt = if editing {
-        search_prompt(discovery, area.width)
+    let (prompt, wrapped_scope) = if editing {
+        search_prompt(discovery, area)
     } else {
-        "Query".to_owned()
+        (Cow::Borrowed("Query"), None)
     };
     let [body, field] = draw_heading(
         frame,
@@ -474,12 +486,27 @@ fn draw_results(
     let show_scope =
         discovery.active_query.is_some() && !editing && body.height > 3 && has_findings_room;
     let show_announcement_scope = announcements && body.height > 1;
-    let scope =
-        (show_scope || show_announcement_scope).then(|| scope_paragraph(discovery, announcements));
+    let (scope, max_scope_rows) = if let Some(scope) = wrapped_scope {
+        let text = if announcements {
+            Cow::Owned(format!("{scope} / {ANNOUNCEMENTS_SOURCE}"))
+        } else {
+            scope
+        };
+
+        (Some(scope_text_paragraph(text)), body.height)
+    } else {
+        let scope = (show_scope || show_announcement_scope)
+            .then(|| scope_paragraph(discovery, announcements));
+        (scope, MAX_BROWSE_SCOPE_ROWS)
+    };
     let scope_rows = scope.as_ref().map_or(0, |scope| {
-        (scope.line_count(body.width).min(2) as u16).min(body.height.saturating_sub(1))
+        scope
+            .line_count(body.width)
+            .min(usize::from(max_scope_rows))
+            .min(usize::from(body.height.saturating_sub(1))) as u16
     });
 
+    // Reserve scope and results space before adding a gap below the controls.
     let content = below_header(body, scope_rows);
     let preview = PaperPreviewLayout::new(content);
     let reserved_rows = match &discovery.results {
@@ -548,18 +575,6 @@ fn section_title(pane: Pane) -> Line<'static> {
     ))
 }
 
-fn category_heading(discovery: &Discovery, width: u16, active: bool) -> Line<'static> {
-    let mut heading = section_title(Pane::Categories);
-    if active && let Some(index) = discovery.tree.cursor {
-        let node = discovery.tree.node(index);
-        if node.kind != Kind::Group {
-            append_heading_detail(&mut heading, node.code, width);
-        }
-    }
-
-    heading
-}
-
 fn papers_heading(discovery: &Discovery, width: u16) -> Line<'static> {
     let mut heading = section_title(Pane::Papers);
     let Results::Loaded { papers, .. } = &discovery.results else {
@@ -593,7 +608,7 @@ fn draw_heading(
     min_body_rows: u16,
 ) -> [Rect; 2] {
     let heading_rows = u16::from(title.is_some() || area.height > 1);
-    let input_rows = if editing && area.height >= 8 {
+    let input_rows = if editing && area.height >= MIN_BORDERED_FIELD_PANEL_ROWS {
         3
     } else {
         u16::from(editing || (!value.is_empty() && area.height >= 6))
@@ -617,15 +632,26 @@ fn draw_heading(
     [body, input]
 }
 
-fn search_prompt(discovery: &Discovery, width: u16) -> String {
-    let scope = discovery.subject_code().unwrap_or("All arXiv");
+fn search_prompt(
+    discovery: &Discovery,
+    area: Rect,
+) -> (Cow<'static, str>, Option<Cow<'static, str>>) {
+    let scope = scope_label(discovery);
     let prompt = format!("Query [{scope}]");
-    let label_width = Span::raw(&prompt).width() + PROMPT_GAP.len();
-
-    if label_width <= usize::from(width.saturating_sub(MIN_DRAFT_COLUMNS)) {
-        prompt
+    let field_width = if area.height >= MIN_BORDERED_FIELD_PANEL_ROWS {
+        area.width.saturating_sub(2 * (1 + FIELD_PADDING_COLUMNS))
     } else {
-        scope.to_owned()
+        area.width
+    };
+    let available = usize::from(field_width.saturating_sub(MIN_DRAFT_COLUMNS));
+    let fits = |label: &str| Span::raw(label).width() + PROMPT_GAP.len() <= available;
+
+    if fits(&prompt) {
+        (Cow::Owned(prompt), None)
+    } else if fits(&scope) || area.height < MIN_WRAPPED_SEARCH_SCOPE_PANEL_ROWS {
+        (scope, None)
+    } else {
+        (Cow::Borrowed("Query"), Some(scope))
     }
 }
 
@@ -635,7 +661,7 @@ fn draw_input(frame: &mut Frame, area: Rect, prompt: &str, value: &str, editing:
         let field = Block::bordered()
             .style(theme::dialog().bg(theme::SELECTION))
             .border_style(theme::dialog_title())
-            .padding(Padding::horizontal(1));
+            .padding(Padding::horizontal(FIELD_PADDING_COLUMNS));
         let content = field.inner(area);
         frame.render_widget(field, area);
         draw_input_line(frame, content, prompt, value, editing);
@@ -735,27 +761,32 @@ fn feed_control(key: Option<&str>, label: &str) -> Line<'static> {
     control
 }
 
+fn scope_label(discovery: &Discovery) -> Cow<'static, str> {
+    discovery.subject.map_or_else(
+        || Cow::Borrowed("All arXiv"),
+        |index| discovery.tree.subject_label(index),
+    )
+}
+
 fn scope_paragraph(discovery: &Discovery, announcements: bool) -> Paragraph<'static> {
-    let scope = discovery.subject.map_or_else(
-        || "All arXiv".to_owned(),
-        |index| {
-            let node = discovery.tree.node(index);
-            format!("{} ({})", node.name, node.code)
-        },
-    );
+    let scope = scope_label(discovery);
     let ranking = match discovery.feed {
         Feed::Recent => None,
         Feed::Popular => Some("Hugging Face monthly picks by votes (max 100)"),
         Feed::Hot => Some("Hugging Face weekly picks by votes/day (max 100)"),
     };
     let text = if announcements {
-        format!("{ANNOUNCEMENTS_SOURCE} / {scope}")
+        Cow::Owned(format!("{ANNOUNCEMENTS_SOURCE} / {scope}"))
     } else if let Some(ranking) = ranking {
-        format!("{scope} / {ranking}")
+        Cow::Owned(format!("{scope} / {ranking}"))
     } else {
         scope
     };
 
+    scope_text_paragraph(text)
+}
+
+fn scope_text_paragraph(text: Cow<'static, str>) -> Paragraph<'static> {
     Paragraph::new(text)
         .style(theme::muted())
         .wrap(Wrap { trim: true })
@@ -1358,67 +1389,5 @@ fn author_label(paper: &Paper) -> String {
         [author] => author.clone(),
         [first, second] => format!("{first}, {second}"),
         [first, ..] => format!("{first} et al."),
-    }
-}
-
-fn wrapped_excerpt<'a>(
-    text: &str,
-    options: impl Into<textwrap::Options<'a>>,
-    rows: usize,
-) -> Vec<String> {
-    let options = options.into();
-    let width = options.width;
-    if width == 0 || rows == 0 {
-        return Vec::new();
-    }
-
-    let wrapped = textwrap::wrap(text, options);
-    let mut lines: Vec<_> = wrapped.iter().take(rows).map(ToString::to_string).collect();
-    if wrapped.len() > rows
-        && let Some(last) = lines.last_mut()
-    {
-        *last = with_ellipsis(last, width);
-    }
-
-    lines
-}
-
-fn truncate(text: &str, width: usize) -> String {
-    let span = Span::raw(text);
-    if span.width() <= width {
-        return text.to_owned();
-    }
-
-    with_ellipsis(text, width)
-}
-
-fn with_ellipsis(text: &str, width: usize) -> String {
-    if width == 0 {
-        return String::new();
-    }
-
-    let mut remaining = width - 1;
-    let mut shortened = String::new();
-    for grapheme in Span::raw(text).styled_graphemes(Style::default()) {
-        let columns = Span::raw(grapheme.symbol).width();
-        if columns > remaining {
-            break;
-        }
-
-        shortened.push_str(grapheme.symbol);
-        remaining -= columns;
-    }
-
-    format!("{}…", shortened.trim_end())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{truncate, wrapped_excerpt};
-
-    #[test]
-    fn excerpts_use_the_last_available_column_for_the_ellipsis() {
-        assert_eq!(wrapped_excerpt("abcdefghijk", 6, 1), ["abcde…"]);
-        assert_eq!(truncate("銀河研究", 5), "銀河…");
     }
 }
