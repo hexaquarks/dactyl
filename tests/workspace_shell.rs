@@ -9,7 +9,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent,
 use dactyl::{
     library::Library,
     paper::{Paper, PaperId},
-    workspace::{NotesTool, Workspace},
+    workspace::Workspace,
 };
 use ratatui::{Terminal, backend::TestBackend, buffer::Buffer, layout::Rect};
 use time::OffsetDateTime;
@@ -100,24 +100,16 @@ fn reopening_the_paper_preserves_its_notes_chat_draft_and_split() {
         prefix(&mut workspace, 'm');
         let notes = draw(&workspace, width, height);
         assert_accented_switch(&notes, "Chat");
-        assert!(!workspace.handle_paste("Observation".into()));
+        assert!(workspace.handle_paste("# Observation\n".into()));
         if width == COLUMNS {
             let screen = text(&notes);
             let heading_row = screen
                 .lines()
                 .position(|line| line.contains("Markdown notes"));
-            let edit_row = screen
-                .lines()
-                .position(|line| line.contains("Edit in Neovim"));
-            assert_eq!(edit_row, heading_row.map(|row| row + 2), "{screen}");
+            let action_row = screen.lines().position(|line| line.contains("Preview"));
+            assert_eq!(action_row, heading_row.map(|row| row + 2), "{screen}");
         }
 
-        press(&mut workspace, KeyCode::Char('e'));
-        let edit = workspace.take_notes_request().unwrap();
-        assert!(matches!(edit.tool, NotesTool::Edit));
-        assert_eq!(edit.path, sidecar);
-        fs::write(&edit.path, "# Observation\n").unwrap();
-        workspace.finish_notes_request(Ok(()));
         press(&mut workspace, KeyCode::Esc);
 
         let dashboard = draw(&workspace, width, height);
@@ -132,12 +124,12 @@ fn reopening_the_paper_preserves_its_notes_chat_draft_and_split() {
         let reopened = draw(&workspace, width, height);
         assert_accented_switch(&reopened, "Chat");
 
-        press(&mut workspace, KeyCode::Char('p'));
-        let preview = workspace.take_notes_request().unwrap();
-        assert!(matches!(preview.tool, NotesTool::Preview));
-        assert_eq!(preview.path, sidecar);
-        assert_eq!(fs::read_to_string(preview.path).unwrap(), "# Observation\n");
-        workspace.finish_notes_request(Ok(()));
+        assert!(text(&reopened).contains("# Observation"));
+        prefix(&mut workspace, 'v');
+        let preview = text(&draw(&workspace, width, height));
+        assert!(preview.contains("Observation"));
+        assert!(!preview.contains("# Observation"));
+        assert_eq!(fs::read_to_string(&sidecar).unwrap(), "# Observation\n");
 
         prefix(&mut workspace, 'm');
         let restored = draw(&workspace, width, height);

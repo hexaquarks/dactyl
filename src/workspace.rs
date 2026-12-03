@@ -35,7 +35,6 @@ use crate::pdf::{PdfCache, PdfDocument};
 use confirmation::Confirmation;
 use keybindings::Prefix;
 use notes::Notes;
-pub use notes::{NotesRequest, NotesTool};
 use pane_navigation::PaneDrag;
 use pane_sizes::PaneSizes;
 use pdf_loads::{LoadMode, PdfLoads};
@@ -194,7 +193,10 @@ impl Workspace {
     }
 
     fn open_paper(&mut self, paper: Paper, return_to_discover: bool) {
-        self.notes.detach();
+        if !self.prepare_paper_change() {
+            return;
+        }
+
         self.discover_open = false;
         self.discovery.clear_findings();
         self.discovery.preview.get_mut().hide();
@@ -215,12 +217,32 @@ impl Workspace {
         self.focus_pane(Focus::Content);
     }
 
-    pub fn take_notes_request(&mut self) -> Option<NotesRequest> {
-        self.notes.take_request()
+    /// Persist edits before leaving the terminal.
+    pub fn finish_notes(&mut self) -> io::Result<()> {
+        self.notes.finish()
     }
 
-    pub fn finish_notes_request(&mut self, result: io::Result<()>) {
-        self.notes.finish(result);
+    /// Keep the current paper and surface its draft if a write fails.
+    pub fn flush_notes_before_leaving(&mut self) -> bool {
+        if self.notes.flush().is_ok() {
+            return true;
+        }
+
+        self.discover_open = false;
+        self.shortcuts = None;
+        self.notes.visible = true;
+        self.notes.edit();
+        self.focus_pane(Focus::Assistant);
+        false
+    }
+
+    fn prepare_paper_change(&mut self) -> bool {
+        if !self.flush_notes_before_leaving() {
+            return false;
+        }
+
+        self.notes.detach();
+        true
     }
 
     /// The active paper, its cached PDF, and the current physical reading position.
@@ -245,6 +267,7 @@ impl Workspace {
             self.load_reader_chat(reader_changed);
         }
         let assistant_changed = self.poll_assistant();
+        let notes_changed = self.notes.poll(now);
         let thinking_changed = self.assistant.advance_thinking(now) && self.chat_feedback_visible();
         let findings_changed = self.discovery.poll_findings(now);
 
@@ -254,6 +277,7 @@ impl Workspace {
             || reader_changed
             || graphics_changed
             || assistant_changed
+            || notes_changed
             || thinking_changed
             || findings_changed
             || self.pdf_loading.needs_redraw(now)
@@ -391,8 +415,11 @@ impl Workspace {
         self.discover_open = true;
     }
 
-    fn close_reader(&mut self) {
-        self.notes.detach();
+    fn close_reader(&mut self) -> bool {
+        if !self.prepare_paper_change() {
+            return false;
+        }
+
         self.reader = None;
         self.last_work_pane = Focus::Content;
         self.zoom = None;
@@ -402,6 +429,8 @@ impl Workspace {
         if let Some(loads) = &mut self.pdf_loads {
             loads.cancel_queued();
         }
+
+        true
     }
 
     fn attach_notes(&mut self) {

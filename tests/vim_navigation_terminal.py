@@ -74,7 +74,7 @@ def exercise_workspace(screen, save):
     screen.expect("Page 1 / 2", "▀")
 
     screen.press("C-x", "m")
-    screen.expect("Markdown notes", "Edit in Neovim", "Preview in Glow")
+    screen.expect("Ctrl-x v", "Preview")
     screen.press("C-x", "m")
 
 

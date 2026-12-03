@@ -9,7 +9,7 @@ use zeroize::Zeroize;
 use crate::paper::Paper;
 
 use super::{
-    Focus, NotesTool, Workspace,
+    Focus, Workspace,
     confirmation::{Confirmation, ConfirmedAction, DialogAction},
     keybindings::PrefixInput,
     shortcut_help::ShortcutHelp,
@@ -23,7 +23,7 @@ impl Workspace {
 
     pub fn accepts_paste(&self) -> bool {
         // Bracket pastes on Discover lists too, so clipboard text cannot trigger picker shortcuts.
-        self.accepts_provider_paste() || self.discovery_has_focus() || self.paper_chat_has_focus()
+        self.accepts_provider_paste() || self.discovery_has_focus() || self.paper_side_has_focus()
     }
 
     fn discovery_has_focus(&self) -> bool {
@@ -48,8 +48,12 @@ impl Workspace {
             return true;
         }
 
-        if self.paper_chat_has_focus() {
+        if self.paper_side_has_focus() {
             self.cancel_pending_input();
+            if self.notes.visible {
+                return self.notes.handle_paste(&text);
+            }
+
             self.assistant.paste_into_draft(&text);
 
             return true;
@@ -60,11 +64,10 @@ impl Workspace {
         false
     }
 
-    fn paper_chat_has_focus(&self) -> bool {
+    fn paper_side_has_focus(&self) -> bool {
         self.focus.get() == Focus::Assistant
             && !self.overlay_open()
             && self.active_document().is_some()
-            && !self.notes.visible
     }
 
     pub fn handle_key(&mut self, key: KeyEvent) -> ControlFlow<()> {
@@ -112,7 +115,7 @@ impl Workspace {
                 return ControlFlow::Continue(());
             }
             PrefixInput::Action(arrow @ (KeyCode::Left | KeyCode::Right)) => {
-                if self.paper_chat_has_focus() {
+                if self.paper_side_has_focus() && !self.notes.visible {
                     self.assistant.change_level(arrow == KeyCode::Right);
                 }
                 return ControlFlow::Continue(());
@@ -170,8 +173,7 @@ impl Workspace {
 
     fn handle_right_pane_key(&mut self, key: KeyEvent) -> bool {
         if self.notes.visible {
-            let layout = self.workspace_layout(self.screen.get());
-            self.notes.handle_key(key, view::notes_content(layout.chat))
+            self.notes.handle_key(key)
         } else {
             self.handle_assistant_key(key)
         }
@@ -184,6 +186,10 @@ impl Workspace {
             '=' => self.reset_pane_sizes(),
             'c' => self.cycle_pane(false),
             'm' => self.toggle_notes(),
+            'v' if self.paper_side_has_focus() && self.notes.visible => self.notes.toggle_preview(),
+            'S' if self.paper_side_has_focus() && self.notes.visible => {
+                self.notes.recover_failed_draft();
+            }
             'p' => self.focus_pane(Focus::Content),
             'n' => self.show_discovery(),
             't' => self.toggle_treeview(screen),
@@ -201,6 +207,7 @@ impl Workspace {
         }
 
         self.notes.visible = !self.notes.visible;
+        self.notes.edit();
         self.attach_notes();
         self.focus_pane(Focus::Assistant);
     }
@@ -216,7 +223,10 @@ impl Workspace {
     fn apply_sidebar_action(&mut self, action: sidebar::Action) {
         match action {
             sidebar::Action::Dashboard(subject) => {
-                self.close_reader();
+                if !self.close_reader() {
+                    return;
+                }
+
                 self.dashboard.show_subject(subject);
                 self.return_to_discover = false;
                 self.focus_pane(Focus::Content);
@@ -226,7 +236,10 @@ impl Workspace {
     }
 
     fn return_from_paper(&mut self) {
-        self.close_reader();
+        if !self.close_reader() {
+            return;
+        }
+
         self.focus_pane(Focus::Content);
 
         if std::mem::take(&mut self.return_to_discover) {
@@ -251,6 +264,7 @@ impl Workspace {
         self.dashboard.cancel_scroll_drag();
         self.discovery.cancel_drag();
         self.assistant.cancel_list_drag();
+        self.notes.cancel_scroll_drag();
         if let Some(help) = &mut self.shortcuts {
             help.cancel_drag();
         }
@@ -313,10 +327,17 @@ impl Workspace {
             self.focus_pane(Focus::Content);
             return true;
         }
-        if self.focus.get() == Focus::Assistant && !self.notes.visible && !layout.chat.is_empty() {
-            return self
-                .assistant
-                .handle_command_mouse(mouse, view::pane_content(layout.chat));
+        if !layout.chat.is_empty() {
+            if self.notes.visible {
+                if self.notes.scrollbar_mouse(mouse) {
+                    self.focus_pane(Focus::Assistant);
+                    return true;
+                }
+            } else if self.focus.get() == Focus::Assistant {
+                return self
+                    .assistant
+                    .handle_command_mouse(mouse, view::pane_content(layout.chat));
+            }
         }
 
         false
@@ -409,11 +430,8 @@ impl Workspace {
             }
             Focus::Assistant => {
                 if self.notes.visible {
-                    let [edit, preview, _] = view::notes_rows(view::notes_content(area));
-                    if edit.contains(point) {
-                        self.notes.request(NotesTool::Edit);
-                    } else if preview.contains(point) {
-                        self.notes.request(NotesTool::Preview);
+                    if self.notes.action_at(view::notes_content(area), point) {
+                        self.notes.toggle_preview();
                     }
                 } else if self.active_document().is_some() {
                     let inner = view::chat_pane_content(self, area);
@@ -445,10 +463,7 @@ impl Workspace {
 
                 self.handle_content_key(code);
             }
-            Focus::Assistant if self.notes.visible => {
-                let layout = self.workspace_layout(self.screen.get());
-                return self.notes.scroll(view::notes_content(layout.chat), down);
-            }
+            Focus::Assistant if self.notes.visible => return self.notes.scroll(mouse),
             Focus::Assistant => {
                 self.handle_assistant_key(KeyEvent::from(code));
             }
@@ -475,8 +490,12 @@ impl Workspace {
             .has_unsaved_conversations(|id| self.dashboard.persisted_chat_turns(id));
 
         if !has_unsaved_chat {
-            self.quit_confirmed = true;
-            return ControlFlow::Break(());
+            self.quit_confirmed = self.flush_notes_before_leaving();
+            return if self.quit_confirmed {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            };
         }
 
         self.prefix.cancel();
@@ -495,7 +514,9 @@ impl Workspace {
             Some(DialogAction::Submit) => {
                 let confirmed = self.confirmation.take().expect("confirmation is open");
                 match confirmed.into_action() {
-                    ConfirmedAction::Quit => self.quit_confirmed = true,
+                    ConfirmedAction::Quit => {
+                        self.quit_confirmed = self.flush_notes_before_leaving();
+                    }
                     ConfirmedAction::Remove(id) => self.dashboard.remove(id),
                 }
             }
