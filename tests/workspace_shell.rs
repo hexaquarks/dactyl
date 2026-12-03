@@ -571,7 +571,7 @@ fn keybindings_show_chat_level_and_transcript_controls() {
     for (keys, action) in [
         ("Ctrl+J", "Focus chat or notes"),
         ("←/→", "Change level with empty draft"),
-        ("Alt+←/→", "Change level while typing"),
+        ("prefix+←/→", "Change level while typing"),
         ("↑/↓", "Scroll transcript"),
         ("Enter", "Send question"),
         ("Ctrl+E", "Explain current PDF page"),

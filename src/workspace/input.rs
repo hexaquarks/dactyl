@@ -23,7 +23,7 @@ impl Workspace {
 
     pub fn accepts_paste(&self) -> bool {
         // Bracket pastes on Discover lists too, so clipboard text cannot trigger picker shortcuts.
-        self.accepts_provider_paste() || self.discovery_has_focus() || self.paper_pane_owns_paste()
+        self.accepts_provider_paste() || self.discovery_has_focus() || self.paper_chat_has_focus()
     }
 
     fn discovery_has_focus(&self) -> bool {
@@ -48,7 +48,7 @@ impl Workspace {
             return true;
         }
 
-        if self.paper_pane_owns_paste() {
+        if self.paper_chat_has_focus() {
             self.cancel_pending_input();
             self.assistant.paste_into_draft(&text);
 
@@ -60,7 +60,7 @@ impl Workspace {
         false
     }
 
-    fn paper_pane_owns_paste(&self) -> bool {
+    fn paper_chat_has_focus(&self) -> bool {
         self.focus.get() == Focus::Assistant
             && !self.overlay_open()
             && self.active_document().is_some()
@@ -111,6 +111,12 @@ impl Workspace {
                 self.handle_prefix_action(command, self.screen.get());
                 return ControlFlow::Continue(());
             }
+            PrefixInput::Action(arrow @ (KeyCode::Left | KeyCode::Right)) => {
+                if self.paper_chat_has_focus() {
+                    self.assistant.change_level(arrow == KeyCode::Right);
+                }
+                return ControlFlow::Continue(());
+            }
             PrefixInput::Action(_) => return ControlFlow::Continue(()),
             PrefixInput::Pass => {}
         }
@@ -143,10 +149,6 @@ impl Workspace {
             (code, KeyModifiers::NONE) if self.focus.get() == Focus::Content => {
                 self.handle_content_key(code)
             }
-            (
-                code @ (KeyCode::Left | KeyCode::Right | KeyCode::Up | KeyCode::Down),
-                KeyModifiers::ALT,
-            ) if self.focus.get() == Focus::Content => self.handle_content_key(code),
             _ => {}
         }
     }

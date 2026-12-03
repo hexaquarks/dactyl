@@ -148,9 +148,6 @@ impl Assistant {
             (KeyCode::Right, KeyModifiers::NONE) => {
                 self.edit(|conversation| conversation.edit_or_cycle_level(true))
             }
-            (KeyCode::Left | KeyCode::Right, KeyModifiers::ALT) => {
-                self.edit(|conversation| conversation.cycle_level(key.code == KeyCode::Right))
-            }
             (KeyCode::Up, KeyModifiers::NONE) => self.scroll(false),
             (KeyCode::Down, KeyModifiers::NONE) => self.scroll(true),
             (KeyCode::Backspace, KeyModifiers::NONE) => self.edit(|conversation| {
@@ -172,6 +169,10 @@ impl Assistant {
         }
 
         true
+    }
+
+    pub(crate) fn change_level(&mut self, forward: bool) {
+        self.edit(|conversation| conversation.cycle_level(forward));
     }
 
     pub(crate) fn paste_into_draft(&mut self, text: &str) {
