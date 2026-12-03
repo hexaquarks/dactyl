@@ -22,7 +22,7 @@ fn notes_open_for_the_loaded_paper_and_accept_a_multiline_draft() {
     let profile = Profile::new();
     let mut workspace = profile.workspace();
     toggle_notes(&mut workspace);
-    assert!(!screen(&workspace).contains("Markdown notes"));
+    assert!(!screen(&workspace).contains("Ctrl-x m  Chat"));
 
     open(&mut workspace, profile.paper(1));
     toggle_notes(&mut workspace);
@@ -47,7 +47,7 @@ fn preview_preserves_bytes_caret_and_undo_without_interpreting_pdf_citations() {
     open(&mut workspace, profile.paper(1));
 
     prefix(&mut workspace, 'v');
-    assert!(!screen(&workspace).contains("Markdown notes"));
+    assert!(!screen(&workspace).contains("Ctrl-x m  Chat"));
     toggle_notes(&mut workspace);
 
     press(&mut workspace, KeyCode::Right);
@@ -179,7 +179,7 @@ fn toggling_notes_preserves_the_chat_draft_and_a_reply_that_finishes_while_hidde
         })
         .unwrap();
     workspace.poll();
-    assert!(screen(&workspace).contains("Markdown notes"));
+    assert!(screen(&workspace).contains("Ctrl-x m  Chat"));
     assert!(!screen(&workspace).contains("Reply while hidden"));
 
     toggle_notes(&mut workspace);

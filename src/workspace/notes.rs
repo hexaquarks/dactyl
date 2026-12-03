@@ -19,7 +19,7 @@ use crate::markdown::Markdown;
 use crate::scrollbar::{ListRows, ListScroll, Scroll};
 use crate::theme;
 
-use super::view::draw_empty_state;
+use super::view::{below_header, draw_empty_state};
 
 const AUTOSAVE_DELAY: Duration = Duration::from_millis(350);
 const SIDECAR_EXTENSION: &str = "notes.md";
@@ -277,13 +277,16 @@ impl Notes {
             return;
         };
 
+        let error = self.error();
         let mut body = area;
         if let Some((bounds, action)) = self.action(area) {
             frame.render_widget(action, bounds);
-            body.y += 1;
-            body.height -= 1;
+
+            let reserved = 1 + u16::from(error.is_some());
+            let gap = u16::from(area.height > bounds.height + reserved);
+            body = below_header(area, bounds.height + gap);
         }
-        if let Some(error) = self.error() {
+        if let Some(error) = error {
             let reserved = u16::from(draft.editor.is_ok());
             let (message, rows) = error_message(error, body, reserved);
             frame.render_widget(

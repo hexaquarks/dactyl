@@ -399,6 +399,14 @@ fn fresh_papers_offers_subject_selection_or_search_without_requesting_a_feed() {
         assert!(!screen.contains("Browse"), "{screen}");
         assert!(!screen.contains("All arXiv"), "{screen}");
         assert!(workspace.take_discovery_update().is_none());
+
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal.draw(|frame| workspace.draw(frame)).unwrap();
+        let buffer = terminal.backend().buffer();
+        let date = find_label(buffer, "Any date");
+        let prompt = find_label(buffer, "Choose a subject");
+        assert_eq!(prompt.y, date.y + 2);
+        assert_eq!(buffer[(prompt.x, date.y + 1)].symbol(), " ");
     }
 }
 
@@ -1330,6 +1338,74 @@ fn discover_leaves_a_blank_row_after_standalone_headings() {
 }
 
 #[test]
+fn discover_control_gaps_keep_the_first_records_and_preview_aligned() {
+    let profile = tempfile::tempdir().unwrap();
+    let cache = profile.path().join("pdf");
+    std::fs::create_dir_all(&cache).unwrap();
+    std::fs::write(cache.join("2501.01234v3.pdf"), PDF).unwrap();
+
+    let mut workspace = Workspace::with_profile(profile.path().join("library"), cache).unwrap();
+    let request = browse_galaxies(&mut workspace);
+    complete(&mut workspace, request, PAPERS);
+    wait_for_thumbnail(&mut workspace, 132, 42);
+
+    for (width, height, has_preview) in [(132, 42, true), (80, 24, true), (55, 18, false)] {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal.draw(|frame| workspace.draw(frame)).unwrap();
+
+        let buffer = terminal.backend().buffer();
+        let feed = find_label(buffer, "Recent");
+        let scope = find_label(buffer, "Astrophysics of Galaxies (astro-ph.GA)");
+        let first = find_label(buffer, "Galaxies & their neighbors");
+        assert_eq!(scope.y, feed.y + 2);
+        assert_eq!(first.y, scope.y + 1);
+        if has_preview {
+            let caption = find_label(buffer, "PDF page 1");
+            assert_ne!(buffer[(caption.x, first.y)].bg, theme::DIALOG_BACKGROUND);
+            assert_eq!(buffer[(caption.x, feed.y + 1)].bg, theme::DIALOG_BACKGROUND);
+        }
+
+        let gap = Position::new(first.x, feed.y + 1);
+        assert_eq!(buffer[gap].symbol(), " ");
+        assert!(!send_mouse(&mut workspace, buffer.area, gap, LEFT_CLICK));
+        assert!(!send_mouse(
+            &mut workspace,
+            buffer.area,
+            gap,
+            MouseEventKind::ScrollDown,
+        ));
+        assert!(mouse_at(
+            &mut workspace,
+            &mut terminal,
+            "Galaxies & their neighbors",
+            LEFT_CLICK
+        ));
+    }
+
+    let mut workspace = Workspace::default();
+    open_shortcut(&mut workspace);
+    for (width, height) in [(132, 42), (55, 15)] {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal.draw(|frame| workspace.draw(frame)).unwrap();
+
+        let buffer = terminal.backend().buffer();
+        let tabs = find_label(buffer, "Favorites");
+        let first = find_label(buffer, "Computer Science");
+        assert_eq!(first.y, tabs.y + 2);
+
+        let gap = Position::new(first.x, first.y - 1);
+        assert_eq!(buffer[gap].symbol(), " ");
+        assert!(!send_mouse(&mut workspace, buffer.area, gap, LEFT_CLICK));
+        assert!(!send_mouse(
+            &mut workspace,
+            buffer.area,
+            gap,
+            MouseEventKind::ScrollDown,
+        ));
+    }
+}
+
+#[test]
 fn short_discover_keeps_the_first_category_and_paper_clickable() {
     let mut workspace = Workspace::default();
     open_shortcut(&mut workspace);
@@ -1437,8 +1513,8 @@ fn blank_rows_after_scrolling_mixed_height_records_ignore_pointer_input() {
 
     let buffer = terminal.backend().buffer();
     let authors = find_label(buffer, "Author 5");
-    // Skip the separator and click the unused row after the last visible record.
-    let blank = Position::new(authors.x, authors.y + 2);
+    // Click the trailing separator after the last visible record.
+    let blank = Position::new(authors.x, authors.y + 1);
     assert_eq!(buffer[blank].symbol(), " ");
     assert!(!send_mouse(&mut workspace, buffer.area, blank, LEFT_CLICK));
     assert!(!send_mouse(
@@ -1675,6 +1751,20 @@ fn resizing_discover_keeps_the_cached_page_beside_the_selected_title_at_80_colum
     assert!(
         compact.contains("PDF page 1") && compact.contains(['▀', '▄']),
         "{compact}"
+    );
+
+    let short = render(&workspace, 80, 23);
+    assert!(
+        short.contains("PDF page 1") && short.contains(['▀', '▄']),
+        "{short}"
+    );
+
+    wait_for_thumbnail(&mut workspace, 132, 28);
+    let wide = render(&workspace, 132, 28);
+    assert_eq!(
+        wide.matches("Galaxies & their neighbors").count(),
+        2,
+        "{wide}"
     );
 
     let narrow = render(&workspace, 55, 15);

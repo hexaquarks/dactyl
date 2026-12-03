@@ -20,7 +20,7 @@ fn launch_displays_the_library_and_dashboard_without_chat() {
     assert!(screen.contains("Discover"));
     assert!(screen.contains("Saved papers"));
     assert!(screen.contains("No saved papers"));
-    assert!(!screen.contains("dactyl / chat"));
+    assert!(!screen.contains("AI Chat"));
     assert!(!screen.contains("No results"));
 }
 
@@ -56,13 +56,13 @@ fn compact_layout_shows_each_focused_workspace_pane_in_order() {
     let navigation = render(&workspace, COMPACT_COLUMNS, ROWS);
     assert!(navigation.contains("Dashboard"));
     assert!(navigation.contains("Discover"));
-    assert!(!navigation.contains("dactyl / chat"));
+    assert!(!navigation.contains("AI Chat"));
 
     press(&mut workspace, KeyCode::Tab);
     let dashboard = render(&workspace, COMPACT_COLUMNS, ROWS);
     assert!(dashboard.contains("No saved papers"));
     assert!(!dashboard.contains("Discover"));
-    assert!(!dashboard.contains("dactyl / chat"));
+    assert!(!dashboard.contains("AI Chat"));
 
     press(&mut workspace, KeyCode::Tab);
     let navigation = render(&workspace, COMPACT_COLUMNS, ROWS);

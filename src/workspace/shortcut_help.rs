@@ -40,11 +40,7 @@ const BINDINGS: &[(&str, &str, &str)] = &[
     ("Panes", "prefix+r", "Focus library tree"),
     ("Panes", "prefix+p", "Focus PDF preview"),
     ("Panes", "Ctrl+J", "Focus chat or notes"),
-    (
-        "Panes",
-        "prefix+m",
-        "Switch between chat and Markdown notes",
-    ),
+    ("Panes", "prefix+m", "Switch between AI Chat and Notes"),
     ("Library", "↑/↓ or j/k", "Move tree selection"),
     ("Library", "←/→ or h/l", "Collapse or expand subject"),
     ("Library", "Enter", "Open selection or toggle subject"),

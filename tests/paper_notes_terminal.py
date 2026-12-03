@@ -43,7 +43,8 @@ SGR = re.compile(r"\x1b\[([0-9;]*)m")
 
 
 class Screen:
-    def __init__(self, runner, directory):
+    def __init__(self, runner, directory, *, rows=26):
+        self.rows = rows
         self.profile = directory / "profile"
         create_profile(self.profile, page=2)
         self.note = self.profile / "pdf" / f"{PAPER_ID}.notes.md"
@@ -92,7 +93,7 @@ class Screen:
         ).stdout
 
     def __enter__(self):
-        self.tmux("new-session", "-d", "-s", SESSION, "-x", "130", "-y", "26", self.launch)
+        self.tmux("new-session", "-d", "-s", SESSION, "-x", "130", "-y", str(self.rows), self.launch)
         return self
 
     def __exit__(self, *_):
@@ -141,7 +142,15 @@ class Screen:
 
     def open_notes(self):
         self.keys("C-x", "m")
-        self.expect("Ctrl-x m Chat", "Ctrl-x v", "Preview")
+        visible = self.expect("Notes", "Ctrl-x m  Chat", "Ctrl-x v", "Preview")
+        assert any("Notes" in row and "Ctrl-x m  Chat" in row for row in visible.splitlines())
+
+    def expect_document_gap(self, action, first_line):
+        visible = self.expect(action, first_line)
+        rows = visible.splitlines()
+        action_row = next(i for i, row in enumerate(rows) if "Ctrl-x v" in row and action in row)
+        document_row = next(i for i, row in enumerate(rows) if first_line in row)
+        assert document_row == action_row + 2, visible
 
     def click(self, label):
         x, y = self.locate(label)
@@ -185,21 +194,24 @@ def assert_bold(capture, phrase):
 
 
 def test_edit_preview_and_offline_reopen(runner, directory):
-    screen = Screen(runner, directory)
+    screen = Screen(runner, directory, rows=30)
     with screen:
         screen.open_paper()
         screen.keys("C-j")
         screen.paste(CHAT_DRAFT)
-        screen.expect(CHAT_DRAFT)
+        screen.expect("AI Chat", CHAT_DRAFT)
 
         screen.open_notes()
         screen.paste(MARKDOWN)
+        screen.keys("PageUp")
         screen.expect("**blue curve**", "Page 2 / 2")
+        screen.expect_document_gap("Preview", "# Figure notes")
         screen.expect_note(MARKDOWN)
         before = screen.note.stat()
 
         screen.keys("C-x", "v")
         preview = screen.expect("Figure notes", "blue curve", "[PDF p. 2]", "slope =", "Page 2 / 2", "▀")
+        screen.expect_document_gap("Edit", "Figure notes")
         assert "# Figure notes" not in preview and "**blue curve**" not in preview
         assert "```" not in preview and "\\frac" not in preview
         assert "│ Sample │  │ Result │" in preview and "▲" in preview
@@ -247,8 +259,9 @@ def test_compact_scroll_resize_and_paper_keys(runner, directory):
         screen.open_paper()
         screen.resize(58, 18)
         screen.open_notes()
+        screen.expect_document_gap("Preview", "# Figure notes")
         screen.keys("C-x", "v")
-        screen.expect("Figure notes", "Edit")
+        screen.expect_document_gap("Edit", "Figure notes")
 
         screen.keys("End")
         screen.expect("Observation 24")
@@ -299,7 +312,7 @@ def test_sigterm_flushes_the_draft_and_restores_the_terminal(runner, directory):
         screen.open_paper()
         screen.open_notes()
         screen.paste(MARKDOWN)
-        screen.expect("**blue curve**")
+        screen.expect("A[Sample] --> B[Result]")
         os.kill(int(screen.pid_file.read_text()), signal.SIGTERM)
         screen.expect("Dactyl exited 0", "Terminal restored")
         screen.expect_note(MARKDOWN)

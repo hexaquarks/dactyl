@@ -96,9 +96,9 @@ def test_slash_login(binary, directory):
     try:
         launch = shlex.join([str(binary), str(profile)])
         tmux("new-session", "-d", "-s", "paper-chat", "-x", "120", "-y", "24", launch)
-        expect_screen("PDF terminal fixture", absent=("dactyl / chat",))
+        expect_screen("PDF terminal fixture", absent=("AI Chat",))
         press("C-x", "p", "Enter")
-        expect_screen("Page 1 / 2", "Ctrl-x m Notes")
+        expect_screen("Page 1 / 2", "AI Chat", "Ctrl-x m  Notes")
         press("C-j")
         type_text("/")
         expect_screen(SELECTED_LOGIN, "/logout", "/model")
@@ -118,7 +118,7 @@ def test_slash_login(binary, directory):
         press("Enter")
         expect_screen("Choose a provider", "OpenAI / ChatGPT", "Anthropic / Claude")
         press("Escape")
-        expect_screen("Ctrl-x m Notes", absent=("Choose a provider", "/logout"))
+        expect_screen("Ctrl-x m  Notes", absent=("Choose a provider", "/logout"))
 
         type_text("/login")
         press("Enter", "Enter")
@@ -140,7 +140,7 @@ def test_slash_login(binary, directory):
         press("Enter")
         expect_screen("Choose a model", "› gpt-6.2-sol", "gpt-6.1-sol")
         press("Down", "Enter")
-        expect_screen("Ctrl-x m Notes", absent=("Choose a model", "Provider settings"))
+        expect_screen("Ctrl-x m  Notes", absent=("Choose a model", "Provider settings"))
         preferences = json.loads(preferences_path.read_text())
         assert preferences["model"] == "gpt-6.1-sol"
         assert preferences["credential_revision"] == initial_revision
@@ -165,7 +165,7 @@ def test_slash_login(binary, directory):
         tmux("resize-window", "-t", "paper-chat", "-x", "40", "-y", "16")
         success = expect_screen("Connected to ChatGPT / Codex with", "gpt-6.2-sol.", "Close")
         click_label(success, "Close")
-        expect_screen("Ctrl-x m Notes", absent=("Connected to",))
+        expect_screen("Ctrl-x m  Notes", absent=("Connected to",))
         tmux("resize-window", "-t", "paper-chat", "-x", "120", "-y", "24")
         expect_screen("Page 1 / 2", "GPT-6.2 Sol")
 
