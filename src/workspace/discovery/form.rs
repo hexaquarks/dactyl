@@ -26,6 +26,7 @@ const MIN_SPLIT_HEIGHT: u16 = 5;
 const MIN_BORDER_HEIGHT: u16 = 6;
 const MIN_BORDER_WIDTH: u16 = 24;
 const MIN_BUTTON_HEIGHT: u16 = 12;
+const MIN_SPACED_FOOTER_HEIGHT: u16 = 17;
 const MIN_RULE_HEIGHT: u16 = 9;
 const CANCEL_WIDTH: u16 = 12;
 const BUTTON_GAP: u16 = 2;
@@ -63,11 +64,12 @@ impl FormLayout {
             area
         };
         let has_buttons = bordered && height >= MIN_BUTTON_HEIGHT;
+        let has_footer_gap = has_buttons && height >= MIN_SPACED_FOOTER_HEIGHT;
         let has_rule = bordered && height >= MIN_RULE_HEIGHT;
         let [body, buttons, _, rule, help] = Layout::vertical([
             Constraint::Min(0),
             Constraint::Length(u16::from(has_buttons)),
-            Constraint::Length(u16::from(has_buttons)),
+            Constraint::Length(u16::from(has_footer_gap)),
             Constraint::Length(u16::from(has_rule)),
             Constraint::Length(u16::from(inner.height > 1)),
         ])

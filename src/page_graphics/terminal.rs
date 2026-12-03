@@ -442,6 +442,23 @@ fn wrap_passthrough(sequence: &str, tmux: bool) -> String {
     format!("{start}{}{end}", sequence.replace(char::from(ESC), escape))
 }
 
+pub(crate) fn has_ghostty_symbols() -> bool {
+    if !io::stdout().is_terminal() {
+        return false;
+    }
+
+    let program = env::var("TERM_PROGRAM").unwrap_or_default();
+    let term = env::var("TERM").unwrap_or_default();
+    if program == "tmux" || term.starts_with("tmux") {
+        let clients = TmuxPane::current().and_then(|pane| pane.window_client_terminals());
+        return clients.is_some_and(|terminals| {
+            !terminals.is_empty() && terminals.iter().all(|terminal| terminal == "xterm-ghostty")
+        });
+    }
+
+    program == "ghostty" || term == "xterm-ghostty"
+}
+
 fn query_terminal(
     options: QueryStdioOptions,
 ) -> Option<(GraphicsBackend, Option<TmuxPassthrough>)> {
@@ -656,11 +673,23 @@ impl TmuxPane {
     }
 
     fn has_ghostty_client(&self) -> Option<bool> {
+        let terminals = self.window_client_terminals()?;
+        Some(terminals.iter().any(|terminal| terminal == "xterm-ghostty"))
+    }
+
+    fn window_client_terminals(&self) -> Option<Vec<String>> {
         let window = self.run(&["display-message", "-p", "-t", &self.id, "#{window_id}"])?;
         let clients = self.run(&["list-clients", "-F", "#{window_id} #{client_termname}"])?;
-        let matching_client = format!("{} xterm-ghostty", window.trim());
+        let window = window.trim();
+        let terminals = clients
+            .lines()
+            .filter_map(|client| {
+                let (client_window, terminal) = client.split_once(' ')?;
+                (client_window == window).then(|| terminal.to_owned())
+            })
+            .collect();
 
-        Some(clients.lines().any(|client| client == matching_client))
+        Some(terminals)
     }
 
     fn graphics_client(&self) -> Option<TmuxGraphicsClient> {

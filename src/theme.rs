@@ -26,6 +26,7 @@ pub const GREEN: Color = Color::Rgb(166, 227, 161);
 pub const TEAL: Color = Color::Rgb(148, 226, 213);
 pub const ERROR: Color = Color::Rgb(243, 139, 168);
 pub const PANEL_PADDING: u16 = 2;
+pub(crate) const LIST_POINTER: &str = "❯";
 
 pub fn text() -> Style {
     Style::default().fg(TEXT).bg(BACKGROUND)

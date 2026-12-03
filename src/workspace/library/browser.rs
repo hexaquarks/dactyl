@@ -29,11 +29,15 @@ use super::thumbnails::{Status, Thumbnails};
 const THUMBNAIL_WIDTH: u16 = 12;
 const THUMBNAIL_HEIGHT: u16 = 5;
 const MIN_TITLE_WIDTH_WITH_PREVIEW: u16 = 12;
-const MIN_PREVIEW_ROW_WIDTH: u16 = THUMBNAIL_WIDTH + MIN_TITLE_WIDTH_WITH_PREVIEW + 5 * ROW_PADDING;
 const ROW_PADDING: u16 = 2;
+const CARD_CONTENT_INSET: u16 = 4;
+const POINTER_INSET: u16 = 1;
+const TEXT_TOP_PADDING: u16 = 1;
+const MIN_PREVIEW_ROW_WIDTH: u16 =
+    4 * ROW_PADDING + CARD_CONTENT_INSET + THUMBNAIL_WIDTH + MIN_TITLE_WIDTH_WITH_PREVIEW;
 const ROW_GAP: u16 = 1;
-const LIST_HEIGHT: u16 = THUMBNAIL_HEIGHT + ROW_GAP + 1;
 const COMPACT_HEIGHT: u16 = 3;
+const MIN_PREVIEW_BODY_HEIGHT: u16 = 2 * COMPACT_HEIGHT + 1;
 
 #[derive(Default)]
 pub(super) struct Browser {
@@ -204,9 +208,9 @@ struct CardRows {
 
 impl CardRows {
     fn new(area: Rect) -> Self {
-        if area.height >= LIST_HEIGHT && area.width >= MIN_PREVIEW_ROW_WIDTH {
+        if area.height >= MIN_PREVIEW_BODY_HEIGHT && area.width >= MIN_PREVIEW_ROW_WIDTH {
             Self {
-                height: LIST_HEIGHT - ROW_GAP,
+                height: THUMBNAIL_HEIGHT,
                 gap: ROW_GAP,
             }
         } else if area.height >= COMPACT_HEIGHT {
@@ -257,12 +261,30 @@ fn draw_row(
         .buffer_mut()
         .set_style(area, Style::new().bg(background));
 
-    if selected {
-        let marker = Rect::new(area.x, area.y, 1, 1);
-        frame.render_widget(Line::from("›").style(theme::pane_title(active)), marker);
+    let padded = area.width > CARD_CONTENT_INSET + ROW_PADDING;
+    let left_padding = if padded {
+        CARD_CONTENT_INSET
+    } else {
+        u16::from(area.width > 1)
+    };
+    let right_padding = if padded { ROW_PADDING } else { 0 };
+    let content = Rect::new(
+        area.x + left_padding,
+        area.y,
+        area.width - left_padding - right_padding,
+        area.height,
+    );
+
+    if selected && left_padding > 0 {
+        let x = area.x + u16::from(padded) * POINTER_INSET;
+        let y = area.y + (area.height - 1) / 2;
+        let marker = Rect::new(x, y, 1, 1);
+        frame.render_widget(
+            Line::styled(theme::LIST_POINTER, theme::pane_title(active).bold()),
+            marker,
+        );
     }
 
-    let content = area.inner(Margin::new(u16::from(area.width > 4) * ROW_PADDING, 0));
     let paper = &entry.paper;
     let title = render_prose(&paper.title);
     let id_and_categories = format!(
@@ -292,11 +314,11 @@ fn draw_row(
         };
     let text = Rect::new(
         content.x + preview,
-        content.y,
+        content.y + TEXT_TOP_PADDING,
         content.width - preview,
-        content.height,
+        content.height - TEXT_TOP_PADDING,
     );
-    let title_height = if text.height > COMPACT_HEIGHT { 2 } else { 1 };
+    let title_height = if preview > 0 { 2 } else { 1 };
     let title_area = Rect {
         height: title_height,
         ..text
