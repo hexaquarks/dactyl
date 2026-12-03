@@ -1,10 +1,10 @@
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 
 use crossterm::event::{KeyCode, MouseEvent};
 use ratatui::{
     Frame,
     layout::{Margin, Position, Rect},
-    style::Style,
+    style::{Modifier, Style},
     text::Line,
     widgets::Paragraph,
 };
@@ -25,14 +25,13 @@ const FIRST_SUBJECT: usize = CATEGORY_ROW + 1;
 const DASHBOARD_LABEL: &str = "Dashboard";
 const CATEGORY_LABEL: &str = "Categories";
 const DESTINATION_PREFIX_COLUMNS: usize = 4;
+const ENTRY_WITH_SUBTITLE_HEIGHT: u16 = 2;
 
 #[derive(Default)]
 pub(super) struct Sidebar {
     selected: usize,
     categories_open: bool,
-    offset: Cell<usize>,
-    visible_rows: Cell<usize>,
-    content: Cell<Rect>,
+    visible_entries: RefCell<Vec<(usize, Rect)>>,
     scroll: RefCell<ListScroll>,
 }
 
@@ -57,7 +56,7 @@ impl Sidebar {
                     key,
                     self.selected,
                     self.row_count(subjects),
-                    self.visible_rows.get(),
+                    self.visible_entries.get_mut().len(),
                 );
             }
         }
@@ -79,22 +78,21 @@ impl Sidebar {
 
         self.selected = self.selected.min(self.row_count(subjects) - 1);
 
-        self.content.set(Rect::default());
+        self.visible_entries.get_mut().clear();
         let scroll = self.scroll.get_mut();
         scroll.clear_geometry();
         scroll.cancel_drag();
     }
 
-    pub(super) fn select_at(&mut self, point: Position, subjects: &[String]) -> bool {
-        let content = self.content.get();
-        if !content.contains(point) {
+    pub(super) fn select_at(&mut self, point: Position) -> bool {
+        let hit = self
+            .visible_entries
+            .get_mut()
+            .iter()
+            .find(|(_, area)| area.contains(point));
+        let Some(&(index, _)) = hit else {
             return false;
-        }
-
-        let index = self.offset.get() + usize::from(point.y - content.y);
-        if index >= self.row_count(subjects) {
-            return false;
-        }
+        };
 
         self.selected = index;
         true
@@ -132,8 +130,10 @@ impl Sidebar {
 
     pub(super) fn draw(&self, frame: &mut Frame, area: Rect, subjects: &[String], focused: bool) {
         let mut scroll = self.scroll.borrow_mut();
+        let mut visible_entries = self.visible_entries.borrow_mut();
+        visible_entries.clear();
+
         if area.is_empty() {
-            self.content.set(Rect::default());
             scroll.clear_geometry();
             scroll.cancel_drag();
             return;
@@ -150,27 +150,44 @@ impl Sidebar {
             header,
         );
 
-        let heights = ListRows::single_lines(self.row_count(subjects), content.height);
+        let count = self.row_count(subjects);
+        let root_entries = count.min(FIRST_SUBJECT);
+        // Leave room for the first child before expansion, and for a scrollbar beside the labels.
+        let first_child_height = u16::from(!subjects.is_empty());
+        let minimum_height = root_entries as u16 * ENTRY_WITH_SUBTITLE_HEIGHT + first_child_height;
+        let subtitles =
+            content.height >= minimum_height && usize::from(content.width) > CATEGORY_LABEL.len();
+        let entry_height = |index| {
+            if subtitles && index < FIRST_SUBJECT {
+                ENTRY_WITH_SUBTITLE_HEIGHT
+            } else {
+                1
+            }
+        };
+
+        let heights = ListRows::new(
+            (0..count).map(|index| usize::from(entry_height(index))),
+            content.height,
+        );
         let body = heights.body(content);
         let window = scroll.visible(&heights, Some(self.selected));
 
-        self.offset.set(window.start);
-        self.visible_rows.set(window.len());
-        self.content.set(body);
-
-        for (slot, index) in window.clone().enumerate() {
-            let row = Rect::new(body.x, body.y + slot as u16, body.width, 1);
-            self.draw_row(frame, row, index, focused, subjects);
+        let mut y = body.y;
+        for index in window.clone() {
+            let entry = Rect::new(body.x, y, body.width, entry_height(index));
+            self.draw_entry(frame, entry, index, focused, subjects);
+            visible_entries.push((index, entry));
+            y = entry.bottom();
         }
 
         // Herdr's navigation scrollbar keeps the thin thumb while the sidebar has focus.
         scroll.draw(frame, content, heights, window.start, false);
     }
 
-    fn draw_row(
+    fn draw_entry(
         &self,
         frame: &mut Frame,
-        row: Rect,
+        entry: Rect,
         index: usize,
         focused: bool,
         subjects: &[String],
@@ -183,24 +200,41 @@ impl Sidebar {
         } else {
             Style::new().fg(theme::TEXT)
         };
-        let full_row_width = CATEGORY_LABEL.len() + DESTINATION_PREFIX_COLUMNS;
-        let has_marker_space = usize::from(row.width) >= full_row_width;
-        let (icon, label) = match index {
-            0 => ("🏠", DASHBOARD_LABEL),
-            1 => ("🔍", "Discover"),
-            CATEGORY_ROW if self.categories_open => ("▼ ", CATEGORY_LABEL),
-            CATEGORY_ROW => ("▶ ", CATEGORY_LABEL),
-            _ => ("   ", subjects[index - FIRST_SUBJECT].as_str()),
+        let (icon, label, subtitle) = match index {
+            0 => ("■ ", DASHBOARD_LABEL, "Saved"),
+            1 => ("◉ ", "Discover", "Browse"),
+            CATEGORY_ROW if self.categories_open => ("▼ ", CATEGORY_LABEL, "Topics"),
+            CATEGORY_ROW => ("▶ ", CATEGORY_LABEL, "Topics"),
+            _ => ("   ", subjects[index - FIRST_SUBJECT].as_str(), ""),
         };
 
-        let line = if has_marker_space {
-            Line::raw(format!(" {icon} {label}"))
-        } else if index == CATEGORY_ROW && usize::from(row.width) >= CATEGORY_LABEL.len() + 2 {
-            Line::raw(format!("{icon}{label}"))
+        let width = usize::from(entry.width);
+        let full_row_width = CATEGORY_LABEL.len() + DESTINATION_PREFIX_COLUMNS;
+        let (title, indent) = if width >= full_row_width {
+            (format!(" {icon} {label}"), DESTINATION_PREFIX_COLUMNS)
+        } else if index == CATEGORY_ROW && width >= CATEGORY_LABEL.len() + 2 {
+            (format!("{icon}{label}"), 2)
         } else {
-            Line::raw(label)
+            (label.to_owned(), 0)
         };
-        frame.render_widget(Paragraph::new(line).style(style), row);
+
+        let mut lines = vec![Line::raw(title)];
+        if entry.height == ENTRY_WITH_SUBTITLE_HEIGHT {
+            let subtitle_color = if selected && focused {
+                theme::DIVIDER
+            } else {
+                theme::MUTED
+            };
+            let subtitle_style = Style::new()
+                .fg(subtitle_color)
+                .remove_modifier(Modifier::BOLD);
+            lines.push(Line::styled(
+                format!("{:indent$}{subtitle}", ""),
+                subtitle_style,
+            ));
+        }
+
+        frame.render_widget(Paragraph::new(lines).style(style), entry);
     }
 
     fn row_count(&self, subjects: &[String]) -> usize {

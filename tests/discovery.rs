@@ -1853,9 +1853,9 @@ fn clicking_the_feed_and_date_controls_keeps_compact_empty_states_distinct() {
 #[test]
 fn favorites_tab_marker_and_label_share_a_hit_target_at_each_width() {
     let targets = [
-        (100, "⭐  Favorites"),
+        (100, "★  Favorites"),
         (100, "Favorites"),
-        (36, "⭐  Favorites"),
+        (36, "★  Favorites"),
         (36, "Favorites"),
         (13, "Favorites"),
     ];
@@ -1866,8 +1866,9 @@ fn favorites_tab_marker_and_label_share_a_hit_target_at_each_width() {
 
         let marker = find_label_after_draw(&workspace, &mut terminal, tab);
         let buffer = terminal.backend().buffer();
-        if tab.starts_with('⭐') {
-            assert_eq!(buffer[marker].fg, theme::GOLD);
+        if tab.starts_with('★') {
+            let label = Position::new(marker.x + 3, marker.y);
+            assert_eq!(buffer[marker].style(), buffer[label].style());
         }
 
         assert!(send_mouse(&mut workspace, buffer.area, marker, LEFT_CLICK));
@@ -1888,7 +1889,7 @@ fn discover_favorites_survive_restart_and_open_the_saved_subject() {
 
     press(&mut workspace, KeyCode::Char('s'));
     let starred = render(&workspace, 100, 28);
-    assert!(starred.contains("⭐ Astrophysics of"), "{starred}");
+    assert!(starred.contains("★  Astrophysics of"), "{starred}");
     assert!(starred.contains("Unstar"), "{starred}");
     assert!(workspace.take_discovery_update().is_none());
 
@@ -1897,7 +1898,7 @@ fn discover_favorites_survive_restart_and_open_the_saved_subject() {
     press(&mut workspace, KeyCode::Char('v'));
     let favorites = render(&workspace, 36, 15);
     assert!(
-        favorites.contains("⭐ Astrophysics of Galaxies"),
+        favorites.contains("★  Astrophysics of Galaxies"),
         "{favorites}"
     );
     assert!(!favorites.contains("Computer Science"), "{favorites}");
@@ -1918,6 +1919,10 @@ fn discover_favorites_survive_restart_and_open_the_saved_subject() {
 
 #[test]
 fn discover_star_click_and_wheel_keep_wrapped_subject_hit_targets_separate() {
+    for glyph in ["★", "☆"] {
+        assert_eq!(ratatui::text::Span::raw(glyph).width(), 1);
+    }
+
     let mut workspace = Workspace::default();
     open_shortcut(&mut workspace);
     let mut terminal = Terminal::new(TestBackend::new(24, 15)).unwrap();
@@ -1931,10 +1936,10 @@ fn discover_star_click_and_wheel_keep_wrapped_subject_hit_targets_separate() {
     let label = find_label_after_draw(&workspace, &mut terminal, "Artificial");
     let buffer = terminal.backend().buffer();
     let outline = Position::new(label.x - 3, label.y);
-    assert!(matches!(buffer[outline].symbol(), "☆" | "\u{f006}"));
+    assert_eq!(buffer[outline].symbol(), "☆");
     assert_eq!(buffer[(outline.x + 1, outline.y)].symbol(), " ");
     assert_eq!(buffer[(outline.x + 2, outline.y)].symbol(), " ");
-    assert_eq!(buffer[outline].fg, theme::TEXT);
+    assert_eq!(buffer[outline].style(), buffer[label].style());
     assert!(send_mouse(
         &mut workspace,
         buffer.area,
@@ -1952,14 +1957,14 @@ fn discover_star_click_and_wheel_keep_wrapped_subject_hit_targets_separate() {
     ));
     assert!(workspace.take_discovery_update().is_none());
 
-    let star = find_label_after_draw(&workspace, &mut terminal, "⭐");
+    let star = find_label_after_draw(&workspace, &mut terminal, "★");
     let buffer = terminal.backend().buffer();
-    assert_eq!(buffer[outline].symbol(), "⭐");
+    assert_eq!(buffer[outline].symbol(), "★");
     assert_ne!(
         star, outline,
         "the tab marker is drawn before the row marker"
     );
-    assert_eq!(buffer[outline].fg, theme::GOLD);
+    assert_eq!(buffer[outline].style(), buffer[label].style());
     assert_eq!(find_label(buffer, "Artificial"), label);
     assert!(mouse_at(
         &mut workspace,
@@ -1970,7 +1975,7 @@ fn discover_star_click_and_wheel_keep_wrapped_subject_hit_targets_separate() {
     assert!(mouse_at(
         &mut workspace,
         &mut terminal,
-        "⭐  Artificial",
+        "★  Artificial",
         LEFT_CLICK
     ));
     let empty = render(&workspace, 24, 15);
@@ -2013,7 +2018,7 @@ fn a_star_from_an_older_workspace_still_adds_the_subject() {
     let mut restarted = reopen();
     open_shortcut(&mut restarted);
     press(&mut restarted, KeyCode::Char('v'));
-    assert!(render(&restarted, 36, 15).contains("⭐ Astrophysics of Galaxies"));
+    assert!(render(&restarted, 36, 15).contains("★  Astrophysics of Galaxies"));
 }
 
 #[test]
@@ -2066,9 +2071,9 @@ fn changing_category_lists_preserves_ranked_scopes_and_active_filters() {
             assert!(favorites.contains("Galaxies"), "{favorites}");
             let subject_markers = favorites
                 .lines()
-                .filter(|row| !row.contains("⭐ Favorites"))
+                .filter(|row| !row.contains("★  Favorites"))
                 .flat_map(str::chars)
-                .filter(|&character| character == '⭐')
+                .filter(|&character| character == '★')
                 .count();
             assert_eq!(subject_markers, 1, "{favorites}");
             assert!(!favorites.contains("Planetary"), "{favorites}");
@@ -2160,7 +2165,7 @@ fn split_heading_controls_work_while_the_category_list_has_focus() {
     let screen = render(&workspace, 100, 28);
     assert!(screen.contains("Hot"), "{screen}");
     assert!(screen.contains("7 days"), "{screen}");
-    assert!(screen.contains('⭐'), "{screen}");
+    assert!(screen.contains('★'), "{screen}");
 }
 
 #[test]
@@ -2430,7 +2435,7 @@ fn favorites_and_rank_controls_keep_the_paper_scrollbar_in_sync() {
     ));
     let favorites = render(&workspace, 56, 19);
     assert!(
-        favorites.contains("⭐ Astrophysics of Galaxies"),
+        favorites.contains("★  Astrophysics of Galaxies"),
         "{favorites}"
     );
     assert!(!favorites.contains(['▐', '▕']), "{favorites}");

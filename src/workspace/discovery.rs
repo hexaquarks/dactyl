@@ -44,7 +44,6 @@ pub(super) struct Discovery {
     result_cursor: usize,
     abstract_scroll: Cell<Option<u16>>,
     findings: Option<Findings>,
-    ghostty_symbols: bool,
     hits: RefCell<mouse::HitAreas>,
     pub(super) preview: RefCell<preview::Preview>,
 }
@@ -103,10 +102,6 @@ impl Discovery {
             tree: SubjectTree::with_profile(library),
             ..Self::default()
         }
-    }
-
-    pub(super) fn refresh_terminal_symbols(&mut self) {
-        self.ghostty_symbols = crate::page_graphics::has_ghostty_symbols();
     }
 
     fn draft_mut(&mut self) -> Option<&mut String> {
