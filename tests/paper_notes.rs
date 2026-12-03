@@ -170,7 +170,7 @@ impl Profile {
             summary: String::new(),
             categories: vec!["astro-ph.GA".into()],
             pdf_url: "offline".into(),
-            published_at: OffsetDateTime::UNIX_EPOCH,
+            published_at: Some(OffsetDateTime::UNIX_EPOCH),
         }
     }
 

@@ -87,7 +87,10 @@ enum Results {
     #[default]
     Idle,
     Loading,
-    Loaded(Vec<Paper>),
+    Loaded {
+        papers: Vec<Paper>,
+        announcements: bool,
+    },
     ScoresUnavailable,
     NoRankedMatches,
     Failed(String),
@@ -398,7 +401,7 @@ impl Discovery {
     }
 
     fn handle_results_key(&mut self, key: KeyCode) -> Option<Action> {
-        let Results::Loaded(papers) = &self.results else {
+        let Results::Loaded { papers, .. } = &self.results else {
             return None;
         };
 
@@ -474,7 +477,14 @@ impl Discovery {
         }
 
         self.results = match completion.result {
-            Ok(FeedResults::Papers(papers)) => Results::Loaded(papers),
+            Ok(FeedResults::Papers(papers)) => Results::Loaded {
+                papers,
+                announcements: false,
+            },
+            Ok(FeedResults::Announcements(papers)) => Results::Loaded {
+                papers,
+                announcements: true,
+            },
             Ok(FeedResults::ScoresUnavailable) => Results::ScoresUnavailable,
             Ok(FeedResults::NoRankedMatches) => Results::NoRankedMatches,
             Err(error) => Results::Failed(error),
@@ -484,7 +494,7 @@ impl Discovery {
 
     pub(super) fn selected_paper(&self) -> Option<&Paper> {
         match &self.results {
-            Results::Loaded(papers) => papers.get(self.result_cursor),
+            Results::Loaded { papers, .. } => papers.get(self.result_cursor),
             _ => None,
         }
     }

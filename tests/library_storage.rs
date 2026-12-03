@@ -47,6 +47,29 @@ fn a_cross_listed_version_has_one_record_and_appears_under_both_subjects() {
 }
 
 #[test]
+fn saving_an_announcement_preserves_a_known_publication_date_for_the_same_version() {
+    let profile = tempdir().unwrap();
+    let library = Library::new(profile.path().to_path_buf());
+    let known = paper(NonZeroU32::MIN, &["astro-ph.GA"]);
+    let mut announcement = known.clone();
+    announcement.published_at = None;
+    let position = ReadingPosition::default();
+
+    library.save(announcement.clone(), position).unwrap();
+    assert_eq!(
+        library.load().unwrap().entries()[0].paper.published_at,
+        None
+    );
+
+    library.save(known.clone(), position).unwrap();
+    library.save(announcement, position).unwrap();
+    assert_eq!(
+        library.load().unwrap().entries()[0].paper.published_at,
+        known.published_at
+    );
+}
+
+#[test]
 fn positions_survive_restart_and_are_isolated_by_version() {
     let profile = tempdir().unwrap();
     let first = paper(NonZeroU32::MIN, &["astro-ph.GA"]);
@@ -182,6 +205,6 @@ fn paper(version: NonZeroU32, categories: &[&str]) -> Paper {
             .map(|category| (*category).into())
             .collect(),
         pdf_url: format!("https://arxiv.org/pdf/2501.01234v{version}"),
-        published_at: OffsetDateTime::UNIX_EPOCH,
+        published_at: Some(OffsetDateTime::UNIX_EPOCH),
     }
 }

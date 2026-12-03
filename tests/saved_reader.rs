@@ -873,7 +873,7 @@ impl TestProfile {
             summary: "Only the abstract.".into(),
             categories: vec!["astro-ph.GA".into(), "astro-ph.CO".into()],
             pdf_url: "offline".into(),
-            published_at: OffsetDateTime::UNIX_EPOCH,
+            published_at: Some(OffsetDateTime::UNIX_EPOCH),
         }
     }
 

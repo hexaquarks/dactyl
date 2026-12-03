@@ -740,7 +740,7 @@ fn offline_workspace_with_title(profile: &Path, title: &str) -> Workspace {
         summary: String::new(),
         categories: vec!["astro-ph.GA".to_owned()],
         pdf_url: "offline".to_owned(),
-        published_at: OffsetDateTime::UNIX_EPOCH,
+        published_at: Some(OffsetDateTime::UNIX_EPOCH),
     };
     let mut workspace = Workspace::with_profile(profile.join("library"), pdf).unwrap();
     workspace.open(paper);

@@ -63,6 +63,7 @@ const MIN_DRAFT_COLUMNS: u16 = 6;
 const PROMPT_GAP: &str = "  ";
 const FEED_CONTROL_GAP: u16 = 2;
 const MIN_ROWS_WITH_FEED_CONTROLS: u16 = 4;
+const ANNOUNCEMENTS_SOURCE: &str = "arXiv daily announcements";
 const INLINE_FINDINGS_WIDTH: u16 = 13;
 const MIN_INLINE_FINDINGS_COLUMNS: u16 = 32;
 const SHORT_FINDINGS_WIDTH: u16 = 10;
@@ -409,7 +410,18 @@ fn draw_results(
         Some(Input::Search(draft)) => draft,
         _ => &discovery.text,
     };
-    let heading = show_heading.then(|| papers_heading(discovery, area.width));
+    let announcements = matches!(
+        &discovery.results,
+        Results::Loaded {
+            announcements: true,
+            ..
+        }
+    );
+    let heading = if announcements && area.height == 2 {
+        Some(Line::styled(ANNOUNCEMENTS_SOURCE, theme::muted()))
+    } else {
+        show_heading.then(|| papers_heading(discovery, area.width))
+    };
     let prompt = if editing {
         search_prompt(discovery, area.width)
     } else {
@@ -429,12 +441,14 @@ fn draw_results(
     } else {
         body
     };
-    let body =
-        if discovery.active_query.is_some() && !editing && body.height > 3 && has_findings_room {
-            draw_scope(frame, body, discovery)
-        } else {
-            body
-        };
+    let show_scope =
+        discovery.active_query.is_some() && !editing && body.height > 3 && has_findings_room;
+    let show_announcement_scope = announcements && body.height > 1;
+    let body = if show_scope || show_announcement_scope {
+        draw_scope(frame, body, discovery, announcements)
+    } else {
+        body
+    };
 
     match &discovery.results {
         Results::Idle => {
@@ -443,8 +457,16 @@ fn draw_results(
             }
         }
         Results::Loading => draw_empty_state(frame, body, "Loading papers…"),
-        Results::Loaded(papers) if papers.is_empty() => {
-            draw_empty_state(frame, body, "No papers found")
+        Results::Loaded {
+            papers,
+            announcements,
+        } if papers.is_empty() => {
+            let message = if *announcements {
+                "No papers announced"
+            } else {
+                "No papers found"
+            };
+            draw_empty_state(frame, body, message);
         }
         Results::ScoresUnavailable => {
             draw_empty_state(frame, body, "No Hugging Face scores for this period")
@@ -452,7 +474,7 @@ fn draw_results(
         Results::NoRankedMatches => {
             draw_empty_state(frame, body, "Matching papers have no ranking here")
         }
-        Results::Loaded(papers) => return draw_papers(frame, body, discovery, papers, hits),
+        Results::Loaded { papers, .. } => return draw_papers(frame, body, discovery, papers, hits),
         Results::Failed(reason) => {
             let message = vec![
                 Line::styled("Could not load papers", Style::new().fg(theme::ERROR)),
@@ -486,7 +508,7 @@ fn category_heading(discovery: &Discovery, width: u16, active: bool) -> Line<'st
 
 fn papers_heading(discovery: &Discovery, width: u16) -> Line<'static> {
     let mut heading = section_title(Pane::Papers);
-    let Results::Loaded(papers) = &discovery.results else {
+    let Results::Loaded { papers, .. } = &discovery.results else {
         return heading;
     };
     if papers.is_empty() {
@@ -656,7 +678,7 @@ fn feed_control(key: Option<&str>, label: &str) -> Line<'static> {
     control
 }
 
-fn draw_scope(frame: &mut Frame, area: Rect, discovery: &Discovery) -> Rect {
+fn draw_scope(frame: &mut Frame, area: Rect, discovery: &Discovery, announcements: bool) -> Rect {
     let scope = discovery.subject.map_or_else(
         || "All arXiv".to_owned(),
         |index| {
@@ -669,16 +691,19 @@ fn draw_scope(frame: &mut Frame, area: Rect, discovery: &Discovery) -> Rect {
         Feed::Popular => Some("Hugging Face monthly picks by votes (max 100)"),
         Feed::Hot => Some("Hugging Face weekly picks by votes/day (max 100)"),
     };
-    let mut text = scope;
-    if let Some(ranking) = ranking {
-        text.push_str(" / ");
-        text.push_str(ranking);
-    }
+    let text = if announcements {
+        format!("{ANNOUNCEMENTS_SOURCE} / {scope}")
+    } else if let Some(ranking) = ranking {
+        format!("{scope} / {ranking}")
+    } else {
+        scope
+    };
 
     let lines = Paragraph::new(text.as_str())
         .style(theme::muted())
         .wrap(Wrap { trim: true });
     let scope_rows = lines.line_count(area.width).min(2) as u16;
+    let scope_rows = scope_rows.min(area.height.saturating_sub(1));
     let [context, body] =
         Layout::vertical([Constraint::Length(scope_rows), Constraint::Fill(1)]).areas(area);
 
@@ -977,14 +1002,21 @@ fn paper_item(
         .collect();
 
     if metadata_rows > 0 {
-        let date = paper.published_at.date().to_string();
-        let separator = "  /  ";
-        let author_width = width.saturating_sub(date.len() + separator.len());
-        let authors = truncate(&author_label(paper), author_width);
-        let details = if authors.is_empty() {
-            date
-        } else {
-            format!("{authors}{separator}{date}")
+        let authors = author_label(paper);
+        let details = match paper.published_at {
+            Some(published) => {
+                let date = published.date().to_string();
+                let separator = "  /  ";
+                let author_width = width.saturating_sub(date.len() + separator.len());
+                let authors = truncate(&authors, author_width);
+
+                if authors.is_empty() {
+                    date
+                } else {
+                    format!("{authors}{separator}{date}")
+                }
+            }
+            None => truncate(&authors, width),
         };
 
         lines.push(Line::styled(details, theme::muted()));

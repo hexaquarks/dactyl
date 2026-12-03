@@ -1,3 +1,4 @@
+mod announcements;
 mod atom;
 mod client;
 mod query;
