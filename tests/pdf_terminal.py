@@ -483,6 +483,39 @@ def test_herdr_scroll_repositions_retained_page(binary, profile):
         terminal.quit()
 
 
+def test_herdr_seam_separates_retained_placements(binary, profile):
+    create_profile(profile, source="continuous-pages.pdf", scroll_row=SEAM_ROW)
+
+    def seam_frame(data):
+        last_placement = data.rfind(b"\x1b_Ga=p,")
+        if last_placement < 0 or data.rfind(FRAME_END) <= last_placement:
+            return False
+
+        return len(herdr_placements(data)) == 2
+
+    def lower_placement_row(frame):
+        # Each retained placement starts at the cursor position emitted just before it.
+        rows = re.findall(rb"\x1b\[(\d+);\d+H(?=\x1b_Ga=p,)", frame)
+        upper, lower = map(int, rows)
+        upper_height = int(herdr_placements(frame)[0][b"r"])
+        assert lower - upper - upper_height == 1
+        return lower
+
+    with launch(binary, profile, herdr=True) as terminal:
+        opened = terminal.wait(seam_frame)
+        opening_row = lower_placement_row(opened)
+        image_ids = [placement[b"i"] for placement in herdr_placements(opened)]
+
+        for move, expected_row in ((DOWN, opening_row - 1), (UP, opening_row)):
+            terminal.send(move)
+            scrolled = terminal.wait(seam_frame)
+            assert lower_placement_row(scrolled) == expected_row
+            assert [placement[b"i"] for placement in herdr_placements(scrolled)] == image_ids
+            assert graphic(scrolled) is None, "A warm seam scroll retransmitted a page"
+
+        terminal.quit()
+
+
 def test_herdr_dialog_restores_the_native_placement(binary, profile):
     create_profile(profile)
     with launch(binary, profile, rows=45, columns=154, herdr=True) as terminal:
@@ -938,6 +971,7 @@ if __name__ == "__main__":
             test_help_does_not_retire_or_reupload_displayed_pages,
             test_herdr_uses_kitty_without_opt_in,
             test_herdr_scroll_repositions_retained_page,
+            test_herdr_seam_separates_retained_placements,
             test_herdr_dialog_restores_the_native_placement,
             test_herdr_resize_replays_placement_after_clear,
             test_text_extraction_failure_keeps_the_raster_reader,
