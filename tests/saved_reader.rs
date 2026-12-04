@@ -830,6 +830,102 @@ fn dashboard_reopens_the_saved_version_offline_with_page_and_scroll_position() {
 }
 
 #[test]
+fn a_saved_refresh_reopens_at_the_other_sessions_latest_position() {
+    let profile = TestProfile::new();
+    let mut first = saved_dashboard(&profile, &["Atlas"]);
+    let id = profile.paper("Atlas", 1).id;
+    let library = Library::new(profile.library_dir());
+
+    press(&mut first, KeyCode::Enter);
+    wait_for_screen(&mut first, PAGE_ONE);
+    first.record_pdf_presentation();
+    press(&mut first, KeyCode::Right);
+    wait_for_screen(&mut first, "Page 2 / 3");
+    first.record_pdf_presentation();
+    press(&mut first, KeyCode::Esc);
+    wait_for_screen(&mut first, "Enter  Open");
+    assert_eq!(library.load().unwrap().position(&id).unwrap().page, 2);
+
+    let mut second = profile.workspace();
+    press(&mut second, KeyCode::Tab);
+    wait_for_screen(&mut second, "Enter  Open");
+    press(&mut second, KeyCode::Enter);
+    wait_for_screen(&mut second, "Page 2 / 3");
+    press(&mut second, KeyCode::Right);
+    wait_for_screen(&mut second, "Page 3 / 3");
+    second.record_pdf_presentation();
+    drop(second);
+    let latest = library.load().unwrap().position(&id).unwrap();
+    assert_eq!(latest.page, 3);
+
+    let _ = first.handle_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL));
+    press(&mut first, KeyCode::Char('r'));
+    press(&mut first, KeyCode::Enter);
+    wait_for_screen(&mut first, "Enter  Open");
+    press(&mut first, KeyCode::Enter);
+    wait_for_screen(&mut first, "Page 3 / 3");
+    assert_eq!(first.active_document().unwrap().2, latest);
+}
+
+#[test]
+fn refreshing_from_the_tree_does_not_save_an_unchanged_reader_frame() {
+    let profile = TestProfile::new();
+    let mut workspace = saved_dashboard(&profile, &["Atlas"]);
+    let id = profile.paper("Atlas", 1).id;
+    let library = Library::new(profile.library_dir());
+    let wide = Rect::new(0, 0, 160, 44);
+    let malformed = profile.library_dir().join("broken.json");
+    fs::write(&malformed, "{").unwrap();
+
+    let _ = workspace.handle_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL));
+    press(&mut workspace, KeyCode::Char('r'));
+    press(&mut workspace, KeyCode::Enter);
+    wait_until_screen_at(&mut workspace, wide.width, wide.height, |screen| {
+        screen.contains("Enter  Open") && screen.contains("Unreadable saved records")
+    });
+
+    press(&mut workspace, KeyCode::Enter);
+    wait_until_screen_at(&mut workspace, wide.width, wide.height, |screen| {
+        screen.contains(PAGE_ONE)
+    });
+    workspace.record_pdf_presentation();
+    press(&mut workspace, KeyCode::Right);
+    wait_until_screen_at(&mut workspace, wide.width, wide.height, |screen| {
+        screen.contains("Page 2 / 3")
+    });
+    workspace.record_pdf_presentation();
+
+    // Reopen from Saved once to wait for the local write's acknowledgement.
+    press(&mut workspace, KeyCode::Esc);
+    wait_until_screen_at(&mut workspace, wide.width, wide.height, |screen| {
+        screen.contains("Enter  Open")
+    });
+    press(&mut workspace, KeyCode::Enter);
+    wait_until_screen_at(&mut workspace, wide.width, wide.height, |screen| {
+        screen.contains("Page 2 / 3")
+    });
+    workspace.record_pdf_presentation();
+
+    let latest = ReadingPosition {
+        page: 3,
+        ..ReadingPosition::default()
+    };
+    library.update_position(&id, latest).unwrap();
+
+    let _ = workspace.handle_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL));
+    press(&mut workspace, KeyCode::Char('r'));
+    assert!(render_at(&workspace, wide.width, wide.height).contains("Retry"));
+    press(&mut workspace, KeyCode::Char('r'));
+    wait_until_screen_at(&mut workspace, wide.width, wide.height, |screen| {
+        screen.contains("Page 2 / 3") && screen.contains("Retry")
+    });
+    workspace.record_pdf_presentation();
+    drop(workspace);
+
+    assert_eq!(library.load().unwrap().position(&id), Some(latest));
+}
+
+#[test]
 fn the_reader_can_retry_a_failed_open_with_the_cached_pdf() {
     let profile = TestProfile::new();
     let mut workspace = profile.workspace();

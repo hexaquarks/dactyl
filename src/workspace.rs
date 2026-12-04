@@ -172,12 +172,18 @@ impl Workspace {
 
     /// Record the reading position after the terminal publishes the frame.
     pub fn record_pdf_presentation(&mut self) {
-        let Some(reader) = &self.reader else {
+        let Some(reader) = &mut self.reader else {
             return;
         };
         let Some(displayed) = self.graphics.get_mut().displayed_position() else {
             return;
         };
+
+        // A library refresh can change the saved position while this frame is still on screen.
+        if reader.last_presented_position == Some(displayed) {
+            return;
+        }
+        reader.last_presented_position = Some(displayed);
 
         let id = &reader.paper.id;
         if displayed != self.dashboard.position(id) {

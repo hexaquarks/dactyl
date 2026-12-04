@@ -43,7 +43,7 @@ pub(super) struct Dashboard {
     initialized: bool,
     pub(super) pane_save_failed: bool,
     load_error: Option<String>,
-    positions: HashMap<PaperId, ReadingPosition>,
+    positions: HashMap<PaperId, LocalPosition>,
     pending: HashSet<PaperId>,
     removing: HashSet<PaperId>,
     pub(super) removal_error: Option<String>,
@@ -64,6 +64,12 @@ enum Field {
 enum WriteError {
     Save(String),
     Position(String),
+}
+
+#[derive(Default)]
+struct LocalPosition {
+    latest: ReadingPosition,
+    updates_in_flight: usize,
 }
 
 #[derive(Default)]
@@ -361,6 +367,7 @@ impl Dashboard {
                     self.forget_membership(&id);
                 }
                 Reply::Missing(id) => {
+                    self.acknowledge_position_update(&id);
                     if matches!(self.write_errors.get(&id), Some(WriteError::Position(_))) {
                         self.write_errors.remove(&id);
                     }
@@ -372,6 +379,7 @@ impl Dashboard {
                     self.reconcile_load(saved);
                 }
                 Reply::PositionUpdated(id, result) => {
+                    self.acknowledge_position_update(&id);
                     if let Err(error) = result {
                         self.write_errors.insert(
                             id,
@@ -418,7 +426,7 @@ impl Dashboard {
     pub(super) fn position(&self, id: &PaperId) -> ReadingPosition {
         self.positions
             .get(id)
-            .copied()
+            .map(|position| position.latest)
             .or_else(|| self.saved.position(id))
             .unwrap_or_default()
     }
@@ -429,7 +437,7 @@ impl Dashboard {
             return;
         }
 
-        self.positions.insert(id.clone(), position);
+        self.positions.entry(id.clone()).or_default().latest = position;
 
         if self.send(Request::Save(paper, position)) {
             self.write_errors.remove(&id);
@@ -470,8 +478,13 @@ impl Dashboard {
     fn reconcile_load(&mut self, result: io::Result<SavedPapers>) {
         match result {
             Ok(saved) => {
-                self.positions
-                    .retain(|id, _| self.pending.contains(id) || saved.position(id).is_some());
+                self.positions.retain(|id, position| {
+                    // A read can finish ahead of a newly queued write. Keep its local
+                    // value until the worker acknowledges it and a later read sees disk.
+                    let writing = self.pending.contains(id) || position.updates_in_flight > 0;
+                    let failed = self.write_errors.contains_key(id);
+                    writing || (failed && saved.position(id).is_some())
+                });
                 self.saved = saved;
                 self.refresh_browser();
                 self.initialized = true;
@@ -485,8 +498,12 @@ impl Dashboard {
         self.saved.remove(id);
         self.refresh_browser();
 
-        // A later queued Save owns its position until its reply arrives.
-        if !self.pending.contains(id) {
+        // A queued write can target an edition that another session has just re-saved.
+        let updating = self
+            .positions
+            .get(id)
+            .is_some_and(|position| position.updates_in_flight > 0);
+        if !self.pending.contains(id) && !updating {
             self.positions.remove(id);
         }
     }
@@ -620,11 +637,22 @@ impl Dashboard {
             return;
         }
 
-        self.positions.insert(id.clone(), position);
-        if !self.send(Request::UpdatePosition(id.clone(), position)) {
+        let sent = self.send(Request::UpdatePosition(id.clone(), position));
+        let local = self.positions.entry(id.clone()).or_default();
+        local.latest = position;
+
+        if sent {
+            local.updates_in_flight += 1;
+        } else {
             let message = format!("Could not save reading position: {WORKER_UNAVAILABLE}");
             self.write_errors
                 .insert(id.clone(), WriteError::Position(message));
+        }
+    }
+
+    fn acknowledge_position_update(&mut self, id: &PaperId) {
+        if let Some(position) = self.positions.get_mut(id) {
+            position.updates_in_flight -= 1;
         }
     }
 
@@ -677,6 +705,47 @@ mod tests {
     use super::*;
     use crate::arxiv::parse_feed;
     use std::fs;
+    use std::time::Duration;
+
+    #[test]
+    fn a_library_read_preserves_position_updates_queued_behind_it() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().to_owned();
+        let library = Library::new(path.clone());
+        let feed = include_str!("../../tests/fixtures/arxiv/papers.xml");
+        let paper = parse_feed(feed).unwrap().remove(0);
+        let id = paper.id.clone();
+        let old = ReadingPosition::default();
+        let next = ReadingPosition { page: 2, ..old };
+        let latest = ReadingPosition { page: 3, ..old };
+        let worker_deadline = Duration::from_secs(5);
+        library.save(paper, old).unwrap();
+
+        let mut dashboard = Dashboard::new(
+            path.clone(),
+            PaneSizes::path(&path),
+            PaneSizes::default(),
+            PdfCache::new(path.join("pdf")),
+        )
+        .unwrap();
+        let replies = &dashboard.worker.as_ref().unwrap().replies;
+        let Reply::Loaded(initial) = replies.recv_timeout(worker_deadline).unwrap() else {
+            panic!("Expected the initial library read");
+        };
+        dashboard.finish_load(initial);
+
+        dashboard.refresh();
+        dashboard.update_position(&id, next);
+        dashboard.update_position(&id, latest);
+
+        let replies = &dashboard.worker.as_ref().unwrap().replies;
+        let Reply::Loaded(before_updates) = replies.recv_timeout(worker_deadline).unwrap() else {
+            panic!("Expected the refresh read before the position writes");
+        };
+        assert_eq!(before_updates.as_ref().unwrap().position(&id), Some(old));
+        dashboard.finish_load(before_updates);
+        assert_eq!(dashboard.position(&id), latest);
+    }
 
     #[test]
     fn a_turn_completed_during_a_failed_removal_is_checkpointed() {
