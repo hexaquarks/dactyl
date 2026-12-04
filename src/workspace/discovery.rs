@@ -9,6 +9,7 @@ pub(super) mod view;
 use std::{
     cell::{Cell, RefCell},
     path::Path,
+    sync::Arc,
     time::Instant,
 };
 
@@ -19,7 +20,7 @@ use time::OffsetDateTime;
 use crate::{
     arxiv::{Completion, Feed, FeedResults, PublicationWindow, Query, Request},
     assistant::Findings,
-    paper::Paper,
+    paper::{Paper, PaperId},
     scrollbar::{ListScroll, Scroll, clamp_selection},
     taxonomy::{Kind, Taxonomy},
 };
@@ -53,6 +54,21 @@ pub(super) enum Action {
     Dismiss,
     OpenPaper(Paper),
     RequestFindings(Paper),
+}
+
+pub(super) struct Origin {
+    tree: tree::Origin,
+    pane: Pane,
+    subject: Option<usize>,
+    text: String,
+    feed: Feed,
+    publication_window: PublicationWindow,
+    query: Option<Query>,
+    papers: Arc<[Paper]>,
+    announcements: bool,
+    selected: PaperId,
+    categories_top: usize,
+    papers_top: usize,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -89,7 +105,7 @@ enum Results {
     Idle,
     Loading,
     Loaded {
-        papers: Vec<Paper>,
+        papers: Arc<[Paper]>,
         announcements: bool,
     },
     ScoresUnavailable,
@@ -98,6 +114,63 @@ enum Results {
 }
 
 impl Discovery {
+    pub(super) fn origin(&self) -> Option<Origin> {
+        let Results::Loaded {
+            papers,
+            announcements,
+        } = &self.results
+        else {
+            return None;
+        };
+        let hits = self.hits.borrow();
+
+        Some(Origin {
+            tree: self.tree.origin(),
+            pane: self.pane,
+            subject: self.subject,
+            text: self.text.clone(),
+            feed: self.feed,
+            publication_window: self.publication_window,
+            query: self.active_query.clone(),
+            papers: papers.clone(),
+            announcements: *announcements,
+            selected: self.selected_paper()?.id.clone(),
+            categories_top: hits.categories.scroll.start(),
+            papers_top: hits.papers.scroll.start(),
+        })
+    }
+
+    pub(super) fn restore(&mut self, origin: Origin) {
+        self.tree.restore(origin.tree);
+        self.pane = origin.pane;
+        self.subject = origin.subject;
+        self.text = origin.text;
+        self.feed = origin.feed;
+        self.publication_window = origin.publication_window;
+        self.active_query = origin.query;
+        self.input = None;
+        self.abstract_scroll.set(None);
+        self.clear_findings();
+
+        // Ignore any response from a query sent during the detour.
+        self.generation += 1;
+        self.update = None;
+        self.result_cursor = origin
+            .papers
+            .iter()
+            .position(|paper| paper.id == origin.selected)
+            .unwrap_or_default();
+        self.results = Results::Loaded {
+            papers: origin.papers,
+            announcements: origin.announcements,
+        };
+
+        let mut hits = mouse::HitAreas::default();
+        hits.categories.scroll = ListScroll::at(origin.categories_top);
+        hits.papers.scroll = ListScroll::at(origin.papers_top);
+        *self.hits.get_mut() = hits;
+    }
+
     pub(super) fn with_profile(library: &Path) -> Self {
         Self {
             tree: SubjectTree::with_profile(library),
@@ -503,11 +576,11 @@ impl Discovery {
 
         self.results = match completion.result {
             Ok(FeedResults::Papers(papers)) => Results::Loaded {
-                papers,
+                papers: papers.into(),
                 announcements: false,
             },
             Ok(FeedResults::Announcements(papers)) => Results::Loaded {
-                papers,
+                papers: papers.into(),
                 announcements: true,
             },
             Ok(FeedResults::ScoresUnavailable) => Results::ScoresUnavailable,

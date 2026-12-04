@@ -17,7 +17,7 @@ use crate::{
 
 use super::super::{input::move_list_selection, text::wrapped_excerpt};
 
-const ALL: &str = "All saved papers";
+const ALL: &str = "All subjects";
 
 #[derive(Default)]
 pub(super) struct Picker {

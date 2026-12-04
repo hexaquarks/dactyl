@@ -61,7 +61,7 @@ fn compact_layout_shows_each_focused_workspace_pane_in_order() {
     press(&mut workspace, KeyCode::Tab);
     let dashboard = render(&workspace, COMPACT_COLUMNS, ROWS);
     assert!(dashboard.contains("No saved papers"));
-    assert!(!dashboard.contains("Browse arXiv"));
+    assert!(dashboard.contains("Browse arXiv"));
     assert!(!dashboard.contains("AI Chat"));
 
     press(&mut workspace, KeyCode::Tab);

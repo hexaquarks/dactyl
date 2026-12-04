@@ -4,6 +4,7 @@ mod input;
 mod keybindings;
 mod library;
 mod library_worker;
+mod navigation;
 mod notes;
 mod pane_navigation;
 mod pane_sizes;
@@ -36,12 +37,13 @@ use crate::paper::{Paper, PaperId};
 use crate::pdf::{PdfCache, PdfDocument};
 use confirmation::Confirmation;
 use keybindings::Prefix;
+use navigation::{BrowseVisit, ReaderOrigin};
 use notes::Notes;
 use pane_navigation::PaneDrag;
 use pane_sizes::PaneSizes;
 use pdf_loads::{LoadMode, PdfLoads};
 use shortcut_help::ShortcutHelp;
-use sidebar::Sidebar;
+use sidebar::{Destination, Sidebar};
 
 pub struct Workspace {
     sidebar: Sidebar,
@@ -54,8 +56,9 @@ pub struct Workspace {
     shortcuts: Option<ShortcutHelp>,
     confirmation: Option<Confirmation>,
     quit_confirmed: bool,
-    discover_open: bool,
-    return_to_discover: bool,
+    destination: Destination,
+    browse: Option<BrowseVisit>,
+    reader_origin: Option<ReaderOrigin>,
     focus: Cell<Focus>,
     last_work_pane: Focus,
     dashboard: library::Dashboard,
@@ -81,8 +84,9 @@ impl Default for Workspace {
             shortcuts: None,
             confirmation: None,
             quit_confirmed: false,
-            discover_open: false,
-            return_to_discover: false,
+            destination: Destination::Saved,
+            browse: None,
+            reader_origin: None,
             focus: Cell::default(),
             last_work_pane: Focus::Content,
             dashboard: library::Dashboard::default(),
@@ -191,18 +195,17 @@ impl Workspace {
 
     /// Open a paper in the reading workspace.
     pub fn open(&mut self, paper: Paper) {
-        self.open_paper(paper, false);
-    }
-
-    fn open_paper(&mut self, paper: Paper, return_to_discover: bool) {
         if !self.prepare_paper_change() {
             return;
         }
 
-        self.discover_open = false;
-        self.discovery.clear_findings();
-        self.discovery.preview.get_mut().hide();
-        self.return_to_discover = return_to_discover;
+        self.dismiss_browse();
+        self.destination = Destination::Saved;
+        self.start_reader(paper, ReaderOrigin::Saved(self.dashboard.origin()));
+    }
+
+    fn start_reader(&mut self, paper: Paper, origin: ReaderOrigin) {
+        self.reader_origin = Some(origin);
         self.zoom = None;
         self.assistant.select_paper(None);
         self.graphics.get_mut().clear();
@@ -230,7 +233,7 @@ impl Workspace {
             return true;
         }
 
-        self.discover_open = false;
+        self.dismiss_browse();
         self.shortcuts = None;
         self.notes.visible = true;
         self.notes.edit();
@@ -257,7 +260,7 @@ impl Workspace {
         let now = Instant::now();
         let dashboard_changed = self.poll_library();
         let preview = self.discovery.preview.get_mut();
-        if !self.discover_open {
+        if self.browse.is_none() {
             preview.hide();
         }
         let preview_changed = preview.poll(now);
@@ -404,22 +407,13 @@ impl Workspace {
     }
 
     fn overlay_open(&self) -> bool {
-        self.discover_open
+        self.browse.is_some()
             || self.shortcuts.is_some()
             || self.confirmation.is_some()
             || self.assistant.provider_dialog_open()
     }
 
-    fn show_discovery(&mut self) {
-        self.graphics.get_mut().set_occluded(true);
-        self.discover_open = true;
-    }
-
-    fn close_reader(&mut self) -> bool {
-        if !self.prepare_paper_change() {
-            return false;
-        }
-
+    fn reset_reader(&mut self) {
         self.reader = None;
         self.last_work_pane = Focus::Content;
         self.zoom = None;
@@ -429,8 +423,6 @@ impl Workspace {
         if let Some(loads) = &mut self.pdf_loads {
             loads.cancel_queued();
         }
-
-        true
     }
 
     fn attach_notes(&mut self) {
@@ -468,25 +460,8 @@ impl Workspace {
     fn apply_discovery_action(&mut self, action: Option<discovery::Action>) {
         self.discovery.discard_mismatched_findings();
         match action {
-            Some(discovery::Action::Dismiss) => {
-                self.discovery.clear_findings();
-                self.discover_open = false;
-            }
-            Some(discovery::Action::OpenPaper(paper)) => {
-                self.discovery.clear_findings();
-                // Reuse the current reader and keep Discover as its return destination.
-                if self
-                    .reader
-                    .as_ref()
-                    .is_some_and(|reader| reader.paper.id == paper.id)
-                {
-                    self.discover_open = false;
-                    self.return_to_discover = true;
-                    self.focus_pane(Focus::Content);
-                } else {
-                    self.open_paper(paper, true);
-                }
-            }
+            Some(discovery::Action::Dismiss) => self.dismiss_browse(),
+            Some(discovery::Action::OpenPaper(paper)) => self.open_discovery_result(paper),
             Some(discovery::Action::RequestFindings(paper)) => self.request_findings(paper),
             None => {}
         }
@@ -532,8 +507,15 @@ impl Workspace {
             return;
         }
 
-        if let Some(library::Action::OpenPaper(paper)) = self.dashboard.handle_key(key) {
-            self.open(paper);
+        let action = self.dashboard.handle_key(KeyEvent::from(key));
+        self.apply_library_action(action);
+    }
+
+    fn apply_library_action(&mut self, action: Option<library::Action>) {
+        match action {
+            Some(library::Action::OpenPaper(paper)) => self.open(paper),
+            Some(library::Action::Browse) => self.show_discovery(),
+            None => {}
         }
     }
 }

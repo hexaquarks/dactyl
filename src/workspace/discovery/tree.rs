@@ -32,6 +32,14 @@ pub(super) struct SubjectTree {
     pub(super) cursor: Option<usize>,
 }
 
+pub(super) struct Origin {
+    expanded: HashSet<usize>,
+    all_cursor: Option<usize>,
+    list: CategoryList,
+    filter: String,
+    cursor: Option<usize>,
+}
+
 impl Default for SubjectTree {
     fn default() -> Self {
         Self {
@@ -47,6 +55,30 @@ impl Default for SubjectTree {
 }
 
 impl SubjectTree {
+    pub(super) fn origin(&self) -> Origin {
+        Origin {
+            expanded: self.expanded.clone(),
+            all_cursor: self.all_cursor,
+            list: self.list,
+            filter: self.filter.clone(),
+            cursor: self.cursor,
+        }
+    }
+
+    pub(super) fn restore(&mut self, origin: Origin) {
+        self.expanded = origin.expanded;
+        self.all_cursor = origin.all_cursor;
+        self.list = origin.list;
+        self.filter = origin.filter;
+
+        // Following can change while this visit is suspended.
+        let visible = self.visible(&self.filter);
+        self.cursor = origin
+            .cursor
+            .filter(|index| visible.contains(index))
+            .or_else(|| visible.first().copied());
+    }
+
     pub(super) fn with_profile(library: &Path) -> Self {
         Self {
             favorites: Favorites::with_profile(library),

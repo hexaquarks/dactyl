@@ -93,7 +93,7 @@ fn vim_library_keys_filter_and_clear_unstarred_saved_subjects() {
     press(&mut workspace, KeyCode::Char('f'));
     let picker = render_at(&workspace, screen.width, screen.height);
     assert!(picker.contains("Filter saved papers"), "{picker}");
-    assert!(picker.contains("All saved papers"), "{picker}");
+    assert!(picker.contains("All subjects"), "{picker}");
 
     press(&mut workspace, KeyCode::Char('j'));
     press(&mut workspace, KeyCode::Enter);
@@ -125,6 +125,38 @@ fn compact_saved_scope_preserves_the_full_name_and_mouse_clear() {
     let clear = dashboard_label(&workspace, compact, "Clear");
     click(&mut workspace, compact, clear);
     assert!(!render_at(&workspace, compact.width, compact.height).contains(" x  Clear"));
+}
+
+#[test]
+fn saved_search_previews_and_cancels_without_losing_the_selected_edition() {
+    for (width, height) in [(160, 44), (100, 24), (80, 24), (55, 13), (36, 7)] {
+        let profile = TestProfile::new();
+        let mut workspace = saved_dashboard(&profile, &["Atlas", "Binary stars", "Comet"]);
+        let screen = Rect::new(0, 0, width, height);
+        press(&mut workspace, KeyCode::Down);
+        render_at(&workspace, width, height);
+
+        press(&mut workspace, KeyCode::Char('/'));
+        assert!(workspace.accepts_paste());
+        assert!(workspace.handle_paste("Fixture Author\n".into()));
+        press(&mut workspace, KeyCode::Enter);
+        assert_selected(&workspace, screen, "2501.01234v2");
+
+        press(&mut workspace, KeyCode::Char('/'));
+        for _ in "Fixture Author ".chars() {
+            press(&mut workspace, KeyCode::Backspace);
+        }
+        assert!(workspace.handle_paste("2501.01234v3".into()));
+        let preview = render_at(&workspace, width, height);
+        assert!(preview.contains("1 of 3"), "{preview}");
+        assert_selected(&workspace, screen, "Comet");
+        press(&mut workspace, KeyCode::Delete);
+        assert!(!render_at(&workspace, width, height).contains("Remove from Library?"));
+
+        press(&mut workspace, KeyCode::Esc);
+        assert!(!workspace.accepts_paste());
+        assert_selected(&workspace, screen, "2501.01234v2");
+    }
 }
 
 #[test]
@@ -321,7 +353,7 @@ fn dashboard_lists_each_version_once_and_filters_cross_listed_categories() {
     );
     assert_eq!(full.matches("Binary stars").count(), 1, "{full}");
 
-    let filter = dashboard_label(&workspace, wide, "Filter");
+    let filter = dashboard_label(&workspace, wide, "Subject");
     click(&mut workspace, wide, filter);
     let topic = dashboard_label(&workspace, wide, "Astrophysics of Galaxies");
     click(&mut workspace, wide, topic);
@@ -421,7 +453,7 @@ fn saved_paper_math_survives_offline_reopen_and_removal_preview() {
 
     let dashboard = render_at(&workspace, wide.width, wide.height);
     assert!(
-        dashboard.contains("Saved papers  /  Astrophysics of Galaxies"),
+        dashboard.contains("Astrophysics of Galaxies"),
         "{dashboard}"
     );
     assert!(dashboard.contains(rendered_title), "{dashboard}");
