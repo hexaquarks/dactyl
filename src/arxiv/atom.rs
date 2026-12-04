@@ -142,8 +142,7 @@ fn pdf_url(entry: Node<'_, '_>, id: &PaperId) -> Result<String, FeedError> {
     let url = Url::parse(href).map_err(|error| FeedError::Invalid(error.to_string()))?;
     let url = id.pin_arxiv_pdf_url(url);
 
-    let path = url.path().strip_suffix(".pdf").unwrap_or(url.path());
-    if !matches!(url.scheme(), "http" | "https") || path != id.pdf_path() {
+    if !id.matches_pdf_url(&url) {
         return Err(FeedError::Invalid(format!("PDF link does not match {id}")));
     }
 

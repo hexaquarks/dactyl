@@ -54,6 +54,19 @@ fn cached_version_reopens_after_the_server_stops() {
 }
 
 #[test]
+fn edition_qualified_downloads_discard_queries_before_requesting_the_pdf() {
+    let profile = tempdir().unwrap();
+    let cache = PdfCache::new(profile.path().join("pdf"));
+    let id = PaperId::new("2501.01234", NonZeroU32::MIN);
+    let (url, server) = serve_pdf(FIXTURE_PDF_PATH, "200 OK", PDF);
+
+    let document = cache.open(&id, &format!("{url}?version=2")).unwrap();
+
+    server.join().unwrap();
+    assert_eq!(fs::read(document.path()).unwrap(), PDF);
+}
+
+#[test]
 fn failed_downloads_can_be_retried_without_a_partial_cache_entry() {
     let profile = tempdir().unwrap();
     let cache = PdfCache::new(profile.path().to_path_buf());
