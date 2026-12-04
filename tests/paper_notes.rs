@@ -39,6 +39,24 @@ fn notes_open_for_the_loaded_paper_and_accept_a_multiline_draft() {
 }
 
 #[test]
+fn reader_actions_saves_the_current_page_for_a_new_library_record() {
+    let profile = Profile::new();
+    let paper = profile.paper(1);
+    let mut workspace = profile.workspace();
+    open(&mut workspace, paper.clone());
+    press(&mut workspace, KeyCode::Right);
+    assert_eq!(workspace.active_document().unwrap().2.page, 2);
+
+    prefix(&mut workspace, 'a');
+    assert!(screen(&workspace).contains("Save to library"));
+    press(&mut workspace, KeyCode::Enter);
+    drop(workspace);
+
+    let library = Library::new(profile.library_dir());
+    assert_eq!(library.load().unwrap().position(&paper.id).unwrap().page, 2);
+}
+
+#[test]
 fn first_note_membership_retry_preserves_the_sidecar_and_a_competing_save() {
     let profile = Profile::new();
     let paper = profile.paper(1);
@@ -144,6 +162,9 @@ fn quitting_after_a_first_note_reports_failed_membership_before_exiting() {
         compact.contains("Note saved locally. Retry adding paper to library"),
         "{compact}"
     );
+    let tiny = screen_at(&workspace, 36, 7);
+    assert!(tiny.contains("Note saved locally."), "{tiny}");
+    assert!(tiny.contains("paper to library"), "{tiny}");
 
     let quit = KeyEvent::new(KeyCode::Char('q'), KeyModifiers::CONTROL);
     assert_eq!(workspace.handle_key(quit), ControlFlow::Break(()));

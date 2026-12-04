@@ -275,7 +275,12 @@ impl Notes {
         None
     }
 
-    pub(super) fn action_at(&self, area: Rect, point: Position, membership_error: bool) -> bool {
+    pub(super) fn action_at(
+        &self,
+        area: Rect,
+        point: Position,
+        membership_error: Option<&str>,
+    ) -> bool {
         self.action(area, membership_error)
             .is_some_and(|(bounds, _)| bounds.contains(point))
     }
@@ -294,7 +299,7 @@ impl Notes {
 
         let error = self.error().or_else(|| membership_error.map(str::to_owned));
         let mut body = area;
-        if let Some((bounds, action)) = self.action(area, membership_error.is_some()) {
+        if let Some((bounds, action)) = self.action(area, membership_error) {
             frame.render_widget(action, bounds);
 
             let reserved = 1 + u16::from(error.is_some());
@@ -340,11 +345,16 @@ impl Notes {
         frame.render_widget(&*widget, body);
     }
 
-    fn action(&self, area: Rect, membership_error: bool) -> Option<(Rect, Line<'static>)> {
+    fn action(&self, area: Rect, membership_error: Option<&str>) -> Option<(Rect, Line<'static>)> {
         let draft = self.draft.as_ref()?;
-        let has_feedback = membership_error
-            || matches!(draft.save, SaveState::Failed(_) | SaveState::Recovered(_));
-        let minimum_height = if has_feedback { MIN_FEEDBACK_ROWS } else { 2 };
+        let has_feedback = matches!(draft.save, SaveState::Failed(_) | SaveState::Recovered(_));
+        let minimum_height = if let Some(message) = membership_error {
+            feedback_rows(message, area.width) + 2
+        } else if has_feedback {
+            MIN_FEEDBACK_ROWS
+        } else {
+            2
+        };
         if draft.editor.is_err() || area.is_empty() || area.height < minimum_height {
             return None;
         }
@@ -368,6 +378,13 @@ impl Notes {
         };
         Some((bounds, line))
     }
+}
+
+pub(super) fn feedback_rows(message: &str, width: u16) -> u16 {
+    Paragraph::new(message)
+        .wrap(Wrap { trim: true })
+        .line_count(width)
+        .min(usize::from(MAX_ERROR_ROWS)) as u16
 }
 
 fn error_message(error: String, area: Rect, reserved: u16) -> (Paragraph<'static>, u16) {

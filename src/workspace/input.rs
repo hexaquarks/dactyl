@@ -561,11 +561,9 @@ impl Workspace {
                     self.select_paper_side(mode);
                 } else if self.notes.visible {
                     let layout = self.workspace_layout(self.screen.get());
-                    let membership_error = view::note_error_in_side_pane(&layout, self).is_some();
-                    if self
-                        .notes
-                        .action_at(view::notes_content(area), point, membership_error)
-                    {
+                    let notice = view::note_error_in_side_pane(&layout, self);
+                    let notes_area = view::notes_content(area, notice);
+                    if self.notes.action_at(notes_area, point, notice) {
                         self.notes.toggle_preview();
                     }
                 } else if self.active_document().is_some() {

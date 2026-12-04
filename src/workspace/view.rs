@@ -327,12 +327,10 @@ fn draw_right_pane(frame: &mut Frame, layout: &WorkspaceLayout, workspace: &Work
     });
     let accepts_input = focused && !workspace.overlay_open();
     if workspace.notes.visible {
-        workspace.notes.draw(
-            frame,
-            notes_content(area),
-            accepts_input,
-            note_error_in_side_pane(layout, workspace),
-        );
+        let notice = note_error_in_side_pane(layout, workspace);
+        workspace
+            .notes
+            .draw(frame, notes_content(area, notice), accepts_input, notice);
     } else {
         workspace
             .assistant
@@ -394,13 +392,22 @@ fn right_pane_inner(workspace: &Workspace, area: Rect) -> Rect {
     }
 }
 
-pub(super) fn notes_content(area: Rect) -> Rect {
+pub(super) fn notes_content(area: Rect, notice: Option<&str>) -> Rect {
     let inner = theme::paper_side_content(paper_side_inner(area));
-    let header_rows = match inner.height {
+    let mut header_rows = match inner.height {
         0 | 1 => 0,
         2 | 3 => 1,
         _ => 2,
     };
+    if header_rows > 1
+        && let Some(notice) = notice
+    {
+        let rows_with_editor = super::notes::feedback_rows(notice, inner.width) + 1;
+        if inner.height.saturating_sub(header_rows) < rows_with_editor {
+            // Use the gap below the mode switch when the warning needs another line.
+            header_rows -= 1;
+        }
+    }
 
     below_header(inner, header_rows)
 }
@@ -656,14 +663,16 @@ fn status_message(
 
     let in_library = workspace.focus.get() == Focus::Navigation
         || (workspace.focus.get() == Focus::Content && workspace.reader.is_none());
-    let notes_need_status = !workspace.notes.visible || notes_content(layout.chat).height <= 1;
+    let side_notice = note_error_in_side_pane(layout, workspace);
+    let note_area = notes_content(layout.chat, side_notice);
+    let notes_need_status = !workspace.notes.visible || note_area.height <= 1;
     let failed_note_membership = workspace
         .reader
         .as_ref()
         .is_some_and(|reader| workspace.dashboard.note_membership_failed(&reader.paper.id));
     let note_error_is_visible = workspace.notes.visible
-        && notes_content(layout.chat).height >= super::notes::MIN_FEEDBACK_ROWS
-        && note_error_in_side_pane(layout, workspace).is_some();
+        && note_area.height >= super::notes::MIN_FEEDBACK_ROWS
+        && side_notice.is_some();
     let error = if failed_note_membership && !note_error_is_visible {
         Some(super::library::NOTE_MEMBERSHIP_ERROR.into())
     } else if notes_need_status && let Some(error) = workspace.notes.error() {

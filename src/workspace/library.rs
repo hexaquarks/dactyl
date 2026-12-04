@@ -472,12 +472,16 @@ impl Dashboard {
         self.submit_save(paper, Some(position), SaveKind::Position);
     }
 
-    pub(super) fn ensure_saved(&mut self, paper: Paper) {
-        self.submit_save(paper, None, SaveKind::Metadata);
+    pub(super) fn ensure_saved(&mut self, paper: Paper, initial_position: Option<ReadingPosition>) {
+        self.submit_save(paper, initial_position, SaveKind::Metadata);
     }
 
-    pub(super) fn ensure_saved_from_note(&mut self, paper: Paper) {
-        self.submit_save(paper, None, SaveKind::Note);
+    pub(super) fn ensure_saved_from_note(
+        &mut self,
+        paper: Paper,
+        initial_position: Option<ReadingPosition>,
+    ) {
+        self.submit_save(paper, initial_position, SaveKind::Note);
     }
 
     fn submit_save(&mut self, paper: Paper, position: Option<ReadingPosition>, kind: SaveKind) {
@@ -488,11 +492,19 @@ impl Dashboard {
             }
             return;
         }
-        if let Some(position) = position {
+        if kind == SaveKind::Position
+            && let Some(position) = position
+        {
             self.positions.entry(id.clone()).or_default().latest = position;
         }
 
-        if self.send(Request::Save { paper, position }) {
+        let request = match (kind, position) {
+            (SaveKind::Metadata | SaveKind::Note, Some(initial)) => {
+                Request::EnsureSavedAt(paper, initial)
+            }
+            _ => Request::Save { paper, position },
+        };
+        if self.send(request) {
             self.write_errors.remove(&id);
             self.pending.insert(id, kind);
         } else {

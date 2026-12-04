@@ -23,6 +23,7 @@ pub(super) enum Request {
         /// None creates membership while preserving an existing position.
         position: Option<ReadingPosition>,
     },
+    EnsureSavedAt(Paper, ReadingPosition),
     Remove(PaperId),
     CheckCachedPdf(PaperId, PathBuf),
     UpdatePosition(PaperId, ReadingPosition),
@@ -105,6 +106,10 @@ fn run(
                 };
 
                 Reply::Saved(id, result)
+            }
+            Request::EnsureSavedAt(paper, initial_position) => {
+                let id = paper.id.clone();
+                Reply::Saved(id, library.ensure_saved_at(paper, initial_position))
             }
             Request::Remove(id) => match library.remove(&id) {
                 Ok(()) => Reply::Removed(id),

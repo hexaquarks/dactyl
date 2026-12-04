@@ -111,6 +111,12 @@ pub struct Library {
     directory: PathBuf,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SaveMode {
+    Update,
+    Ensure,
+}
+
 impl Library {
     pub fn new(directory: PathBuf) -> Self {
         Self { directory }
@@ -142,24 +148,33 @@ impl Library {
     }
 
     pub fn save(&self, paper: Paper, position: ReadingPosition) -> io::Result<SavedPaper> {
-        self.save_record(paper, Some(position))
+        self.save_record(paper, position, SaveMode::Update)
     }
 
     /// Save a missing edition at page one, or return the existing record as stored on disk.
     pub fn ensure_saved(&self, paper: Paper) -> io::Result<SavedPaper> {
-        self.save_record(paper, None)
+        self.ensure_saved_at(paper, ReadingPosition::default())
+    }
+
+    pub(crate) fn ensure_saved_at(
+        &self,
+        paper: Paper,
+        initial_position: ReadingPosition,
+    ) -> io::Result<SavedPaper> {
+        self.save_record(paper, initial_position, SaveMode::Ensure)
     }
 
     fn save_record(
         &self,
         mut paper: Paper,
-        position: Option<ReadingPosition>,
+        position: ReadingPosition,
+        mode: SaveMode,
     ) -> io::Result<SavedPaper> {
         let path = self.path(&paper.id)?;
         let _lock = self.lock_writes()?;
 
         if let Some(existing) = read_optional_record(&path)? {
-            if position.is_none() {
+            if mode == SaveMode::Ensure {
                 return Ok(existing);
             }
 
@@ -172,10 +187,7 @@ impl Library {
             .categories
             .retain(|category| unique.insert(category.clone()));
 
-        let record = SavedPaper {
-            paper,
-            position: position.unwrap_or_default(),
-        };
+        let record = SavedPaper { paper, position };
         self.write_record(&path, &record)?;
 
         Ok(record)

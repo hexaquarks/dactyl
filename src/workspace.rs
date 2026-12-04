@@ -524,16 +524,27 @@ impl Workspace {
     }
 
     fn ensure_paper_membership(&mut self, paper: Paper, from_note: bool) {
+        let mut initial_position = None;
         if let Some(reader) = &mut self.reader
             && reader.paper.id == paper.id
         {
             // A frame rendered after the save must not checkpoint an older preview page.
             reader.last_presented_request = reader.position;
+
+            if self.browse.is_none() {
+                initial_position = Some(
+                    self.graphics
+                        .get_mut()
+                        .displayed_position()
+                        .unwrap_or(reader.position),
+                );
+            }
         }
         if from_note {
-            self.dashboard.ensure_saved_from_note(paper);
+            self.dashboard
+                .ensure_saved_from_note(paper, initial_position);
         } else {
-            self.dashboard.ensure_saved(paper);
+            self.dashboard.ensure_saved(paper, initial_position);
         }
     }
 
