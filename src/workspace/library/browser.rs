@@ -17,10 +17,12 @@ use crate::{
     math::render_prose,
     paper::{Paper, PaperId},
     scrollbar::{ListRows, ListScroll, Scroll, clamp_selection},
+    taxonomy::Taxonomy,
     theme,
     workspace::{
         input::move_list_selection,
         pdf_loading::{PdfLoading, Surface},
+        text::wrapped_excerpt,
     },
 };
 
@@ -287,11 +289,6 @@ fn draw_row(
 
     let paper = &entry.paper;
     let title = render_prose(&paper.title);
-    let id_and_categories = format!(
-        "{}   {}",
-        paper.id,
-        categories(paper).collect::<Vec<_>>().join(", "),
-    );
     let title_style = if active {
         Style::new().fg(theme::ACCENT).bold()
     } else {
@@ -336,10 +333,21 @@ fn draw_row(
         ..text
     };
     let metadata_color = if selected { theme::TEXT } else { theme::MUTED };
+    let labels = categories(paper)
+        .map(|code| Taxonomy::bundled().subject_label(code))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let metadata = format!("{}   {labels}", paper.id);
+    let lines = wrapped_excerpt(
+        &metadata,
+        usize::from(metadata_area.width),
+        usize::from(metadata_area.height),
+    )
+    .into_iter()
+    .map(Line::raw)
+    .collect::<Vec<_>>();
     frame.render_widget(
-        Paragraph::new(id_and_categories)
-            .style(Style::new().fg(metadata_color))
-            .wrap(Wrap { trim: true }),
+        Paragraph::new(lines).style(Style::new().fg(metadata_color)),
         metadata_area,
     );
 }

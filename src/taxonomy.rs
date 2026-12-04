@@ -1,4 +1,4 @@
-use std::{collections::HashSet, iter};
+use std::{borrow::Cow, collections::HashSet, iter, sync::LazyLock};
 
 const OFFICIAL_TAXONOMY: &str = include_str!("../data/arxiv-taxonomy.tsv");
 
@@ -22,6 +22,11 @@ pub struct Taxonomy {
 }
 
 impl Taxonomy {
+    pub(crate) fn bundled() -> &'static Self {
+        static BUNDLED: LazyLock<Taxonomy> = LazyLock::new(Taxonomy::official);
+        &BUNDLED
+    }
+
     pub fn official() -> Self {
         let mut nodes = Vec::new();
         let mut group = None;
@@ -61,6 +66,28 @@ impl Taxonomy {
 
     pub fn nodes(&self) -> &[Node] {
         &self.nodes
+    }
+
+    /// A subject displayed outside its taxonomy branch may need its group to distinguish it.
+    pub(crate) fn subject_label<'a>(&self, code: &'a str) -> Cow<'a, str> {
+        let Some((index, node)) = self
+            .nodes
+            .iter()
+            .enumerate()
+            .find(|(_, node)| node.code.eq_ignore_ascii_case(code))
+        else {
+            return Cow::Borrowed(code);
+        };
+
+        let ambiguous = self
+            .nodes
+            .iter()
+            .any(|other| other.name == node.name && other.code != node.code);
+        if ambiguous && let Some(group) = self.ancestors(index).last() {
+            return Cow::Owned(format!("{} ({})", node.name, self.nodes[group].name));
+        }
+
+        Cow::Borrowed(node.name)
     }
 
     pub fn visible(&self, expanded: &HashSet<usize>, filter: &str) -> Vec<usize> {

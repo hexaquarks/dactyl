@@ -1,4 +1,4 @@
-use std::{collections::HashSet, path::Path};
+use std::{borrow::Cow, collections::HashSet, path::Path};
 
 use crossterm::event::KeyCode;
 
@@ -23,7 +23,7 @@ impl CategoryList {
 }
 
 pub(super) struct SubjectTree {
-    taxonomy: Taxonomy,
+    taxonomy: &'static Taxonomy,
     expanded: HashSet<usize>,
     favorites: Favorites,
     all_cursor: Option<usize>,
@@ -35,7 +35,7 @@ pub(super) struct SubjectTree {
 impl Default for SubjectTree {
     fn default() -> Self {
         Self {
-            taxonomy: Taxonomy::official(),
+            taxonomy: Taxonomy::bundled(),
             expanded: HashSet::new(),
             favorites: Favorites::default(),
             all_cursor: None,
@@ -56,6 +56,10 @@ impl SubjectTree {
 
     pub(super) fn node(&self, index: usize) -> &Node {
         &self.taxonomy.nodes()[index]
+    }
+
+    pub(super) fn subject_label(&self, index: usize) -> Cow<'static, str> {
+        self.taxonomy.subject_label(self.node(index).code)
     }
 
     pub(super) fn depth(&self, index: usize) -> usize {

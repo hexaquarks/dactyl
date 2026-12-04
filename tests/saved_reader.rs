@@ -92,19 +92,19 @@ fn vim_library_keys_expand_categories_and_open_a_filtered_dashboard() {
         .save(paper, ReadingPosition::default())
         .unwrap();
     let mut workspace = profile.workspace();
-    wait_for_screen(&mut workspace, "▶  Categories");
+    wait_for_screen(&mut workspace, "≡  Categories  +");
 
     press(&mut workspace, KeyCode::Char('j'));
     press(&mut workspace, KeyCode::Char('j'));
     press(&mut workspace, KeyCode::Char('l'));
     let expanded = render_at(&workspace, 40, 12);
-    assert!(expanded.contains("▼  Categories"), "{expanded}");
-    assert!(expanded.contains("astro-ph.CO"), "{expanded}");
+    assert!(expanded.contains("≡  Categories  −"), "{expanded}");
+    assert!(expanded.contains("Cosmology and"), "{expanded}");
 
     press(&mut workspace, KeyCode::Char('h'));
     let collapsed = render_at(&workspace, 40, 12);
-    assert!(collapsed.contains("▶  Categories"), "{collapsed}");
-    assert!(!collapsed.contains("astro-ph.CO"), "{collapsed}");
+    assert!(collapsed.contains("≡  Categories  +"), "{collapsed}");
+    assert!(!collapsed.contains("Cosmology and"), "{collapsed}");
 
     press(&mut workspace, KeyCode::Char('l'));
     assert_eq!(render_at(&workspace, 40, 12), expanded);
@@ -112,7 +112,7 @@ fn vim_library_keys_expand_categories_and_open_a_filtered_dashboard() {
     press(&mut workspace, KeyCode::Enter);
     let filtered = render_at(&workspace, 40, 12);
     assert!(
-        filtered.contains("Saved papers  /  astro-ph.CO"),
+        filtered.contains("Cosmology and Nongalactic Astrophysics"),
         "{filtered}"
     );
     assert!(filtered.contains("Galaxy paper"), "{filtered}");
@@ -159,8 +159,8 @@ fn dashboard_reopens_the_saved_version_offline_with_page_and_scroll_position() {
     press(&mut workspace, KeyCode::Esc);
 
     let dashboard = render(&workspace);
-    assert!(dashboard.contains("astro-ph.GA"));
-    assert!(dashboard.contains("astro-ph.CO"));
+    assert!(dashboard.contains("Astrophysics of Galaxies"));
+    assert!(dashboard.contains("Cosmology and Nongalactic Astrophysics"));
     assert_eq!(dashboard.matches("Galaxy paper").count(), 1);
     drop(workspace);
 
@@ -252,7 +252,7 @@ fn compact_dashboard_distinguishes_versions_of_a_long_title() {
 
     let mut workspace = profile.workspace();
     press(&mut workspace, KeyCode::Tab);
-    wait_for_screen(&mut workspace, "astro-ph.GA");
+    wait_for_screen(&mut workspace, "Astrophysics of Galaxies");
 
     let first = render_at(&workspace, 40, 12);
     assert!(first.contains("2501.01234v1"), "{first}");
@@ -297,7 +297,7 @@ fn dashboard_lists_each_version_once_and_filters_cross_listed_categories() {
 
     let categories = dashboard_label(&workspace, wide, "Categories");
     click(&mut workspace, wide, categories);
-    let topic = label_in(&workspace, wide, Rect::new(0, 0, 24, 23), "astro-ph.GA");
+    let topic = label_in(&workspace, wide, Rect::new(0, 0, 24, 23), "Astrophysics of");
     click(&mut workspace, wide, topic);
     let filtered = render_at(&workspace, wide.width, wide.height);
     assert_eq!(filtered.matches("Atlas of nearby galaxies").count(), 1);
@@ -391,12 +391,12 @@ fn saved_paper_math_survives_offline_reopen_and_removal_preview() {
     let wide = Rect::new(0, 0, 132, 42);
     let branch = dashboard_label(&workspace, wide, "Categories");
     click(&mut workspace, wide, branch);
-    let category = label_in(&workspace, wide, Rect::new(0, 0, 24, 41), "astro-ph.GA");
+    let category = label_in(&workspace, wide, Rect::new(0, 0, 24, 41), "Astrophysics of");
     click(&mut workspace, wide, category);
 
     let dashboard = render_at(&workspace, wide.width, wide.height);
     assert!(
-        dashboard.contains("Saved papers  /  astro-ph.GA"),
+        dashboard.contains("Saved papers  /  Astrophysics of Galaxies"),
         "{dashboard}"
     );
     assert!(dashboard.contains(rendered_title), "{dashboard}");
@@ -523,7 +523,7 @@ fn saved_category_scrollbar_accepts_track_click_drag_wheel_and_resize() {
         .unwrap();
 
     let mut workspace = profile.workspace();
-    wait_for_screen(&mut workspace, "▶  Categories");
+    wait_for_screen(&mut workspace, "≡  Categories  +");
     let wide = Rect::new(0, 0, 112, 24);
     let sidebar = Rect::new(0, 0, 24, 23);
     let branch = label_in(&workspace, wide, sidebar, "Categories");
@@ -690,10 +690,65 @@ fn library_navigation_uses_equal_icon_space_for_sidebar_labels() {
     terminal.draw(|frame| workspace.draw(frame)).unwrap();
     let buffer = terminal.backend().buffer();
 
-    for (icon, label) in [("■", "Dashboard"), ("◉", "Discover"), ("▶", "Categories")] {
+    for (icon, label) in [("⌂", "Dashboard"), ("⌕", "Discover"), ("≡", "Categories")] {
+        assert_eq!(ratatui::text::Span::raw(icon).width(), 1);
         let label_point = label_in(&workspace, screen, sidebar, label);
         assert_eq!(buffer[(label_point.x - 3, label_point.y)].symbol(), icon);
     }
+}
+
+#[test]
+fn cross_listed_subjects_keep_names_and_click_targets_in_a_compact_library() {
+    let profile = TestProfile::new();
+    let mut paper = profile.paper("Cross-listed paper", 1);
+    paper.categories = vec![
+        "cs.CE".into(),
+        "cs.LG".into(),
+        "stat.ML".into(),
+        "future.XY".into(),
+    ];
+
+    let library = Library::new(profile.library_dir());
+    library.save(paper, ReadingPosition::default()).unwrap();
+    let mut workspace = profile.workspace();
+    wait_for_screen(&mut workspace, "≡  Categories  +");
+    let wide = render_at(&workspace, 200, 28);
+    assert!(
+        wide.contains("Computational Engineering, Finance, and Science"),
+        "{wide}"
+    );
+    assert!(
+        wide.contains("Machine Learning (Computer Science)"),
+        "{wide}"
+    );
+    assert!(wide.contains("Machine Learning (Statistics)"), "{wide}");
+    assert!(wide.contains("future.XY"), "{wide}");
+    assert!(!wide.contains("cs.CE"), "{wide}");
+
+    let compact = Rect::new(0, 0, 36, 18);
+    let categories = label_in(&workspace, compact, compact, "Categories");
+    click(&mut workspace, compact, categories);
+    let start = label_in(&workspace, compact, compact, "Computational Engineering,");
+    let continuation = label_in(&workspace, compact, compact, "Finance, and Science");
+    assert_eq!(continuation.x, start.x);
+    assert!(continuation.y > start.y);
+    click(&mut workspace, compact, continuation);
+
+    let filtered = render_at(&workspace, compact.width, compact.height);
+    assert!(
+        filtered.contains("Computational Engineering,"),
+        "{filtered}"
+    );
+    assert!(filtered.contains("Finance, and Science"), "{filtered}");
+    assert_eq!(
+        filtered.matches("Cross-listed paper").count(),
+        1,
+        "{filtered}"
+    );
+    assert_eq!(
+        library.load().unwrap().entries()[0].paper.categories,
+        ["cs.CE", "cs.LG", "stat.ML", "future.XY"]
+    );
 }
 
 #[test]
@@ -738,12 +793,15 @@ fn library_subtitles_share_selection_and_click_targets_with_their_labels() {
         press(&mut workspace, KeyCode::Esc);
 
         click(&mut workspace, screen, topics);
-        let first_subject = label_in(&workspace, screen, sidebar, "astro-ph.CO");
+        let first_subject = label_in(&workspace, screen, sidebar, "Cosmology and");
         assert_eq!(first_subject.y, topics.y + 1);
 
-        let galaxies = label_in(&workspace, screen, sidebar, "astro-ph.GA");
+        let galaxies = label_in(&workspace, screen, sidebar, "Astrophysics of");
         click(&mut workspace, screen, galaxies);
-        assert!(render_at(&workspace, width, height).contains("Saved papers  /  astro-ph.GA"));
+        assert!(
+            render_at(&workspace, width, height)
+                .contains("Saved papers  /  Astrophysics of Galaxies")
+        );
     }
 }
 
@@ -751,9 +809,9 @@ fn library_subtitles_share_selection_and_click_targets_with_their_labels() {
 fn short_sidebar_expansion_leaves_room_for_the_first_subject() {
     let profile = TestProfile::new();
     for (width, height, first_subject) in [
-        (48, 14, "astro-ph.CO"),
-        (12, 14, "astro-ph.C"),
-        (12, 15, "astro-ph.C"),
+        (48, 14, "Cosmology and"),
+        (12, 14, "Cosmology"),
+        (12, 15, "Cosmology"),
     ] {
         let mut workspace = saved_dashboard(&profile, &["Atlas"]);
         press(&mut workspace, KeyCode::Tab);
@@ -791,7 +849,7 @@ fn short_library_keeps_all_destinations_reachable_with_single_line_entries() {
     press(&mut workspace, KeyCode::Down);
     press(&mut workspace, KeyCode::Down);
     let expanded = render_at(&workspace, screen.width, screen.height);
-    assert!(expanded.contains("astro-ph.GA"), "{expanded}");
+    assert!(expanded.contains("Astrophysics"), "{expanded}");
 }
 
 #[test]
@@ -820,7 +878,7 @@ fn resized_sidebar_shows_the_complete_categories_label() {
     let sidebar = Rect::new(0, 0, narrow_divider.x, screen.height - 1);
     let category = label_in(&workspace, screen, sidebar, "Categories");
     click(&mut workspace, screen, category);
-    assert!(render_at(&workspace, screen.width, screen.height).contains("astro-ph.GA"));
+    assert!(render_at(&workspace, screen.width, screen.height).contains("Astrophysics"));
 }
 
 #[test]
@@ -888,7 +946,7 @@ fn remove_from_library_confirms_the_selected_version_and_preserves_the_other_ver
     drop(workspace);
     let mut workspace = profile.workspace();
     press(&mut workspace, KeyCode::Tab);
-    wait_for_screen(&mut workspace, "astro-ph.GA");
+    wait_for_screen(&mut workspace, "Astrophysics of Galaxies");
     let second = dashboard_label(&workspace, wide, "2501.01234v2");
     click(&mut workspace, wide, second);
 
@@ -899,7 +957,7 @@ fn remove_from_library_confirms_the_selected_version_and_preserves_the_other_ver
 
     let mut restarted = profile.workspace();
     press(&mut restarted, KeyCode::Tab);
-    wait_for_screen(&mut restarted, "astro-ph.GA");
+    wait_for_screen(&mut restarted, "Astrophysics of Galaxies");
     let list = render(&restarted);
     assert!(!list.contains("2501.01234v2"));
     assert_eq!(list.matches("2501.01234v1").count(), 1);
@@ -988,7 +1046,7 @@ fn saved_dashboard(profile: &TestProfile, titles: &[&str]) -> Workspace {
 
     let mut workspace = profile.workspace();
     press(&mut workspace, KeyCode::Tab);
-    wait_for_screen(&mut workspace, "astro-ph.GA");
+    wait_for_screen(&mut workspace, "Astrophysics of Galaxies");
     workspace
 }
 

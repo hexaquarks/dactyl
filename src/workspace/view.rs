@@ -6,13 +6,17 @@ use ratatui::{
     widgets::{Block, Borders, Paragraph, Wrap},
 };
 
-use crate::theme::{self, ACCENT, MUTED};
+use crate::{
+    taxonomy::Taxonomy,
+    theme::{self, ACCENT, MUTED},
+};
 
 use super::{
     Focus, PaneSizes, Workspace, discovery,
     keybindings::Prefix,
     library,
     pane_navigation::{MIN_CHAT_HEIGHT, MIN_CHAT_WIDTH, MIN_PANE_WIDTH, clamp_split_size},
+    text::wrapped_excerpt,
 };
 
 const MULTIPANE_WIDTH: u16 = 100;
@@ -285,16 +289,7 @@ fn draw_paper(frame: &mut Frame, layout: &WorkspaceLayout, workspace: &Workspace
             &workspace.pdf_loading,
         );
     } else {
-        let title = workspace
-            .dashboard
-            .subject()
-            .map(|subject| format!("{}  /  {subject}", library::TITLE));
-        let content = draw_title(
-            frame,
-            inner,
-            title.as_deref().unwrap_or(library::TITLE),
-            focused,
-        );
+        let content = draw_dashboard_title(frame, inner, workspace.dashboard.subject(), focused);
         workspace.dashboard.draw(
             frame,
             content,
@@ -386,30 +381,55 @@ pub(super) fn chat_pane_content(workspace: &Workspace, area: Rect) -> Rect {
     }
 }
 
-fn draw_title(frame: &mut Frame, area: Rect, title: &str, focused: bool) -> Rect {
+fn draw_dashboard_title(
+    frame: &mut Frame,
+    area: Rect,
+    subject: Option<&str>,
+    focused: bool,
+) -> Rect {
     if area.height <= 1 {
         return area;
     }
 
-    let padded = if usize::from(area.width) >= title.len() + 2 * usize::from(theme::PANEL_PADDING) {
+    let label = subject.map(|code| Taxonomy::bundled().subject_label(code));
+    let title = label.as_ref().map_or_else(
+        || library::TITLE.to_owned(),
+        |label| format!("{}  /  {label}", library::TITLE),
+    );
+    let title_width = Line::raw(&title).width();
+    let padded = if usize::from(area.width) >= title_width + 2 * usize::from(theme::PANEL_PADDING) {
         area.inner(Margin::new(theme::PANEL_PADDING, 0))
     } else {
         area
     };
+    let width = usize::from(padded.width);
+    let title_capacity = usize::from(area.height - 1);
+    let lines = if let Some(label) = label
+        && title_width > width
+    {
+        let mut lines = Vec::new();
+        if title_capacity > 1 {
+            lines.extend(wrapped_excerpt(library::TITLE, width, 1));
+        }
+
+        lines.extend(wrapped_excerpt(&label, width, title_capacity - lines.len()));
+        lines
+    } else {
+        wrapped_excerpt(&title, width, 1)
+    };
+    let title_rows = lines.len() as u16;
     let title_area = Rect {
-        height: padded.height.min(1),
+        height: title_rows,
         ..padded
     };
+    let lines = lines.into_iter().map(Line::raw).collect::<Vec<_>>();
     frame.render_widget(
-        Paragraph::new(title).style(theme::pane_title(focused)),
+        Paragraph::new(lines).style(theme::pane_title(focused)),
         title_area,
     );
-    let header_rows = if area.height >= MIN_DASHBOARD_HEIGHT_WITH_GUTTER {
-        2
-    } else {
-        1
-    };
-    below_header(area, header_rows)
+
+    let gap = u16::from(area.height - title_rows + 1 >= MIN_DASHBOARD_HEIGHT_WITH_GUTTER);
+    below_header(area, title_rows + gap)
 }
 
 pub(super) fn draw_empty_state(frame: &mut Frame, area: Rect, message: &str) {

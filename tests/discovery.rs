@@ -429,7 +429,7 @@ fn s1_navigating_the_tree_loads_recent_galaxy_papers() {
     let request = browse_galaxies(&mut workspace);
     let loading = render(&workspace, 120, 26);
     assert!(loading.contains("Astrophysics of Galaxies"));
-    assert!(loading.contains("astro-ph.GA"));
+    assert!(!loading.contains("astro-ph.GA"));
     assert!(loading.contains("Loading"));
     assert_eq!(parameter(&request, "sortBy"), "submittedDate");
 
@@ -550,7 +550,7 @@ fn selecting_an_open_library_paper_returns_to_its_discover_result() {
     loop {
         workspace.poll();
         let screen = render(&workspace, 120, 26);
-        if screen.contains("▶  Categories") {
+        if screen.contains("≡  Categories  +") {
             break;
         }
 
@@ -689,7 +689,7 @@ fn s2_global_and_scoped_search_keep_the_scope_and_ignore_a_stale_response() {
 
     let empty = render(&workspace, 120, 26);
     assert!(empty.contains("No papers found"));
-    assert!(empty.contains("astro-ph.GA"));
+    assert!(empty.contains("Astrophysics of Galaxies"));
     assert!(empty.contains("galaxy formation"));
     assert!(workspace.selected_paper().is_none());
 
@@ -879,22 +879,31 @@ fn papers_show_the_current_position_and_keep_two_records_visible_at_55_columns()
 }
 
 #[test]
-fn focused_subject_shows_its_code_before_activation() {
+fn focused_subject_shows_its_full_name_before_activation() {
     let mut workspace = Workspace::default();
     focus_galaxies(&mut workspace);
 
-    for (width, height) in [(100, 28), (55, 15)] {
-        let screen = render(&workspace, width, height);
-        assert!(screen.contains("Categories  astro-ph.GA"), "{screen}");
-        assert!(!screen.contains("astro-ph.CO"), "{screen}");
+    let compact = render(&workspace, 55, 15);
+    assert!(compact.contains("Astrophysics of Galaxies"), "{compact}");
+    assert!(!compact.contains("astro-ph.GA"), "{compact}");
+
+    let mut terminal = Terminal::new(TestBackend::new(100, 28)).unwrap();
+    for part in ["Astrophysics of", "Galaxies"] {
+        let position = find_label_after_draw(&workspace, &mut terminal, part);
+        assert_eq!(
+            terminal.backend().buffer()[position].bg,
+            dactyl::theme::SELECTION
+        );
     }
 
     assert!(workspace.take_discovery_update().is_none());
     press(&mut workspace, KeyCode::Up);
 
-    let screen = render(&workspace, 100, 28);
-    assert!(screen.contains("Categories  astro-ph.EP"), "{screen}");
-    assert!(!screen.contains("astro-ph.GA"), "{screen}");
+    let position = find_label_after_draw(&workspace, &mut terminal, "Planetary");
+    assert_eq!(
+        terminal.backend().buffer()[position].bg,
+        dactyl::theme::SELECTION
+    );
 }
 
 #[test]
@@ -909,7 +918,10 @@ fn search_keeps_the_effective_scope_visible_while_the_draft_scrolls() {
         "a long query about the formation of galaxies with visible tail",
     );
     let scoped = render(&workspace, 55, 15);
-    assert!(scoped.contains("Query [astro-ph.GA]"), "{scoped}");
+    assert!(
+        scoped.contains("Query [Astrophysics of Galaxies]"),
+        "{scoped}"
+    );
     assert!(scoped.contains("visible tail"), "{scoped}");
 
     press(&mut workspace, KeyCode::Esc);
@@ -919,6 +931,44 @@ fn search_keeps_the_effective_scope_visible_while_the_draft_scrolls() {
 
     let global = render(&workspace, 55, 15);
     assert!(global.contains("Query [All arXiv]"), "{global}");
+}
+
+#[test]
+fn compact_search_distinguishes_favorites_with_the_same_subject_name() {
+    let profile = tempfile::tempdir().unwrap();
+    let library = profile.path().join("library");
+    let settings = library.join("workspace");
+    std::fs::create_dir_all(&settings).unwrap();
+    std::fs::write(
+        settings.join("discover-favorites.json"),
+        r#"["cs.LG", "stat.ML"]"#,
+    )
+    .unwrap();
+
+    for (next, code, group) in [
+        (false, "cs.LG", "Computer Science"),
+        (true, "stat.ML", "Statistics"),
+    ] {
+        let mut workspace =
+            Workspace::with_profile(library.clone(), profile.path().join("pdf")).unwrap();
+        open_shortcut(&mut workspace);
+        press(&mut workspace, KeyCode::Char('v'));
+        if next {
+            press(&mut workspace, KeyCode::Down);
+        }
+        press(&mut workspace, KeyCode::Enter);
+        let request = workspace.take_discovery_update().unwrap();
+        assert_eq!(parameter(&request, "search_query"), format!("cat:{code}"));
+        complete(&mut workspace, request, PAPERS);
+
+        press(&mut workspace, KeyCode::Char('/'));
+        type_text(&mut workspace, "a long query with a visible tail");
+        let editing = render(&workspace, 28, 18);
+        assert!(editing.contains("Machine Learning"), "{editing}");
+        assert!(editing.contains(group), "{editing}");
+        assert!(editing.contains("visible tail"), "{editing}");
+        assert!(!editing.contains(code), "{editing}");
+    }
 }
 
 #[test]
@@ -1231,7 +1281,7 @@ fn picker_vim_movement_matches_arrows_and_restores_paper_focus() {
     press(&mut workspace, KeyCode::Tab);
     press(&mut workspace, KeyCode::Char('k'));
     let categories = render(&workspace, 55, 15);
-    assert!(categories.contains("astro-ph.EP"), "{categories}");
+    assert!(categories.contains("Earth and Planetary"), "{categories}");
 
     press(&mut workspace, KeyCode::BackTab);
     let papers = render(&workspace, 55, 15);
@@ -1248,7 +1298,7 @@ fn vim_category_keys_expand_branches_and_return_to_the_parent() {
     press(&mut workspace, KeyCode::Char('l'));
     press(&mut workspace, KeyCode::Char('j'));
     let child = render(&workspace, 55, 15);
-    assert!(child.contains("Categories  cs.AI"), "{child}");
+    assert!(!child.contains("cs.AI"), "{child}");
     assert!(child.contains("Artificial Intelligence"), "{child}");
 
     press(&mut workspace, KeyCode::Char('h'));
@@ -1355,7 +1405,7 @@ fn discover_control_gaps_keep_the_first_records_and_preview_aligned() {
 
         let buffer = terminal.backend().buffer();
         let feed = find_label(buffer, "Recent");
-        let scope = find_label(buffer, "Astrophysics of Galaxies (astro-ph.GA)");
+        let scope = find_label(buffer, "Astrophysics of Galaxies");
         let first = find_label(buffer, "Galaxies & their neighbors");
         assert_eq!(scope.y, feed.y + 2);
         assert_eq!(first.y, scope.y + 1);
@@ -2037,7 +2087,8 @@ fn discover_star_click_and_wheel_keep_wrapped_subject_hit_targets_separate() {
         MouseEventKind::ScrollDown
     ));
     assert!(workspace.take_discovery_update().is_none());
-    assert!(render(&workspace, 24, 15).contains("Categories  cs.AI"));
+    let selected = find_label_after_draw(&workspace, &mut terminal, "Artificial");
+    assert_eq!(terminal.backend().buffer()[selected].bg, theme::SELECTION);
 
     assert!(send_mouse(
         &mut workspace,
