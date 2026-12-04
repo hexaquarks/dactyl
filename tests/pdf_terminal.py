@@ -1,4 +1,7 @@
-"""Drive the reader in a PTY and check the pixels sent over the Kitty protocol."""
+"""Drive the reader in a PTY and check the pixels sent over the Kitty protocol.
+
+For release checks, pass --release followed by the flags from pdf_pixel_smoke.py --help.
+"""
 
 import base64
 from contextlib import contextmanager
@@ -42,10 +45,10 @@ SEAM_ROW = 78
 FOCUS_PDF = b"\x18p"
 
 
-def build_fixture_runner(directory, discovery_feed=None):
+def build_fixture_runner(directory, discovery_feed=None, *, source_root=ROOT, target=None):
     # Run the production event loop with an isolated library and PDF cache.
     name = "dactyl-pdf-terminal-fixture"
-    source = (ROOT / "src/main.rs").read_text()
+    source = (source_root / "src/main.rs").read_text()
     local = "let mut workspace = Workspace::local()?;"
     isolated = """let profile = std::path::PathBuf::from(std::env::args_os().nth(1).unwrap());
     let mut workspace = Workspace::with_profile(profile.join("library"), profile.join("pdf"))?;"""
@@ -78,14 +81,15 @@ name = "{name}"
 path = "main.rs"
 
 [dependencies]
-dactyl = {{ path = {json.dumps(str(ROOT))} }}
+dactyl = {{ path = {json.dumps(str(source_root))} }}
 crossterm = "0.29"
 ratatui = {{ version = "0.30.2", default-features = false, features = ["crossterm_0_29"] }}
 signal-hook = {{ version = "0.3", default-features = false }}
 zeroize = "1"
 """)
-    shutil.copyfile(ROOT / "Cargo.lock", directory / "Cargo.lock")
-    target = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")).resolve()
+    shutil.copyfile(source_root / "Cargo.lock", directory / "Cargo.lock")
+    if target is None:
+        target = Path(os.environ.get("CARGO_TARGET_DIR", source_root / "target")).resolve()
     subprocess.run(
         ["cargo", "build", "--release", "--offline", "--manifest-path", str(directory / "Cargo.toml"),
          "--target-dir", str(target)],
@@ -1006,6 +1010,12 @@ def assert_tmux_passthrough(base, setting, inherited, pane="graphics:0.0"):
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["--release"]:
+        result = subprocess.run(
+            [sys.executable, ROOT / "tests/pdf_pixel_smoke.py", *sys.argv[2:]],
+        )
+        sys.exit(result.returncode)
+
     from nested_reader_terminal import test_nested_herdr_retains_visible_pdf_pixels
 
     nested_smoke = test_nested_herdr_retains_visible_pdf_pixels
