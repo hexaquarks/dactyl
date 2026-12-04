@@ -307,8 +307,17 @@ impl Dashboard {
             return Some("Load failed");
         }
 
-        let no_matches = self.browser.counts().0 == 0;
-        (no_matches && self.saved.unreadable_records() > 0).then_some("Unreadable saved records")
+        if self.saved.unreadable_records() == 0 {
+            return None;
+        }
+
+        if self.browser.counts().0 == 0 {
+            return Some("Unreadable saved records");
+        }
+
+        // Filter scope can leave only one list row. Keep it and fit the warning beside Open and Retry.
+        let has_filter_scope = self.searching() || *self.browser.filters() != Filters::default();
+        has_filter_scope.then_some("Bad records")
     }
 
     fn draw_controls(&self, frame: &mut Frame, area: Rect, controls: &[(KeyCode, &str, &str)]) {

@@ -540,6 +540,57 @@ fn open_and_retry_remain_clickable_at_36_columns_with_an_unreadable_record() {
 }
 
 #[test]
+fn a_filtered_result_keeps_the_unreadable_warning_and_actions_at_36_columns() {
+    let profile = TestProfile::new();
+    let mut workspace = saved_dashboard(&profile, &["Atlas", "Binary stars"]);
+    let malformed = profile.library_dir().join("broken.json");
+    fs::write(&malformed, "{").unwrap();
+    let screen = Rect::new(0, 0, 36, 7);
+    let footer = Rect::new(0, screen.height - 1, screen.width, 1);
+    let edition = "2501.01234v2";
+
+    let _ = workspace.handle_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL));
+    press(&mut workspace, KeyCode::Char('r'));
+    press(&mut workspace, KeyCode::Enter);
+    wait_for_screen(&mut workspace, "Unreadable saved records");
+
+    press(&mut workspace, KeyCode::Char('/'));
+    assert!(workspace.handle_paste(edition.into()));
+    press(&mut workspace, KeyCode::Enter);
+    press(&mut workspace, KeyCode::Char('f'));
+    press(&mut workspace, KeyCode::Down);
+    press(&mut workspace, KeyCode::Enter);
+
+    let warning = "Bad records";
+    let filtered = render_at(&workspace, screen.width, screen.height);
+    for label in ["1 of 2", "astro-ph.CO", edition, "Enter  Open", warning] {
+        assert!(filtered.contains(label), "{filtered}");
+    }
+    assert_eq!(filtered.matches("Retry").count(), 1, "{filtered}");
+
+    let open = label_in(&workspace, screen, footer, "Open");
+    click(&mut workspace, screen, open);
+    wait_for_screen(&mut workspace, PAGE_ONE);
+    assert_eq!(
+        workspace.active_document().unwrap().0.id.to_string(),
+        edition
+    );
+
+    press(&mut workspace, KeyCode::Esc);
+    wait_until_screen_at(&mut workspace, screen.width, screen.height, |screen| {
+        screen.contains("1 of 2") && screen.contains(warning) && screen.contains("Retry")
+    });
+
+    fs::remove_file(malformed).unwrap();
+    let retry = label_in(&workspace, screen, footer, "Retry");
+    click(&mut workspace, screen, retry);
+    wait_until_screen_at(&mut workspace, screen.width, screen.height, |screen| {
+        screen.contains("1 of 2") && screen.contains("Enter  Open") && !screen.contains(warning)
+    });
+    assert_selected(&workspace, screen, "Binary");
+}
+
+#[test]
 fn filtered_empty_library_shows_the_unreadable_warning_and_one_retry() {
     for (width, height) in [(160, 44), (55, 13), (36, 7)] {
         let profile = TestProfile::new();
