@@ -1,0 +1,146 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde::{Deserialize, Serialize};
+use time::OffsetDateTime;
+use uuid::Uuid;
+
+use crate::{
+    arxiv::{CoverageCompletion, CoverageRequest, CoverageResult},
+    paper::Paper,
+};
+
+#[derive(Default, Deserialize, Serialize)]
+pub struct InboxState {
+    follows: BTreeMap<String, Follow>,
+    events: BTreeMap<String, InboxEvent>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct Follow {
+    id: Uuid,
+    followed_at: OffsetDateTime,
+    checkpoint: Option<OffsetDateTime>,
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct InboxEvent {
+    pub paper: Paper,
+    pub subjects: BTreeSet<String>,
+    pub observed_at: OffsetDateTime,
+    pub read_state: ReadState,
+}
+
+#[derive(Clone, Copy, Deserialize, Eq, PartialEq, Serialize)]
+pub enum ReadState {
+    Baseline,
+    Unread,
+    Read,
+}
+
+impl InboxEvent {
+    pub fn is_read(&self) -> bool {
+        self.read_state != ReadState::Unread
+    }
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub enum RefreshStatus {
+    Complete,
+    Limited(String),
+    Failed(String),
+    Stale,
+}
+
+impl InboxState {
+    pub fn follow(&mut self, subject: &str, followed_at: OffsetDateTime) {
+        self.follows
+            .entry(subject.to_owned())
+            .or_insert_with(|| Follow {
+                id: Uuid::new_v4(),
+                followed_at,
+                checkpoint: None,
+            });
+    }
+
+    pub fn unfollow(&mut self, subject: &str) {
+        self.follows.remove(subject);
+    }
+
+    pub fn checkpoint(&self, subject: &str) -> Option<OffsetDateTime> {
+        self.follows.get(subject)?.checkpoint
+    }
+
+    pub fn events(&self) -> &BTreeMap<String, InboxEvent> {
+        &self.events
+    }
+
+    pub fn refresh_request(
+        &self,
+        subject: &str,
+        through: OffsetDateTime,
+    ) -> Option<CoverageRequest> {
+        let follow = self.follows.get(subject)?;
+        let previous = follow.checkpoint.unwrap_or(follow.followed_at);
+        if through < previous || follow.checkpoint == Some(through) {
+            return None;
+        }
+
+        Some(CoverageRequest {
+            subject: subject.to_owned(),
+            follow_id: follow.id,
+            followed_at: follow.followed_at,
+            checkpoint: follow.checkpoint,
+            through,
+        })
+    }
+
+    pub fn apply(
+        &mut self,
+        completion: CoverageCompletion,
+        observed_at: OffsetDateTime,
+    ) -> RefreshStatus {
+        let CoverageCompletion { request, result } = completion;
+        let Some(follow) = self.follows.get_mut(&request.subject) else {
+            return RefreshStatus::Stale;
+        };
+
+        // A refollow creates a new identity even if both actions share a clock tick.
+        if follow.id != request.follow_id || follow.checkpoint != request.checkpoint {
+            return RefreshStatus::Stale;
+        }
+
+        let papers = match result {
+            CoverageResult::Complete(papers) => papers,
+            CoverageResult::Limited { reason } => return RefreshStatus::Limited(reason),
+            CoverageResult::Failed(reason) => return RefreshStatus::Failed(reason),
+        };
+
+        for paper in papers {
+            let submitted_after_follow = paper
+                .published_at
+                .is_some_and(|date| date > follow.followed_at);
+            let event = self
+                .events
+                .entry(paper.id.arxiv_id().to_owned())
+                .or_insert_with(|| InboxEvent {
+                    paper,
+                    subjects: BTreeSet::new(),
+                    observed_at,
+                    read_state: ReadState::Baseline,
+                });
+
+            let new_match = event.subjects.insert(request.subject.clone());
+            // The API can index an older submission after a complete baseline.
+            let appeared_after_baseline = follow.checkpoint.is_some() && new_match;
+            let is_new = submitted_after_follow || appeared_after_baseline;
+
+            if is_new && event.read_state == ReadState::Baseline {
+                event.read_state = ReadState::Unread;
+            }
+        }
+
+        follow.checkpoint = Some(request.through);
+
+        RefreshStatus::Complete
+    }
+}

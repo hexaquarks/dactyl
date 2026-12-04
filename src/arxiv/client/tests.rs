@@ -484,3 +484,6 @@ fn submit_ranked(client: &Client, category: Option<&str>) {
         })
         .unwrap();
 }
+
+#[path = "inbox_tests.rs"]
+mod inbox_tests;

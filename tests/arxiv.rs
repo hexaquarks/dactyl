@@ -112,3 +112,32 @@ fn an_atom_error_entry_exposes_the_api_message() {
         "arXiv rejected the query: Invalid search query"
     );
 }
+
+#[test]
+fn inbox_atom_pages_expose_the_result_set_bounds() {
+    let xml = paging_metadata(24, 31);
+
+    let page = dactyl::arxiv::parse_search_page(&xml).unwrap();
+
+    assert_eq!(page.start, 24);
+    assert_eq!(page.total, 31);
+    assert_eq!(page.papers.len(), 2);
+}
+
+#[test]
+fn inbox_atom_requires_paging_metadata_even_when_discover_can_read_the_feed() {
+    let xml = include_str!("fixtures/arxiv/papers.xml");
+
+    assert_eq!(parse_feed(xml).unwrap().len(), 2);
+    assert!(dactyl::arxiv::parse_search_page(xml).is_err());
+}
+
+fn paging_metadata(start: usize, total: usize) -> String {
+    let xml = include_str!("fixtures/arxiv/papers.xml");
+    let metadata = format!(
+        r#"<os:startIndex xmlns:os="http://a9.com/-/spec/opensearch/1.1/">{start}</os:startIndex>
+<os:totalResults xmlns:os="http://a9.com/-/spec/opensearch/1.1/">{total}</os:totalResults>"#
+    );
+
+    xml.replace("</feed>", &format!("{metadata}</feed>"))
+}

@@ -198,6 +198,35 @@ impl Query {
     }
 }
 
+pub(super) fn coverage_page_url(
+    endpoint: &Url,
+    subject: &str,
+    start_minute: OffsetDateTime,
+    end_minute: OffsetDateTime,
+    offset: usize,
+) -> Url {
+    let start = compact_minute(start_minute);
+    let end = compact_minute(end_minute);
+    let expression = format!("cat:{subject} AND submittedDate:[{start} TO {end}]");
+
+    let mut url = endpoint.clone();
+    url.query_pairs_mut()
+        .append_pair("search_query", &expression)
+        .append_pair("sortBy", "submittedDate")
+        .append_pair("sortOrder", "descending")
+        .append_pair("start", &offset.to_string())
+        .append_pair("max_results", &MAX_RESULTS.to_string());
+
+    url
+}
+
+fn compact_minute(utc: OffsetDateTime) -> String {
+    let date = compact_date(utc.date());
+    let (hour, minute, _) = utc.time().as_hms();
+
+    format!("{date}{hour:02}{minute:02}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

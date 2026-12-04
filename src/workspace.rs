@@ -1,6 +1,7 @@
 mod actions;
 mod confirmation;
 mod discovery;
+pub mod inbox;
 mod input;
 mod keybindings;
 mod library;

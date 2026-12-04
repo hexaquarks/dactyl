@@ -1,4 +1,5 @@
 use std::{
+    collections::VecDeque,
     io,
     sync::{Mutex, mpsc},
     thread,
@@ -10,7 +11,9 @@ use reqwest::{StatusCode, Url, blocking::Client as HttpClient, redirect::Policy,
 use crate::paper::Paper;
 
 use super::{
-    Feed, FeedError, Query, announcements, parse_feed,
+    CoverageCompletion, CoverageRequest, CoverageResult, Feed, FeedError, Query, announcements,
+    coverage::CoverageJob,
+    parse_feed, parse_search_page,
     query::MAX_RESULTS,
     ranking::{DAILY_PAPERS_ENDPOINT, Ranking},
 };
@@ -43,8 +46,9 @@ pub enum FeedResults {
 }
 
 pub struct Client {
-    updates: mpsc::Sender<Request>,
+    updates: mpsc::Sender<Work>,
     completions: mpsc::Receiver<Completion>,
+    coverage_completions: mpsc::Receiver<CoverageCompletion>,
 }
 
 impl Client {
@@ -58,7 +62,23 @@ impl Client {
     }
 
     pub fn submit(&self, request: Request) -> Result<(), mpsc::SendError<Request>> {
-        self.updates.send(request)
+        self.updates.send(Work::Discover(request)).map_err(|error| {
+            let Work::Discover(request) = error.0 else {
+                unreachable!("send error returns the discovery request");
+            };
+
+            mpsc::SendError(request)
+        })
+    }
+
+    pub fn submit_coverage(&self, request: CoverageRequest) -> io::Result<()> {
+        self.updates
+            .send(Work::Coverage(request))
+            .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "arXiv worker has stopped"))
+    }
+
+    pub fn try_coverage_completion(&self) -> Option<CoverageCompletion> {
+        self.coverage_completions.try_recv().ok()
     }
 
     pub fn try_completion(&self) -> Option<Completion> {
@@ -72,7 +92,12 @@ impl Client {
         rate_limit: &'static Mutex<Option<Instant>>,
     ) -> io::Result<Self> {
         let (updates, incoming) = mpsc::channel();
-        let (outgoing, completions) = mpsc::channel();
+        let (discovery, completions) = mpsc::channel();
+        let (coverage, coverage_completions) = mpsc::channel();
+        let outgoing = Outgoing {
+            discovery,
+            coverage,
+        };
 
         thread::Builder::new()
             .name("arxiv-discovery".into())
@@ -90,90 +115,219 @@ impl Client {
         Ok(Self {
             updates,
             completions,
+            coverage_completions,
         })
     }
 }
 
+enum Work {
+    Discover(Request),
+    Coverage(CoverageRequest),
+}
+
+struct Outgoing {
+    discovery: mpsc::Sender<Completion>,
+    coverage: mpsc::Sender<CoverageCompletion>,
+}
+
+struct WorkQueue {
+    incoming: mpsc::Receiver<Work>,
+    discovery: Option<Request>,
+    coverage: VecDeque<CoverageJob>,
+}
+
+impl WorkQueue {
+    fn new(incoming: mpsc::Receiver<Work>) -> Self {
+        Self {
+            incoming,
+            discovery: None,
+            coverage: VecDeque::new(),
+        }
+    }
+
+    fn receive(&mut self) -> bool {
+        while self.discovery.is_none() && self.coverage.is_empty() {
+            let Ok(work) = self.incoming.recv() else {
+                return false;
+            };
+
+            self.push(work);
+        }
+
+        true
+    }
+
+    fn push(&mut self, work: Work) {
+        match work {
+            Work::Discover(request) => {
+                self.discovery = request.query.is_some().then_some(request);
+            }
+            Work::Coverage(request) => {
+                if !self
+                    .coverage
+                    .iter()
+                    .any(|job| job.request.same_check(&request))
+                {
+                    self.coverage.push_back(CoverageJob::new(request));
+                }
+            }
+        }
+    }
+
+    fn read_updates(&mut self, wait: Duration, interrupt_discovery: bool) -> bool {
+        let deadline = Instant::now() + wait;
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            match self.incoming.recv_timeout(remaining) {
+                Ok(work) => {
+                    let supersedes = interrupt_discovery && matches!(&work, Work::Discover(_));
+                    self.push(work);
+                    if supersedes {
+                        return true;
+                    }
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => return true,
+                Err(mpsc::RecvTimeoutError::Timeout) => return false,
+            }
+        }
+    }
+}
+
 fn run(
-    incoming: mpsc::Receiver<Request>,
-    outgoing: mpsc::Sender<Completion>,
+    incoming: mpsc::Receiver<Work>,
+    outgoing: Outgoing,
     endpoint: Url,
     announcements: Url,
     daily_papers: Url,
     rate_limit: &Mutex<Option<Instant>>,
 ) {
-    let http = HttpClient::builder()
+    let http = build_http();
+    let mut queue = WorkQueue::new(incoming);
+
+    while queue.receive() {
+        // Keep only one legacy request in flight across clients. Accept priority work during the wait.
+        let mut last_start = rate_limit.lock().unwrap_or_else(|error| error.into_inner());
+        if queue.read_updates(until_next_request(*last_start), false) {
+            return;
+        }
+
+        if let Some(request) = queue.discovery.take() {
+            let completion = check_discovery(
+                request,
+                &http,
+                &endpoint,
+                &announcements,
+                &daily_papers,
+                &mut last_start,
+                |wait| queue.read_updates(wait, true),
+            );
+            if let Some(completion) = completion
+                && outgoing.discovery.send(completion).is_err()
+            {
+                return;
+            }
+        } else if let Some(completion) =
+            check_coverage(&mut queue, &http, &endpoint, &mut last_start)
+            && outgoing.coverage.send(completion).is_err()
+        {
+            return;
+        }
+    }
+}
+
+fn check_discovery(
+    request: Request,
+    http: &Result<HttpClient, reqwest::Error>,
+    endpoint: &Url,
+    announcements: &Url,
+    daily_papers: &Url,
+    last_start: &mut Option<Instant>,
+    mut superseded: impl FnMut(Duration) -> bool,
+) -> Option<Completion> {
+    let query = request.query?;
+    let outcome = match http {
+        Ok(http) => discover(
+            http,
+            &query,
+            endpoint,
+            announcements,
+            daily_papers,
+            last_start,
+            &mut superseded,
+        ),
+        Err(error) => Err(format!(
+            "Could not initialize discovery HTTP client: {error}"
+        )),
+    };
+    let result = outcome.transpose()?;
+
+    Some(Completion {
+        generation: request.generation,
+        result,
+    })
+}
+
+fn check_coverage(
+    queue: &mut WorkQueue,
+    http: &Result<HttpClient, reqwest::Error>,
+    endpoint: &Url,
+    last_start: &mut Option<Instant>,
+) -> Option<CoverageCompletion> {
+    let job = queue.coverage.front_mut()?;
+    let result = match http {
+        Ok(http) => fetch_coverage_page(http, job, endpoint, last_start),
+        Err(error) => Some(CoverageResult::Failed(format!(
+            "Could not initialize coverage HTTP client: {error}"
+        ))),
+    }?;
+
+    // Coalesce duplicates that arrived during the final blocking HTTP call.
+    if queue.read_updates(Duration::ZERO, false) {
+        return None;
+    }
+
+    let job = queue
+        .coverage
+        .pop_front()
+        .expect("coverage job is still queued");
+    Some(CoverageCompletion {
+        request: job.request,
+        result,
+    })
+}
+
+fn fetch_coverage_page(
+    http: &HttpClient,
+    job: &mut CoverageJob,
+    endpoint: &Url,
+    last_start: &mut Option<Instant>,
+) -> Option<CoverageResult> {
+    match legacy_request(http, job.url(endpoint), last_start, parse_search_page) {
+        Ok(page) => job.accept_page(page),
+        Err(FetchError::Http(StatusCode::FORBIDDEN)) => Some(CoverageResult::Limited {
+            reason: "Full arXiv search is unavailable".into(),
+        }),
+        Err(FetchError::Feed(error @ FeedError::Incomplete(_))) => Some(CoverageResult::Limited {
+            reason: error.to_string(),
+        }),
+        Err(error) => Some(CoverageResult::Failed(error.message())),
+    }
+}
+
+fn build_http() -> Result<HttpClient, reqwest::Error> {
+    HttpClient::builder()
         .timeout(REQUEST_TIMEOUT)
         .user_agent(concat!("dactyl/", env!("CARGO_PKG_VERSION")))
         .redirect(Policy::none())
         .retry(retry::never())
         .pool_max_idle_per_host(0)
-        .build();
+        .build()
+}
 
-    let mut superseding_request = None;
-    while let Ok(mut request) = superseding_request
-        .take()
-        .map_or_else(|| incoming.recv(), Ok)
-    {
-        if request.query.is_none() {
-            continue;
-        }
-
-        // Keep one arXiv request in flight across clients. Read updates until the rate limit clears.
-        let mut last_start = rate_limit.lock().unwrap_or_else(|error| error.into_inner());
-        let ready_at = last_start.map_or_else(Instant::now, |start| start + MIN_REQUEST_INTERVAL);
-
-        loop {
-            let remaining = ready_at.saturating_duration_since(Instant::now());
-            match incoming.recv_timeout(remaining) {
-                Ok(update) => request = update,
-                Err(mpsc::RecvTimeoutError::Timeout) => break,
-                Err(mpsc::RecvTimeoutError::Disconnected) => return,
-            }
-        }
-
-        let Some(query) = request.query else {
-            continue;
-        };
-
-        let mut superseded = |wait| match incoming.recv_timeout(wait) {
-            Ok(update) => {
-                superseding_request = Some(incoming.try_iter().last().unwrap_or(update));
-                true
-            }
-            Err(mpsc::RecvTimeoutError::Disconnected) => true,
-            Err(mpsc::RecvTimeoutError::Timeout) => false,
-        };
-        let outcome = match &http {
-            Ok(http) => discover(
-                http,
-                &query,
-                &endpoint,
-                &announcements,
-                &daily_papers,
-                &mut last_start,
-                &mut superseded,
-            ),
-            Err(error) => Err(format!(
-                "Could not initialize discovery HTTP client: {error}"
-            )),
-        };
-        drop(last_start);
-
-        let result = match outcome {
-            Ok(Some(results)) => Ok(results),
-            Ok(None) => continue,
-            Err(error) => Err(error),
-        };
-
-        let completion = Completion {
-            generation: request.generation,
-            result,
-        };
-        if outgoing.send(completion).is_err() {
-            return;
-        }
-    }
+fn until_next_request(last_start: Option<Instant>) -> Duration {
+    last_start.map_or(Duration::ZERO, |start| {
+        (start + MIN_REQUEST_INTERVAL).saturating_duration_since(Instant::now())
+    })
 }
 
 fn discover(
@@ -200,23 +354,20 @@ fn discover(
         return Ok(Some(FeedResults::ScoresUnavailable));
     };
 
-    let start = Instant::now();
-    *last_start = Some(start);
-    let papers = ranking.order(fetch(http, url, parse_feed).map_err(FetchError::message)?);
+    let papers = legacy_request(http, url, last_start, parse_feed).map_err(FetchError::message)?;
+    let papers = ranking.order(papers);
     if !papers.is_empty() || !query.has_scope() {
         return Ok(Some(FeedResults::Papers(papers)));
     }
 
     // An empty join can also mean the topic has papers outside Daily Papers coverage.
     // Ask arXiv for one unranked match only when needed to tell the two states apart.
-    let wait = (start + MIN_REQUEST_INTERVAL).saturating_duration_since(Instant::now());
-    if superseded(wait) {
+    if superseded(until_next_request(*last_start)) {
         return Ok(None);
     }
 
-    *last_start = Some(Instant::now());
-    let matches =
-        fetch(http, query.probe_url(endpoint), parse_feed).map_err(FetchError::message)?;
+    let url = query.probe_url(endpoint);
+    let matches = legacy_request(http, url, last_start, parse_feed).map_err(FetchError::message)?;
     let result = if matches.is_empty() {
         FeedResults::Papers(matches)
     } else {
@@ -234,9 +385,8 @@ fn discover_recent(
     last_start: &mut Option<Instant>,
     superseded: &mut impl FnMut(Duration) -> bool,
 ) -> Result<Option<FeedResults>, String> {
-    let start = Instant::now();
-    *last_start = Some(start);
-    let search_error = match fetch(http, query.url(endpoint), parse_feed) {
+    let url = query.url(endpoint);
+    let search_error = match legacy_request(http, url, last_start, parse_feed) {
         Ok(papers) => return Ok(Some(FeedResults::Papers(papers))),
         Err(error) => error,
     };
@@ -253,19 +403,18 @@ fn discover_recent(
         .expect("arXiv announcement URL has a path")
         .push(category);
 
-    let wait = (start + MIN_REQUEST_INTERVAL).saturating_duration_since(Instant::now());
-    if superseded(wait) {
+    if superseded(until_next_request(*last_start)) {
         return Ok(None);
     }
 
-    *last_start = Some(Instant::now());
-    let mut papers = fetch(http, url, announcements::parse_feed).map_err(|error| {
-        format!(
-            "{} / Daily announcements failed ({})",
-            search_error.message(),
-            error.message()
-        )
-    })?;
+    let mut papers =
+        legacy_request(http, url, last_start, announcements::parse_feed).map_err(|error| {
+            format!(
+                "{} / Daily announcements failed ({})",
+                search_error.message(),
+                error.message()
+            )
+        })?;
     papers.truncate(MAX_RESULTS);
 
     Ok(Some(FeedResults::Announcements(papers)))
@@ -273,6 +422,7 @@ fn discover_recent(
 
 enum FetchError {
     Http(StatusCode),
+    Feed(FeedError),
     Other(String),
 }
 
@@ -280,16 +430,20 @@ impl FetchError {
     fn message(self) -> String {
         match self {
             Self::Http(status) => format!("arXiv returned HTTP {status}"),
+            Self::Feed(error) => error.to_string(),
             Self::Other(message) => message,
         }
     }
 }
 
-fn fetch(
+// The worker holds the shared request lock and waits for a slot before calling this helper.
+fn legacy_request<T>(
     http: &HttpClient,
     url: Url,
-    parse: impl Fn(&str) -> Result<Vec<Paper>, FeedError>,
-) -> Result<Vec<Paper>, FetchError> {
+    last_start: &mut Option<Instant>,
+    parse: impl Fn(&str) -> Result<T, FeedError>,
+) -> Result<T, FetchError> {
+    *last_start = Some(Instant::now());
     let response = http.get(url).send().map_err(|error| {
         FetchError::Other(format!("Could not request arXiv: {}", error.without_url()))
     })?;
@@ -300,7 +454,7 @@ fn fetch(
         if let Ok(xml) = body
             && let Err(error @ FeedError::Rejected(_)) = parse(&xml)
         {
-            return Err(FetchError::Other(error.to_string()));
+            return Err(FetchError::Feed(error));
         }
 
         return Err(FetchError::Http(status));
@@ -312,7 +466,7 @@ fn fetch(
             error.without_url()
         ))
     })?;
-    parse(&xml).map_err(|error| FetchError::Other(error.to_string()))
+    parse(&xml).map_err(FetchError::Feed)
 }
 
 #[cfg(test)]
