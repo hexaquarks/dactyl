@@ -311,6 +311,102 @@ fn returning_to_a_filtered_saved_list_prefers_a_surviving_neighbor_over_an_inser
 }
 
 #[test]
+fn saved_open_waits_for_the_return_refresh_before_using_a_cached_edition() {
+    let profile = TestProfile::new();
+    let mut workspace = saved_dashboard(&profile, &["Atlas", "Binary stars"]);
+    let library = Library::new(profile.library_dir());
+    let wide = Rect::new(0, 0, 160, 44);
+    let open = dashboard_label(&workspace, wide, "Open");
+
+    press(&mut workspace, KeyCode::Enter);
+    wait_for_screen(&mut workspace, PAGE_ONE);
+    let removed = workspace.active_document().unwrap().0.id.clone();
+    library.remove(&removed).unwrap();
+
+    // No worker replies are applied between these input events.
+    press(&mut workspace, KeyCode::Esc);
+    let refreshing = render_at(&workspace, wide.width, wide.height);
+    click(&mut workspace, wide, open);
+    press(&mut workspace, KeyCode::Enter);
+    let blocked = render_at(&workspace, wide.width, wide.height);
+    assert!(blocked.contains("Saved papers"));
+    assert!(refreshing.contains("Refreshing"), "{refreshing}");
+    assert!(!blocked.contains("Enter  Open"), "{blocked}");
+
+    let surviving = wait_until_screen_at(&mut workspace, wide.width, wide.height, |screen| {
+        screen.contains("Binary stars") && !screen.contains("Atlas")
+    });
+    assert!(surviving.contains("Enter  Open"), "{surviving}");
+    assert_selected(&workspace, wide, "Binary stars");
+    press(&mut workspace, KeyCode::Enter);
+    wait_for_screen(&mut workspace, PAGE_ONE);
+    assert_eq!(workspace.active_document().unwrap().0.title, "Binary stars");
+    assert!(profile.cache_dir().join(format!("{removed}.pdf")).is_file());
+}
+
+#[test]
+fn a_failed_return_refresh_keeps_open_disabled_until_retry_succeeds() {
+    let profile = TestProfile::new();
+    let mut workspace = saved_dashboard(&profile, &["Atlas"]);
+    press(&mut workspace, KeyCode::Enter);
+    wait_for_screen(&mut workspace, PAGE_ONE);
+
+    let root = profile.library_dir();
+    let backup = root.with_extension("backup");
+    fs::rename(&root, &backup).unwrap();
+    fs::write(&root, "library path is unavailable").unwrap();
+    press(&mut workspace, KeyCode::Esc);
+    wait_for_screen(&mut workspace, "Could not load saved papers");
+
+    press(&mut workspace, KeyCode::Enter);
+    let failed = render(&workspace);
+    assert!(
+        failed.contains("Atlas") && failed.contains("Retry"),
+        "{failed}"
+    );
+    assert!(!failed.contains("Enter  Open"), "{failed}");
+
+    fs::remove_file(&root).unwrap();
+    fs::rename(&backup, &root).unwrap();
+    press(&mut workspace, KeyCode::Char('r'));
+    wait_for_screen(&mut workspace, "Enter  Open");
+    press(&mut workspace, KeyCode::Enter);
+    wait_for_screen(&mut workspace, PAGE_ONE);
+}
+
+#[test]
+fn browse_controls_suspend_saved_search_and_restore_its_draft() {
+    let profile = TestProfile::new();
+    let wide = Rect::new(0, 0, 100, 24);
+    let sidebar = Rect::new(0, 0, 24, wide.height);
+
+    for use_mouse in [false, true] {
+        let mut workspace = saved_dashboard(&profile, &["Atlas", "Binary stars"]);
+        press(&mut workspace, KeyCode::Char('/'));
+        assert!(workspace.handle_paste("Atla".into()));
+        let browse = label_in(&workspace, wide, sidebar, "Browse arXiv");
+
+        if use_mouse {
+            click(&mut workspace, wide, browse);
+        } else {
+            let _ = workspace.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL));
+        }
+        let picker = render_at(&workspace, wide.width, wide.height);
+        assert!(picker.contains("Categories"), "{picker}");
+
+        press(&mut workspace, KeyCode::Esc);
+        press(&mut workspace, KeyCode::Char('s'));
+        let resumed = render_at(&workspace, wide.width, wide.height);
+        assert!(workspace.accepts_paste());
+        assert!(
+            resumed.contains("Search Atlas") && resumed.contains("1 of 2"),
+            "{resumed}"
+        );
+        assert_selected(&workspace, wide, "2501.01234v1");
+    }
+}
+
+#[test]
 fn a_failed_initial_load_retries_before_offering_to_browse_an_empty_library() {
     let profile = TestProfile::new();
     let library = profile.library_dir();
@@ -1625,6 +1721,7 @@ fn repeated_dashboard_opens_share_one_in_flight_pdf_request() {
 
     for _ in 1..12 {
         press(&mut workspace, KeyCode::Esc);
+        wait_for_screen(&mut workspace, "Enter  Open");
         press(&mut workspace, KeyCode::Enter);
         workspace.poll();
     }

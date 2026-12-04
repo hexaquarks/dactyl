@@ -39,6 +39,7 @@ pub(super) struct Dashboard {
     controls: RefCell<Vec<(Rect, KeyEvent)>>,
     pub(super) thumbnails: RefCell<Thumbnails>,
     loading: bool,
+    refresh_after_load: bool,
     initialized: bool,
     pub(super) pane_save_failed: bool,
     load_error: Option<String>,
@@ -196,7 +197,7 @@ impl Dashboard {
             KeyCode::Char('x') => self.browser.filter(Filters::default(), &self.saved),
             KeyCode::Char('r') if self.can_retry() => self.load(),
             KeyCode::Enter if self.empty() => return Some(Action::Browse),
-            KeyCode::Enter => return self.selected_paper().cloned().map(Action::OpenPaper),
+            KeyCode::Enter => return self.openable_paper().cloned().map(Action::OpenPaper),
             _ => self.browser.handle_key(key),
         }
 
@@ -222,9 +223,17 @@ impl Dashboard {
     }
 
     pub(super) fn refresh(&mut self) {
-        if self.worker.is_some() {
+        if self.loading {
+            // An earlier read may already have captured membership from before this visit.
+            self.refresh_after_load = true;
+        } else if self.worker.is_some() {
             self.load();
         }
+    }
+
+    pub(super) fn openable_paper(&self) -> Option<&Paper> {
+        self.selected_paper()
+            .filter(|paper| self.membership_is_current() && !self.removing.contains(&paper.id))
     }
 
     pub(super) fn selected_paper(&self) -> Option<&Paper> {
@@ -279,6 +288,10 @@ impl Dashboard {
 
     pub(super) fn editing_filter(&self) -> bool {
         self.field.is_some()
+    }
+
+    pub(super) fn searching(&self) -> bool {
+        matches!(self.field, Some(Field::Search(_)))
     }
 
     fn empty(&self) -> bool {
@@ -388,6 +401,10 @@ impl Dashboard {
         self.loading
     }
 
+    pub(super) fn is_refreshing(&self) -> bool {
+        self.loading && self.initialized
+    }
+
     pub(super) fn can_retry(&self) -> bool {
         !self.loading && (self.load_error.is_some() || self.saved.unreadable_records() > 0)
     }
@@ -418,7 +435,11 @@ impl Dashboard {
     }
 
     pub(super) fn can_remove(&self, id: &PaperId) -> bool {
-        !self.loading && !self.removing.contains(id) && !self.pending.contains(id)
+        self.membership_is_current() && !self.removing.contains(id) && !self.pending.contains(id)
+    }
+
+    fn membership_is_current(&self) -> bool {
+        !self.loading && self.load_error.is_none()
     }
 
     pub(super) fn remove(&mut self, id: PaperId) {
@@ -432,7 +453,12 @@ impl Dashboard {
 
     fn finish_load(&mut self, result: io::Result<SavedPapers>) {
         self.loading = false;
-        self.reconcile_load(result);
+
+        if std::mem::take(&mut self.refresh_after_load) {
+            self.load();
+        } else {
+            self.reconcile_load(result);
+        }
     }
 
     fn reconcile_load(&mut self, result: io::Result<SavedPapers>) {

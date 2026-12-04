@@ -555,14 +555,17 @@ fn status_message(
     } else if !workspace.overlay_open()
         && workspace.focus.get() == Focus::Content
         && !workspace.dashboard.editing_filter()
-        && workspace.dashboard.selected_paper().is_some()
     {
-        message.add_action(KeyCode::Enter, "Enter", "Open");
-        let remove = theme::shortcuts(&[("Del", "Remove")]);
-        if workspace.selected_library_paper().is_some()
-            && message.line.width() + 2 + remove.width() <= width_with_help
-        {
-            message.add_action(KeyCode::Delete, "Del", "Remove");
+        if workspace.dashboard.is_refreshing() {
+            message.line.push_span("Refreshing…");
+        } else if workspace.dashboard.openable_paper().is_some() {
+            message.add_action(KeyCode::Enter, "Enter", "Open");
+            let remove = theme::shortcuts(&[("Del", "Remove")]);
+            if workspace.selected_library_paper().is_some()
+                && message.line.width() + 2 + remove.width() <= width_with_help
+            {
+                message.add_action(KeyCode::Delete, "Del", "Remove");
+            }
         }
     }
 

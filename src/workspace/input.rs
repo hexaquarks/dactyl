@@ -139,7 +139,9 @@ impl Workspace {
             PrefixInput::Pass => {}
         }
 
-        if self.library_field_has_focus() {
+        if (key.code, key.modifiers) == (KeyCode::Char('d'), KeyModifiers::CONTROL) {
+            self.show_discovery();
+        } else if self.library_field_has_focus() {
             self.dashboard.handle_key(key);
         } else {
             self.handle_pane_key(key);
@@ -149,7 +151,6 @@ impl Workspace {
 
     fn handle_pane_key(&mut self, key: KeyEvent) {
         match (key.code, key.modifiers) {
-            (KeyCode::Char('d'), KeyModifiers::CONTROL) => self.show_discovery(),
             (KeyCode::Char('t'), KeyModifiers::CONTROL) => self.toggle_treeview(self.screen.get()),
             (KeyCode::Char('j'), KeyModifiers::CONTROL) if self.focus.get() != Focus::Assistant => {
                 self.focus_pane(Focus::Assistant);
@@ -344,10 +345,15 @@ impl Workspace {
 
         let point = Position::new(mouse.column, mouse.row);
         let layout = self.workspace_layout(screen);
-        if mouse.kind == MouseEventKind::Down(MouseButton::Left)
-            && self.handle_status_click(&layout, point, screen)
-        {
-            return true;
+        if mouse.kind == MouseEventKind::Down(MouseButton::Left) {
+            if self.handle_status_click(&layout, point, screen) {
+                return true;
+            }
+            if self.dashboard.searching() && layout.tree.contains(point) {
+                // Keep the search field focused behind the Browse picker.
+                self.handle_sidebar_click(point);
+                return true;
+            }
         }
         if !layout.paper.contains(point) {
             return false;
@@ -481,12 +487,7 @@ impl Workspace {
         self.focus_pane(focus);
 
         match focus {
-            Focus::Navigation => {
-                let favorites = self.discovery.favorite_subjects();
-                if let Some(action) = self.sidebar.click(point, &favorites) {
-                    self.apply_sidebar_action(action);
-                }
-            }
+            Focus::Navigation => self.handle_sidebar_click(point),
             Focus::Content => {
                 let Some(reader) = &self.reader else {
                     let action = self.dashboard.click(point);
@@ -513,6 +514,13 @@ impl Workspace {
                     self.assistant.place_draft_caret(inner, point);
                 }
             }
+        }
+    }
+
+    fn handle_sidebar_click(&mut self, point: Position) {
+        let favorites = self.discovery.favorite_subjects();
+        if let Some(action) = self.sidebar.click(point, &favorites) {
+            self.apply_sidebar_action(action);
         }
     }
 
