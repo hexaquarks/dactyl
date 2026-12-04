@@ -135,8 +135,8 @@ static void run_capture(ghostty_app_t app, ghostty_surface_t surface, NSView *vi
 
 int main(int argc, char **argv) {
     @autoreleasepool {
-        if (argc != 4 || ghostty_init(1, argv) != 0) {
-            fprintf(stderr, "Usage: ghostty-surface SHELL_COMMAND WIDTH HEIGHT\n");
+        if (argc != 5 || ghostty_init(1, argv) != 0) {
+            fprintf(stderr, "Usage: ghostty-surface SHELL_COMMAND WIDTH HEIGHT CONFIG\n");
             return 1;
         }
 
@@ -144,6 +144,7 @@ int main(int argc, char **argv) {
         [NSApp setActivationPolicy:NSApplicationActivationPolicyProhibited];
 
         ghostty_config_t config = ghostty_config_new();
+        ghostty_config_load_file(config, argv[4]);
         ghostty_config_finalize(config);
         ghostty_runtime_config_s runtime = {
             .wakeup_cb = wakeup,

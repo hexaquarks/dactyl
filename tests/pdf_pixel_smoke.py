@@ -360,9 +360,13 @@ class Surface:
 
 @contextmanager
 def windowless_surface(surface, launch, environment, output):
+    # An unattached Ghostty view must draw even when macOS has no active display.
+    config = output / "ghostty.conf"
+    config.write_text("window-vsync = false\n")
+
     with (output / "ghostty.log").open("w") as stderr, selectors.DefaultSelector() as selector:
         process = subprocess.Popen(
-            [surface, launch, str(WIDTH), str(HEIGHT)],
+            [surface, launch, str(WIDTH), str(HEIGHT), config],
             env=environment, cwd=output, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             stderr=stderr, text=True,
         )
