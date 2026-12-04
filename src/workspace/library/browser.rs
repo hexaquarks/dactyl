@@ -1,6 +1,7 @@
 use std::{
     cell::{Cell, RefCell},
-    collections::BTreeSet,
+    collections::{BTreeSet, HashMap, HashSet},
+    sync::Arc,
 };
 
 use crossterm::event::{KeyCode, MouseEvent};
@@ -43,13 +44,39 @@ const MIN_PREVIEW_BODY_HEIGHT: u16 = 2 * COMPACT_HEIGHT + 1;
 
 #[derive(Default)]
 pub(super) struct Browser {
+    rows: Vec<SearchRow>,
     indices: Vec<usize>,
+    ids: Arc<[PaperId]>,
     subjects: Vec<String>,
-    subject: Option<String>,
+    filters: Filters,
     selected: usize,
     visible_rows: Cell<usize>,
     hits: RefCell<Vec<(Rect, usize)>>,
     scroll: RefCell<ListScroll>,
+}
+
+struct SearchRow {
+    index: usize,
+    fields: Vec<String>,
+}
+
+#[derive(Clone, Default, PartialEq, Eq)]
+pub(super) struct Filters {
+    pub(super) subject: Option<String>,
+    pub(super) query: String,
+}
+
+#[derive(Clone, Default)]
+pub(in crate::workspace) struct Origin {
+    filters: Filters,
+    cursor: Cursor,
+}
+
+#[derive(Clone, Default)]
+struct Cursor {
+    ids: Arc<[PaperId]>,
+    selected: usize,
+    top: usize,
 }
 
 impl Browser {
@@ -57,57 +84,84 @@ impl Browser {
         &self.subjects
     }
 
-    pub(super) fn subject(&self) -> Option<&str> {
-        self.subject.as_deref()
+    pub(super) fn filters(&self) -> &Filters {
+        &self.filters
     }
 
-    pub(super) fn filter(&mut self, subject: Option<String>, saved: &SavedPapers) {
-        if self.subject == subject {
+    pub(super) fn counts(&self) -> (usize, usize) {
+        (self.indices.len(), self.rows.len())
+    }
+
+    pub(super) fn origin(&self) -> Origin {
+        Origin {
+            filters: self.filters.clone(),
+            cursor: Cursor {
+                ids: self.ids.clone(),
+                selected: self.selected,
+                top: self.scroll.borrow().start(),
+            },
+        }
+    }
+
+    pub(super) fn restore(&mut self, origin: Origin, saved: &SavedPapers) {
+        self.filters = origin.filters;
+        self.reindex(saved, &origin.cursor);
+    }
+
+    pub(super) fn filter(&mut self, filters: Filters, saved: &SavedPapers) {
+        if self.filters == filters {
             return;
         }
 
-        self.subject = subject;
-        self.selected = 0;
-        *self.scroll.get_mut() = ListScroll::default();
-        self.reindex(saved, None);
+        let mut origin = self.origin();
+        origin.filters = filters;
+        self.restore(origin, saved);
     }
 
-    pub(super) fn refresh(&mut self, saved: &SavedPapers, previous: Option<&PaperId>) {
-        let subjects: BTreeSet<_> = saved
-            .entries()
-            .iter()
-            .flat_map(|entry| categories(&entry.paper))
-            .collect();
-        self.subjects = subjects.into_iter().map(str::to_owned).collect();
-
-        if self
-            .subject
-            .as_ref()
-            .is_some_and(|subject| !self.subjects.contains(subject))
-        {
-            self.subject = None;
-        }
-
-        self.reindex(saved, previous);
-    }
-
-    fn reindex(&mut self, saved: &SavedPapers, previous: Option<&PaperId>) {
-        self.indices.clear();
+    pub(super) fn refresh(&mut self, saved: &SavedPapers) {
+        let mut seen = HashSet::new();
+        let mut subjects = BTreeSet::new();
+        self.rows.clear();
 
         for (index, entry) in saved.entries().iter().enumerate() {
-            if self
-                .subject
-                .as_deref()
-                .is_none_or(|subject| categories(&entry.paper).any(|tag| tag == subject))
-            {
-                self.indices.push(index);
-                if previous == Some(&entry.paper.id) {
-                    self.selected = self.indices.len() - 1;
-                }
+            let paper = &entry.paper;
+            if seen.insert(&paper.id) {
+                subjects.extend(categories(paper));
+                self.rows.push(SearchRow::new(index, paper));
             }
         }
 
-        self.selected = self.selected.min(self.indices.len().saturating_sub(1));
+        self.subjects = subjects.into_iter().map(str::to_owned).collect();
+        self.reindex(saved, &self.origin().cursor);
+    }
+
+    fn reindex(&mut self, saved: &SavedPapers, cursor: &Cursor) {
+        let query = self.filters.query.to_lowercase();
+        let terms: Vec<_> = query.split_whitespace().collect();
+        let mut ids = Vec::new();
+        self.indices.clear();
+
+        for row in &self.rows {
+            let paper = &saved.entries()[row.index].paper;
+            let matches_subject = self
+                .filters
+                .subject
+                .as_deref()
+                .is_none_or(|subject| categories(paper).any(|tag| tag == subject));
+            let matches_query = terms
+                .iter()
+                .all(|term| row.fields.iter().any(|field| field.contains(term)));
+
+            if matches_subject && matches_query {
+                self.indices.push(row.index);
+                ids.push(paper.id.clone());
+            }
+        }
+
+        let (selected, top) = cursor.resolve(&ids);
+        self.selected = selected;
+        self.ids = ids.into();
+        *self.scroll.get_mut() = ListScroll::at(top);
         self.clear_hits();
     }
 
@@ -200,6 +254,43 @@ impl Browser {
         }
 
         scroll.draw(frame, area, heights, window.start, focused);
+    }
+}
+
+impl SearchRow {
+    fn new(index: usize, paper: &Paper) -> Self {
+        let mut fields = vec![
+            paper.title.to_lowercase(),
+            paper.id.to_string().to_lowercase(),
+        ];
+        fields.extend(paper.authors.iter().map(|author| author.to_lowercase()));
+
+        Self { index, fields }
+    }
+}
+
+impl Cursor {
+    fn resolve(&self, ids: &[PaperId]) -> (usize, usize) {
+        let positions: HashMap<_, _> = ids.iter().zip(0..).collect();
+        let position_of = |old| positions.get(self.ids.get(old)?).copied();
+
+        // Prefer neighbors from the old result set when an edition disappeared.
+        // A newly saved revision may occupy the old index without being that row.
+        let selected = position_of(self.selected)
+            .or_else(|| {
+                let distance = self
+                    .selected
+                    .max(self.ids.len().saturating_sub(self.selected));
+                (1..=distance).find_map(|offset| {
+                    position_of(self.selected + offset)
+                        .or_else(|| self.selected.checked_sub(offset).and_then(position_of))
+                })
+            })
+            .unwrap_or_else(|| self.selected.min(ids.len().saturating_sub(1)));
+
+        let old_offset = self.selected.saturating_sub(self.top);
+        let top = position_of(self.top).unwrap_or_else(|| selected.saturating_sub(old_offset));
+        (selected, top)
     }
 }
 

@@ -30,16 +30,31 @@ const BRAND_ROWS: u16 = 2;
 const SUBJECT_INDENT_COLUMNS: usize = 5;
 // Leave room for the three destinations and the first child before adding group headings.
 const MIN_GROUPED_HEIGHT: u16 = GROUP_HEADING_ROWS * 2 + GROUP_GAP + ROOTS.len() as u16 + 1;
-const ROOTS: [Entry; 3] = [Entry::Saved, Entry::Browse, Entry::Following];
+const ROOTS: [Entry; 3] = [
+    Entry::Leaf(Destination::Saved),
+    Entry::Leaf(Destination::Browse),
+    Entry::Following,
+];
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
-enum Entry {
+pub(super) enum Destination {
     #[default]
     Saved,
     Browse,
+    Followed(&'static str),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Entry {
+    Leaf(Destination),
     Following,
     StarSubjects,
-    Subject(&'static str),
+}
+
+impl Default for Entry {
+    fn default() -> Self {
+        Self::Leaf(Destination::Saved)
+    }
 }
 
 #[derive(Default)]
@@ -51,15 +66,38 @@ pub(super) struct Sidebar {
 }
 
 pub(super) enum Action {
-    Saved,
-    Browse,
+    Navigate(Destination),
     StarSubjects,
-    BrowseSubject(&'static str),
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Origin {
+    selected: Entry,
+    following_open: bool,
+    top: usize,
 }
 
 impl Sidebar {
+    pub(super) fn origin(&self) -> Origin {
+        Origin {
+            selected: self.selected,
+            following_open: self.following_open,
+            top: self.scroll.borrow().start(),
+        }
+    }
+
+    pub(super) fn restore(&mut self, origin: Origin, favorites: &[&'static str]) {
+        self.following_open = origin.following_open;
+        self.selected = origin.selected;
+
+        let entries = self.entries(favorites);
+        self.selected = entries[self.selection_index(&entries)];
+        *self.scroll.get_mut() = ListScroll::at(origin.top);
+        self.hits.get_mut().clear();
+    }
+
     pub(super) fn saved_selected(&self) -> bool {
-        self.selected == Entry::Saved
+        self.selected == Entry::Leaf(Destination::Saved)
     }
 
     pub(super) fn handle_key(
@@ -76,7 +114,7 @@ impl Sidebar {
             KeyCode::Left | KeyCode::Char('h')
                 if matches!(
                     self.selected,
-                    Entry::Following | Entry::StarSubjects | Entry::Subject(_)
+                    Entry::Following | Entry::StarSubjects | Entry::Leaf(Destination::Followed(_))
                 ) =>
             {
                 self.following_open = false;
@@ -107,14 +145,13 @@ impl Sidebar {
     fn activate(&mut self, entry: Entry, favorites: &[&'static str]) -> Option<Action> {
         self.selected = entry;
         match entry {
-            Entry::Saved => Some(Action::Saved),
-            Entry::Browse => Some(Action::Browse),
             Entry::Following => {
                 self.following_open = !self.following_open;
                 None
             }
             Entry::StarSubjects if favorites.is_empty() => Some(Action::StarSubjects),
-            Entry::Subject(code) if favorites.contains(&code) => Some(Action::BrowseSubject(code)),
+            Entry::Leaf(Destination::Followed(code)) if !favorites.contains(&code) => None,
+            Entry::Leaf(destination) => Some(Action::Navigate(destination)),
             _ => None,
         }
     }
@@ -143,6 +180,7 @@ impl Sidebar {
         area: Rect,
         favorites: &[&'static str],
         saved_count: usize,
+        active_destination: Destination,
         focused: bool,
     ) {
         let mut scroll = self.scroll.borrow_mut();
@@ -201,10 +239,15 @@ impl Sidebar {
                 y += rows;
             }
 
-            let entry_lines = std::mem::take(&mut lines[index]);
+            let mut entry_lines = std::mem::take(&mut lines[index]);
+            let active = entries[index] == Entry::Leaf(active_destination);
+            if active {
+                mark_active(&mut entry_lines);
+            }
+
             let bounds = Rect::new(body.x, y, body.width, entry_lines.len() as u16);
             frame.render_widget(
-                Paragraph::new(entry_lines).style(entry_style(index == selected, focused)),
+                Paragraph::new(entry_lines).style(entry_style(index == selected, focused, active)),
                 bounds,
             );
             hits.push((entries[index], bounds));
@@ -221,7 +264,11 @@ impl Sidebar {
             if favorites.is_empty() {
                 entries.push(Entry::StarSubjects);
             } else {
-                entries.extend(favorites.iter().copied().map(Entry::Subject));
+                entries.extend(
+                    favorites
+                        .iter()
+                        .map(|&code| Entry::Leaf(Destination::Followed(code))),
+                );
             }
         }
 
@@ -247,8 +294,8 @@ impl Entry {
         let width = usize::from(width);
         let disclosure = if open { "▾" } else { "▸" };
         match self {
-            Self::Saved => vec![saved_line(width, saved_count)],
-            Self::Browse => {
+            Self::Leaf(Destination::Saved) => vec![saved_line(width, saved_count)],
+            Self::Leaf(Destination::Browse) => {
                 let label = if width >= BROWSE_LABEL.len() {
                     BROWSE_LABEL
                 } else {
@@ -258,7 +305,7 @@ impl Entry {
             }
             Self::Following => vec![destination_line(width, disclosure, FOLLOWING_LABEL)],
             Self::StarSubjects => child_lines("Star subjects", width, height),
-            Self::Subject(code) => {
+            Self::Leaf(Destination::Followed(code)) => {
                 child_lines(&Taxonomy::bundled().subject_label(code), width, height)
             }
         }
@@ -316,8 +363,8 @@ fn section_heading(entry: Entry, visible: bool) -> Option<(&'static str, u16)> {
     }
 
     match entry {
-        Entry::Saved => Some((" LIBRARY", GROUP_HEADING_ROWS)),
-        Entry::Browse => Some((" DISCOVER", GROUP_HEADING_ROWS + GROUP_GAP)),
+        Entry::Leaf(Destination::Saved) => Some((" LIBRARY", GROUP_HEADING_ROWS)),
+        Entry::Leaf(Destination::Browse) => Some((" DISCOVER", GROUP_HEADING_ROWS + GROUP_GAP)),
         _ => None,
     }
 }
@@ -342,10 +389,21 @@ fn draw_brand(frame: &mut Frame, mut area: Rect) -> Rect {
     area
 }
 
-fn entry_style(selected: bool, focused: bool) -> Style {
+fn mark_active(lines: &mut [Line<'static>]) {
+    let Some(first) = lines.first_mut() else {
+        return;
+    };
+    if let Some(span) = first.spans.first_mut()
+        && span.content.starts_with(' ')
+    {
+        span.content.to_mut().replace_range(..1, "▏");
+    }
+}
+
+fn entry_style(selected: bool, focused: bool, active: bool) -> Style {
     if selected && focused {
         Style::new().fg(theme::SELECTION).bg(theme::ACCENT).bold()
-    } else if selected {
+    } else if active {
         Style::new().fg(theme::TEXT).bg(theme::SELECTION).bold()
     } else {
         Style::new().fg(theme::TEXT)

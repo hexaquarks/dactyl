@@ -1,0 +1,279 @@
+use crate::page_graphics::PdfViewport;
+use crate::paper::{Paper, PaperId};
+
+use super::{
+    Focus, Workspace, discovery, library,
+    notes::Notes,
+    pdf_loads::LoadMode,
+    reader::Reader,
+    sidebar::{self, Action, Destination},
+};
+
+pub(super) enum ReaderOrigin {
+    Saved(library::Origin),
+    Browse(Box<BrowseOrigin>),
+}
+
+pub(super) struct BrowseVisit {
+    destination: Destination,
+    behind: PaneOrigin,
+    entry: BrowseEntry,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BrowseEntry {
+    Shortcut,
+    Destination,
+}
+
+pub(super) struct BrowseOrigin {
+    visit: BrowseVisit,
+    results: discovery::Origin,
+    behind: Option<SuspendedReader>,
+}
+
+struct SuspendedReader {
+    reader: Reader,
+    viewport: Option<PdfViewport>,
+    origin: Option<ReaderOrigin>,
+    notes: Notes,
+}
+
+#[derive(Clone, Copy)]
+struct PaneOrigin {
+    destination: Destination,
+    focus: Focus,
+    last_work_pane: Focus,
+    zoom: Option<Focus>,
+    sidebar: Option<(sidebar::Origin, bool)>,
+}
+
+impl ReaderOrigin {
+    fn take_interrupted_reader(&mut self, id: &PaperId) -> Option<SuspendedReader> {
+        let Self::Browse(origin) = self else {
+            return None;
+        };
+
+        let interrupted = origin.behind.as_mut()?;
+        if interrupted.reader.paper.id == *id {
+            return origin.behind.take();
+        }
+
+        interrupted.origin.as_mut()?.take_interrupted_reader(id)
+    }
+}
+
+impl Workspace {
+    fn pane_origin(&self) -> PaneOrigin {
+        let focus = self.focus.get();
+        PaneOrigin {
+            destination: self.destination,
+            focus,
+            last_work_pane: self.last_work_pane,
+            zoom: self.zoom,
+            sidebar: (focus == Focus::Navigation)
+                .then(|| (self.sidebar.origin(), self.wide_tree_visible)),
+        }
+    }
+
+    fn restore_panes(&mut self, origin: PaneOrigin) {
+        self.destination = origin.destination;
+        self.focus.set(origin.focus);
+        self.last_work_pane = origin.last_work_pane;
+        self.zoom = origin.zoom;
+        if let Some((sidebar, tree_visible)) = origin.sidebar {
+            self.wide_tree_visible = tree_visible;
+            self.sidebar
+                .restore(sidebar, &self.discovery.favorite_subjects());
+        }
+    }
+
+    pub(super) fn show_discovery(&mut self) {
+        self.show_browse(Destination::Browse, BrowseEntry::Shortcut);
+    }
+
+    fn show_browse(&mut self, destination: Destination, entry: BrowseEntry) {
+        self.graphics.get_mut().set_occluded(true);
+        self.browse = Some(BrowseVisit {
+            destination,
+            behind: self.pane_origin(),
+            entry,
+        });
+        if entry == BrowseEntry::Destination {
+            self.destination = destination;
+        }
+    }
+
+    pub(super) fn dismiss_browse(&mut self) {
+        if let Some(visit) = self.browse.take() {
+            self.discovery.clear_findings();
+            self.restore_panes(visit.behind);
+        }
+    }
+
+    pub(super) fn apply_sidebar_action(&mut self, action: Action) {
+        match action {
+            Action::Navigate(Destination::Saved) => {
+                self.show_saved_papers();
+            }
+            Action::Navigate(Destination::Browse) => {
+                self.show_browse(Destination::Browse, BrowseEntry::Destination);
+            }
+            Action::Navigate(destination @ Destination::Followed(code)) => {
+                self.discovery.browse_subject(code);
+                self.show_browse(destination, BrowseEntry::Destination);
+            }
+            Action::StarSubjects => {
+                self.discovery.show_subjects_to_star();
+                self.show_browse(Destination::Browse, BrowseEntry::Destination);
+            }
+        }
+    }
+
+    pub(super) fn show_saved_papers(&mut self) -> bool {
+        if !self.prepare_paper_change() {
+            return false;
+        }
+
+        self.reader_origin = None;
+        self.reset_reader();
+        self.destination = Destination::Saved;
+        self.focus_pane(Focus::Content);
+        self.dashboard.refresh();
+        true
+    }
+
+    pub(super) fn open_discovery_result(&mut self, paper: Paper) {
+        if self.browse.is_none() || !self.flush_notes_before_leaving() {
+            return;
+        }
+
+        let Some(results) = self.discovery.origin() else {
+            return;
+        };
+        let mut visit = self.browse.take().expect("Browse produced the paper");
+        self.discovery.clear_findings();
+        self.discovery.preview.get_mut().hide();
+        self.destination = visit.destination;
+
+        if visit.entry == BrowseEntry::Shortcut
+            && !self.reading_edition(&paper.id)
+            && let Some(interrupted) = self
+                .reader_origin
+                .as_mut()
+                .and_then(|origin| origin.take_interrupted_reader(&paper.id))
+        {
+            // An already visited edition keeps its position and replaces its old return address.
+            self.reset_reader();
+            self.resume_reader(interrupted);
+        }
+
+        if self.reading_edition(&paper.id) {
+            // Reselecting the current edition updates its route without nesting another reader.
+            let behind = match self.reader_origin.take() {
+                Some(ReaderOrigin::Browse(origin)) if visit.entry == BrowseEntry::Shortcut => {
+                    visit.behind = origin.visit.behind;
+                    origin.behind
+                }
+                _ => {
+                    visit.behind = PaneOrigin::saved_list();
+                    None
+                }
+            };
+            self.reader_origin = Some(ReaderOrigin::Browse(Box::new(BrowseOrigin {
+                visit,
+                results,
+                behind,
+            })));
+            self.focus_pane(Focus::Content);
+            return;
+        }
+
+        let mut behind = None;
+        if let Some(reader) = self.reader.take() {
+            if visit.entry == BrowseEntry::Shortcut {
+                let side_mode = self.notes.visible;
+                behind = Some(SuspendedReader {
+                    reader,
+                    viewport: self.graphics.get_mut().take_viewport(),
+                    origin: self.reader_origin.take(),
+                    notes: std::mem::take(&mut self.notes),
+                });
+                self.notes.visible = side_mode;
+            } else {
+                visit.behind = PaneOrigin::saved_list();
+                self.notes.detach();
+            }
+        }
+
+        let origin = ReaderOrigin::Browse(Box::new(BrowseOrigin {
+            visit,
+            results,
+            behind,
+        }));
+        self.start_reader(paper, origin);
+    }
+
+    pub(super) fn return_from_paper(&mut self) {
+        if !self.prepare_paper_change() {
+            return;
+        }
+
+        self.reset_reader();
+        match self.reader_origin.take() {
+            Some(ReaderOrigin::Saved(origin)) => {
+                self.dashboard.restore(origin);
+                self.restore_panes(PaneOrigin::saved_list());
+                self.dashboard.refresh();
+            }
+            Some(ReaderOrigin::Browse(origin)) => self.restore_browse(*origin),
+            None => self.restore_panes(PaneOrigin::saved_list()),
+        }
+    }
+
+    fn restore_browse(&mut self, origin: BrowseOrigin) {
+        self.restore_panes(origin.visit.behind);
+        if let Some(behind) = origin.behind {
+            self.resume_reader(behind);
+        } else {
+            self.dashboard.refresh();
+        }
+
+        self.discovery.restore(origin.results);
+        self.show_browse(origin.visit.destination, origin.visit.entry);
+    }
+
+    fn reading_edition(&self, id: &PaperId) -> bool {
+        self.reader
+            .as_ref()
+            .is_some_and(|reader| reader.paper.id == *id)
+    }
+
+    fn resume_reader(&mut self, interrupted: SuspendedReader) {
+        if interrupted.reader.is_loading()
+            && let Some(loads) = &mut self.pdf_loads
+        {
+            loads.request(&interrupted.reader.paper, LoadMode::Open);
+        }
+
+        if let Some(viewport) = interrupted.viewport {
+            self.graphics.get_mut().restore_viewport(viewport);
+        }
+
+        self.reader = Some(interrupted.reader);
+        self.reader_origin = interrupted.origin;
+        self.notes = interrupted.notes;
+    }
+}
+
+impl PaneOrigin {
+    fn saved_list() -> Self {
+        Self {
+            destination: Destination::Saved,
+            focus: Focus::Content,
+            last_work_pane: Focus::Content,
+            zoom: None,
+            sidebar: None,
+        }
+    }
+}

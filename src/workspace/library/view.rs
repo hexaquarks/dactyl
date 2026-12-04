@@ -1,0 +1,355 @@
+use crossterm::event::{KeyCode, KeyEvent};
+use ratatui::{
+    Frame,
+    layout::{Margin, Rect},
+    text::Line,
+    widgets::Paragraph,
+};
+
+use crate::{taxonomy::Taxonomy, theme};
+
+use super::{Dashboard, Field, Filters, TITLE};
+use crate::workspace::{
+    pdf_loading::PdfLoading,
+    text::wrapped_excerpt,
+    view::{below_header, draw_empty_state},
+};
+
+const HEADER_MIN_HEIGHT_WITH_GAP: u16 = 8;
+const CONTROL_GAP: usize = 2;
+const MIN_FIELD_WIDTH: u16 = 12;
+// Wrapped controls and search scope can use seven rows before the list and warning.
+const MIN_ROWS_WITH_LOAD_WARNING: u16 = 9;
+const NO_MATCHING_PAPERS: &str = "No matching saved papers";
+
+impl Dashboard {
+    pub(in crate::workspace) fn draw(
+        &self,
+        frame: &mut Frame,
+        area: Rect,
+        focused: bool,
+        previews_visible: bool,
+        loading: &PdfLoading,
+    ) {
+        self.controls.borrow_mut().clear();
+        let content = self.draw_heading(frame, area, focused);
+
+        if let Some(Field::Subject(picker)) = &self.field {
+            self.browser.clear_hits();
+            picker.draw(frame, content, self.browser.subjects(), focused);
+            return;
+        }
+
+        let warning = self.load_warning();
+        let warning_in_status = self.compact_load_warning(area).is_some();
+        let mut body = self.draw_filters(frame, content, focused && previews_visible);
+        let has_results = self.browser.counts().0 > 0;
+
+        if !has_results {
+            self.browser.clear_hits();
+
+            if self.can_filter()
+                && let Some(warning) = warning.as_deref()
+            {
+                draw_empty_state(frame, padded(row(body)), NO_MATCHING_PAPERS);
+                if !warning_in_status {
+                    let notice = row(below_header(body, 1));
+                    draw_empty_state(frame, padded(notice), warning);
+                }
+            } else {
+                self.draw_empty(frame, body, warning.as_deref());
+            }
+            return;
+        }
+
+        if body.height > 1
+            && !warning_in_status
+            && let Some(warning) = &warning
+        {
+            body.height -= 1;
+            let notice = Rect::new(body.x, body.bottom(), body.width, 1);
+            draw_empty_state(frame, notice, warning);
+        }
+
+        let mut thumbnails = previews_visible.then(|| self.thumbnails.borrow_mut());
+        self.browser.draw(
+            frame,
+            body,
+            &self.saved,
+            focused,
+            thumbnails.as_deref_mut(),
+            loading,
+        );
+    }
+
+    fn draw_heading(&self, frame: &mut Frame, area: Rect, focused: bool) -> Rect {
+        if area.height <= 1 {
+            return area;
+        }
+
+        let title = if matches!(self.field, Some(Field::Subject(_))) {
+            "Filter saved papers"
+        } else if matches!(self.field, Some(Field::Search(_))) {
+            "Search saved papers"
+        } else {
+            TITLE
+        };
+        let title_width = Line::raw(title).width();
+        let header = padded(area);
+        let mut title_row = row(header);
+        let keys = self.heading_controls();
+        let bindings: Vec<_> = keys
+            .iter()
+            .map(|&(_, binding, label)| (binding, label))
+            .collect();
+        let controls = theme::shortcuts(&bindings);
+        let mut header_rows = 1;
+        let can_share_row =
+            title_width + CONTROL_GAP + controls.width() <= usize::from(header.width);
+
+        if can_share_row {
+            let width = controls.width() as u16;
+            let bounds = Rect::new(header.right() - width, header.y, width, 1);
+            self.draw_controls(frame, bounds, &keys);
+            title_row.width = title_row.width.saturating_sub(width);
+        } else if !keys.is_empty() && area.height > 2 {
+            let controls_area = if controls.width() > usize::from(header.width) {
+                area
+            } else {
+                header
+            };
+            if area.height <= 4 && matches!(self.field, Some(Field::Search(_))) {
+                self.draw_controls(frame, row(controls_area), &keys);
+                title_row.width = 0;
+            } else {
+                let bounds = row(below_header(controls_area, 1));
+                self.draw_controls(frame, bounds, &keys);
+                header_rows += 1;
+            }
+        }
+
+        frame.render_widget(Line::styled(title, theme::pane_title(focused)), title_row);
+        let gap = u16::from(area.height >= HEADER_MIN_HEIGHT_WITH_GAP);
+        below_header(area, header_rows + gap)
+    }
+
+    fn heading_controls(&self) -> Vec<(KeyCode, &'static str, &'static str)> {
+        match self.field {
+            Some(Field::Search(_)) => vec![
+                (KeyCode::Enter, "Enter", "Apply"),
+                (KeyCode::Esc, "Esc", "Cancel"),
+            ],
+            Some(Field::Subject(_)) => vec![(KeyCode::Esc, "Esc", "Cancel")],
+            None if self.can_filter() => {
+                let mut keys = vec![
+                    (KeyCode::Char('/'), "/", "Search"),
+                    (KeyCode::Char('f'), "f", "Subject"),
+                ];
+                let clear_in_heading = self.browser.counts().0 > 0 || self.load_warning().is_some();
+                if *self.browser.filters() != Filters::default() && clear_in_heading {
+                    keys.push((KeyCode::Char('x'), "x", "Clear"));
+                }
+                keys
+            }
+            None => Vec::new(),
+        }
+    }
+
+    fn draw_filters(&self, frame: &mut Frame, area: Rect, focused: bool) -> Rect {
+        if area.height <= 1 {
+            return area;
+        }
+
+        let filters = self.browser.filters();
+        let header = padded(area);
+        if let Some(Field::Search(search)) = &self.field {
+            let label = "Search ";
+            let label_width = label.len() as u16;
+            let show_label = header.width >= label_width + MIN_FIELD_WIDTH;
+            let field_x = header.x + u16::from(show_label) * label_width;
+
+            if show_label {
+                let bounds = Rect::new(header.x, header.y, label_width, 1);
+                frame.render_widget(Line::styled(label, theme::muted()), bounds);
+            }
+
+            let bounds = Rect::new(field_x, header.y, header.right() - field_x, 1);
+            search.draw(frame, bounds, focused);
+            return self.draw_scope(frame, below_header(area, 1), false);
+        }
+
+        if *filters != Filters::default() {
+            return self.draw_scope(frame, area, true);
+        }
+
+        area
+    }
+
+    fn draw_scope(&self, frame: &mut Frame, area: Rect, show_query: bool) -> Rect {
+        if area.height <= 1 {
+            return area;
+        }
+
+        let filters = self.browser.filters();
+        let (matches, total) = self.browser.counts();
+        let count = format!("{matches} of {total}");
+        let mut subject = filters.subject.as_ref().map_or_else(
+            || "All subjects".into(),
+            |code| Taxonomy::bundled().subject_label(code),
+        );
+        if area.height <= 2
+            && !filters.query.is_empty()
+            && let Some(code) = &filters.subject
+        {
+            subject = code.as_str().into();
+        }
+
+        let summary = if show_query && !filters.query.is_empty() {
+            format!("{subject}  /  {}", filters.query)
+        } else {
+            subject.into_owned()
+        };
+
+        let header = padded(area);
+        let mut text_width = header
+            .width
+            .saturating_sub(count.len() as u16 + CONTROL_GAP as u16);
+        let mut count_y = header.y;
+
+        // Keep a long subject readable when the terminal has another header row.
+        let stacked_count =
+            area.height > 3 && Line::raw(&summary).width() > usize::from(text_width);
+        let extra_row = u16::from(stacked_count);
+        let mut text_x = header.x;
+        if stacked_count {
+            if Line::raw(&summary).width() > usize::from(header.width) {
+                text_x = area.x;
+                text_width = area.width;
+            } else {
+                text_width = header.width;
+            }
+        }
+
+        let max_lines = usize::from(area.height.saturating_sub(1 + extra_row)).min(2);
+        let lines = wrapped_excerpt(&summary, usize::from(text_width), max_lines);
+        let height = lines.len().max(1) as u16;
+        if stacked_count {
+            count_y += height;
+        }
+
+        let count_width = count.len().min(usize::from(header.width)) as u16;
+        let count_area = Rect::new(header.right() - count_width, count_y, count_width, 1);
+        frame.render_widget(Line::styled(count, theme::text().bold()), count_area);
+
+        let bounds = Rect::new(text_x, header.y, text_width, height);
+        let lines: Vec<_> = lines.into_iter().map(Line::raw).collect();
+        frame.render_widget(Paragraph::new(lines).style(theme::muted()), bounds);
+        below_header(area, height + extra_row)
+    }
+
+    fn draw_empty(&self, frame: &mut Frame, area: Rect, warning: Option<&str>) {
+        let (message, control) = if let Some(warning) = warning {
+            (warning, None)
+        } else if self.loading && !self.initialized {
+            ("Loading saved papers…", None)
+        } else if self.empty() {
+            (
+                "No saved papers",
+                Some((KeyCode::Enter, "Enter", "Browse arXiv")),
+            )
+        } else {
+            let clear = self
+                .field
+                .is_none()
+                .then_some((KeyCode::Char('x'), "x", "Clear filters"));
+            (NO_MATCHING_PAPERS, clear)
+        };
+
+        let content = padded(area);
+        let Some(control) = control else {
+            draw_empty_state(frame, content, message);
+            return;
+        };
+
+        let line = theme::shortcuts(&[(control.1, control.2)]);
+        if content.height > 1 {
+            let action_row = row(below_header(content, 1));
+            self.draw_controls(frame, action_row, &[control]);
+            draw_empty_state(frame, row(content), message);
+        } else if line.width() + message.len() + CONTROL_GAP <= usize::from(content.width) {
+            let width = line.width() as u16;
+            let bounds = Rect::new(content.right() - width, content.y, width, 1);
+            self.draw_controls(frame, bounds, &[control]);
+            draw_empty_state(frame, content, message);
+        } else {
+            self.draw_controls(frame, content, &[control]);
+        }
+    }
+
+    fn load_warning(&self) -> Option<String> {
+        if let Some(error) = &self.load_error {
+            return Some(error.clone());
+        }
+
+        let unreadable = self.saved.unreadable_records();
+        (unreadable > 0).then(|| format!("Unreadable saved records: {unreadable}"))
+    }
+
+    pub(in crate::workspace) fn compact_load_warning(&self, area: Rect) -> Option<&'static str> {
+        if self.removal_error.is_some()
+            || !self.can_filter()
+            || area.height >= MIN_ROWS_WITH_LOAD_WARNING
+        {
+            return None;
+        }
+
+        if self.load_error.is_some() {
+            return Some("Load failed");
+        }
+
+        if self.saved.unreadable_records() == 0 {
+            return None;
+        }
+
+        if self.browser.counts().0 == 0 {
+            return Some("Unreadable saved records");
+        }
+
+        // Filter scope can leave only one list row. Keep it and fit the warning beside Open and Retry.
+        let has_filter_scope = self.searching() || *self.browser.filters() != Filters::default();
+        has_filter_scope.then_some("Bad records")
+    }
+
+    fn draw_controls(&self, frame: &mut Frame, area: Rect, controls: &[(KeyCode, &str, &str)]) {
+        let mut x = area.x;
+        let mut hits = self.controls.borrow_mut();
+
+        for &(key, binding, label) in controls {
+            let line = theme::shortcuts(&[(binding, label)]);
+            let width = line.width() as u16;
+            if area.is_empty() || x + width > area.right() {
+                break;
+            }
+
+            let bounds = Rect::new(x, area.y, width, 1);
+            frame.render_widget(line, bounds);
+            hits.push((bounds, KeyEvent::from(key)));
+            x = bounds.right() + CONTROL_GAP as u16;
+        }
+    }
+}
+
+fn padded(area: Rect) -> Rect {
+    if area.width > 2 * theme::PANEL_PADDING {
+        return area.inner(Margin::new(theme::PANEL_PADDING, 0));
+    }
+
+    area
+}
+
+fn row(area: Rect) -> Rect {
+    Rect {
+        height: area.height.min(1),
+        ..area
+    }
+}

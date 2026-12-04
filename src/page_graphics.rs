@@ -40,6 +40,12 @@ pub enum GraphicsStatus {
     Pdf,
 }
 
+/// Document geometry to resume after a detour. Raster jobs and terminal images stay with the renderer.
+pub(crate) struct PdfViewport {
+    path: PathBuf,
+    layout: DocumentLayout,
+}
+
 pub struct PageGraphics {
     backend: GraphicsBackend,
     occluded: bool,
@@ -134,6 +140,16 @@ impl PageGraphics {
 
     pub(crate) fn displayed_position(&self) -> Option<ReadingPosition> {
         self.displayed.as_ref().map(|view| view.position)
+    }
+
+    pub(crate) fn displayed_position_for(
+        &self,
+        requested: ReadingPosition,
+    ) -> Option<ReadingPosition> {
+        self.displayed
+            .as_ref()
+            .filter(|view| view.requested_position == requested)
+            .map(|view| view.position)
     }
 
     pub(crate) fn displayed_percent(&self) -> Option<u16> {
@@ -236,6 +252,18 @@ impl PageGraphics {
     pub fn is_pending(&self) -> bool {
         self.job.is_some()
             || (self.staged_upload.is_some() && !self.occluded && !self.displayed_area.is_empty())
+    }
+
+    pub(crate) fn take_viewport(&mut self) -> Option<PdfViewport> {
+        let path = self.path.take()?;
+        let layout = self.layout.take()?;
+
+        Some(PdfViewport { path, layout })
+    }
+
+    pub(crate) fn restore_viewport(&mut self, viewport: PdfViewport) {
+        self.path = Some(viewport.path);
+        self.layout = Some(viewport.layout);
     }
 
     pub fn clear(&mut self) {

@@ -93,7 +93,7 @@ fn vim_library_keys_filter_and_clear_unstarred_saved_subjects() {
     press(&mut workspace, KeyCode::Char('f'));
     let picker = render_at(&workspace, screen.width, screen.height);
     assert!(picker.contains("Filter saved papers"), "{picker}");
-    assert!(picker.contains("All saved papers"), "{picker}");
+    assert!(picker.contains("All subjects"), "{picker}");
 
     press(&mut workspace, KeyCode::Char('j'));
     press(&mut workspace, KeyCode::Enter);
@@ -125,6 +125,678 @@ fn compact_saved_scope_preserves_the_full_name_and_mouse_clear() {
     let clear = dashboard_label(&workspace, compact, "Clear");
     click(&mut workspace, compact, clear);
     assert!(!render_at(&workspace, compact.width, compact.height).contains(" x  Clear"));
+}
+
+#[test]
+fn saved_search_previews_and_cancels_without_losing_the_selected_edition() {
+    for (width, height) in [(160, 44), (100, 24), (80, 24), (55, 13), (36, 7)] {
+        let profile = TestProfile::new();
+        let mut workspace = saved_dashboard(&profile, &["Atlas", "Binary stars", "Comet"]);
+        let screen = Rect::new(0, 0, width, height);
+        press(&mut workspace, KeyCode::Down);
+        render_at(&workspace, width, height);
+
+        press(&mut workspace, KeyCode::Char('/'));
+        assert!(workspace.accepts_paste());
+        assert!(workspace.handle_paste("Fixture Author\n".into()));
+        press(&mut workspace, KeyCode::Enter);
+        assert_selected(&workspace, screen, "2501.01234v2");
+
+        press(&mut workspace, KeyCode::Char('/'));
+        for _ in "Fixture Author ".chars() {
+            press(&mut workspace, KeyCode::Backspace);
+        }
+        assert!(workspace.handle_paste("2501.01234v3".into()));
+        let preview = render_at(&workspace, width, height);
+        assert!(preview.contains("1 of 3"), "{preview}");
+        assert_selected(&workspace, screen, "Comet");
+        press(&mut workspace, KeyCode::Delete);
+        assert!(!render_at(&workspace, width, height).contains("Remove from Library?"));
+
+        press(&mut workspace, KeyCode::Esc);
+        assert!(!workspace.accepts_paste());
+        assert_selected(&workspace, screen, "2501.01234v2");
+    }
+}
+
+#[test]
+fn search_preview_scrolls_with_the_mouse_and_cancel_restores_the_old_viewport() {
+    let profile = TestProfile::new();
+    let titles: Vec<_> = (1..=14)
+        .map(|index| format!("Fixture paper {index:02}"))
+        .collect();
+    let names: Vec<_> = titles.iter().map(String::as_str).collect();
+    let mut workspace = saved_dashboard(&profile, &names);
+    let screen = Rect::new(0, 0, 55, 13);
+    let initial = dashboard_label(&workspace, screen, "Fixture paper 01");
+    assert_selected(&workspace, screen, "Fixture paper 01");
+
+    press(&mut workspace, KeyCode::Char('/'));
+    assert!(workspace.handle_paste("fixture".into()));
+    render_at(&workspace, screen.width, screen.height);
+    mouse(&mut workspace, screen, initial, MouseEventKind::ScrollDown);
+    assert_selected(&workspace, screen, "Fixture paper 02");
+    assert!(workspace.accepts_paste());
+
+    let track = label_in(&workspace, screen, screen, "▕");
+    let bottom = Position::new(track.x, screen.height - 3);
+    click(&mut workspace, screen, bottom);
+    assert!(!render_at(&workspace, screen.width, screen.height).contains("Fixture paper 02"));
+
+    press(&mut workspace, KeyCode::Esc);
+    assert_selected(&workspace, screen, "Fixture paper 01");
+    assert_eq!(
+        dashboard_label(&workspace, screen, "Fixture paper 01"),
+        initial
+    );
+}
+
+#[test]
+fn searching_a_legacy_id_ignores_case_and_the_caret_follows_focus() {
+    let profile = TestProfile::new();
+    let library = Library::new(profile.library_dir());
+    let mut paper = profile.paper("Legacy archive", 2);
+    let id = PaperId::new("Hep-Th/9901234", paper.id.version());
+    paper.id = id.clone();
+    library.save(paper, ReadingPosition::default()).unwrap();
+
+    let mut workspace = profile.workspace();
+    press(&mut workspace, KeyCode::Tab);
+    wait_for_screen(&mut workspace, "Legacy archive");
+    let screen = Rect::new(0, 0, 100, 24);
+    let query = "hep-th/9901234V2";
+    press(&mut workspace, KeyCode::Char('/'));
+    assert!(workspace.handle_paste(query.into()));
+    assert_selected(&workspace, screen, "Legacy archive");
+
+    let field = label_in(&workspace, screen, screen, query);
+    let caret = Position::new(field.x + query.len() as u16, field.y);
+    let mut terminal = Terminal::new(TestBackend::new(screen.width, screen.height)).unwrap();
+    terminal.draw(|frame| workspace.draw(frame)).unwrap();
+    assert_eq!(terminal.backend().buffer()[caret].bg, dactyl::theme::ACCENT);
+
+    let _ = workspace.handle_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL));
+    press(&mut workspace, KeyCode::Char('r'));
+    terminal.draw(|frame| workspace.draw(frame)).unwrap();
+    assert_ne!(terminal.backend().buffer()[caret].bg, dactyl::theme::ACCENT);
+    assert!(!workspace.accepts_paste());
+    assert!(library.load().unwrap().position(&id).is_some());
+}
+
+#[test]
+fn search_caret_movement_and_delete_edit_the_preview_without_removing_a_paper() {
+    let profile = TestProfile::new();
+    let mut workspace = saved_dashboard(&profile, &["Galaxy paper"]);
+    let size = Rect::new(0, 0, 55, 13);
+    press(&mut workspace, KeyCode::Char('/'));
+    assert!(workspace.handle_paste("xgalaxz".into()));
+    for key in [
+        KeyCode::Home,
+        KeyCode::Delete,
+        KeyCode::End,
+        KeyCode::Left,
+        KeyCode::Delete,
+        KeyCode::Char('y'),
+    ] {
+        press(&mut workspace, key);
+    }
+
+    let preview = render_at(&workspace, size.width, size.height);
+    assert!(preview.contains("Search galaxy"), "{preview}");
+    assert!(preview.contains("1 of 1"), "{preview}");
+    assert!(!preview.contains("Remove from Library?"), "{preview}");
+    assert_selected(&workspace, size, "Galaxy paper");
+}
+
+#[test]
+fn returning_to_a_filtered_saved_list_prefers_a_surviving_neighbor_over_an_inserted_revision() {
+    let profile = TestProfile::new();
+    let library = Library::new(profile.library_dir());
+    let screen = Rect::new(0, 0, 55, 13);
+    let mut cross_list = profile.paper("Shared architecture", 1);
+    cross_list.categories = vec!["cs.AI".into(), "cs.LG".into()];
+    let removed_id = cross_list.id.clone();
+
+    let mut neighbor = profile.paper("After the architecture", 3);
+    neighbor.categories = vec!["cs.AI".into()];
+    for paper in [cross_list, neighbor] {
+        library.save(paper, ReadingPosition::default()).unwrap();
+    }
+    library
+        .save(
+            profile.paper("Other subject", 4),
+            ReadingPosition::default(),
+        )
+        .unwrap();
+
+    let mut workspace = profile.workspace();
+    press(&mut workspace, KeyCode::Tab);
+    wait_for_screen(&mut workspace, "After the architecture");
+    press(&mut workspace, KeyCode::Char('/'));
+    assert!(workspace.handle_paste("fixture author".into()));
+    press(&mut workspace, KeyCode::Enter);
+    press(&mut workspace, KeyCode::Char('f'));
+    let subject = dashboard_label(&workspace, screen, "Artificial Intelligence");
+    click(&mut workspace, screen, subject);
+    press(&mut workspace, KeyCode::End);
+    assert_selected(&workspace, screen, "Shared architecture");
+    press(&mut workspace, KeyCode::Enter);
+    wait_for_screen(&mut workspace, PAGE_ONE);
+    assert_eq!(workspace.active_document().unwrap().0.id, removed_id);
+
+    let mut other = profile.workspace();
+    press(&mut other, KeyCode::Tab);
+    wait_for_screen(&mut other, "After the architecture");
+    press(&mut other, KeyCode::End);
+    assert_selected(&other, screen, "Shared architecture");
+    for key in [KeyCode::Delete, KeyCode::Right, KeyCode::Enter] {
+        press(&mut other, key);
+    }
+    wait_until_screen(&mut other, |screen| {
+        screen.contains("Other subject") && !screen.contains("Shared architecture")
+    });
+    assert!(library.load().unwrap().position(&removed_id).is_none());
+
+    let mut revision = profile.paper("Shared architecture", 2);
+    revision.categories = vec!["cs.AI".into()];
+    library.save(revision, ReadingPosition::default()).unwrap();
+
+    press(&mut workspace, KeyCode::Esc);
+    let back = wait_until_screen_at(&mut workspace, 160, 44, |screen| {
+        screen.contains("2501.01234v2") && screen.contains("2 of 3")
+    });
+    assert!(!back.contains("2501.01234v1"), "{back}");
+    assert!(back.contains("fixture author"), "{back}");
+    assert_selected(&workspace, screen, "2501.01234v3");
+}
+
+#[test]
+fn saved_open_waits_for_the_return_refresh_before_using_a_cached_edition() {
+    let profile = TestProfile::new();
+    let mut workspace = saved_dashboard(&profile, &["Atlas", "Binary stars"]);
+    let library = Library::new(profile.library_dir());
+    let wide = Rect::new(0, 0, 160, 44);
+    let open = dashboard_label(&workspace, wide, "Open");
+
+    press(&mut workspace, KeyCode::Enter);
+    wait_for_screen(&mut workspace, PAGE_ONE);
+    let removed = workspace.active_document().unwrap().0.id.clone();
+    library.remove(&removed).unwrap();
+
+    // No worker replies are applied between these input events.
+    press(&mut workspace, KeyCode::Esc);
+    let refreshing = render_at(&workspace, wide.width, wide.height);
+    click(&mut workspace, wide, open);
+    press(&mut workspace, KeyCode::Enter);
+    let blocked = render_at(&workspace, wide.width, wide.height);
+    assert!(blocked.contains("Saved papers"));
+    assert!(refreshing.contains("Refreshing"), "{refreshing}");
+    assert!(!blocked.contains("Enter  Open"), "{blocked}");
+
+    let surviving = wait_until_screen_at(&mut workspace, wide.width, wide.height, |screen| {
+        screen.contains("Binary stars") && !screen.contains("Atlas")
+    });
+    assert!(surviving.contains("Enter  Open"), "{surviving}");
+    assert_selected(&workspace, wide, "Binary stars");
+    press(&mut workspace, KeyCode::Enter);
+    wait_for_screen(&mut workspace, PAGE_ONE);
+    assert_eq!(workspace.active_document().unwrap().0.title, "Binary stars");
+    assert!(profile.cache_dir().join(format!("{removed}.pdf")).is_file());
+}
+
+#[test]
+fn a_failed_return_refresh_keeps_open_disabled_until_retry_succeeds() {
+    let profile = TestProfile::new();
+    let mut workspace = saved_dashboard(&profile, &["Atlas"]);
+    press(&mut workspace, KeyCode::Char('/'));
+    assert!(workspace.handle_paste("Atlas".into()));
+    press(&mut workspace, KeyCode::Enter);
+    press(&mut workspace, KeyCode::Enter);
+    wait_for_screen(&mut workspace, PAGE_ONE);
+
+    let root = profile.library_dir();
+    let backup = root.with_extension("backup");
+    fs::rename(&root, &backup).unwrap();
+    fs::write(&root, "library path is unavailable").unwrap();
+    press(&mut workspace, KeyCode::Esc);
+    wait_for_screen(&mut workspace, "Could not load saved papers");
+
+    press(&mut workspace, KeyCode::Enter);
+    let failed = render(&workspace);
+    assert!(
+        failed.contains("Atlas") && failed.contains("Retry"),
+        "{failed}"
+    );
+    assert!(!failed.contains("Enter  Open"), "{failed}");
+
+    let screen = Rect::new(0, 0, 36, 7);
+    let tiny = render_at(&workspace, screen.width, screen.height);
+    assert!(tiny.contains("Load failed"), "{tiny}");
+    assert!(
+        tiny.contains("Retry") && tiny.contains("2501.01234v1"),
+        "{tiny}"
+    );
+    assert!(!tiny.contains("Enter  Open"), "{tiny}");
+
+    press(&mut workspace, KeyCode::Char('/'));
+    let clear_draft = KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL);
+    let _ = workspace.handle_key(clear_draft);
+    assert!(workspace.handle_paste("unmatched".into()));
+    press(&mut workspace, KeyCode::Enter);
+    let no_matches = render_at(&workspace, screen.width, screen.height);
+    assert!(no_matches.contains("Load failed"), "{no_matches}");
+    assert!(no_matches.contains("0 of 1"), "{no_matches}");
+    assert!(
+        no_matches.contains("No matching saved papers"),
+        "{no_matches}"
+    );
+    assert_eq!(no_matches.matches("Retry").count(), 1, "{no_matches}");
+
+    fs::remove_file(&root).unwrap();
+    fs::rename(&backup, &root).unwrap();
+    let retry = dashboard_label(&workspace, screen, "Retry");
+    click(&mut workspace, screen, retry);
+    wait_until_screen_at(&mut workspace, screen.width, screen.height, |screen| {
+        screen.contains("0 of 1") && !screen.contains("Load failed") && !screen.contains("Retry")
+    });
+    press(&mut workspace, KeyCode::Char('x'));
+    wait_for_screen(&mut workspace, "Enter  Open");
+    press(&mut workspace, KeyCode::Enter);
+    wait_for_screen(&mut workspace, PAGE_ONE);
+}
+
+#[test]
+fn sidebar_divider_drag_keeps_the_saved_filter_and_its_focus() {
+    let screen = Rect::new(0, 0, 100, 24);
+    let divider = Position::new(24, 8);
+    let wider = Position::new(31, divider.y);
+
+    for field_key in ['/', 'f'] {
+        let profile = TestProfile::new();
+        let mut workspace = saved_dashboard(&profile, &["Atlas", "Binary stars"]);
+        press(&mut workspace, KeyCode::Char(field_key));
+        let field_heading = if field_key == '/' {
+            assert!(workspace.handle_paste("Atla".into()));
+            "Search saved papers"
+        } else {
+            press(&mut workspace, KeyCode::Down);
+            "Filter saved papers"
+        };
+        assert!(render_at(&workspace, screen.width, screen.height).contains(field_heading));
+
+        click(&mut workspace, screen, divider);
+        mouse(
+            &mut workspace,
+            screen,
+            wider,
+            MouseEventKind::Drag(MouseButton::Left),
+        );
+        mouse(
+            &mut workspace,
+            screen,
+            wider,
+            MouseEventKind::Up(MouseButton::Left),
+        );
+
+        let after = render_at(&workspace, screen.width, screen.height);
+        assert!(after.contains(field_heading), "{after}");
+        assert_eq!(label_in(&workspace, screen, screen, "┌").x, wider.x);
+
+        if field_key == '/' {
+            assert!(workspace.handle_paste("s".into()));
+            let draft = render_at(&workspace, screen.width, screen.height);
+            assert!(
+                draft.contains("Search Atlas") && draft.contains("1 of 2"),
+                "{draft}"
+            );
+            press(&mut workspace, KeyCode::Esc);
+            assert_selected(&workspace, screen, "Atlas");
+        } else {
+            press(&mut workspace, KeyCode::Enter);
+            let filtered = render_at(&workspace, screen.width, screen.height);
+            assert!(
+                filtered.contains("Cosmology and Nongalactic Astrophysics"),
+                "{filtered}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_failed_removal_keeps_retry_clickable_alongside_the_error() {
+    for (width, height) in [(100, 24), (36, 7)] {
+        let profile = TestProfile::new();
+        let mut workspace = saved_dashboard(&profile, &["Atlas"]);
+        let screen = Rect::new(0, 0, width, height);
+        let root = profile.library_dir();
+        let backup = root.with_extension("backup");
+        let record = "2501.01234v1.json";
+        let original = fs::read(root.join(record)).unwrap();
+
+        press(&mut workspace, KeyCode::Delete);
+        assert!(render_at(&workspace, width, height).contains("Remove from Library?"));
+        fs::rename(&root, &backup).unwrap();
+        fs::write(&root, "library path is unavailable").unwrap();
+        press(&mut workspace, KeyCode::Right);
+        press(&mut workspace, KeyCode::Enter);
+
+        let failed = wait_until_screen_at(&mut workspace, width, height, |screen| {
+            screen.contains("Could not remove")
+        });
+        assert!(failed.contains("Retry"), "{failed}");
+        assert!(!failed.contains("Enter  Open"), "{failed}");
+
+        fs::remove_file(&root).unwrap();
+        fs::rename(&backup, &root).unwrap();
+        let retry = label_in(
+            &workspace,
+            screen,
+            Rect::new(0, height - 1, width, 1),
+            "Retry",
+        );
+        click(&mut workspace, screen, retry);
+        wait_until_screen_at(&mut workspace, width, height, |screen| {
+            screen.contains("Enter  Open") && !screen.contains("Could not load saved papers")
+        });
+        assert_selected(&workspace, screen, "Atlas");
+        assert_eq!(fs::read(root.join(record)).unwrap(), original);
+    }
+}
+
+#[test]
+fn open_and_retry_remain_clickable_at_36_columns_with_an_unreadable_record() {
+    let profile = TestProfile::new();
+    let mut workspace = saved_dashboard(&profile, &["Atlas"]);
+    let malformed = profile.library_dir().join("broken.json");
+    fs::write(&malformed, "{").unwrap();
+    let screen = Rect::new(0, 0, 36, 7);
+    let footer = Rect::new(0, screen.height - 1, screen.width, 1);
+    let _ = workspace.handle_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL));
+    press(&mut workspace, KeyCode::Char('r'));
+    press(&mut workspace, KeyCode::Enter);
+
+    let warning = wait_until_screen_at(&mut workspace, screen.width, screen.height, |screen| {
+        screen.contains("Unreadable saved records")
+    });
+    assert!(
+        warning.contains("Enter  Open") && warning.contains("Retry"),
+        "{warning}"
+    );
+    let open = label_in(&workspace, screen, footer, "Open");
+    click(&mut workspace, screen, open);
+    wait_for_screen(&mut workspace, PAGE_ONE);
+
+    press(&mut workspace, KeyCode::Esc);
+    wait_until_screen_at(&mut workspace, screen.width, screen.height, |screen| {
+        screen.contains("Enter  Open") && screen.contains("Retry")
+    });
+    fs::remove_file(malformed).unwrap();
+    let retry = label_in(&workspace, screen, footer, "Retry");
+    click(&mut workspace, screen, retry);
+    wait_until_screen_at(&mut workspace, screen.width, screen.height, |screen| {
+        screen.contains("Enter  Open") && !screen.contains("Retry")
+    });
+    assert_selected(&workspace, screen, "Atlas");
+}
+
+#[test]
+fn a_filtered_result_keeps_the_unreadable_warning_and_actions_at_36_columns() {
+    let profile = TestProfile::new();
+    let mut workspace = saved_dashboard(&profile, &["Atlas", "Binary stars"]);
+    let malformed = profile.library_dir().join("broken.json");
+    fs::write(&malformed, "{").unwrap();
+    let screen = Rect::new(0, 0, 36, 7);
+    let footer = Rect::new(0, screen.height - 1, screen.width, 1);
+    let edition = "2501.01234v2";
+
+    let _ = workspace.handle_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL));
+    press(&mut workspace, KeyCode::Char('r'));
+    press(&mut workspace, KeyCode::Enter);
+    wait_for_screen(&mut workspace, "Unreadable saved records");
+
+    press(&mut workspace, KeyCode::Char('/'));
+    assert!(workspace.handle_paste(edition.into()));
+    press(&mut workspace, KeyCode::Enter);
+    press(&mut workspace, KeyCode::Char('f'));
+    press(&mut workspace, KeyCode::Down);
+    press(&mut workspace, KeyCode::Enter);
+
+    let warning = "Bad records";
+    let filtered = render_at(&workspace, screen.width, screen.height);
+    for label in ["1 of 2", "astro-ph.CO", edition, "Enter  Open", warning] {
+        assert!(filtered.contains(label), "{filtered}");
+    }
+    assert_eq!(filtered.matches("Retry").count(), 1, "{filtered}");
+
+    let open = label_in(&workspace, screen, footer, "Open");
+    click(&mut workspace, screen, open);
+    wait_for_screen(&mut workspace, PAGE_ONE);
+    assert_eq!(
+        workspace.active_document().unwrap().0.id.to_string(),
+        edition
+    );
+
+    press(&mut workspace, KeyCode::Esc);
+    wait_until_screen_at(&mut workspace, screen.width, screen.height, |screen| {
+        screen.contains("1 of 2") && screen.contains(warning) && screen.contains("Retry")
+    });
+
+    fs::remove_file(malformed).unwrap();
+    let retry = label_in(&workspace, screen, footer, "Retry");
+    click(&mut workspace, screen, retry);
+    wait_until_screen_at(&mut workspace, screen.width, screen.height, |screen| {
+        screen.contains("1 of 2") && screen.contains("Enter  Open") && !screen.contains(warning)
+    });
+    assert_selected(&workspace, screen, "Binary");
+}
+
+#[test]
+fn filtered_empty_library_shows_the_unreadable_warning_and_one_retry() {
+    for (width, height) in [(160, 44), (55, 13), (36, 7)] {
+        let profile = TestProfile::new();
+        let mut workspace = saved_dashboard(&profile, &["Atlas", "Binary stars"]);
+        let malformed = profile.library_dir().join("broken.json");
+        fs::write(&malformed, "{").unwrap();
+
+        let _ = workspace.handle_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL));
+        press(&mut workspace, KeyCode::Char('r'));
+        press(&mut workspace, KeyCode::Enter);
+        let warning = "Unreadable saved records";
+        wait_for_screen(&mut workspace, warning);
+
+        press(&mut workspace, KeyCode::Char('/'));
+        assert!(workspace.handle_paste("unmatched".into()));
+        press(&mut workspace, KeyCode::Enter);
+
+        let filtered = render_at(&workspace, width, height);
+        assert!(filtered.contains("0 of 2"), "{filtered}");
+        assert!(filtered.contains(warning), "{filtered}");
+        assert!(filtered.contains("No matching saved papers"), "{filtered}");
+        assert_eq!(filtered.matches("Retry").count(), 1, "{filtered}");
+
+        fs::remove_file(&malformed).unwrap();
+        let screen = Rect::new(0, 0, width, height);
+        let retry = dashboard_label(&workspace, screen, "Retry");
+        click(&mut workspace, screen, retry);
+        wait_until_screen_at(&mut workspace, width, height, |screen| {
+            screen.contains("0 of 2") && !screen.contains("Retry")
+        });
+
+        press(&mut workspace, KeyCode::Char('x'));
+        assert_selected(&workspace, screen, "Atlas");
+    }
+}
+
+#[test]
+fn tree_retry_by_key_or_mouse_preserves_a_suspended_search() {
+    let wide = Rect::new(0, 0, 100, 24);
+    let footer = Rect::new(0, wide.height - 1, wide.width, 1);
+    for use_mouse in [false, true] {
+        let profile = TestProfile::new();
+        let mut workspace = saved_dashboard(&profile, &["Archive atlas"]);
+        press(&mut workspace, KeyCode::Enter);
+        wait_for_screen(&mut workspace, PAGE_ONE);
+
+        let root = profile.library_dir();
+        let backup = root.with_extension("backup");
+        fs::rename(&root, &backup).unwrap();
+        fs::write(&root, "library path is unavailable").unwrap();
+        press(&mut workspace, KeyCode::Esc);
+        wait_for_screen(&mut workspace, "Could not load saved papers");
+
+        press(&mut workspace, KeyCode::Char('/'));
+        assert!(workspace.handle_paste("a".into()));
+        press(&mut workspace, KeyCode::Char('r'));
+        assert!(render_at(&workspace, wide.width, wide.height).contains("Search ar"));
+        press(&mut workspace, KeyCode::Char('z'));
+        let no_matches = render_at(&workspace, wide.width, wide.height);
+        assert!(
+            no_matches.contains("0 of 1") && no_matches.contains("Could not load saved papers")
+        );
+        assert!(!no_matches.contains("Retry"), "{no_matches}");
+        press(&mut workspace, KeyCode::Backspace);
+
+        let _ = workspace.handle_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL));
+        press(&mut workspace, KeyCode::Char('r'));
+        assert!(!workspace.accepts_paste());
+
+        fs::remove_file(&root).unwrap();
+        fs::rename(&backup, &root).unwrap();
+        let retry = label_in(&workspace, wide, footer, "Retry");
+        if use_mouse {
+            click(&mut workspace, wide, retry);
+        } else {
+            press(&mut workspace, KeyCode::Char('r'));
+        }
+        let recovered = wait_until_screen_at(&mut workspace, wide.width, wide.height, |screen| {
+            screen.contains("Search ar") && !screen.contains("Could not load saved papers")
+        });
+        assert!(!recovered.contains("Retry"), "{recovered}");
+
+        let _ = workspace.handle_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL));
+        press(&mut workspace, KeyCode::Char('p'));
+        assert!(workspace.handle_paste("chive".into()));
+        assert!(render_at(&workspace, wide.width, wide.height).contains("Search archive"));
+        assert_selected(&workspace, wide, "Archive atlas");
+    }
+}
+
+#[test]
+fn browse_controls_suspend_saved_search_and_restore_its_draft() {
+    let profile = TestProfile::new();
+    let wide = Rect::new(0, 0, 100, 24);
+    let sidebar = Rect::new(0, 0, 24, wide.height);
+
+    for use_mouse in [false, true] {
+        let mut workspace = saved_dashboard(&profile, &["Atlas", "Binary stars"]);
+        press(&mut workspace, KeyCode::Char('/'));
+        assert!(workspace.handle_paste("Atla".into()));
+        let browse = label_in(&workspace, wide, sidebar, "Browse arXiv");
+
+        if use_mouse {
+            click(&mut workspace, wide, browse);
+        } else {
+            let _ = workspace.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL));
+        }
+        let picker = render_at(&workspace, wide.width, wide.height);
+        assert!(picker.contains("Categories"), "{picker}");
+
+        press(&mut workspace, KeyCode::Esc);
+        press(&mut workspace, KeyCode::Char('s'));
+        let resumed = render_at(&workspace, wide.width, wide.height);
+        assert!(workspace.accepts_paste());
+        assert!(
+            resumed.contains("Search Atlas") && resumed.contains("1 of 2"),
+            "{resumed}"
+        );
+        assert_selected(&workspace, wide, "2501.01234v1");
+    }
+}
+
+#[test]
+fn a_failed_initial_load_retries_before_offering_to_browse_an_empty_library() {
+    let profile = TestProfile::new();
+    let library = profile.library_dir();
+    fs::write(&library, "unreadable directory").unwrap();
+    let mut workspace = profile.workspace();
+    let compact = Rect::new(0, 0, 55, 13);
+    press(&mut workspace, KeyCode::Tab);
+    let failed = wait_until_screen_at(&mut workspace, compact.width, compact.height, |screen| {
+        screen.contains("Could not load saved papers") && screen.contains("Retry")
+    });
+    assert!(!failed.contains("No saved papers"));
+    assert!(!failed.contains("Browse arXiv"));
+    press(&mut workspace, KeyCode::Enter);
+    assert!(!render_at(&workspace, compact.width, compact.height).contains("Categories"));
+
+    fs::remove_file(&library).unwrap();
+    fs::create_dir(&library).unwrap();
+    let retry = dashboard_label(&workspace, compact, "Retry");
+    click(&mut workspace, compact, retry);
+    let empty = wait_until_screen_at(&mut workspace, compact.width, compact.height, |screen| {
+        screen.contains("No saved papers") && screen.contains("Browse arXiv")
+    });
+    assert!(!empty.contains("Retry"));
+    let browse = dashboard_label(&workspace, compact, "Browse arXiv");
+    click(&mut workspace, compact, browse);
+    assert!(render_at(&workspace, compact.width, compact.height).contains("Categories"));
+    assert!(workspace.take_discovery_update().is_none());
+}
+
+#[test]
+fn uncategorized_can_be_combined_with_search_and_cleared_from_the_empty_results() {
+    let profile = TestProfile::new();
+    let library = Library::new(profile.library_dir());
+    let mut uncategorized = profile.paper("Unclassified archive", 1);
+    uncategorized.categories.clear();
+    library
+        .save(uncategorized, ReadingPosition::default())
+        .unwrap();
+
+    let mut workspace = profile.workspace();
+    press(&mut workspace, KeyCode::Tab);
+    wait_for_screen(&mut workspace, "Unclassified archive");
+    let compact = Rect::new(0, 0, 55, 13);
+    press(&mut workspace, KeyCode::Char('f'));
+    let subject = dashboard_label(&workspace, compact, "Uncategorized");
+    click(&mut workspace, compact, subject);
+    press(&mut workspace, KeyCode::Char('/'));
+    assert!(workspace.handle_paste("other title".into()));
+    press(&mut workspace, KeyCode::Enter);
+
+    let empty = render_at(&workspace, compact.width, compact.height);
+    assert!(
+        empty.contains("Uncategorized") && empty.contains("0 of 1"),
+        "{empty}"
+    );
+    assert!(empty.contains("No matching saved papers"), "{empty}");
+    let clear = dashboard_label(&workspace, compact, "Clear filters");
+    click(&mut workspace, compact, clear);
+    let cleared = render_at(&workspace, compact.width, compact.height);
+    assert!(cleared.contains("Unclassified archive"), "{cleared}");
+    assert!(!cleared.contains("0 of 1"), "{cleared}");
+}
+
+#[test]
+fn removing_the_only_saved_edition_offers_browse_even_with_an_active_query() {
+    let profile = TestProfile::new();
+    let mut workspace = saved_dashboard(&profile, &["Fixture architecture"]);
+    let screen = Rect::new(0, 0, 55, 13);
+    press(&mut workspace, KeyCode::Char('/'));
+    assert!(workspace.handle_paste("architecture".into()));
+    press(&mut workspace, KeyCode::Enter);
+    assert_selected(&workspace, screen, "Fixture architecture");
+
+    for key in [KeyCode::Delete, KeyCode::Right, KeyCode::Enter] {
+        press(&mut workspace, key);
+    }
+    let empty = wait_until_screen_at(&mut workspace, screen.width, screen.height, |screen| {
+        !screen.contains("Fixture architecture") && !screen.contains("Remove from Library?")
+    });
+    assert!(empty.contains("No saved papers"), "{empty}");
+    assert!(!empty.contains("Clear filters"), "{empty}");
+    press(&mut workspace, KeyCode::Enter);
+    assert!(render_at(&workspace, screen.width, screen.height).contains("Categories"));
 }
 
 #[test]
@@ -206,6 +878,113 @@ fn dashboard_reopens_the_saved_version_offline_with_page_and_scroll_position() {
     let (paper, _, restored) = restarted.active_document().unwrap();
     assert_eq!(paper.id, first.id);
     assert_eq!(restored, position);
+}
+
+#[test]
+fn a_saved_refresh_reopens_at_the_other_sessions_latest_position() {
+    let profile = TestProfile::new();
+    let mut first = saved_dashboard(&profile, &["Atlas"]);
+    let id = profile.paper("Atlas", 1).id;
+    let library = Library::new(profile.library_dir());
+
+    press(&mut first, KeyCode::Enter);
+    wait_for_screen(&mut first, PAGE_ONE);
+    first.record_pdf_presentation();
+    press(&mut first, KeyCode::Right);
+    wait_for_screen(&mut first, "Page 2 / 3");
+    first.record_pdf_presentation();
+    press(&mut first, KeyCode::Esc);
+    wait_for_screen(&mut first, "Enter  Open");
+    assert_eq!(library.load().unwrap().position(&id).unwrap().page, 2);
+
+    let mut second = profile.workspace();
+    press(&mut second, KeyCode::Tab);
+    wait_for_screen(&mut second, "Enter  Open");
+    press(&mut second, KeyCode::Enter);
+    wait_for_screen(&mut second, "Page 2 / 3");
+    press(&mut second, KeyCode::Right);
+    wait_for_screen(&mut second, "Page 3 / 3");
+    second.record_pdf_presentation();
+    drop(second);
+    let latest = library.load().unwrap().position(&id).unwrap();
+    assert_eq!(latest.page, 3);
+
+    let _ = first.handle_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL));
+    press(&mut first, KeyCode::Char('r'));
+    press(&mut first, KeyCode::Enter);
+    wait_for_screen(&mut first, "Enter  Open");
+    press(&mut first, KeyCode::Enter);
+    wait_for_screen(&mut first, "Page 3 / 3");
+    assert_eq!(first.active_document().unwrap().2, latest);
+}
+
+#[test]
+fn refresh_and_resize_do_not_save_without_reader_movement() {
+    let profile = TestProfile::new();
+    let mut workspace = saved_dashboard(&profile, &["Atlas"]);
+    let id = profile.paper("Atlas", 1).id;
+    let library = Library::new(profile.library_dir());
+    let wide = Rect::new(0, 0, 160, 44);
+    let malformed = profile.library_dir().join("broken.json");
+    fs::write(&malformed, "{").unwrap();
+
+    let _ = workspace.handle_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL));
+    press(&mut workspace, KeyCode::Char('r'));
+    press(&mut workspace, KeyCode::Enter);
+    wait_until_screen_at(&mut workspace, wide.width, wide.height, |screen| {
+        screen.contains("Enter  Open") && screen.contains("Unreadable saved records")
+    });
+
+    press(&mut workspace, KeyCode::Enter);
+    wait_until_screen_at(&mut workspace, wide.width, wide.height, |screen| {
+        screen.contains(PAGE_ONE)
+    });
+    workspace.record_pdf_presentation();
+    press(&mut workspace, KeyCode::Right);
+    wait_until_screen_at(&mut workspace, wide.width, wide.height, |screen| {
+        screen.contains("Page 2 / 3")
+    });
+    workspace.record_pdf_presentation();
+
+    // Reopen from Saved once to wait for the local write's acknowledgement.
+    press(&mut workspace, KeyCode::Esc);
+    wait_until_screen_at(&mut workspace, wide.width, wide.height, |screen| {
+        screen.contains("Enter  Open")
+    });
+    press(&mut workspace, KeyCode::Enter);
+    wait_until_screen_at(&mut workspace, wide.width, wide.height, |screen| {
+        screen.contains("Page 2 / 3")
+    });
+    workspace.record_pdf_presentation();
+
+    let latest = ReadingPosition {
+        page: 3,
+        ..ReadingPosition::default()
+    };
+    library.update_position(&id, latest).unwrap();
+
+    let _ = workspace.handle_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL));
+    press(&mut workspace, KeyCode::Char('r'));
+    assert!(render_at(&workspace, wide.width, wide.height).contains("Retry"));
+    press(&mut workspace, KeyCode::Char('r'));
+    wait_until_screen_at(&mut workspace, wide.width, wide.height, |screen| {
+        screen.contains("Page 2 / 3") && screen.contains("Retry")
+    });
+    workspace.record_pdf_presentation();
+
+    let compact = Rect::new(0, 0, 110, 32);
+    render_at(&workspace, compact.width, compact.height);
+    let deadline = Instant::now() + WAIT_FOR_WORKER;
+    while workspace.pdf_graphics_pending() {
+        assert!(Instant::now() < deadline, "The resized PDF did not finish");
+        thread::sleep(POLL_INTERVAL);
+        workspace.poll();
+        render_at(&workspace, compact.width, compact.height);
+    }
+    workspace.record_pdf_presentation();
+    drop(workspace);
+
+    assert_eq!(library.load().unwrap().position(&id), Some(latest));
 }
 
 #[test]
@@ -321,7 +1100,7 @@ fn dashboard_lists_each_version_once_and_filters_cross_listed_categories() {
     );
     assert_eq!(full.matches("Binary stars").count(), 1, "{full}");
 
-    let filter = dashboard_label(&workspace, wide, "Filter");
+    let filter = dashboard_label(&workspace, wide, "Subject");
     click(&mut workspace, wide, filter);
     let topic = dashboard_label(&workspace, wide, "Astrophysics of Galaxies");
     click(&mut workspace, wide, topic);
@@ -421,7 +1200,7 @@ fn saved_paper_math_survives_offline_reopen_and_removal_preview() {
 
     let dashboard = render_at(&workspace, wide.width, wide.height);
     assert!(
-        dashboard.contains("Saved papers  /  Astrophysics of Galaxies"),
+        dashboard.contains("Astrophysics of Galaxies"),
         "{dashboard}"
     );
     assert!(dashboard.contains(rendered_title), "{dashboard}");
@@ -806,6 +1585,7 @@ fn sidebar_group_headings_and_gaps_do_not_activate_destinations() {
         assert!(render_at(&workspace, width, height).contains("Computer Science"));
         press(&mut workspace, KeyCode::Esc);
 
+        let following = label_in(&workspace, screen, sidebar, "Following");
         click(&mut workspace, screen, following);
         let empty = label_in(&workspace, screen, sidebar, "Star subjects");
         click(&mut workspace, screen, empty);
@@ -1355,6 +2135,7 @@ fn repeated_dashboard_opens_share_one_in_flight_pdf_request() {
 
     for _ in 1..12 {
         press(&mut workspace, KeyCode::Esc);
+        wait_for_screen(&mut workspace, "Enter  Open");
         press(&mut workspace, KeyCode::Enter);
         workspace.poll();
     }

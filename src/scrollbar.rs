@@ -223,6 +223,17 @@ pub(crate) enum Scroll {
 }
 
 impl ListScroll {
+    pub(crate) fn start(&self) -> usize {
+        self.start
+    }
+
+    pub(crate) fn at(start: usize) -> Self {
+        Self {
+            start,
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn visible(&self, rows: &ListRows, selected: Option<usize>) -> Range<usize> {
         rows.window(self.start, selected)
     }

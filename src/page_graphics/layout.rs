@@ -61,6 +61,7 @@ pub(super) struct ColumnCrop {
 #[derive(Clone, Debug)]
 pub(super) struct Viewport {
     pub(super) size: Size,
+    pub(super) requested_position: ReadingPosition,
     pub(super) position: ReadingPosition,
     pub(super) percent: u16,
     pub(super) slices: Vec<PageSlice>,
@@ -174,8 +175,8 @@ impl DocumentLayout {
         self.position_at(target, |page| page.content_top)
     }
 
-    pub(super) fn viewport(&self, position: ReadingPosition) -> Viewport {
-        let content_offset = self.content_offset(position);
+    pub(super) fn viewport(&self, requested_position: ReadingPosition) -> Viewport {
+        let content_offset = self.content_offset(requested_position);
         let position = self.position_at(content_offset, |page| page.content_top);
         let first_page = &self.pages[position.page - 1];
         let display_offset = first_page.display_top + u64::from(position.pdf_scroll_row);
@@ -204,6 +205,7 @@ impl DocumentLayout {
 
         Viewport {
             size: self.area,
+            requested_position,
             position,
             percent: first_page.percent,
             slices,

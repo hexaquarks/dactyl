@@ -1,23 +1,19 @@
+use crossterm::event::KeyCode;
 use ratatui::{
     Frame,
-    layout::{Constraint, Layout, Margin, Position, Rect},
+    layout::{Constraint, Layout, Position, Rect},
     style::Style,
     text::{Line, Span},
     widgets::{Block, Borders, Paragraph, Wrap},
 };
 
-use crate::{
-    taxonomy::Taxonomy,
-    theme::{self, ACCENT, MUTED},
-};
+use crate::theme::{self, ACCENT, MUTED};
 
 use super::{
     Focus, PaneSizes, Workspace, discovery,
     keybindings::Prefix,
-    library,
     pane_navigation::{MIN_CHAT_HEIGHT, MIN_CHAT_WIDTH, MIN_PANE_WIDTH, clamp_split_size},
     paper_side,
-    text::wrapped_excerpt,
 };
 
 const MULTIPANE_WIDTH: u16 = 100;
@@ -26,8 +22,6 @@ const SIDEBAR_WIDTH: u16 = 24;
 const CHAT_PERCENT: u16 = 38;
 const UPPER_PERCENT: u16 = 55;
 const STATUS_HEIGHT: u16 = 1;
-// Keep room for two compact paper rows before adding the dashboard heading gutter.
-const MIN_DASHBOARD_HEIGHT_WITH_GUTTER: u16 = 8;
 
 #[derive(Default)]
 pub(super) struct WorkspaceLayout {
@@ -202,6 +196,7 @@ pub(super) fn draw(frame: &mut Frame, workspace: &Workspace) {
         layout.tree,
         &workspace.discovery.favorite_subjects(),
         workspace.dashboard.saved_count(),
+        workspace.destination,
         workspace.focus.get() == Focus::Navigation,
     );
     draw_paper(frame, &layout, workspace);
@@ -218,7 +213,7 @@ pub(super) fn draw(frame: &mut Frame, workspace: &Workspace) {
     }
     workspace.assistant.draw_provider_dialog(frame);
 
-    if workspace.discover_open {
+    if workspace.browse.is_some() {
         let thumbnail_visible = workspace.shortcuts.is_none() && workspace.confirmation.is_none();
         discovery::view::draw(
             frame,
@@ -291,10 +286,9 @@ fn draw_paper(frame: &mut Frame, layout: &WorkspaceLayout, workspace: &Workspace
             &workspace.pdf_loading,
         );
     } else {
-        let content = draw_dashboard_title(frame, inner, &workspace.dashboard, focused);
         workspace.dashboard.draw(
             frame,
-            content,
+            inner,
             focused,
             !workspace.overlay_open(),
             &workspace.pdf_loading,
@@ -398,71 +392,6 @@ pub(super) fn chat_pane_content(workspace: &Workspace, area: Rect) -> Rect {
     }
 }
 
-fn draw_dashboard_title(
-    frame: &mut Frame,
-    area: Rect,
-    dashboard: &library::Dashboard,
-    focused: bool,
-) -> Rect {
-    if area.height <= 1 {
-        dashboard.draw_filter_controls(frame, Rect::default(), 0);
-        return area;
-    }
-
-    let (heading, label) = if dashboard.selecting_subject() {
-        (library::FILTER_TITLE, None)
-    } else {
-        (
-            library::TITLE,
-            dashboard
-                .subject()
-                .map(|code| Taxonomy::bundled().subject_label(code)),
-        )
-    };
-    let title = label.as_ref().map_or_else(
-        || heading.to_owned(),
-        |label| format!("{heading}  /  {label}"),
-    );
-    let title_width = Line::raw(&title).width();
-    let padded = if usize::from(area.width) >= title_width + 2 * usize::from(theme::PANEL_PADDING) {
-        area.inner(Margin::new(theme::PANEL_PADDING, 0))
-    } else {
-        area
-    };
-    let width = usize::from(padded.width);
-    let title_capacity = usize::from(area.height - 1);
-    let wrap_for_controls =
-        title_capacity > 1 && title_width + dashboard.clear_control_width() > width;
-    let lines = if let Some(label) = label
-        && (title_width > width || wrap_for_controls)
-    {
-        let mut lines = Vec::new();
-        if title_capacity > 1 {
-            lines.extend(wrapped_excerpt(library::TITLE, width, 1));
-        }
-
-        lines.extend(wrapped_excerpt(&label, width, title_capacity - lines.len()));
-        lines
-    } else {
-        wrapped_excerpt(&title, width, 1)
-    };
-    let title_rows = lines.len() as u16;
-    let first_line_width = lines.first().map_or(0, |line| Span::raw(line).width());
-    let title_area = Rect {
-        height: title_rows,
-        ..padded
-    };
-    let lines = lines.into_iter().map(Line::raw).collect::<Vec<_>>();
-    frame.render_widget(
-        Paragraph::new(lines).style(theme::pane_title(focused)),
-        title_area,
-    );
-    dashboard.draw_filter_controls(frame, title_area, first_line_width);
-
-    let gap = u16::from(area.height - title_rows + 1 >= MIN_DASHBOARD_HEIGHT_WITH_GUTTER);
-    below_header(area, title_rows + gap)
-}
-
 pub(super) fn draw_empty_state(frame: &mut Frame, area: Rect, message: &str) {
     frame.render_widget(
         Paragraph::new(message)
@@ -474,11 +403,11 @@ pub(super) fn draw_empty_state(frame: &mut Frame, area: Rect, message: &str) {
 
 pub(super) enum StatusCommand {
     Prefix(char),
-    Remove,
+    Key(KeyCode),
 }
 
 struct StatusBar {
-    remove_width: u16,
+    actions: Vec<(u16, u16, KeyCode)>,
     areas: [Rect; 3],
     tree: Line<'static>,
     controls: Line<'static>,
@@ -506,8 +435,11 @@ impl StatusBar {
         let pdf = format!("{prefix} p");
         let full_help = theme::shortcuts(&[(&help, "Shortcuts")]);
         let short_help = theme::shortcuts(&[(&help, "Help")]);
-        let (message, remove_width, has_error) = status_message(workspace, layout.chat);
-        let error_needs_space = has_error && message.width() + short_help.width() > width;
+        let help_key = Line::from(theme::keycap(&help));
+        let message_budget = width.saturating_sub(short_help.width());
+        let status = status_message(workspace, layout, message_budget);
+        let message = status.line;
+        let error_needs_space = status.has_error && message.width() + help_key.width() > width;
 
         let (mut controls, help_width) = if error_needs_space {
             (Line::default(), 0)
@@ -523,8 +455,13 @@ impl StatusBar {
             let full = theme::shortcuts(&[(prefix, "Prefix"), (&help, "Shortcuts")]);
             if tree.width() + full.width() + message.width() <= width {
                 (full, full_help.width())
+            } else if message.width() + short_help.width() <= width {
+                let help_width = short_help.width();
+                (short_help, help_width)
             } else {
-                (short_help.clone(), short_help.width())
+                // Keep complete labeled actions clickable on the shortest footer.
+                let help_width = help_key.width();
+                (help_key, help_width)
             }
         };
 
@@ -547,7 +484,7 @@ impl StatusBar {
         Self {
             areas,
             tree,
-            remove_width,
+            actions: status.actions,
             controls,
             message,
             help_width: help_width as u16,
@@ -557,8 +494,15 @@ impl StatusBar {
 
     fn command_at(&self, point: Position) -> Option<StatusCommand> {
         let [tree, message, controls] = self.areas;
-        if message.contains(point) && point.x - message.x < self.remove_width {
-            return Some(StatusCommand::Remove);
+        if message.contains(point) {
+            let x = point.x - message.x;
+            if let Some(&(_, _, key)) = self
+                .actions
+                .iter()
+                .find(|&&(start, end, _)| start <= x && x < end && end <= message.width)
+            {
+                return Some(StatusCommand::Key(key));
+            }
         }
         if tree.contains(point) {
             return Some(StatusCommand::Prefix('t'));
@@ -575,57 +519,99 @@ impl StatusBar {
     }
 }
 
-fn status_message(workspace: &Workspace, right_pane: Rect) -> (Line<'static>, u16, bool) {
-    let mut message = Line::default();
-    if !workspace.overlay_open() && workspace.selected_library_paper().is_some() {
-        message = theme::shortcuts(&[("Del", "Remove")]);
+#[derive(Default)]
+struct StatusMessage {
+    line: Line<'static>,
+    actions: Vec<(u16, u16, KeyCode)>,
+    has_error: bool,
+}
+
+impl StatusMessage {
+    fn separate(&mut self) {
+        if self.line.width() > 0 {
+            self.line.push_span("  ");
+        }
     }
-    let remove_width = message.width() as u16;
+
+    fn add_action(&mut self, key: KeyCode, binding: &str, description: &str) {
+        self.separate();
+        let start = self.line.width() as u16;
+        self.line
+            .spans
+            .extend(theme::shortcuts(&[(binding, description)]).spans);
+        self.actions.push((start, self.line.width() as u16, key));
+    }
+
+    fn show_error(&mut self, message: String) {
+        self.separate();
+        self.line
+            .push_span(Span::styled(message, Style::default().fg(theme::ERROR)));
+        self.has_error = true;
+    }
+}
+
+fn status_message(
+    workspace: &Workspace,
+    layout: &WorkspaceLayout,
+    width_with_help: usize,
+) -> StatusMessage {
+    let mut message = StatusMessage::default();
+    if workspace.reader.is_some() {
+        message.add_action(KeyCode::Esc, "Esc", "Back");
+    }
+
+    let saved_list_focused = workspace.reader.is_none()
+        && workspace.focus.get() == Focus::Content
+        && !workspace.overlay_open()
+        && !workspace.dashboard.editing_filter();
+    let show_open = saved_list_focused && workspace.dashboard.openable_paper().is_some();
+    if show_open {
+        message.add_action(KeyCode::Enter, "Enter", "Open");
+    } else if saved_list_focused && workspace.dashboard.is_refreshing() {
+        message.line.push_span("Refreshing…");
+    }
+
+    let retry_reader = workspace.focus.get() == Focus::Content
+        && !workspace.overlay_open()
+        && workspace
+            .reader
+            .as_ref()
+            .is_some_and(|reader| reader.can_retry() || workspace.graphics.borrow().can_retry());
+    let retry = workspace.can_retry_saved_library() || retry_reader;
+    if retry {
+        message.add_action(KeyCode::Char('r'), "r", "Retry");
+    }
+
+    if show_open && workspace.selected_library_paper().is_some() {
+        let remove = theme::shortcuts(&[("Del", "Remove")]);
+        if message.line.width() + 2 + remove.width() <= width_with_help {
+            message.add_action(KeyCode::Delete, "Del", "Remove");
+        }
+    }
 
     let in_library = workspace.focus.get() == Focus::Navigation
         || (workspace.focus.get() == Focus::Content && workspace.reader.is_none());
-    let notes_need_status = !workspace.notes.visible || notes_content(right_pane).height <= 1;
+    let notes_need_status = !workspace.notes.visible || notes_content(layout.chat).height <= 1;
     let error = if notes_need_status && let Some(error) = workspace.notes.error() {
         Some(error)
     } else if in_library {
-        workspace.dashboard.removal_error.clone()
+        workspace.dashboard.removal_error.clone().or_else(|| {
+            workspace
+                .dashboard
+                .compact_load_warning(pane_content(layout.paper))
+                .map(str::to_owned)
+        })
     } else {
         None
     };
 
     if let Some(error) = error {
-        if remove_width > 0 {
-            message.push_span("  ");
-        }
-        message.push_span(Span::styled(error, Style::default().fg(theme::ERROR)));
-        return (message, remove_width, true);
+        message.show_error(error);
+    } else if !retry && workspace.dashboard.pane_save_failed {
+        message.show_error("Could not save pane sizes".into());
     }
 
-    let retry = match workspace.focus.get() {
-        Focus::Navigation => workspace.dashboard.can_retry(),
-        Focus::Content => match &workspace.reader {
-            Some(reader) => reader.can_retry() || workspace.graphics.borrow().can_retry(),
-            None => workspace.dashboard.can_retry(),
-        },
-        Focus::Assistant => false,
-    };
-    if retry {
-        message
-            .spans
-            .extend(theme::shortcuts(&[("r", "Retry")]).spans);
-    }
-    if !retry && workspace.dashboard.pane_save_failed {
-        if remove_width > 0 {
-            message.push_span("  ");
-        }
-        message.push_span(Span::styled(
-            "Could not save pane sizes",
-            Style::default().fg(theme::ERROR),
-        ));
-        return (message, remove_width, true);
-    }
-
-    (message, remove_width, false)
+    message
 }
 
 pub(super) fn status_command(

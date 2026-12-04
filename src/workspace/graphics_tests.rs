@@ -9,6 +9,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent,
 use ratatui::{
     Terminal,
     backend::TestBackend,
+    buffer::Cell,
     layout::{Position, Rect},
 };
 use time::OffsetDateTime;
@@ -16,6 +17,7 @@ use time::OffsetDateTime;
 use super::Workspace;
 use crate::{
     arxiv::{Completion, FeedResults},
+    library::{Library, ReadingPosition},
     page_graphics::PageGraphics,
     paper::{Paper, PaperId},
 };
@@ -100,6 +102,76 @@ fn paper_zoom_steps_keep_the_current_page_and_fit_returns_to_its_top() {
     let position = workspace.active_document().unwrap().2;
     assert_eq!(position.page, 2);
     assert_eq!(position.pdf_scroll_row, 0);
+}
+
+#[test]
+fn nested_browse_back_restores_the_same_zoomed_pdf_pixels() {
+    let profile = tempfile::tempdir().unwrap();
+    let pdf_dir = profile.path().join("pdf");
+    fs::create_dir(&pdf_dir).unwrap();
+    let library_dir = profile.path().join("library");
+
+    let saved_id = PaperId::new("2501.01234", NonZeroU32::MIN);
+    let other_id = PaperId::new("2501.02345", NonZeroU32::MIN);
+    for id in [&saved_id, &other_id] {
+        fs::write(pdf_dir.join(format!("{id}.pdf")), PDF).unwrap();
+    }
+    Library::new(library_dir.clone())
+        .save(test_paper(saved_id.clone()), ReadingPosition::default())
+        .unwrap();
+
+    let mut workspace = Workspace::with_profile(library_dir, pdf_dir).unwrap();
+    render(&workspace);
+    press(&mut workspace, KeyCode::Enter);
+    wait_for_frame(&mut workspace, |frame| frame.contains("Enter  Open"));
+    press(&mut workspace, KeyCode::Enter);
+    wait_for_frame(&mut workspace, |frame| frame.contains("Page 1 / 2  100%"));
+    let initial = raster_cells(&workspace);
+
+    for _ in 0..3 {
+        press(&mut workspace, KeyCode::Char('='));
+    }
+    wait_for_frame(&mut workspace, |frame| frame.contains("Page 1 / 2  160%"));
+    for _ in 0..3 {
+        press(&mut workspace, KeyCode::Down);
+    }
+    let before_pan = raster_cells(&workspace);
+    press(&mut workspace, KeyCode::Char(']'));
+    let zoomed = raster_cells(&workspace);
+    assert!(!zoomed.is_empty());
+    assert!(
+        zoomed != initial && zoomed != before_pan,
+        "The fixture must show the pan"
+    );
+
+    open_browse_detour(&mut workspace, "comparison", test_paper(other_id.clone()));
+    wait_for_frame(&mut workspace, |frame| frame.contains("Page 1 / 2  100%"));
+    assert_eq!(workspace.active_document().unwrap().0.id, other_id);
+
+    press(&mut workspace, KeyCode::Esc);
+    press(&mut workspace, KeyCode::Esc);
+    let restored = wait_for_frame(&mut workspace, |frame| frame.contains("Page 1 / 2"));
+    assert_eq!(workspace.active_document().unwrap().0.id, saved_id);
+    assert!(
+        raster_cells(&workspace) == zoomed,
+        "The rendered PDF crop changed.\n{restored}"
+    );
+    assert!(restored.contains("160%"), "{restored}");
+
+    open_browse_detour(&mut workspace, "compare again", test_paper(other_id));
+    wait_for_frame(&mut workspace, |frame| frame.contains("Page 1 / 2  100%"));
+    open_browse_detour(
+        &mut workspace,
+        "return to original",
+        test_paper(saved_id.clone()),
+    );
+
+    let reselected = wait_for_frame(&mut workspace, |frame| frame.contains("Page 1 / 2"));
+    assert_eq!(workspace.active_document().unwrap().0.id, saved_id);
+    assert!(
+        raster_cells(&workspace) == zoomed,
+        "The reselected PDF crop changed.\n{reselected}"
+    );
 }
 
 #[test]
@@ -194,6 +266,25 @@ fn open_discovery_result(workspace: &mut Workspace, paper: Paper) {
     press(workspace, KeyCode::Enter);
 }
 
+fn open_browse_detour(workspace: &mut Workspace, query: &str, paper: Paper) {
+    let prefix = KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL);
+    let _ = workspace.handle_key(prefix);
+    press(workspace, KeyCode::Char('n'));
+    press(workspace, KeyCode::Char('/'));
+
+    let clear = KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL);
+    let _ = workspace.handle_key(clear);
+    assert!(workspace.handle_paste(query.into()));
+    press(workspace, KeyCode::Enter);
+
+    let request = workspace.take_discovery_update().unwrap();
+    workspace.finish_discovery(Completion {
+        generation: request.generation,
+        result: Ok(FeedResults::Papers(vec![paper])),
+    });
+    press(workspace, KeyCode::Enter);
+}
+
 fn test_paper(id: PaperId) -> Paper {
     Paper {
         id,
@@ -214,6 +305,17 @@ fn render(workspace: &Workspace) -> String {
     let mut terminal = Terminal::new(TestBackend::new(WIDTH, HEIGHT)).unwrap();
     terminal.draw(|frame| workspace.draw(frame)).unwrap();
     terminal.backend().to_string()
+}
+
+fn raster_cells(workspace: &Workspace) -> Vec<Cell> {
+    let layout = workspace.workspace_layout(Rect::new(0, 0, WIDTH, HEIGHT));
+    // The fixture reader has one title row and one page-controls row above the raster.
+    let pdf = super::view::below_header(super::view::pane_content(layout.paper), 2);
+    let mut terminal = Terminal::new(TestBackend::new(WIDTH, HEIGHT)).unwrap();
+    terminal.draw(|frame| workspace.draw(frame)).unwrap();
+    let buffer = terminal.backend().buffer();
+
+    pdf.positions().map(|point| buffer[point].clone()).collect()
 }
 
 fn wait_for_pdf(workspace: &mut Workspace) -> String {
