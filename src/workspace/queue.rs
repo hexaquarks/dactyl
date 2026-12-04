@@ -45,7 +45,7 @@ pub(super) struct QueueView {
     undo_target: Option<PaperId>,
     offer_undo: bool,
     retry: Option<QueueJob>,
-    open_retry: Option<(PaperId, OffsetDateTime)>,
+    open_retries: HashMap<PaperId, OffsetDateTime>,
     notice: Option<String>,
     working: bool,
     loading: bool,
@@ -133,13 +133,14 @@ impl QueueView {
     pub(super) fn finish(&mut self, reply: QueueReply) {
         let is_open = if let QueueJob::Opened(id, at) = &reply.job {
             if reply.result.is_err() {
-                self.open_retry = Some((id.clone(), *at));
+                let pending = self.open_retries.entry(id.clone()).or_insert(*at);
+                *pending = (*pending).max(*at);
             } else if self
-                .open_retry
-                .as_ref()
-                .is_some_and(|(pending_id, pending_at)| pending_id == id && pending_at <= at)
+                .open_retries
+                .get(id)
+                .is_some_and(|pending| pending <= at)
             {
-                self.open_retry = None;
+                self.open_retries.remove(id);
             }
             true
         } else {
@@ -210,7 +211,16 @@ impl QueueView {
         {
             return Some(retry.clone());
         }
-        if let Some((id, at)) = &self.open_retry {
+
+        let pending_open = self
+            .selected_id()
+            .and_then(|id| self.open_retries.get_key_value(id))
+            .or_else(|| {
+                self.open_retries
+                    .iter()
+                    .max_by_key(|(id, at)| (**at, id.arxiv_id(), id.version()))
+            });
+        if let Some((id, at)) = pending_open {
             // An open can be recorded as soon as the worker finishes an existing refresh.
             return Some(QueueJob::Opened(id.clone(), *at));
         }
@@ -245,7 +255,7 @@ impl QueueView {
             return (key == KeyCode::Enter
                 && !self.loading
                 && self.retry.is_none()
-                && self.open_retry.is_none())
+                && self.open_retries.is_empty())
             .then_some(Action::Saved);
         };
         let command = match key {
@@ -316,9 +326,7 @@ impl QueueView {
         frame.render_widget(Line::styled(TITLE, theme::pane_title(focused).bold()), area);
         let content = below_header(area, HEADING_ROWS);
         let notice = self.notice.as_deref().or_else(|| {
-            self.open_retry
-                .as_ref()
-                .map(|_| "Could not record successful open")
+            (!self.open_retries.is_empty()).then_some("Could not record successful open")
         });
         let (list, notice_area, footer) = footer_areas(content, notice);
         if let Some(message) = notice {
@@ -343,14 +351,14 @@ impl QueueView {
 
     fn draw_controls(&self, frame: &mut Frame, footer: Rect, geometry: &mut Geometry) {
         let mut controls = Vec::new();
-        if self.retry.is_some() || self.open_retry.is_some() {
+        if self.retry.is_some() || !self.open_retries.is_empty() {
             controls.push((KeyCode::Char('r'), "r", "Retry"));
         }
         if self.undo.is_some() {
             controls.push((KeyCode::Char('u'), "u", "Undo"));
         }
         if self.paper_ids.is_empty() {
-            if !self.loading && self.retry.is_none() && self.open_retry.is_none() {
+            if !self.loading && self.retry.is_none() && self.open_retries.is_empty() {
                 controls.push((KeyCode::Enter, "Enter", "Browse saved papers"));
             }
         } else {

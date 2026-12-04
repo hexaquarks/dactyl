@@ -114,6 +114,52 @@ fn a_failed_ready_update_can_retry_from_the_queue_without_another_open() {
 }
 
 #[test]
+fn both_failed_ready_updates_remain_retryable_for_their_own_editions() {
+    let profile = Profile::new();
+    let first = profile.save_and_queue("2611.34934", "First failed update", 1, true);
+    let second = profile.save_and_queue("2611.34935", "Second failed update", 1, true);
+    let mut workspace = profile.workspace();
+    enter_queue(&mut workspace);
+    wait(&mut workspace, "Up next");
+
+    let path = profile.library().join("workspace/research.json");
+    let previous_state = fs::read(&path).unwrap();
+    fs::write(&path, b"{broken").unwrap();
+
+    key(&mut workspace, KeyCode::Enter);
+    wait(&mut workspace, "Page 1 /");
+    key(&mut workspace, KeyCode::Esc);
+    wait(&mut workspace, "Could not record successful open");
+
+    key(&mut workspace, KeyCode::Down);
+    key(&mut workspace, KeyCode::Enter);
+    wait(&mut workspace, "Page 1 /");
+    key(&mut workspace, KeyCode::Esc);
+    wait(&mut workspace, "Up next");
+
+    fs::write(path, previous_state).unwrap();
+    key(&mut workspace, KeyCode::Char('r'));
+    wait(&mut workspace, "Continue reading");
+    key(&mut workspace, KeyCode::Down);
+    key(&mut workspace, KeyCode::Char('r'));
+
+    wait_for_screen(
+        &mut workspace,
+        WIDTH,
+        HEIGHT,
+        "both editions started",
+        |screen| {
+            screen.contains("First failed update")
+                && screen.contains("Second failed update")
+                && !screen.contains("Up next")
+        },
+    );
+    let queue = ResearchStore::new(profile.library()).load_queue().unwrap();
+    assert_eq!(queue.reading()[0].id, second.id);
+    assert_eq!(queue.reading()[1].id, first.id);
+}
+
+#[test]
 fn undo_conflict_refreshes_a_new_exact_edition_saved_by_another_client() {
     let profile = Profile::new();
     profile.save_and_queue("2611.34934", "Original queue item", 1, false);
