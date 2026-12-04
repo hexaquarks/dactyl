@@ -1,0 +1,802 @@
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use ratatui::{
+    Frame,
+    layout::{Margin, Position, Rect},
+    style::Style,
+    text::Line,
+    widgets::{Block, BorderType, Clear, Paragraph},
+};
+use ratatui_textarea::{CursorMove, TextArea};
+
+use crate::{
+    library::SavedPapers,
+    paper::{Paper, PaperId},
+    projects::{ProjectCommand, ProjectId, Projects},
+    theme,
+};
+
+use super::{ProjectWrite, list::Cursor};
+
+const DIALOG_WIDTH: u16 = 80;
+const LIST_HEIGHT: u16 = 20;
+const FORM_HEIGHT: u16 = 10;
+
+pub(super) enum Dialog {
+    Name(Box<NameForm>),
+    Destinations(Box<Destinations>),
+    Add(Box<AddPicker>),
+    Confirm(Confirm),
+}
+
+pub(super) enum DialogAction {
+    Stay,
+    Close,
+    NameProject,
+    Submit(ProjectWrite),
+}
+
+pub(super) struct Destinations {
+    source: Source,
+    cursor: Cursor<Destination>,
+}
+
+pub(super) struct NameForm {
+    name: TextArea<'static>,
+    target: NameTarget,
+    focused: NameFocus,
+}
+
+enum NameTarget {
+    Create,
+    Rename(ProjectId),
+    CreateAndAdd(Box<Destinations>),
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum NameFocus {
+    #[default]
+    Field,
+    Submit,
+    Cancel,
+}
+
+pub(super) struct AddPicker {
+    project: ProjectId,
+    search: TextArea<'static>,
+    search_focused: bool,
+    cursor: Cursor<PaperId>,
+    selected: Vec<PaperId>,
+}
+
+pub(super) struct Confirm {
+    title: &'static str,
+    label: &'static str,
+    lines: Vec<String>,
+    command: Confirmation,
+    submit: bool,
+}
+
+enum Confirmation {
+    Archive(ProjectId),
+    Remove(ProjectId, PaperId),
+}
+
+#[derive(Clone, PartialEq, Eq)]
+enum Destination {
+    Project(ProjectId),
+    New,
+}
+
+struct Source {
+    paper: Paper,
+    already_saved: bool,
+}
+
+impl Dialog {
+    pub(super) fn create() -> Self {
+        Self::name(NameTarget::Create, "")
+    }
+
+    pub(super) fn rename(id: ProjectId, current: &str) -> Self {
+        Self::name(NameTarget::Rename(id), current)
+    }
+
+    pub(super) fn create_for_paper(picker: Box<Destinations>) -> Self {
+        Self::name(NameTarget::CreateAndAdd(picker), "")
+    }
+
+    fn name(target: NameTarget, current: &str) -> Self {
+        Self::Name(Box::new(NameForm {
+            name: field(current),
+            target,
+            focused: NameFocus::Field,
+        }))
+    }
+
+    pub(super) fn add_papers(project: ProjectId) -> Self {
+        Self::Add(Box::new(AddPicker {
+            project,
+            search: field(""),
+            search_focused: false,
+            cursor: Cursor::default(),
+            selected: Vec::new(),
+        }))
+    }
+
+    pub(super) fn destinations(paper: Paper, already_saved: bool) -> Self {
+        Self::Destinations(Box::new(Destinations {
+            source: Source {
+                paper,
+                already_saved,
+            },
+            cursor: Cursor::default(),
+        }))
+    }
+
+    pub(super) fn archive(id: ProjectId, name: &str) -> Self {
+        Self::Confirm(Confirm {
+            title: "Archive project?",
+            label: "Archive",
+            lines: vec![name.to_owned(), "Papers and project work are kept.".into()],
+            command: Confirmation::Archive(id),
+            submit: false,
+        })
+    }
+
+    pub(super) fn remove_paper(id: ProjectId, project: &str, paper: &Paper) -> Self {
+        Self::Confirm(Confirm {
+            title: "Remove from project?",
+            label: "Remove",
+            lines: vec![
+                paper.id.to_string(),
+                project.to_owned(),
+                paper.title.clone(),
+                "The saved paper is kept.".into(),
+            ],
+            command: Confirmation::Remove(id, paper.id.clone()),
+            submit: false,
+        })
+    }
+
+    pub(super) fn back(self) -> Option<Self> {
+        if let Self::Name(form) = self
+            && let NameTarget::CreateAndAdd(picker) = form.target
+        {
+            return Some(Self::Destinations(picker));
+        }
+
+        None
+    }
+
+    pub(super) fn key(
+        &mut self,
+        key: KeyEvent,
+        saved: &SavedPapers,
+        projects: &Projects,
+    ) -> DialogAction {
+        if key.code == KeyCode::Esc {
+            return DialogAction::Close;
+        }
+
+        match self {
+            Self::Name(form) => form.key(key),
+            Self::Destinations(picker) => picker.key(key.code, projects),
+            Self::Add(picker) => picker.key(key, saved, projects),
+            Self::Confirm(confirm) => confirm.key(key.code),
+        }
+    }
+
+    pub(super) fn mouse(
+        &mut self,
+        mouse: MouseEvent,
+        saved: &SavedPapers,
+        projects: &Projects,
+        screen: Rect,
+        has_status: bool,
+    ) -> DialogAction {
+        let layout = self.layout(screen, has_status);
+        let click = (mouse.kind == MouseEventKind::Down(MouseButton::Left))
+            .then_some(Position::new(mouse.column, mouse.row));
+        if click.is_some_and(|point| layout.cancel.contains(point)) {
+            return DialogAction::Close;
+        }
+
+        match self {
+            Self::Name(form) => {
+                if click.is_some_and(|point| layout.submit.contains(point)) {
+                    return form.submit();
+                }
+                if click.is_some_and(|point| layout.field.contains(point)) {
+                    form.focused = NameFocus::Field;
+                    if let Some(point) = click {
+                        place_caret(&mut form.name, layout.field, point);
+                    }
+                }
+            }
+            Self::Destinations(picker) => {
+                let rows = picker.rows(projects);
+                if let Some(destination) = picker.cursor.mouse(mouse, &rows) {
+                    return picker.select(destination);
+                }
+                if click.is_some_and(|point| layout.submit.contains(point))
+                    && let Some(destination) = picker.cursor.selected(&rows)
+                {
+                    return picker.select(destination.clone());
+                }
+            }
+            Self::Add(picker) => return picker.mouse(mouse, click, layout, saved, projects),
+            Self::Confirm(confirm) => {
+                if click.is_some_and(|point| layout.submit.contains(point)) {
+                    return confirm.submit();
+                }
+            }
+        }
+        DialogAction::Stay
+    }
+
+    pub(super) fn paste(&mut self, text: &str) -> bool {
+        let field = match self {
+            Self::Name(form) if form.focused == NameFocus::Field => &mut form.name,
+            Self::Add(picker) if picker.search_focused => &mut picker.search,
+            _ => return false,
+        };
+
+        let text = text.lines().collect::<Vec<_>>().join(" ");
+        field.insert_str(text)
+    }
+
+    pub(super) fn draw(
+        &self,
+        frame: &mut Frame,
+        saved: &SavedPapers,
+        projects: &Projects,
+        status: Option<(&str, Style)>,
+    ) {
+        let layout = self.layout(frame.area(), status.is_some());
+        frame.render_widget(Clear, layout.panel);
+        frame.render_widget(
+            Block::bordered()
+                .title(format!(" {} ", self.title(projects)))
+                .border_type(BorderType::Rounded)
+                .style(theme::dialog())
+                .border_style(theme::dialog_title()),
+            layout.panel,
+        );
+
+        match self {
+            Self::Name(form) => form.draw(frame, layout),
+            Self::Destinations(picker) => picker.draw(frame, layout, projects),
+            Self::Add(picker) => picker.draw(frame, layout, saved, projects),
+            Self::Confirm(confirm) => confirm.draw(frame, layout),
+        }
+        if let Some((text, style)) = status {
+            frame.render_widget(Line::styled(text, style), layout.status);
+        }
+    }
+
+    fn title(&self, projects: &Projects) -> String {
+        match self {
+            Self::Name(form) => form.title().into(),
+            Self::Destinations(picker) => picker.source.label().into(),
+            Self::Add(picker) => projects.get(picker.project).map_or_else(
+                || "Add papers".into(),
+                |project| format!("Add papers to {}", project.name()),
+            ),
+            Self::Confirm(confirm) => confirm.title.into(),
+        }
+    }
+
+    fn layout(&self, screen: Rect, status: bool) -> Layout {
+        let (height, field) = match self {
+            Self::Name(_) => (FORM_HEIGHT, true),
+            Self::Destinations(_) => (LIST_HEIGHT, false),
+            Self::Add(_) => (LIST_HEIGHT, true),
+            Self::Confirm(_) => (FORM_HEIGHT, false),
+        };
+        Layout::new(screen, height, field, status)
+    }
+}
+
+impl NameForm {
+    fn title(&self) -> &'static str {
+        match &self.target {
+            NameTarget::Create => "New project",
+            NameTarget::Rename(_) => "Rename project",
+            NameTarget::CreateAndAdd(_) => "New project for this paper",
+        }
+    }
+
+    fn key(&mut self, key: KeyEvent) -> DialogAction {
+        match key.code {
+            KeyCode::Enter if self.focused == NameFocus::Cancel => return DialogAction::Close,
+            KeyCode::Enter => return self.submit(),
+            KeyCode::Tab => self.focused = self.focused.next(),
+            KeyCode::BackTab => self.focused = self.focused.next().next(),
+            _ if self.focused == NameFocus::Field => {
+                edit_field(&mut self.name, key);
+            }
+            _ => {}
+        }
+
+        DialogAction::Stay
+    }
+
+    fn submit(&self) -> DialogAction {
+        let name = value(&self.name).to_owned();
+        let (command, ensure_saved) = match &self.target {
+            NameTarget::Create => (
+                ProjectCommand::Create {
+                    name,
+                    papers: Vec::new(),
+                },
+                None,
+            ),
+            NameTarget::Rename(id) => (ProjectCommand::Rename { id: *id, name }, None),
+            NameTarget::CreateAndAdd(picker) => {
+                let papers = vec![picker.source.paper.id.clone()];
+                (
+                    ProjectCommand::Create { name, papers },
+                    picker.source.ensure_saved(),
+                )
+            }
+        };
+
+        DialogAction::Submit(ProjectWrite {
+            command,
+            ensure_saved,
+        })
+    }
+
+    fn draw(&self, frame: &mut Frame, layout: Layout) {
+        let label = match self.target {
+            NameTarget::Create => "Create",
+            NameTarget::Rename(_) => "Save",
+            NameTarget::CreateAndAdd(_) => "Create & add",
+        };
+        frame.render_widget(Line::styled("Project name", theme::muted()), layout.label);
+        if let NameTarget::CreateAndAdd(picker) = &self.target {
+            let source = format!("{}  {}", picker.source.paper.id, picker.source.paper.title);
+            frame.render_widget(Line::styled(source, theme::muted()), layout.body);
+        }
+        draw_field(
+            frame,
+            layout.field,
+            &self.name,
+            self.focused == NameFocus::Field,
+        );
+        draw_button(
+            frame,
+            layout.cancel,
+            "Cancel",
+            self.focused == NameFocus::Cancel,
+        );
+        draw_button(
+            frame,
+            layout.submit,
+            label,
+            self.focused != NameFocus::Cancel,
+        );
+    }
+}
+
+impl NameFocus {
+    fn next(self) -> Self {
+        match self {
+            Self::Field => Self::Submit,
+            Self::Submit => Self::Cancel,
+            Self::Cancel => Self::Field,
+        }
+    }
+}
+
+impl Source {
+    fn ensure_saved(&self) -> Option<Box<Paper>> {
+        (!self.already_saved).then(|| Box::new(self.paper.clone()))
+    }
+
+    fn label(&self) -> &'static str {
+        if self.already_saved {
+            "Add to project"
+        } else {
+            "Save & add to project"
+        }
+    }
+}
+
+impl Destinations {
+    fn rows(&self, projects: &Projects) -> Vec<(Destination, String)> {
+        let mut active: Vec<_> = projects
+            .records()
+            .iter()
+            .filter(|project| !project.is_archived())
+            .collect();
+        active.sort_by(|left, right| left.name().cmp(right.name()));
+
+        let mut rows: Vec<_> = active
+            .into_iter()
+            .map(|project| {
+                let name = project.name();
+                let label = if project.papers().contains(&self.source.paper.id) {
+                    format!("[Already added] {name}")
+                } else {
+                    name.to_owned()
+                };
+                (Destination::Project(project.id()), label)
+            })
+            .collect();
+        rows.push((Destination::New, "New project…".into()));
+
+        rows
+    }
+
+    fn key(&mut self, key: KeyCode, projects: &Projects) -> DialogAction {
+        let rows = self.rows(projects);
+        if key == KeyCode::Enter
+            && let Some(destination) = self.cursor.selected(&rows)
+        {
+            return self.select(destination.clone());
+        }
+
+        self.cursor.select_key(key, &rows);
+        DialogAction::Stay
+    }
+
+    fn select(&self, destination: Destination) -> DialogAction {
+        match destination {
+            Destination::New => DialogAction::NameProject,
+            Destination::Project(id) => DialogAction::Submit(ProjectWrite {
+                command: ProjectCommand::Add {
+                    id,
+                    papers: vec![self.source.paper.id.clone()],
+                },
+                ensure_saved: self.source.ensure_saved(),
+            }),
+        }
+    }
+
+    fn draw(&self, frame: &mut Frame, layout: Layout, projects: &Projects) {
+        let [title, list] = separated_heading(layout.body);
+        let source = format!("{}  {}", self.source.paper.id, self.source.paper.title);
+        frame.render_widget(Line::styled(source, theme::muted()), title);
+        self.cursor.draw(frame, list, &self.rows(projects), true);
+        draw_button(frame, layout.cancel, "Cancel", false);
+        draw_button(frame, layout.submit, "Select", true);
+    }
+}
+
+impl AddPicker {
+    pub(super) fn retain_saved(&mut self, saved: &SavedPapers) {
+        self.selected.retain(|id| saved.position(id).is_some());
+    }
+
+    fn rows(&self, saved: &SavedPapers, projects: &Projects) -> Vec<(PaperId, String)> {
+        let query = value(&self.search).to_lowercase();
+        let membership = projects
+            .get(self.project)
+            .map(|project| project.papers())
+            .unwrap_or_default();
+
+        saved
+            .entries()
+            .iter()
+            .filter_map(|record| {
+                let paper = &record.paper;
+                let version = paper.id.to_string();
+                let title = paper.title.to_lowercase();
+                let matches = query.split_whitespace().all(|term| {
+                    version.contains(term)
+                        || title.contains(term)
+                        || paper
+                            .authors
+                            .iter()
+                            .any(|author| author.to_lowercase().contains(term))
+                });
+                if !matches {
+                    return None;
+                }
+
+                let marker = if membership.contains(&paper.id) {
+                    "[Added]"
+                } else if self.selected.contains(&paper.id) {
+                    "[x]"
+                } else {
+                    "[ ]"
+                };
+                Some((
+                    paper.id.clone(),
+                    format!("{marker} {version}  {}", paper.title),
+                ))
+            })
+            .collect()
+    }
+
+    fn key(&mut self, key: KeyEvent, saved: &SavedPapers, projects: &Projects) -> DialogAction {
+        match key.code {
+            KeyCode::Enter => return self.submit(),
+            KeyCode::Tab | KeyCode::BackTab => self.search_focused = !self.search_focused,
+            KeyCode::Up | KeyCode::Down if self.search_focused => self.search_focused = false,
+            _ if self.search_focused => {
+                edit_field(&mut self.search, key);
+            }
+            KeyCode::Char('/') => self.search_focused = true,
+            KeyCode::Char(' ') => {
+                let rows = self.rows(saved, projects);
+                if let Some(id) = self.cursor.selected(&rows) {
+                    self.toggle(id.clone(), projects);
+                }
+            }
+            other => self.cursor.select_key(other, &self.rows(saved, projects)),
+        }
+
+        DialogAction::Stay
+    }
+
+    fn mouse(
+        &mut self,
+        mouse: MouseEvent,
+        click: Option<Position>,
+        layout: Layout,
+        saved: &SavedPapers,
+        projects: &Projects,
+    ) -> DialogAction {
+        if let Some(point) = click {
+            if layout.field.contains(point) || layout.label.contains(point) {
+                self.search_focused = true;
+                if layout.field.contains(point) {
+                    place_caret(&mut self.search, layout.field, point);
+                }
+                return DialogAction::Stay;
+            }
+            if layout.submit.contains(point) {
+                return self.submit();
+            }
+        }
+        let rows = self.rows(saved, projects);
+        if let Some(id) = self.cursor.mouse(mouse, &rows) {
+            self.search_focused = false;
+            self.toggle(id, projects);
+        }
+
+        DialogAction::Stay
+    }
+
+    fn toggle(&mut self, paper: PaperId, projects: &Projects) {
+        if projects
+            .get(self.project)
+            .is_some_and(|project| project.papers().contains(&paper))
+        {
+            return;
+        }
+        if let Some(index) = self.selected.iter().position(|id| id == &paper) {
+            self.selected.remove(index);
+        } else {
+            self.selected.push(paper);
+        }
+    }
+
+    fn submit(&self) -> DialogAction {
+        if self.selected.is_empty() {
+            return DialogAction::Stay;
+        }
+
+        DialogAction::Submit(ProjectWrite {
+            command: ProjectCommand::Add {
+                id: self.project,
+                papers: self.selected.clone(),
+            },
+            ensure_saved: None,
+        })
+    }
+
+    fn draw(&self, frame: &mut Frame, layout: Layout, saved: &SavedPapers, projects: &Projects) {
+        frame.render_widget(
+            Line::styled("Search saved papers  Tab", theme::muted()),
+            layout.label,
+        );
+        draw_field(frame, layout.field, &self.search, self.search_focused);
+
+        let rows = self.rows(saved, projects);
+        self.cursor
+            .draw(frame, layout.body, &rows, !self.search_focused);
+        if rows.is_empty() {
+            let empty = if saved.entries().is_empty() {
+                "No saved papers"
+            } else {
+                "No matches"
+            };
+            frame.render_widget(Line::styled(empty, theme::muted()), layout.body);
+        }
+        let label = format!("Add selected ({})", self.selected.len());
+        draw_button(frame, layout.cancel, "Cancel", false);
+        draw_button(frame, layout.submit, &label, !self.selected.is_empty());
+    }
+}
+
+impl Confirm {
+    fn key(&mut self, key: KeyCode) -> DialogAction {
+        match key {
+            KeyCode::Left => self.submit = false,
+            KeyCode::Right => self.submit = true,
+            KeyCode::Tab | KeyCode::BackTab => self.submit = !self.submit,
+            KeyCode::Enter if self.submit => return self.submit(),
+            KeyCode::Enter => return DialogAction::Close,
+            _ => {}
+        }
+
+        DialogAction::Stay
+    }
+
+    fn submit(&self) -> DialogAction {
+        let command = match &self.command {
+            Confirmation::Archive(id) => ProjectCommand::Archive(*id),
+            Confirmation::Remove(id, paper) => ProjectCommand::Remove {
+                id: *id,
+                paper: paper.clone(),
+            },
+        };
+
+        DialogAction::Submit(ProjectWrite {
+            command,
+            ensure_saved: None,
+        })
+    }
+
+    fn draw(&self, frame: &mut Frame, layout: Layout) {
+        frame.render_widget(
+            Paragraph::new(
+                self.lines
+                    .iter()
+                    .map(|line| {
+                        Line::raw(crate::workspace::text::truncate(
+                            line,
+                            usize::from(layout.body.width),
+                        ))
+                    })
+                    .collect::<Vec<_>>(),
+            ),
+            layout.body,
+        );
+        draw_button(frame, layout.cancel, "Cancel", !self.submit);
+        draw_button(frame, layout.submit, self.label, self.submit);
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Layout {
+    panel: Rect,
+    label: Rect,
+    field: Rect,
+    body: Rect,
+    status: Rect,
+    cancel: Rect,
+    submit: Rect,
+}
+
+impl Layout {
+    fn new(screen: Rect, preferred_height: u16, field: bool, status: bool) -> Self {
+        let width = screen.width.min(DIALOG_WIDTH);
+        let height = screen.height.min(preferred_height);
+        let panel = Rect::new(
+            screen.x + (screen.width - width) / 2,
+            screen.y + (screen.height - height) / 2,
+            width,
+            height,
+        );
+        let inner = panel.inner(Margin::new(1, 1));
+        let footer_rows = u16::from(inner.height > 1);
+        let status_rows = u16::from(status && inner.height > 2);
+        let content_rows = inner.height.saturating_sub(footer_rows + status_rows);
+        let label_rows = u16::from(field && content_rows > 2);
+        let field_rows = u16::from(field && content_rows > 0);
+        let gap = u16::from(content_rows > 4);
+        let body_offset = label_rows + field_rows + gap;
+
+        let footer_y = inner
+            .y
+            .saturating_add(inner.height.saturating_sub(footer_rows));
+        let cancel_width = inner.width.min(12).min(inner.width / 2);
+        let submit_x = inner.x.saturating_add(cancel_width);
+        Self {
+            panel,
+            label: Rect::new(inner.x, inner.y, inner.width, label_rows),
+            field: Rect::new(inner.x, inner.y + label_rows, inner.width, field_rows),
+            body: Rect::new(
+                inner.x,
+                inner.y + body_offset,
+                inner.width,
+                content_rows - body_offset,
+            ),
+            status: Rect::new(inner.x, footer_y - status_rows, inner.width, status_rows),
+            cancel: Rect::new(inner.x, footer_y, cancel_width, footer_rows),
+            submit: Rect::new(submit_x, footer_y, inner.width - cancel_width, footer_rows),
+        }
+    }
+}
+
+fn separated_heading(area: Rect) -> [Rect; 2] {
+    if area.height <= 1 {
+        return [Rect::default(), area];
+    }
+    let heading_and_gap = if area.height >= 4 { 2 } else { 1 };
+    [
+        Rect { height: 1, ..area },
+        Rect::new(
+            area.x,
+            area.y + heading_and_gap,
+            area.width,
+            area.height - heading_and_gap,
+        ),
+    ]
+}
+
+fn field(text: &str) -> TextArea<'static> {
+    let mut editor = TextArea::new(vec![text.to_owned()]);
+    editor.set_style(theme::dialog().bg(theme::SELECTION));
+    editor.set_cursor_line_style(Style::default());
+    editor.move_cursor(ratatui_textarea::CursorMove::End);
+    editor
+}
+
+fn edit_field(field: &mut TextArea<'_>, key: KeyEvent) {
+    if let KeyCode::Char(character) = key.code
+        && !key
+            .modifiers
+            .intersects(KeyModifiers::CONTROL | KeyModifiers::SUPER)
+        && !character.is_control()
+    {
+        field.insert_char(character);
+        return;
+    }
+
+    if matches!(
+        key.code,
+        KeyCode::Left
+            | KeyCode::Right
+            | KeyCode::Home
+            | KeyCode::End
+            | KeyCode::Backspace
+            | KeyCode::Delete
+    ) {
+        field.input(key);
+    }
+}
+
+fn place_caret(field: &mut TextArea<'_>, area: Rect, point: Position) {
+    let (row_offset, column_offset) = field.scroll_offset();
+    let row = usize::from(row_offset + point.y.saturating_sub(area.y));
+    let column = usize::from(column_offset + point.x.saturating_sub(area.x));
+    let cursor = field.screen_to_data(row, column);
+    field.move_cursor(CursorMove::Jump(cursor.0 as u16, cursor.1 as u16));
+}
+
+fn value<'a>(field: &'a TextArea<'_>) -> &'a str {
+    field
+        .lines()
+        .first()
+        .map(String::as_str)
+        .unwrap_or_default()
+}
+
+fn draw_field(frame: &mut Frame, area: Rect, field: &TextArea<'_>, focused: bool) {
+    if focused {
+        frame.render_widget(field, area);
+    } else {
+        frame.render_widget(
+            Line::styled(value(field), theme::dialog().bg(theme::SELECTION)),
+            area,
+        );
+    }
+}
+
+fn draw_button(frame: &mut Frame, area: Rect, label: &str, focused: bool) {
+    let style = if focused {
+        theme::dialog()
+            .bg(theme::ACCENT)
+            .fg(theme::BACKGROUND)
+            .bold()
+    } else {
+        theme::dialog().bg(theme::SELECTION)
+    };
+    frame.buffer_mut().set_style(area, style);
+    frame.render_widget(Line::styled(label, style).centered(), area);
+}

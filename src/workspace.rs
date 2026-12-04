@@ -12,6 +12,8 @@ mod pane_sizes;
 mod paper_side;
 mod pdf_loading;
 mod pdf_loads;
+#[cfg(test)]
+mod projects;
 mod queue;
 mod queue_worker;
 mod reader;

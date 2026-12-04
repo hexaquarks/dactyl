@@ -197,6 +197,10 @@ impl Projects {
         self.records.iter().find(|project| project.id == id)
     }
 
+    pub fn validate_creation_name(&self, name: &str) -> Result<(), ProjectError> {
+        self.validated_name(name, None).map(|_| ())
+    }
+
     pub fn create(&mut self, name: &str) -> Result<ProjectId, ProjectError> {
         self.create_with_papers(name, [])
     }
