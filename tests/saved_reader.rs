@@ -375,6 +375,137 @@ fn a_failed_return_refresh_keeps_open_disabled_until_retry_succeeds() {
 }
 
 #[test]
+fn a_failed_removal_keeps_retry_clickable_alongside_the_error() {
+    for (width, height) in [(100, 24), (36, 7)] {
+        let profile = TestProfile::new();
+        let mut workspace = saved_dashboard(&profile, &["Atlas"]);
+        let screen = Rect::new(0, 0, width, height);
+        let root = profile.library_dir();
+        let backup = root.with_extension("backup");
+        let record = "2501.01234v1.json";
+        let original = fs::read(root.join(record)).unwrap();
+
+        press(&mut workspace, KeyCode::Delete);
+        assert!(render_at(&workspace, width, height).contains("Remove from Library?"));
+        fs::rename(&root, &backup).unwrap();
+        fs::write(&root, "library path is unavailable").unwrap();
+        press(&mut workspace, KeyCode::Right);
+        press(&mut workspace, KeyCode::Enter);
+
+        let failed = wait_until_screen_at(&mut workspace, width, height, |screen| {
+            screen.contains("Could not remove")
+        });
+        assert!(failed.contains("Retry"), "{failed}");
+        assert!(!failed.contains("Enter  Open"), "{failed}");
+
+        fs::remove_file(&root).unwrap();
+        fs::rename(&backup, &root).unwrap();
+        let retry = label_in(
+            &workspace,
+            screen,
+            Rect::new(0, height - 1, width, 1),
+            "Retry",
+        );
+        click(&mut workspace, screen, retry);
+        wait_until_screen_at(&mut workspace, width, height, |screen| {
+            screen.contains("Enter  Open") && !screen.contains("Could not load saved papers")
+        });
+        assert_selected(&workspace, screen, "Atlas");
+        assert_eq!(fs::read(root.join(record)).unwrap(), original);
+    }
+}
+
+#[test]
+fn open_and_retry_remain_clickable_at_36_columns_with_an_unreadable_record() {
+    let profile = TestProfile::new();
+    let mut workspace = saved_dashboard(&profile, &["Atlas"]);
+    let malformed = profile.library_dir().join("broken.json");
+    fs::write(&malformed, "{").unwrap();
+    let screen = Rect::new(0, 0, 36, 7);
+    let footer = Rect::new(0, screen.height - 1, screen.width, 1);
+    let _ = workspace.handle_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL));
+    press(&mut workspace, KeyCode::Char('r'));
+    press(&mut workspace, KeyCode::Enter);
+
+    let warning = wait_until_screen_at(&mut workspace, screen.width, screen.height, |screen| {
+        screen.contains("Unreadable saved records")
+    });
+    assert!(
+        warning.contains("Enter  Open") && warning.contains("Retry"),
+        "{warning}"
+    );
+    let open = label_in(&workspace, screen, footer, "Open");
+    click(&mut workspace, screen, open);
+    wait_for_screen(&mut workspace, PAGE_ONE);
+
+    press(&mut workspace, KeyCode::Esc);
+    wait_until_screen_at(&mut workspace, screen.width, screen.height, |screen| {
+        screen.contains("Enter  Open") && screen.contains("Retry")
+    });
+    fs::remove_file(malformed).unwrap();
+    let retry = label_in(&workspace, screen, footer, "Retry");
+    click(&mut workspace, screen, retry);
+    wait_until_screen_at(&mut workspace, screen.width, screen.height, |screen| {
+        screen.contains("Enter  Open") && !screen.contains("Retry")
+    });
+    assert_selected(&workspace, screen, "Atlas");
+}
+
+#[test]
+fn tree_retry_by_key_or_mouse_preserves_a_suspended_search() {
+    let wide = Rect::new(0, 0, 100, 24);
+    let footer = Rect::new(0, wide.height - 1, wide.width, 1);
+    for use_mouse in [false, true] {
+        let profile = TestProfile::new();
+        let mut workspace = saved_dashboard(&profile, &["Archive atlas"]);
+        press(&mut workspace, KeyCode::Enter);
+        wait_for_screen(&mut workspace, PAGE_ONE);
+
+        let root = profile.library_dir();
+        let backup = root.with_extension("backup");
+        fs::rename(&root, &backup).unwrap();
+        fs::write(&root, "library path is unavailable").unwrap();
+        press(&mut workspace, KeyCode::Esc);
+        wait_for_screen(&mut workspace, "Could not load saved papers");
+
+        press(&mut workspace, KeyCode::Char('/'));
+        assert!(workspace.handle_paste("a".into()));
+        press(&mut workspace, KeyCode::Char('r'));
+        assert!(render_at(&workspace, wide.width, wide.height).contains("Search ar"));
+        press(&mut workspace, KeyCode::Char('z'));
+        let no_matches = render_at(&workspace, wide.width, wide.height);
+        assert!(
+            no_matches.contains("0 of 1") && no_matches.contains("Could not load saved papers")
+        );
+        assert!(!no_matches.contains("Retry"), "{no_matches}");
+        press(&mut workspace, KeyCode::Backspace);
+
+        let _ = workspace.handle_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL));
+        press(&mut workspace, KeyCode::Char('r'));
+        assert!(!workspace.accepts_paste());
+
+        fs::remove_file(&root).unwrap();
+        fs::rename(&backup, &root).unwrap();
+        let retry = label_in(&workspace, wide, footer, "Retry");
+        if use_mouse {
+            click(&mut workspace, wide, retry);
+        } else {
+            press(&mut workspace, KeyCode::Char('r'));
+        }
+        let recovered = wait_until_screen_at(&mut workspace, wide.width, wide.height, |screen| {
+            screen.contains("Search ar") && !screen.contains("Could not load saved papers")
+        });
+        assert!(!recovered.contains("Retry"), "{recovered}");
+
+        let _ = workspace.handle_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL));
+        press(&mut workspace, KeyCode::Char('p'));
+        assert!(workspace.handle_paste("chive".into()));
+        assert!(render_at(&workspace, wide.width, wide.height).contains("Search archive"));
+        assert_selected(&workspace, wide, "Archive atlas");
+    }
+}
+
+#[test]
 fn browse_controls_suspend_saved_search_and_restore_its_draft() {
     let profile = TestProfile::new();
     let wide = Rect::new(0, 0, 100, 24);

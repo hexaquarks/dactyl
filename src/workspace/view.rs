@@ -454,8 +454,14 @@ impl StatusBar {
             let full = theme::shortcuts(&[(prefix, "Prefix"), (&help, "Shortcuts")]);
             if tree.width() + full.width() + message.width() <= width {
                 (full, full_help.width())
+            } else if message.width() + short_help.width() <= width {
+                let help_width = short_help.width();
+                (short_help, help_width)
             } else {
-                (short_help.clone(), short_help.width())
+                // Keep complete labeled actions clickable on the shortest footer.
+                let help_key = Line::from(theme::keycap(&help));
+                let help_width = help_key.width();
+                (help_key, help_width)
             }
         };
 
@@ -552,20 +558,34 @@ fn status_message(
     let mut message = StatusMessage::default();
     if workspace.reader.is_some() {
         message.add_action(KeyCode::Esc, "Esc", "Back");
-    } else if !workspace.overlay_open()
+    }
+
+    let saved_list_focused = workspace.reader.is_none()
         && workspace.focus.get() == Focus::Content
-        && !workspace.dashboard.editing_filter()
-    {
-        if workspace.dashboard.is_refreshing() {
-            message.line.push_span("Refreshing…");
-        } else if workspace.dashboard.openable_paper().is_some() {
-            message.add_action(KeyCode::Enter, "Enter", "Open");
-            let remove = theme::shortcuts(&[("Del", "Remove")]);
-            if workspace.selected_library_paper().is_some()
-                && message.line.width() + 2 + remove.width() <= width_with_help
-            {
-                message.add_action(KeyCode::Delete, "Del", "Remove");
-            }
+        && !workspace.overlay_open()
+        && !workspace.dashboard.editing_filter();
+    let show_open = saved_list_focused && workspace.dashboard.openable_paper().is_some();
+    if show_open {
+        message.add_action(KeyCode::Enter, "Enter", "Open");
+    } else if saved_list_focused && workspace.dashboard.is_refreshing() {
+        message.line.push_span("Refreshing…");
+    }
+
+    let retry_reader = workspace.focus.get() == Focus::Content
+        && !workspace.overlay_open()
+        && workspace
+            .reader
+            .as_ref()
+            .is_some_and(|reader| reader.can_retry() || workspace.graphics.borrow().can_retry());
+    let retry = workspace.can_retry_saved_library() || retry_reader;
+    if retry {
+        message.add_action(KeyCode::Char('r'), "r", "Retry");
+    }
+
+    if show_open && workspace.selected_library_paper().is_some() {
+        let remove = theme::shortcuts(&[("Del", "Remove")]);
+        if message.line.width() + 2 + remove.width() <= width_with_help {
+            message.add_action(KeyCode::Delete, "Del", "Remove");
         }
     }
 
@@ -582,20 +602,7 @@ fn status_message(
 
     if let Some(error) = error {
         message.show_error(error);
-        return message;
-    }
-
-    let retry = match workspace.focus.get() {
-        Focus::Navigation => workspace.dashboard.can_retry(),
-        Focus::Content => match &workspace.reader {
-            Some(reader) => reader.can_retry() || workspace.graphics.borrow().can_retry(),
-            None => !workspace.dashboard.editing_filter() && workspace.dashboard.can_retry(),
-        },
-        Focus::Assistant => false,
-    };
-    if retry {
-        message.add_action(KeyCode::Char('r'), "r", "Retry");
-    } else if workspace.dashboard.pane_save_failed {
+    } else if !retry && workspace.dashboard.pane_save_failed {
         message.show_error("Could not save pane sizes".into());
     }
 

@@ -233,10 +233,9 @@ impl Dashboard {
 
     fn draw_empty(&self, frame: &mut Frame, area: Rect, warning: Option<&str>) {
         let (message, control) = if let Some(warning) = warning {
-            let retry = self
-                .can_retry()
-                .then_some((KeyCode::Char('r'), "r", "Retry"));
-            (warning, retry)
+            let retry_available = self.can_retry() && !self.editing_filter();
+            let control = retry_available.then_some((KeyCode::Char('r'), "r", "Retry"));
+            (warning, control)
         } else if self.loading && !self.initialized {
             ("Loading saved papers…", None)
         } else if self.empty() {

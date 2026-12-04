@@ -155,6 +155,9 @@ impl Workspace {
             (KeyCode::Char('j'), KeyModifiers::CONTROL) if self.focus.get() != Focus::Assistant => {
                 self.focus_pane(Focus::Assistant);
             }
+            (KeyCode::Char('r'), KeyModifiers::NONE) if self.can_retry_saved_library() => {
+                self.dashboard.retry_load();
+            }
             _ if self.focus.get() == Focus::Assistant && self.handle_right_pane_key(key) => {}
             (KeyCode::Delete, KeyModifiers::NONE) => self.confirm_library_removal(),
             (KeyCode::Tab, KeyModifiers::NONE) => self.cycle_pane(false),
@@ -173,6 +176,18 @@ impl Workspace {
                 self.handle_content_key(code)
             }
             _ => {}
+        }
+    }
+
+    pub(super) fn can_retry_saved_library(&self) -> bool {
+        if self.overlay_open() || !self.dashboard.can_retry() {
+            return false;
+        }
+
+        match self.focus.get() {
+            Focus::Navigation => true,
+            Focus::Content => self.reader.is_none() && !self.dashboard.editing_filter(),
+            Focus::Assistant => false,
         }
     }
 
@@ -237,11 +252,6 @@ impl Workspace {
 
     fn handle_tree_key(&mut self, code: KeyCode) {
         match code {
-            KeyCode::Char('r')
-                if self.dashboard.can_retry() && !self.dashboard.editing_filter() =>
-            {
-                self.dashboard.handle_key(KeyEvent::from(code));
-            }
             KeyCode::Char('f')
                 if self.sidebar.saved_selected()
                     && self.dashboard.can_filter()

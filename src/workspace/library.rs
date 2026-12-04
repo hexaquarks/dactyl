@@ -195,7 +195,7 @@ impl Dashboard {
                 )));
             }
             KeyCode::Char('x') => self.browser.filter(Filters::default(), &self.saved),
-            KeyCode::Char('r') if self.can_retry() => self.load(),
+            KeyCode::Char('r') => self.retry_load(),
             KeyCode::Enter if self.empty() => return Some(Action::Browse),
             KeyCode::Enter => return self.openable_paper().cloned().map(Action::OpenPaper),
             _ => self.browser.handle_key(key),
@@ -407,6 +407,12 @@ impl Dashboard {
 
     pub(super) fn can_retry(&self) -> bool {
         !self.loading && (self.load_error.is_some() || self.saved.unreadable_records() > 0)
+    }
+
+    pub(super) fn retry_load(&mut self) {
+        if self.can_retry() {
+            self.load();
+        }
     }
 
     pub(super) fn position(&self, id: &PaperId) -> ReadingPosition {
