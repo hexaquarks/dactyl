@@ -68,7 +68,7 @@ fn library_and_dashboard_reclaim_the_side_pane_and_reject_its_shortcuts() {
         for pane in ['r', 'p'] {
             prefix(&mut workspace, pane);
             let original = draw(&workspace, width, height);
-            assert!(!text(&original).contains("dactyl / chat"));
+            assert!(!text(&original).contains("AI Chat"));
             if pane == 'p' || width == COLUMNS {
                 assert_eq!(original[(width - 1, height - 2)].symbol(), "┘");
             }
@@ -95,20 +95,31 @@ fn reopening_the_paper_preserves_its_notes_chat_draft_and_split() {
 
         assert!(workspace.handle_paste("A draft question".into()));
         let chat = draw(&workspace, width, height);
-        assert_accented_switch(&chat, "Notes");
+        assert_shaded_switch(&chat, "Notes");
 
         prefix(&mut workspace, 'm');
         let notes = draw(&workspace, width, height);
-        assert_accented_switch(&notes, "Chat");
+        assert_shaded_switch(&notes, "Chat");
         assert!(workspace.handle_paste("# Observation\n".into()));
-        if width == COLUMNS {
-            let screen = text(&notes);
-            let heading_row = screen
-                .lines()
-                .position(|line| line.contains("Markdown notes"));
-            let action_row = screen.lines().position(|line| line.contains("Preview"));
-            assert_eq!(action_row, heading_row.map(|row| row + 2), "{screen}");
-        }
+
+        let (chat_title_column, chat_title_row) = label_location(&chat, "AI Chat");
+        let (notes_title_column, notes_title_row) = label_location(&notes, "Notes");
+        assert_eq!(
+            (chat_title_column, chat_title_row),
+            (notes_title_column, notes_title_row)
+        );
+        let (chat_key_column, _) = header_location(&chat, "Notes");
+        let (notes_key_column, _) = header_location(&notes, "Chat");
+        assert_eq!(
+            chat_key_column + "Notes".len() as u16,
+            notes_key_column + "Chat".len() as u16
+        );
+
+        let edited = draw(&workspace, width, height);
+        let (_, action_row) = label_location(&edited, "Preview");
+        let (_, document_row) = label_location(&edited, "# Observation");
+        assert_eq!(action_row, notes_title_row + 2);
+        assert_eq!(document_row, action_row + 2);
 
         press(&mut workspace, KeyCode::Esc);
 
@@ -122,7 +133,7 @@ fn reopening_the_paper_preserves_its_notes_chat_draft_and_split() {
         });
         let _ = workspace.handle_key(focus_chat);
         let reopened = draw(&workspace, width, height);
-        assert_accented_switch(&reopened, "Chat");
+        assert_shaded_switch(&reopened, "Chat");
 
         assert!(text(&reopened).contains("# Observation"));
         prefix(&mut workspace, 'v');
@@ -134,7 +145,7 @@ fn reopening_the_paper_preserves_its_notes_chat_draft_and_split() {
         prefix(&mut workspace, 'm');
         let restored = draw(&workspace, width, height);
         assert!(text(&restored).contains("A draft question"));
-        assert_accented_switch(&restored, "Notes");
+        assert_shaded_switch(&restored, "Notes");
 
         if width == COLUMNS {
             let divider = (SIDEBAR_WIDTH + 1..width)
@@ -158,9 +169,9 @@ fn the_switch_label_fits_after_shrinking_the_side_pane_to_its_limit() {
         prefix(&mut workspace, 'L');
     }
 
-    assert_accented_switch(&draw(&workspace, COLUMNS, ROWS), "Notes");
+    assert_shaded_switch(&draw(&workspace, COLUMNS, ROWS), "Notes");
     prefix(&mut workspace, 'm');
-    assert_accented_switch(&draw(&workspace, COLUMNS, ROWS), "Chat");
+    assert_shaded_switch(&draw(&workspace, COLUMNS, ROWS), "Chat");
 }
 
 #[test]
@@ -186,7 +197,7 @@ fn dashboard_zoom_does_not_hide_chat_when_opening_a_saved_paper() {
         workspace.active_document().is_some()
     });
 
-    assert_accented_switch(&draw(&workspace, COLUMNS, ROWS), "Notes");
+    assert_shaded_switch(&draw(&workspace, COLUMNS, ROWS), "Notes");
 }
 
 #[test]
@@ -205,21 +216,27 @@ fn dashboard_sidebar_resize_shows_its_saved_width_at_the_limit() {
 }
 
 fn header_location(screen: &Buffer, destination: &str) -> (u16, u16) {
-    let shortcut = format!("Ctrl-x m {destination}");
-    text(screen)
+    let shortcut = format!("Ctrl-x m  {destination}");
+    label_location(screen, &shortcut)
+}
+
+fn label_location(screen: &Buffer, label: &str) -> (u16, u16) {
+    let screenshot = text(screen);
+    screenshot
         .lines()
         .enumerate()
         .find_map(|(row, line)| {
-            let byte = line.find(&shortcut)?;
+            let byte = line.find(label)?;
             Some((line[..byte].chars().count() as u16, row as u16))
         })
-        .expect("destination-labeled switch in pane heading")
+        .unwrap_or_else(|| panic!("Missing {label:?}\n{screenshot}"))
 }
 
-fn assert_accented_switch(screen: &Buffer, destination: &str) {
+fn assert_shaded_switch(screen: &Buffer, destination: &str) {
     let (column, row) = header_location(screen, destination);
-    for offset in 0.."Ctrl-x m".len() as u16 {
-        assert_eq!(screen[(column + offset, row)].fg, dactyl::theme::ACCENT);
+    for key_column in column - 1..=column + "Ctrl-x m".len() as u16 {
+        assert_eq!(screen[(key_column, row)].bg, dactyl::theme::KEYCAP);
+        assert_eq!(screen[(key_column, row)].fg, dactyl::theme::TEXT);
     }
 }
 
@@ -485,7 +502,7 @@ fn compact_library_uses_the_full_height_and_restores_the_paper_split() {
     prefix(&mut workspace, 't');
     let library = draw(&workspace, width, height);
     assert!(text(&library).contains("Discover"));
-    assert!(!text(&library).contains("Ctrl-x m Notes"));
+    assert!(!text(&library).contains("Ctrl-x m  Notes"));
     assert!(!text(&library).contains("┌"));
 
     prefix(&mut workspace, 'K');

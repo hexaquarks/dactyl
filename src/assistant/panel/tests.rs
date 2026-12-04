@@ -450,7 +450,7 @@ fn draft_height_leaves_history_visible_at_compact_and_large_sizes() {
 
     for (area, expected_rows) in [(Rect::new(0, 0, 58, 17), 4), (Rect::new(71, 0, 90, 42), 6)] {
         let layout = ChatLayout::new(
-            chat_content(area),
+            theme::paper_side_content(area),
             &Paragraph::default(),
             &conversation,
             false,

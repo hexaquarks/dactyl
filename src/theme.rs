@@ -1,6 +1,6 @@
 use ratatui::{
     Frame,
-    layout::Rect,
+    layout::{Margin, Rect},
     style::{Color, Style},
     text::{Line, Span},
 };
@@ -48,10 +48,21 @@ pub fn pane_title(focused: bool) -> Style {
 }
 
 const PAPER_SIDE_SWITCH_KEY: &str = "Ctrl-x m";
+const KEYCAP_PADDING: &str = " ";
+const MIN_PADDED_PAPER_SIDE_WIDTH: u16 = 38;
+const MIN_PADDED_PAPER_SIDE_HEIGHT: u16 = 15;
 pub(crate) const CHAT_LABEL: &str = "Chat";
 pub(crate) const NOTES_LABEL: &str = "Notes";
 pub(crate) const PAPER_SIDE_SWITCH_WIDTH: u16 =
-    (PAPER_SIDE_SWITCH_KEY.len() + 1 + NOTES_LABEL.len()) as u16;
+    (PAPER_SIDE_SWITCH_KEY.len() + 2 * KEYCAP_PADDING.len() + 1 + NOTES_LABEL.len()) as u16;
+
+pub(crate) fn paper_side_content(area: Rect) -> Rect {
+    if area.height >= MIN_PADDED_PAPER_SIDE_HEIGHT && area.width >= MIN_PADDED_PAPER_SIDE_WIDTH {
+        area.inner(Margin::new(PANEL_PADDING, 1))
+    } else {
+        area
+    }
+}
 
 /// Keep the destination visible when the pane is too narrow for the title and shortcut.
 pub(crate) fn draw_paper_side_heading(
@@ -63,15 +74,14 @@ pub(crate) fn draw_paper_side_heading(
     destination: &'static str,
 ) {
     let mut label = Line::styled(title, pane_title(focused));
-    let key = if PAPER_SIDE_SWITCH_KEY.len() + 1 + destination.len() <= usize::from(area.width) {
-        PAPER_SIDE_SWITCH_KEY
-    } else {
-        "^X m"
-    };
-    let switch = Line::from(vec![
-        Span::styled(key, Style::new().fg(ACCENT)),
+    let mut switch = Line::from(vec![
+        keycap(PAPER_SIDE_SWITCH_KEY),
         Span::styled(format!(" {destination}"), text()),
     ]);
+    if switch.width() > usize::from(area.width) {
+        switch.spans[0] = keycap("^X m");
+    }
+
     if switch.width() > usize::from(area.width) {
         frame.render_widget(label, area);
         return;
@@ -98,7 +108,10 @@ pub(crate) fn draw_paper_side_heading(
 }
 
 pub fn keycap(key: &str) -> Span<'static> {
-    Span::styled(format!(" {key} "), Style::default().fg(TEXT).bg(KEYCAP))
+    Span::styled(
+        format!("{KEYCAP_PADDING}{key}{KEYCAP_PADDING}"),
+        Style::default().fg(TEXT).bg(KEYCAP),
+    )
 }
 
 pub fn shortcuts(bindings: &[(&str, &str)]) -> Line<'static> {

@@ -312,23 +312,20 @@ fn draw_right_pane(frame: &mut Frame, area: Rect, workspace: &Workspace) {
 
     let focused = workspace.focus.get() == Focus::Assistant;
     if workspace.notes.visible {
-        let inner = notes_inner(area);
+        let inner = paper_side_inner(area);
         if inner != area {
             draw_pane_border(frame, area, focused);
         }
 
+        let padded = theme::paper_side_content(inner);
         let heading = Rect {
-            height: u16::from(inner.height > 1),
-            ..inner
+            height: u16::from(padded.height > 1),
+            ..padded
         };
         theme::draw_paper_side_heading(
             frame,
             heading,
-            if usize::from(heading.width) >= "Markdown notes Ctrl-x m Chat".len() {
-                "Markdown notes"
-            } else {
-                "Notes"
-            },
+            theme::NOTES_LABEL,
             focused,
             None,
             theme::CHAT_LABEL,
@@ -365,31 +362,23 @@ fn draw_right_pane(frame: &mut Frame, area: Rect, workspace: &Workspace) {
 }
 
 pub(super) fn notes_content(area: Rect) -> Rect {
-    let inner = notes_inner(area);
+    let inner = theme::paper_side_content(paper_side_inner(area));
     let header_rows = match inner.height {
         0 | 1 => 0,
         2 | 3 => 1,
         _ => 2,
     };
 
-    pad_notes(below_header(inner, header_rows))
+    below_header(inner, header_rows)
 }
 
-fn notes_inner(area: Rect) -> Rect {
+fn paper_side_inner(area: Rect) -> Rect {
     let inner = pane_content(area);
     if inner.height >= 2 { inner } else { area }
 }
 
-fn pad_notes(area: Rect) -> Rect {
-    if area.width > 2 * theme::PANEL_PADDING {
-        area.inner(Margin::new(theme::PANEL_PADDING, 0))
-    } else {
-        area
-    }
-}
-
 pub(super) fn chat_pane_content(workspace: &Workspace, area: Rect) -> Rect {
-    let inner = pane_content(area);
+    let inner = paper_side_inner(area);
     if workspace.assistant.feedback_fits(inner) {
         inner
     } else {

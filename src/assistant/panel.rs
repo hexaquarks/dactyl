@@ -7,7 +7,7 @@ use std::borrow::Cow;
 use ratatui::{
     Frame,
     buffer::CellWidth,
-    layout::{Constraint, Layout, Margin, Position, Rect},
+    layout::{Constraint, Layout, Position, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
     widgets::{Block, Paragraph, Wrap},
@@ -23,13 +23,12 @@ use super::prompt::{ExplanationLevel, Turn};
 use super::provider::has_inline_pdf_citation;
 use super::session::{Conversation, Notice};
 
-const CHAT_TITLE: &str = "dactyl / chat";
+const CHAT_TITLE: &str = "AI Chat";
 const CONTINUATION: &str = "   ";
 const MIN_COMPOSER_ROWS: u16 = 1;
 const MAX_COMPOSER_ROWS: u16 = 6;
 const INPUT_VERTICAL_PADDING: u16 = 1;
 const MIN_PADDED_COMPOSER_WIDTH: u16 = 38;
-const MIN_PADDED_CHAT_HEIGHT: u16 = 15;
 const MIN_HISTORY_ROWS: u16 = 6;
 const CHAT_TAB_SPACES: &str = "    ";
 // Reserve a separator, an answer heading, its blank line, and the first body row.
@@ -53,7 +52,7 @@ impl Assistant {
         }
 
         frame.render_widget(Block::default().style(theme::text()), area);
-        let inner = chat_content(area);
+        let inner = theme::paper_side_content(area);
         let (Some(conversation), Some(page)) = (self.conversation(), current_page) else {
             draw_heading(frame, first_row(inner), focused, None);
             let message_area = Rect::new(
@@ -108,14 +107,15 @@ impl Assistant {
             return;
         };
 
-        let layout = ChatLayout::new(chat_content(area), &feedback, conversation, false);
+        let inner = theme::paper_side_content(area);
+        let layout = ChatLayout::new(inner, &feedback, conversation, false);
         if let Some(byte) = layout.draft.byte_at(layout.input, layout.padding, point) {
             conversation.caret = byte;
         }
     }
 
     pub(crate) fn feedback_fits(&self, area: Rect) -> bool {
-        let inner = chat_content(area);
+        let inner = theme::paper_side_content(area);
         line_count(&self.feedback(), inner.width) <= feedback_capacity(inner)
     }
 
@@ -222,14 +222,6 @@ impl<'a> ChatLayout<'a> {
             compact: !padded,
             draft,
         }
-    }
-}
-
-fn chat_content(area: Rect) -> Rect {
-    if area.height >= MIN_PADDED_CHAT_HEIGHT && area.width >= MIN_PADDED_COMPOSER_WIDTH {
-        area.inner(Margin::new(theme::PANEL_PADDING, INPUT_VERTICAL_PADDING))
-    } else {
-        area
     }
 }
 
