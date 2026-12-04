@@ -40,28 +40,35 @@ impl Dashboard {
             return;
         }
 
-        let load_error_in_status = self.shows_load_error_in_status(area);
         let warning = self.load_warning();
+        let warning_in_status = self.compact_load_warning(area).is_some();
         let mut body = self.draw_filters(frame, content, focused && previews_visible);
-        let has_rows = self.browser.counts().0 > 0;
-        if has_rows
-            && body.height > 1
-            && !load_error_in_status
+        let has_results = self.browser.counts().0 > 0;
+
+        if !has_results {
+            self.browser.clear_hits();
+
+            if self.can_filter()
+                && let Some(warning) = warning.as_deref()
+            {
+                draw_empty_state(frame, padded(row(body)), NO_MATCHING_PAPERS);
+                if !warning_in_status {
+                    let notice = row(below_header(body, 1));
+                    draw_empty_state(frame, padded(notice), warning);
+                }
+            } else {
+                self.draw_empty(frame, body, warning.as_deref());
+            }
+            return;
+        }
+
+        if body.height > 1
+            && !warning_in_status
             && let Some(warning) = &warning
         {
             body.height -= 1;
             let notice = Rect::new(body.x, body.bottom(), body.width, 1);
             draw_empty_state(frame, notice, warning);
-        }
-
-        if !has_rows {
-            self.browser.clear_hits();
-            if load_error_in_status {
-                draw_empty_state(frame, padded(body), NO_MATCHING_PAPERS);
-            } else {
-                self.draw_empty(frame, body, warning.as_deref());
-            }
-            return;
         }
 
         let mut thumbnails = previews_visible.then(|| self.thumbnails.borrow_mut());
@@ -242,9 +249,7 @@ impl Dashboard {
 
     fn draw_empty(&self, frame: &mut Frame, area: Rect, warning: Option<&str>) {
         let (message, control) = if let Some(warning) = warning {
-            let retry_available = self.can_retry() && !self.editing_filter();
-            let control = retry_available.then_some((KeyCode::Char('r'), "r", "Retry"));
-            (warning, control)
+            (warning, None)
         } else if self.loading && !self.initialized {
             ("Loading saved papers…", None)
         } else if self.empty() {
@@ -290,11 +295,20 @@ impl Dashboard {
         (unreadable > 0).then(|| format!("Unreadable saved records: {unreadable}"))
     }
 
-    pub(in crate::workspace) fn shows_load_error_in_status(&self, area: Rect) -> bool {
-        self.load_error.is_some()
-            && self.removal_error.is_none()
-            && self.saved_count() > 0
-            && area.height < MIN_ROWS_WITH_LOAD_WARNING
+    pub(in crate::workspace) fn compact_load_warning(&self, area: Rect) -> Option<&'static str> {
+        if self.removal_error.is_some()
+            || !self.can_filter()
+            || area.height >= MIN_ROWS_WITH_LOAD_WARNING
+        {
+            return None;
+        }
+
+        if self.load_error.is_some() {
+            return Some("Load failed");
+        }
+
+        let no_matches = self.browser.counts().0 == 0;
+        (no_matches && self.saved.unreadable_records() > 0).then_some("Unreadable saved records")
     }
 
     fn draw_controls(&self, frame: &mut Frame, area: Rect, controls: &[(KeyCode, &str, &str)]) {

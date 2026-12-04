@@ -540,6 +540,43 @@ fn open_and_retry_remain_clickable_at_36_columns_with_an_unreadable_record() {
 }
 
 #[test]
+fn filtered_empty_library_shows_the_unreadable_warning_and_one_retry() {
+    for (width, height) in [(160, 44), (55, 13), (36, 7)] {
+        let profile = TestProfile::new();
+        let mut workspace = saved_dashboard(&profile, &["Atlas", "Binary stars"]);
+        let malformed = profile.library_dir().join("broken.json");
+        fs::write(&malformed, "{").unwrap();
+
+        let _ = workspace.handle_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL));
+        press(&mut workspace, KeyCode::Char('r'));
+        press(&mut workspace, KeyCode::Enter);
+        let warning = "Unreadable saved records";
+        wait_for_screen(&mut workspace, warning);
+
+        press(&mut workspace, KeyCode::Char('/'));
+        assert!(workspace.handle_paste("unmatched".into()));
+        press(&mut workspace, KeyCode::Enter);
+
+        let filtered = render_at(&workspace, width, height);
+        assert!(filtered.contains("0 of 2"), "{filtered}");
+        assert!(filtered.contains(warning), "{filtered}");
+        assert!(filtered.contains("No matching saved papers"), "{filtered}");
+        assert_eq!(filtered.matches("Retry").count(), 1, "{filtered}");
+
+        fs::remove_file(&malformed).unwrap();
+        let screen = Rect::new(0, 0, width, height);
+        let retry = dashboard_label(&workspace, screen, "Retry");
+        click(&mut workspace, screen, retry);
+        wait_until_screen_at(&mut workspace, width, height, |screen| {
+            screen.contains("0 of 2") && !screen.contains("Retry")
+        });
+
+        press(&mut workspace, KeyCode::Char('x'));
+        assert_selected(&workspace, screen, "Atlas");
+    }
+}
+
+#[test]
 fn tree_retry_by_key_or_mouse_preserves_a_suspended_search() {
     let wide = Rect::new(0, 0, 100, 24);
     let footer = Rect::new(0, wide.height - 1, wide.width, 1);

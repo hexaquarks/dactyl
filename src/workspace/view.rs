@@ -598,8 +598,8 @@ fn status_message(
         workspace.dashboard.removal_error.clone().or_else(|| {
             workspace
                 .dashboard
-                .shows_load_error_in_status(pane_content(layout.paper))
-                .then(|| "Load failed".into())
+                .compact_load_warning(pane_content(layout.paper))
+                .map(str::to_owned)
         })
     } else {
         None
