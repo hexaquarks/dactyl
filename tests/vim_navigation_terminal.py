@@ -56,13 +56,17 @@ class Screen:
 
 
 def exercise_workspace(screen, save):
-    screen.expect("≡  Categories  +")
-    screen.press("k", "j", "j", "l")
-    screen.expect("≡  Categories  −", "Astrophysics of", "Galaxies")
+    screen.expect("Saved papers", "Browse arXiv", "Following")
+    screen.press("j", "j", "l")
+    screen.expect("▾  Following", "Star subjects")
     screen.press("h")
-    screen.expect("≡  Categories  +")
-    screen.press("l", "j", "Enter")
-    screen.expect("Saved papers", "Astrophysics of Galaxies", "PDF terminal fixture")
+    screen.expect("▸  Following", absent=("Star subjects",))
+    screen.press("Home", "Enter")
+    screen.expect("PDF terminal fixture")
+    screen.press("f")
+    screen.expect("Filter saved papers", "All saved papers")
+    screen.press("j", "Enter")
+    screen.expect("Saved papers  /  Astrophysics of Galaxies", "PDF terminal fixture")
     screen.press("Enter")
     screen.expect("Page 1 / 2", "▀")
     save("01-reader")

@@ -159,7 +159,9 @@ impl Workspace {
 
     pub(super) fn selected_library_paper(&self) -> Option<&Paper> {
         match self.focus.get() {
-            Focus::Content if self.reader.is_none() => self.dashboard.selected_paper(),
+            Focus::Content if self.reader.is_none() && !self.dashboard.selecting_subject() => {
+                self.dashboard.selected_paper()
+            }
             _ => None,
         }
         .filter(|paper| self.dashboard.can_remove(&paper.id))
@@ -215,25 +217,53 @@ impl Workspace {
     }
 
     fn handle_tree_key(&mut self, code: KeyCode) {
-        if code == KeyCode::Char('r') && self.dashboard.can_retry() {
-            self.dashboard.handle_key(code);
-        } else if let Some(action) = self.sidebar.handle_key(code, self.dashboard.subjects()) {
-            self.apply_sidebar_action(action);
+        match code {
+            KeyCode::Char('r') if self.dashboard.can_retry() => {
+                self.dashboard.handle_key(code);
+            }
+            KeyCode::Char('f') if self.sidebar.saved_selected() && self.dashboard.can_filter() => {
+                if self.show_saved_papers() {
+                    self.dashboard.handle_key(code);
+                }
+            }
+            KeyCode::Char('x') if self.sidebar.saved_selected() && self.reader.is_none() => {
+                self.dashboard.handle_key(code);
+            }
+            _ => {
+                let favorites = self.discovery.favorite_subjects();
+                if let Some(action) = self.sidebar.handle_key(code, &favorites) {
+                    self.apply_sidebar_action(action);
+                }
+            }
         }
+    }
+
+    fn show_saved_papers(&mut self) -> bool {
+        if !self.close_reader() {
+            return false;
+        }
+
+        self.return_to_discover = false;
+        self.focus_pane(Focus::Content);
+        true
     }
 
     fn apply_sidebar_action(&mut self, action: sidebar::Action) {
         match action {
-            sidebar::Action::Dashboard(subject) => {
-                if !self.close_reader() {
-                    return;
+            sidebar::Action::Saved => {
+                if self.show_saved_papers() {
+                    self.dashboard.show_subject(None);
                 }
-
-                self.dashboard.show_subject(subject);
-                self.return_to_discover = false;
-                self.focus_pane(Focus::Content);
             }
-            sidebar::Action::Discover => self.show_discovery(),
+            sidebar::Action::Browse => self.show_discovery(),
+            sidebar::Action::StarSubjects => {
+                self.discovery.show_subjects_to_star();
+                self.show_discovery();
+            }
+            sidebar::Action::BrowseSubject(code) => {
+                self.discovery.browse_subject(code);
+                self.show_discovery();
+            }
         }
     }
 
@@ -321,7 +351,11 @@ impl Workspace {
         }
 
         let layout = self.workspace_layout(screen);
-        if !layout.tree.is_empty() && self.sidebar.scroll_mouse(mouse) {
+        if !layout.tree.is_empty()
+            && self
+                .sidebar
+                .scroll_mouse(mouse, &self.discovery.favorite_subjects())
+        {
             self.focus_pane(Focus::Navigation);
             return true;
         }
@@ -412,15 +446,14 @@ impl Workspace {
 
         match focus {
             Focus::Navigation => {
-                if self.sidebar.select_at(point)
-                    && let Some(action) = self.sidebar.activate(self.dashboard.subjects())
-                {
+                let favorites = self.discovery.favorite_subjects();
+                if let Some(action) = self.sidebar.click(point, &favorites) {
                     self.apply_sidebar_action(action);
                 }
             }
             Focus::Content => {
                 let Some(reader) = &self.reader else {
-                    self.dashboard.select_at(point);
+                    self.dashboard.click(point);
                     return;
                 };
 

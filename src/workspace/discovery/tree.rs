@@ -87,6 +87,15 @@ impl SubjectTree {
             .collect()
     }
 
+    pub(super) fn favorite_codes(&self) -> impl Iterator<Item = &'static str> + '_ {
+        self.taxonomy
+            .nodes()
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| self.is_favorite(*index))
+            .map(|(_, node)| node.code)
+    }
+
     pub(super) fn is_favorite(&self, index: usize) -> bool {
         let node = self.node(index);
         node.kind == Kind::Subject && self.favorites.contains(node.code)

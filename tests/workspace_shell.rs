@@ -28,15 +28,15 @@ fn sidebar_glyphs_keep_labels_aligned_in_normal_and_narrow_layouts() {
     for (width, height) in [(COLUMNS, ROWS), (COMPACT_COLUMNS, 18)] {
         let sidebar = draw(&workspace, width, height);
         let screen = text(&sidebar);
-        assert!(screen.contains("⌂  Dashboard"), "{screen}");
-        assert!(screen.contains("⌕  Discover"), "{screen}");
+        assert!(screen.contains("⌂  Saved papers"), "{screen}");
+        assert!(screen.contains("⌕  Browse arXiv"), "{screen}");
 
         let discover_icon = sidebar
             .area
             .positions()
             .find(|&point| sidebar[point].symbol() == "⌕")
             .unwrap();
-        let dashboard_icon = (discover_icon.x, discover_icon.y - 2);
+        let dashboard_icon = (discover_icon.x, discover_icon.y - 4);
         assert_eq!(sidebar[dashboard_icon].symbol(), "⌂");
 
         for glyph in ["⌂", "⌕"] {
@@ -56,9 +56,9 @@ fn sidebar_glyphs_keep_labels_aligned_in_normal_and_narrow_layouts() {
     }
 
     let narrow = text(&draw(&workspace, 12, 15));
-    assert!(narrow.contains("Dashboard"), "{narrow}");
-    assert!(narrow.contains("Discover"), "{narrow}");
-    assert!(!narrow.contains(['⌂', '⌕']), "{narrow}");
+    assert!(narrow.contains("Saved"), "{narrow}");
+    assert!(narrow.contains("Following"), "{narrow}");
+    assert!(narrow.contains("Saved  0"), "{narrow}");
 }
 
 #[test]
@@ -374,7 +374,7 @@ fn prefix_selects_adjacent_panes_and_zooms_only_the_work_area() {
 
     prefix(&mut workspace, 'z');
     let zoomed = draw(&workspace, COLUMNS, ROWS);
-    assert!(text(&zoomed).contains("Discover"));
+    assert!(text(&zoomed).contains("Browse arXiv"));
     assert_eq!(zoomed[(SIDEBAR_WIDTH, 0)].symbol(), "┌");
     assert_eq!(zoomed[(CHAT_LEFT, 0)].symbol(), "─");
 
@@ -385,7 +385,7 @@ fn prefix_selects_adjacent_panes_and_zooms_only_the_work_area() {
     );
     prefix(&mut workspace, 't');
     let hidden = text(&draw(&workspace, COLUMNS, ROWS));
-    assert!(!hidden.contains("Discover"));
+    assert!(!hidden.contains("Browse arXiv"));
     assert!(hidden.contains("Show tree"));
 
     prefix(&mut workspace, 'r');
@@ -406,7 +406,7 @@ fn compact_tree_toggle_returns_to_the_open_page_and_preserves_the_wide_sidebar()
             let paper = text(&draw(&workspace, width, height));
             assert!(paper.contains("Parity fixture"));
             assert!(paper.contains("Show tree"), "{paper}");
-            assert!(!paper.contains("Dashboard"));
+            assert!(!paper.contains("Browse arXiv"));
 
             press(&mut workspace, KeyCode::PageDown);
             let (paper, _, position) = workspace.active_document().unwrap();
@@ -415,7 +415,7 @@ fn compact_tree_toggle_returns_to_the_open_page_and_preserves_the_wide_sidebar()
 
             prefix(&mut workspace, 't');
             let tree = text(&draw(&workspace, width, height));
-            assert!(tree.contains("Dashboard"), "{tree}");
+            assert!(tree.contains("Browse arXiv"), "{tree}");
 
             click_tree_action(&mut workspace, width, height, "Hide tree");
 
@@ -428,11 +428,11 @@ fn compact_tree_toggle_returns_to_the_open_page_and_preserves_the_wide_sidebar()
 
             click_tree_action(&mut workspace, width, height, "Show tree");
             let tree = text(&draw(&workspace, width, height));
-            assert!(tree.contains("Dashboard") && tree.contains("Hide tree"));
+            assert!(tree.contains("Browse arXiv") && tree.contains("Hide tree"));
             prefix(&mut workspace, 't');
 
             let wide = text(&draw(&workspace, COLUMNS, ROWS));
-            assert_eq!(wide.contains("Dashboard"), wide_tree_visible);
+            assert_eq!(wide.contains("Browse arXiv"), wide_tree_visible);
             press(&mut workspace, KeyCode::PageUp);
         }
     }
@@ -461,7 +461,7 @@ fn compact_tree_returns_to_chat_even_when_the_footer_does_not_fit() {
     // Widen while Library still has compact focus and check that the restored chat still owns plain keys.
     prefix(&mut workspace, 't');
     let wide = text(&draw(&workspace, COLUMNS, ROWS));
-    assert!(!wide.contains("Dashboard"));
+    assert!(!wide.contains("Browse arXiv"));
     assert_eq!(
         workspace.handle_key(KeyEvent::from(KeyCode::Char('q'))),
         ControlFlow::Continue(())
@@ -612,7 +612,7 @@ fn compact_library_uses_the_full_height_and_restores_the_paper_split() {
 
     prefix(&mut workspace, 't');
     let library = draw(&workspace, width, height);
-    assert!(text(&library).contains("Discover"));
+    assert!(text(&library).contains("Browse arXiv"));
     assert!(!text(&library).contains("AI Chat"));
     assert!(!text(&library).contains("┌"));
 
@@ -992,12 +992,12 @@ fn prefix_right_replaces_the_library_with_paper_at_compact_sizes() {
         let mut workspace = Workspace::default();
         prefix(&mut workspace, 'r');
         let tree = text(&draw(&workspace, width, height));
-        assert!(tree.contains("Dashboard"), "{width}x{height}: {tree}");
+        assert!(tree.contains("Browse arXiv"), "{width}x{height}: {tree}");
 
         prefix(&mut workspace, 'l');
         let paper = text(&draw(&workspace, width, height));
         assert!(paper.contains("Saved papers"), "{width}x{height}: {paper}");
-        assert!(!paper.contains("Dashboard"), "{width}x{height}: {paper}");
+        assert!(!paper.contains("Browse arXiv"), "{width}x{height}: {paper}");
     }
 }
 

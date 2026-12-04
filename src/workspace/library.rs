@@ -1,4 +1,5 @@
 mod browser;
+mod filter;
 pub(super) mod thumbnails;
 
 use std::cell::RefCell;
@@ -17,6 +18,7 @@ use crate::conversation_storage::{CompletedTurn, ConversationStorage};
 use crate::library::{Library, ReadingPosition, SavedPapers};
 use crate::paper::{Paper, PaperId};
 use crate::pdf::PdfCache;
+use crate::theme;
 
 use browser::Browser;
 use thumbnails::Thumbnails;
@@ -24,11 +26,14 @@ use thumbnails::Thumbnails;
 use super::library_worker::{LibraryWorker, Reply, Request};
 use super::pane_sizes::PaneSizes;
 use super::pdf_loading::PdfLoading;
-use super::sidebar::Sidebar;
 use super::view::draw_empty_state;
 
 pub(super) const TITLE: &str = "Saved papers";
+pub(super) const FILTER_TITLE: &str = "Filter saved papers";
+
 pub(super) const SAVED_STATUS: &str = "Saved";
+const FILTER_CONTROL_GAP: usize = 2;
+const CLEAR_FILTER: (&str, &str) = ("x", "Clear");
 const WORKER_UNAVAILABLE: &str = "Library worker is unavailable";
 
 #[derive(Default)]
@@ -36,6 +41,8 @@ pub(super) struct Dashboard {
     worker: Option<LibraryWorker>,
     saved: SavedPapers,
     browser: Browser,
+    filter: Option<filter::Picker>,
+    filter_controls: RefCell<Vec<(Rect, KeyCode)>>,
     pub(super) thumbnails: RefCell<Thumbnails>,
     loading: bool,
     pub(super) pane_save_failed: bool,
@@ -110,6 +117,35 @@ impl Dashboard {
     }
 
     pub(super) fn handle_key(&mut self, key: KeyCode) -> Option<Action> {
+        match key {
+            KeyCode::Char('f') => {
+                self.filter = if self.filter.is_none() && self.can_filter() {
+                    Some(filter::Picker::new(self.subject(), self.browser.subjects()))
+                } else {
+                    None
+                };
+            }
+            KeyCode::Char('x') => self.show_subject(None),
+            key => {
+                let Some(picker) = &mut self.filter else {
+                    return self.handle_paper_list_key(key);
+                };
+
+                match key {
+                    KeyCode::Esc => self.filter = None,
+                    KeyCode::Enter => {
+                        let subject = picker.selection(self.browser.subjects());
+                        self.show_subject(subject);
+                    }
+                    key => picker.handle_key(key, self.browser.subjects()),
+                }
+            }
+        }
+
+        None
+    }
+
+    fn handle_paper_list_key(&mut self, key: KeyCode) -> Option<Action> {
         if key == KeyCode::Char('r') && self.load_error.is_some() {
             self.load();
             return None;
@@ -127,20 +163,97 @@ impl Dashboard {
         self.browser.selected(&self.saved)
     }
 
-    pub(super) fn select_at(&mut self, point: Position) {
-        self.browser.select_at(point);
+    pub(super) fn click(&mut self, point: Position) {
+        let control = self
+            .filter_controls
+            .get_mut()
+            .iter()
+            .find(|(area, _)| area.contains(point))
+            .map(|&(_, key)| key);
+        if let Some(key) = control {
+            self.handle_key(key);
+            return;
+        }
+
+        if let Some(picker) = &mut self.filter {
+            if picker.select_at(point) {
+                let subject = picker.selection(self.browser.subjects());
+                self.show_subject(subject);
+            }
+        } else {
+            self.browser.select_at(point);
+        }
     }
 
     pub(super) fn cancel_scroll_drag(&mut self) {
         self.browser.cancel_scroll_drag();
+        if let Some(picker) = &mut self.filter {
+            picker.cancel_drag();
+        }
     }
 
     pub(super) fn scroll_mouse(&mut self, mouse: MouseEvent) -> bool {
+        if let Some(picker) = &mut self.filter {
+            return picker.scroll_mouse(mouse);
+        }
+
         self.browser.scroll_mouse(mouse)
     }
 
-    pub(super) fn subjects(&self) -> &[String] {
-        self.browser.subjects()
+    pub(super) fn saved_count(&self) -> usize {
+        self.saved.entries().len()
+    }
+
+    pub(super) fn can_filter(&self) -> bool {
+        !self.browser.subjects().is_empty()
+    }
+
+    pub(super) fn clear_control_width(&self) -> usize {
+        if self.subject().is_some() && !self.selecting_subject() {
+            return theme::shortcuts(&[CLEAR_FILTER]).width() + FILTER_CONTROL_GAP;
+        }
+
+        0
+    }
+
+    pub(super) fn selecting_subject(&self) -> bool {
+        self.filter.is_some()
+    }
+
+    pub(super) fn draw_filter_controls(&self, frame: &mut Frame, area: Rect, title_width: usize) {
+        let mut hits = self.filter_controls.borrow_mut();
+        hits.clear();
+
+        if area.is_empty() || !self.can_filter() {
+            return;
+        }
+
+        let picker_open = self.selecting_subject();
+        let (key, label, code) = if picker_open {
+            ("Esc", "Cancel", KeyCode::Esc)
+        } else {
+            ("f", "Filter", KeyCode::Char('f'))
+        };
+        let filter = theme::shortcuts(&[(key, label)]);
+        let clear = theme::shortcuts(&[CLEAR_FILTER]);
+        let available = usize::from(area.width).saturating_sub(title_width + FILTER_CONTROL_GAP);
+        let show_clear = !picker_open && self.subject().is_some() && clear.width() <= available;
+        let remaining = available.saturating_sub(if show_clear { clear.width() + 1 } else { 0 });
+
+        // Keep the heading and at least one list row available in short terminals.
+        let mut right = area.right();
+        for (show, line, key) in [
+            (show_clear, clear, KeyCode::Char('x')),
+            (filter.width() <= remaining, filter, code),
+        ] {
+            if show {
+                let width = line.width() as u16;
+                let bounds = Rect::new(right - width, area.y, width, 1);
+                frame.render_widget(line, bounds);
+                hits.push((bounds, key));
+                right = bounds.x.saturating_sub(1);
+            }
+        }
     }
 
     pub(super) fn subject(&self) -> Option<&str> {
@@ -148,6 +261,7 @@ impl Dashboard {
     }
 
     pub(super) fn show_subject(&mut self, subject: Option<String>) {
+        self.filter = None;
         self.browser.filter(subject, &self.saved);
     }
 
@@ -157,6 +271,10 @@ impl Dashboard {
 
     pub(super) fn hide(&self) {
         self.browser.clear_hits();
+        self.filter_controls.borrow_mut().clear();
+        if let Some(picker) = &self.filter {
+            picker.clear_hits();
+        }
     }
 
     pub(super) fn remember_pane_sizes(&mut self, sizes: PaneSizes) {
@@ -167,7 +285,6 @@ impl Dashboard {
 
     pub(super) fn poll(
         &mut self,
-        sidebar: &mut Sidebar,
         dragging_divider: bool,
         mut on_chat_loaded: impl FnMut(PaperId, Vec<CompletedTurn>),
     ) -> bool {
@@ -186,7 +303,7 @@ impl Dashboard {
         {
             match reply {
                 Reply::PaneSizesSaved(result) => self.pane_save_failed = result.is_err(),
-                Reply::Loaded(result) => self.finish_load(sidebar, result),
+                Reply::Loaded(result) => self.finish_load(result),
                 Reply::Saved(id, result) => {
                     self.pending.remove(&id);
 
@@ -194,7 +311,7 @@ impl Dashboard {
                         Ok(record) => {
                             let previous = self.selected_paper().map(|paper| paper.id.clone());
                             self.saved.insert(record);
-                            self.refresh_browser(previous.as_ref(), sidebar);
+                            self.refresh_browser(previous.as_ref());
                             self.write_errors.remove(&id);
                         }
                         Err(error) => {
@@ -206,18 +323,18 @@ impl Dashboard {
                 Reply::Removed(id) => {
                     self.removing.remove(&id);
                     self.write_errors.remove(&id);
-                    self.forget_membership(sidebar, &id);
+                    self.forget_membership(&id);
                 }
                 Reply::Missing(id) => {
                     if matches!(self.write_errors.get(&id), Some(WriteError::Position(_))) {
                         self.write_errors.remove(&id);
                     }
-                    self.forget_membership(sidebar, &id);
+                    self.forget_membership(&id);
                 }
                 Reply::RemovalFailed(id, error, saved) => {
                     self.removing.remove(&id);
                     self.removal_error = Some(format!("Could not remove {id}: {error}"));
-                    self.finish_load(sidebar, saved);
+                    self.finish_load(saved);
                 }
                 Reply::PositionUpdated(id, result) => {
                     if let Err(error) = result {
@@ -291,24 +408,24 @@ impl Dashboard {
         }
     }
 
-    fn finish_load(&mut self, sidebar: &mut Sidebar, result: io::Result<SavedPapers>) {
+    fn finish_load(&mut self, result: io::Result<SavedPapers>) {
         self.loading = false;
 
         match result {
             Ok(saved) => {
                 let previous = self.selected_paper().map(|paper| paper.id.clone());
                 self.saved = saved;
-                self.refresh_browser(previous.as_ref(), sidebar);
+                self.refresh_browser(previous.as_ref());
                 self.load_error = None;
             }
             Err(error) => self.load_error = Some(format!("Could not load saved papers: {error}")),
         }
     }
 
-    fn forget_membership(&mut self, sidebar: &mut Sidebar, id: &PaperId) {
+    fn forget_membership(&mut self, id: &PaperId) {
         let previous = self.selected_paper().map(|paper| paper.id.clone());
         self.saved.remove(id);
-        self.refresh_browser(previous.as_ref(), sidebar);
+        self.refresh_browser(previous.as_ref());
 
         // A later queued Save owns its position until its reply arrives.
         if !self.pending.contains(id) {
@@ -316,10 +433,19 @@ impl Dashboard {
         }
     }
 
-    fn refresh_browser(&mut self, previous: Option<&PaperId>, sidebar: &mut Sidebar) {
-        let previous_subject = sidebar.selected_subject(self.subjects()).map(str::to_owned);
+    fn refresh_browser(&mut self, previous: Option<&PaperId>) {
+        let picker = self.filter.take();
+        let selected = picker
+            .as_ref()
+            .and_then(|picker| picker.selection(self.browser.subjects()));
         self.browser.refresh(&self.saved, previous);
-        sidebar.restore_selection(previous_subject.as_deref(), self.subjects());
+
+        if picker.is_some() && self.can_filter() {
+            self.filter = Some(filter::Picker::new(
+                selected.as_deref(),
+                self.browser.subjects(),
+            ));
+        }
     }
 
     pub(super) fn load_chat(&mut self, id: &PaperId, page_count: usize, refresh: bool) {
@@ -472,8 +598,14 @@ impl Dashboard {
         previews_visible: bool,
         loading: &PdfLoading,
     ) {
+        if let Some(picker) = &self.filter {
+            self.browser.clear_hits();
+            picker.draw(frame, area, self.browser.subjects(), focused);
+            return;
+        }
+
         if self.loading {
-            self.hide();
+            self.browser.clear_hits();
             draw_empty_state(frame, area, "Loading saved papers…");
             return;
         }
@@ -488,7 +620,7 @@ impl Dashboard {
         };
 
         if self.saved.entries().is_empty() {
-            self.hide();
+            self.browser.clear_hits();
             draw_empty_state(frame, area, warning.as_deref().unwrap_or("No saved papers"));
             return;
         }

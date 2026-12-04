@@ -85,37 +85,63 @@ fn vim_reader_keys_turn_pages_and_scroll_at_document_bounds() {
 }
 
 #[test]
-fn vim_library_keys_expand_categories_and_open_a_filtered_dashboard() {
+fn vim_library_keys_filter_and_clear_unstarred_saved_subjects() {
     let profile = TestProfile::new();
-    let paper = profile.paper("Galaxy paper", 1);
-    Library::new(profile.library_dir())
-        .save(paper, ReadingPosition::default())
-        .unwrap();
-    let mut workspace = profile.workspace();
-    wait_for_screen(&mut workspace, "≡  Categories  +");
+    let mut workspace = saved_dashboard(&profile, &["Galaxy paper"]);
+    let screen = Rect::new(0, 0, 40, 12);
 
-    press(&mut workspace, KeyCode::Char('j'));
-    press(&mut workspace, KeyCode::Char('j'));
-    press(&mut workspace, KeyCode::Char('l'));
-    let expanded = render_at(&workspace, 40, 12);
-    assert!(expanded.contains("≡  Categories  −"), "{expanded}");
-    assert!(expanded.contains("Cosmology and"), "{expanded}");
+    press(&mut workspace, KeyCode::Char('f'));
+    let picker = render_at(&workspace, screen.width, screen.height);
+    assert!(picker.contains("Filter saved papers"), "{picker}");
+    assert!(picker.contains("All saved papers"), "{picker}");
 
-    press(&mut workspace, KeyCode::Char('h'));
-    let collapsed = render_at(&workspace, 40, 12);
-    assert!(collapsed.contains("≡  Categories  +"), "{collapsed}");
-    assert!(!collapsed.contains("Cosmology and"), "{collapsed}");
-
-    press(&mut workspace, KeyCode::Char('l'));
-    assert_eq!(render_at(&workspace, 40, 12), expanded);
     press(&mut workspace, KeyCode::Char('j'));
     press(&mut workspace, KeyCode::Enter);
-    let filtered = render_at(&workspace, 40, 12);
+    let filtered = render_at(&workspace, screen.width, screen.height);
     assert!(
         filtered.contains("Cosmology and Nongalactic Astrophysics"),
         "{filtered}"
     );
     assert!(filtered.contains("Galaxy paper"), "{filtered}");
+
+    press(&mut workspace, KeyCode::Char('x'));
+    let cleared = render_at(&workspace, screen.width, screen.height);
+    assert!(!cleared.contains("Nongalactic"), "{cleared}");
+    assert!(cleared.contains("Galaxy paper"), "{cleared}");
+}
+
+#[test]
+fn compact_saved_scope_preserves_the_full_name_and_mouse_clear() {
+    let profile = TestProfile::new();
+    let mut workspace = saved_dashboard(&profile, &["Galaxy paper"]);
+    let compact = Rect::new(0, 0, 48, 18);
+
+    press(&mut workspace, KeyCode::Char('f'));
+    let subject = dashboard_label(&workspace, compact, "Astrophysics of Galaxies");
+    click(&mut workspace, compact, subject);
+
+    let filtered = render_at(&workspace, compact.width, compact.height);
+    assert!(filtered.contains("Astrophysics of Galaxies"), "{filtered}");
+    let clear = dashboard_label(&workspace, compact, "Clear");
+    click(&mut workspace, compact, clear);
+    assert!(!render_at(&workspace, compact.width, compact.height).contains(" x  Clear"));
+}
+
+#[test]
+fn an_empty_library_filter_does_not_close_an_unsaved_reader() {
+    let profile = TestProfile::new();
+    let mut workspace = profile.workspace();
+    workspace.open(profile.paper("Unsaved paper", 1));
+    wait_for_screen(&mut workspace, PAGE_ONE);
+
+    let _ = workspace.handle_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL));
+    press(&mut workspace, KeyCode::Char('r'));
+    press(&mut workspace, KeyCode::Char('f'));
+
+    assert_eq!(
+        workspace.active_document().unwrap().0.title,
+        "Unsaved paper"
+    );
 }
 
 #[test]
@@ -295,15 +321,15 @@ fn dashboard_lists_each_version_once_and_filters_cross_listed_categories() {
     );
     assert_eq!(full.matches("Binary stars").count(), 1, "{full}");
 
-    let categories = dashboard_label(&workspace, wide, "Categories");
-    click(&mut workspace, wide, categories);
-    let topic = label_in(&workspace, wide, Rect::new(0, 0, 24, 23), "Astrophysics of");
+    let filter = dashboard_label(&workspace, wide, "Filter");
+    click(&mut workspace, wide, filter);
+    let topic = dashboard_label(&workspace, wide, "Astrophysics of Galaxies");
     click(&mut workspace, wide, topic);
     let filtered = render_at(&workspace, wide.width, wide.height);
     assert_eq!(filtered.matches("Atlas of nearby galaxies").count(), 1);
     assert!(!filtered.contains("Binary stars"));
 
-    let all = dashboard_label(&workspace, wide, "Dashboard");
+    let all = dashboard_label(&workspace, wide, "Clear");
     click(&mut workspace, wide, all);
     assert!(render_at(&workspace, wide.width, wide.height).contains("Binary stars"));
 }
@@ -389,9 +415,8 @@ fn saved_paper_math_survives_offline_reopen_and_removal_preview() {
     let rendered_title = "Bounds for x₁";
     let mut workspace = saved_dashboard(&profile, &[title]);
     let wide = Rect::new(0, 0, 132, 42);
-    let branch = dashboard_label(&workspace, wide, "Categories");
-    click(&mut workspace, wide, branch);
-    let category = label_in(&workspace, wide, Rect::new(0, 0, 24, 41), "Astrophysics of");
+    press(&mut workspace, KeyCode::Char('f'));
+    let category = dashboard_label(&workspace, wide, "Astrophysics of Galaxies");
     click(&mut workspace, wide, category);
 
     let dashboard = render_at(&workspace, wide.width, wide.height);
@@ -512,38 +537,36 @@ fn dashboard_scrollbar_drag_moves_the_viewport_and_wheel_keeps_selection_visible
 }
 
 #[test]
-fn saved_category_scrollbar_accepts_track_click_drag_wheel_and_resize() {
+fn following_scrollbar_accepts_track_click_drag_wheel_and_resize() {
     let profile = TestProfile::new();
-    let mut paper = profile.paper("Atlas", 1);
-    paper.categories = (1..=30)
-        .map(|index| format!("fixture.{index:02}"))
-        .collect();
-    Library::new(profile.library_dir())
-        .save(paper, ReadingPosition::default())
-        .unwrap();
-
+    let taxonomy = dactyl::taxonomy::Taxonomy::official();
+    let subjects = taxonomy
+        .nodes()
+        .iter()
+        .filter(|node| node.kind == dactyl::taxonomy::Kind::Subject && node.code.starts_with("cs."))
+        .map(|node| node.code)
+        .collect::<Vec<_>>();
+    profile.star_subjects(&subjects);
     let mut workspace = profile.workspace();
-    wait_for_screen(&mut workspace, "≡  Categories  +");
+
     let wide = Rect::new(0, 0, 112, 24);
     let sidebar = Rect::new(0, 0, 24, 23);
-    let branch = label_in(&workspace, wide, sidebar, "Categories");
+    let branch = label_in(&workspace, wide, sidebar, "Following");
     click(&mut workspace, wide, branch);
     let thumb = navigation_thumb(&workspace, wide, sidebar);
-
     press(&mut workspace, KeyCode::Tab);
     assert_eq!(navigation_thumb(&workspace, wide, sidebar), thumb);
 
     let bottom = Position::new(thumb.x, sidebar.bottom() - 2);
     click(&mut workspace, wide, bottom);
     let end = render_at(&workspace, wide.width, wide.height);
-    assert!(end.contains("fixture.30"), "{end}");
+    assert!(!end.contains("Artificial"), "{end}");
 
     let thumb = navigation_thumb(&workspace, wide, sidebar);
     click(&mut workspace, wide, thumb);
     let taller = Rect::new(0, 0, 112, 30);
     let _ = render_at(&workspace, taller.width, taller.height);
-
-    let top = Position::new(thumb.x, branch.y - 2);
+    let top = Position::new(thumb.x, 0);
     mouse(
         &mut workspace,
         taller,
@@ -556,25 +579,21 @@ fn saved_category_scrollbar_accepts_track_click_drag_wheel_and_resize() {
         top,
         MouseEventKind::Up(MouseButton::Left),
     );
-    let start = render_at(&workspace, taller.width, taller.height);
-    assert!(start.contains("fixture.01"), "{start}");
-    assert!(!start.contains("fixture.30"), "{start}");
+    let artificial = label_in(&workspace, taller, sidebar, "Artificial");
 
-    let first_category = label_in(&workspace, taller, sidebar, "fixture.01");
-    for _ in 0..4 {
+    for _ in 0..3 {
         mouse(
             &mut workspace,
             taller,
-            first_category,
+            artificial,
             MouseEventKind::ScrollDown,
         );
     }
-    let category = label_in(&workspace, taller, sidebar, "fixture.08");
-    click(&mut workspace, taller, category);
-    let filtered = render_at(&workspace, taller.width, taller.height);
-    assert!(
-        filtered.contains("Saved papers  /  fixture.08"),
-        "{filtered}"
+    click(&mut workspace, taller, artificial);
+    let query = workspace.take_discovery_update().unwrap().query.unwrap();
+    assert_eq!(
+        query.parameters()[0],
+        ("search_query", "cat:cs.AI".to_owned())
     );
 }
 
@@ -690,7 +709,11 @@ fn library_navigation_uses_equal_icon_space_for_sidebar_labels() {
     terminal.draw(|frame| workspace.draw(frame)).unwrap();
     let buffer = terminal.backend().buffer();
 
-    for (icon, label) in [("⌂", "Dashboard"), ("⌕", "Discover"), ("≡", "Categories")] {
+    for (icon, label) in [
+        ("⌂", "Saved papers"),
+        ("⌕", "Browse arXiv"),
+        ("▸", "Following"),
+    ] {
         assert_eq!(ratatui::text::Span::raw(icon).width(), 1);
         let label_point = label_in(&workspace, screen, sidebar, label);
         assert_eq!(buffer[(label_point.x - 3, label_point.y)].symbol(), icon);
@@ -711,7 +734,9 @@ fn cross_listed_subjects_keep_names_and_click_targets_in_a_compact_library() {
     let library = Library::new(profile.library_dir());
     library.save(paper, ReadingPosition::default()).unwrap();
     let mut workspace = profile.workspace();
-    wait_for_screen(&mut workspace, "≡  Categories  +");
+    press(&mut workspace, KeyCode::Tab);
+    wait_for_screen(&mut workspace, "Cross-listed paper");
+    press(&mut workspace, KeyCode::Char('f'));
     let wide = render_at(&workspace, 200, 28);
     assert!(
         wide.contains("Computational Engineering, Finance, and Science"),
@@ -726,8 +751,6 @@ fn cross_listed_subjects_keep_names_and_click_targets_in_a_compact_library() {
     assert!(!wide.contains("cs.CE"), "{wide}");
 
     let compact = Rect::new(0, 0, 36, 18);
-    let categories = label_in(&workspace, compact, compact, "Categories");
-    click(&mut workspace, compact, categories);
     let start = label_in(&workspace, compact, compact, "Computational Engineering,");
     let continuation = label_in(&workspace, compact, compact, "Finance, and Science");
     assert_eq!(continuation.x, start.x);
@@ -752,9 +775,7 @@ fn cross_listed_subjects_keep_names_and_click_targets_in_a_compact_library() {
 }
 
 #[test]
-fn library_subtitles_share_selection_and_click_targets_with_their_labels() {
-    use dactyl::theme;
-
+fn sidebar_group_headings_and_gaps_do_not_activate_destinations() {
     let profile = TestProfile::new();
     for (width, height) in [(112, 24), (48, 18)] {
         let mut workspace = saved_dashboard(&profile, &["Atlas"]);
@@ -762,67 +783,55 @@ fn library_subtitles_share_selection_and_click_targets_with_their_labels() {
 
         let screen = Rect::new(0, 0, width, height);
         let sidebar = Rect::new(0, 0, 24, height - 1);
-        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
-        let saved = label_in(&workspace, screen, sidebar, "Saved");
-        let browse = label_in(&workspace, screen, sidebar, "Browse");
-        let topics = label_in(&workspace, screen, sidebar, "Topics");
-        for (label, subtitle) in [
-            ("Dashboard", saved),
-            ("Discover", browse),
-            ("Categories", topics),
-        ] {
-            let title = label_in(&workspace, screen, sidebar, label);
-            assert_eq!(subtitle, Position::new(title.x, title.y + 1));
-        }
+        let library = label_in(&workspace, screen, sidebar, "LIBRARY");
+        let saved = label_in(&workspace, screen, sidebar, "Saved papers");
+        let discover = label_in(&workspace, screen, sidebar, "DISCOVER");
+        let browse = label_in(&workspace, screen, sidebar, "Browse arXiv");
+        let following = label_in(&workspace, screen, sidebar, "Following");
 
-        click(&mut workspace, screen, saved);
-        assert!(render_at(&workspace, width, height).contains("Atlas"));
-        press(&mut workspace, KeyCode::Tab);
-        press(&mut workspace, KeyCode::Down);
-        terminal.draw(|frame| workspace.draw(frame)).unwrap();
-        let buffer = terminal.backend().buffer();
-        let discover = Position::new(browse.x, browse.y - 1);
-        assert_eq!(buffer[discover].bg, theme::ACCENT);
-        assert_eq!(buffer[browse].bg, theme::ACCENT);
-        assert_ne!(buffer[browse].fg, buffer[discover].fg);
-        assert_eq!(buffer[topics].fg, theme::MUTED);
+        assert_eq!(saved.y, library.y + 2);
+        assert_eq!(browse.y, discover.y + 2);
+        assert_eq!(following.y, browse.y + 1);
+        assert!(discover.y > saved.y + 1);
+
+        click(&mut workspace, screen, discover);
+        click(
+            &mut workspace,
+            screen,
+            Position::new(browse.x, browse.y - 1),
+        );
+        assert!(!render_at(&workspace, width, height).contains("Categories"));
 
         click(&mut workspace, screen, browse);
-        let picker = render_at(&workspace, width, height);
-        assert!(picker.contains("Computer Science"), "{picker}");
+        assert!(render_at(&workspace, width, height).contains("Computer Science"));
         press(&mut workspace, KeyCode::Esc);
 
-        click(&mut workspace, screen, topics);
-        let first_subject = label_in(&workspace, screen, sidebar, "Cosmology and");
-        assert_eq!(first_subject.y, topics.y + 1);
-
-        let galaxies = label_in(&workspace, screen, sidebar, "Astrophysics of");
-        click(&mut workspace, screen, galaxies);
-        assert!(
-            render_at(&workspace, width, height)
-                .contains("Saved papers  /  Astrophysics of Galaxies")
-        );
+        click(&mut workspace, screen, following);
+        let empty = label_in(&workspace, screen, sidebar, "Star subjects");
+        click(&mut workspace, screen, empty);
+        assert!(render_at(&workspace, width, height).contains("Computer Science"));
     }
 }
 
 #[test]
 fn short_sidebar_expansion_leaves_room_for_the_first_subject() {
     let profile = TestProfile::new();
+    profile.star_subjects(&["astro-ph.GA"]);
     for (width, height, first_subject) in [
-        (48, 14, "Cosmology and"),
-        (12, 14, "Cosmology"),
-        (12, 15, "Cosmology"),
+        (48, 14, "Astrophysics of Galaxies"),
+        (12, 14, "Astrophysics"),
+        (12, 15, "Astrophysics"),
     ] {
         let mut workspace = saved_dashboard(&profile, &["Atlas"]);
         press(&mut workspace, KeyCode::Tab);
 
         let screen = Rect::new(0, 0, width, height);
-        let categories = label_in(&workspace, screen, screen, "Categories");
+        let categories = label_in(&workspace, screen, screen, "Following");
         click(&mut workspace, screen, categories);
 
         let expanded = render_at(&workspace, width, screen.height);
-        assert!(expanded.contains("Dashboard"), "{expanded}");
-        assert!(expanded.contains("Categories"), "{expanded}");
+        assert!(expanded.contains("Saved"), "{expanded}");
+        assert!(expanded.contains("Following"), "{expanded}");
         assert!(expanded.contains(first_subject), "{expanded}");
     }
 }
@@ -830,15 +839,15 @@ fn short_sidebar_expansion_leaves_room_for_the_first_subject() {
 #[test]
 fn short_library_keeps_all_destinations_reachable_with_single_line_entries() {
     let profile = TestProfile::new();
+    profile.star_subjects(&["astro-ph.GA"]);
     let mut workspace = saved_dashboard(&profile, &["Atlas"]);
     let screen = Rect::new(0, 0, 48, 4);
     press(&mut workspace, KeyCode::Tab);
 
     let menu = render_at(&workspace, screen.width, screen.height);
-    assert!(menu.contains("Dashboard"), "{menu}");
-    assert!(menu.contains("Discover"), "{menu}");
-    assert!(menu.contains("Categories"), "{menu}");
-    assert!(!menu.contains("Browse"), "{menu}");
+    assert!(menu.contains("Saved"), "{menu}");
+    assert!(menu.contains("Following"), "{menu}");
+    assert!(menu.contains("Browse arXiv"), "{menu}");
 
     press(&mut workspace, KeyCode::Down);
     press(&mut workspace, KeyCode::Enter);
@@ -847,14 +856,14 @@ fn short_library_keeps_all_destinations_reachable_with_single_line_entries() {
     press(&mut workspace, KeyCode::Down);
     press(&mut workspace, KeyCode::Right);
     press(&mut workspace, KeyCode::Down);
-    press(&mut workspace, KeyCode::Down);
     let expanded = render_at(&workspace, screen.width, screen.height);
     assert!(expanded.contains("Astrophysics"), "{expanded}");
 }
 
 #[test]
-fn resized_sidebar_shows_the_complete_categories_label() {
+fn resized_sidebar_shows_the_complete_following_label() {
     let profile = TestProfile::new();
+    profile.star_subjects(&["astro-ph.GA"]);
     let mut workspace = saved_dashboard(&profile, &["Atlas"]);
     let screen = Rect::new(0, 0, 112, 24);
     let initial_divider = Position::new(24, 8);
@@ -876,7 +885,7 @@ fn resized_sidebar_shows_the_complete_categories_label() {
     );
 
     let sidebar = Rect::new(0, 0, narrow_divider.x, screen.height - 1);
-    let category = label_in(&workspace, screen, sidebar, "Categories");
+    let category = label_in(&workspace, screen, sidebar, "Following");
     click(&mut workspace, screen, category);
     assert!(render_at(&workspace, screen.width, screen.height).contains("Astrophysics"));
 }
@@ -982,7 +991,7 @@ fn turning_a_page_reconciles_an_externally_removed_version() {
     wait_for_screen(&mut workspace, "Page 2 / 3");
     workspace.record_pdf_presentation();
     let deadline = Instant::now() + WAIT_FOR_WORKER;
-    while render(&workspace).contains("Saved") {
+    while render(&workspace).contains("✓ Saved") {
         assert!(
             Instant::now() < deadline,
             "Removed version still shows Saved"
@@ -1062,7 +1071,13 @@ fn assert_selected(workspace: &Workspace, screen: Rect, label: &str) {
 }
 
 fn dashboard_label(workspace: &Workspace, screen: Rect, label: &str) -> Position {
-    label_in(workspace, screen, screen, label)
+    let content = if label == "Saved papers" && screen.width >= 100 && screen.height >= 20 {
+        Rect::new(24, 0, screen.width - 24, screen.height)
+    } else {
+        screen
+    };
+
+    label_in(workspace, screen, content, label)
 }
 
 fn label_in(workspace: &Workspace, screen: Rect, region: Rect, label: &str) -> Position {
@@ -1105,6 +1120,16 @@ fn mouse(workspace: &mut Workspace, screen: Rect, point: Position, kind: MouseEv
 struct TestProfile(TempDir);
 
 impl TestProfile {
+    fn star_subjects(&self, codes: &[&str]) {
+        let settings = self.library_dir().join("workspace");
+        fs::create_dir_all(&settings).unwrap();
+        fs::write(
+            settings.join("discover-favorites.json"),
+            serde_json::to_vec(codes).unwrap(),
+        )
+        .unwrap();
+    }
+
     fn new() -> Self {
         let profile = Self(tempfile::tempdir().unwrap());
         fs::create_dir_all(profile.cache_dir()).unwrap();
