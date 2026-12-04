@@ -14,7 +14,7 @@ const RECOVERY_FILE_PREFIX: &str = ".dactyl-notebook-";
 const TRANSFER_MARKER_PREFIX: &str = "<!-- dactyl-transfer:";
 const TRANSFER_MARKER_SUFFIX: &str = " -->";
 
-pub(super) fn path(library_dir: &Path, project: Uuid) -> PathBuf {
+pub(super) fn path(library_dir: &Path, project: impl std::fmt::Display) -> PathBuf {
     library_dir
         .join("workspace")
         .join("projects")

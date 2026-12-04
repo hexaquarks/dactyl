@@ -15,7 +15,7 @@ use ratatui::{
 use ratatui_textarea::{TextArea, WrapMode};
 use tempfile::{Builder, NamedTempFile};
 
-use crate::markdown::Markdown;
+use crate::markdown::{Markdown, RowLink};
 use crate::scrollbar::{ListRows, ListScroll, Scroll};
 use crate::theme;
 
@@ -47,15 +47,19 @@ pub(super) struct Notes {
 }
 
 #[derive(Default)]
-struct Preview {
+pub(super) struct Preview {
     source: String,
     width: u16,
-    rows: Vec<Line<'static>>,
-    rows_with_scrollbar: Option<Vec<Line<'static>>>,
+    rows: Vec<PreviewRow>,
+    rows_with_scrollbar: Option<Vec<PreviewRow>>,
     offset: usize,
     height: u16,
     scroll: ListScroll,
+    follow_link: Option<fn(&str) -> bool>,
+    link_hits: Vec<(Rect, String)>,
 }
+
+type PreviewRow = (Line<'static>, Vec<RowLink>);
 
 struct Draft {
     path: PathBuf,
@@ -136,6 +140,26 @@ impl Notes {
         false
     }
 
+    pub(super) fn selection(&self) -> String {
+        let Some(editor) = self
+            .draft
+            .as_ref()
+            .and_then(|draft| draft.editor.as_ref().ok())
+        else {
+            return String::new();
+        };
+        let editor = editor.widget.borrow();
+        if editor.selection_range().is_none() {
+            return String::new();
+        }
+
+        // Take a snapshot so copying into a notebook does not move the Notes selection.
+        let mut selection = editor.clone();
+        selection.copy();
+
+        selection.yank_text()
+    }
+
     pub(super) fn handle_key(&mut self, key: KeyEvent) -> bool {
         if matches!(key.code, KeyCode::Tab | KeyCode::BackTab) {
             return false;
@@ -188,13 +212,8 @@ impl Notes {
         let Some(preview) = &mut self.preview else {
             return false;
         };
-        let preview = preview.get_mut();
-        match preview.scroll.mouse(mouse) {
-            Some(Scroll::To(window)) => preview.offset = window.start,
-            Some(Scroll::Consumed) => {}
-            None => return false,
-        }
-        true
+
+        preview.get_mut().scrollbar_mouse(mouse)
     }
 
     pub(super) fn cancel_scroll_drag(&mut self) {
@@ -349,14 +368,7 @@ impl Notes {
             return;
         }
 
-        let mut widget = editor.widget.borrow_mut();
-        let cursor = if focused {
-            Style::default().fg(theme::BACKGROUND).bg(theme::ACCENT)
-        } else {
-            Style::default()
-        };
-        widget.set_cursor_style(cursor);
-        frame.render_widget(&*widget, body);
+        draw_editor(frame, body, &mut editor.widget.borrow_mut(), focused);
     }
 
     fn action(&self, area: Rect, membership_error: Option<&str>) -> Option<(Rect, Line<'static>)> {
@@ -411,18 +423,61 @@ fn error_message(error: String, area: Rect, reserved: u16) -> (Paragraph<'static
 }
 
 impl Preview {
-    fn draw(&mut self, frame: &mut Frame, area: Rect, focused: bool) {
+    pub(super) fn with_links(follow_link: fn(&str) -> bool) -> Self {
+        Self {
+            follow_link: Some(follow_link),
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn link_at(&self, point: Position) -> Option<&str> {
+        self.link_hits
+            .iter()
+            .find_map(|(area, link)| area.contains(point).then_some(link.as_str()))
+    }
+
+    pub(super) fn replace_source(&mut self, source: String) {
+        if self.source != source {
+            self.source = source;
+            self.width = 0;
+        }
+    }
+
+    pub(super) fn mouse(&mut self, mouse: MouseEvent) {
+        match mouse.kind {
+            MouseEventKind::ScrollDown => self.handle_key(KeyCode::Down.into()),
+            MouseEventKind::ScrollUp => self.handle_key(KeyCode::Up.into()),
+            _ => {}
+        }
+    }
+
+    pub(super) fn cancel_drag(&mut self) {
+        self.scroll.cancel_drag();
+    }
+
+    pub(super) fn scrollbar_mouse(&mut self, mouse: MouseEvent) -> bool {
+        match self.scroll.mouse(mouse) {
+            Some(Scroll::To(window)) => self.offset = window.start,
+            Some(Scroll::Consumed) => {}
+            None => return false,
+        }
+
+        true
+    }
+
+    pub(super) fn draw(&mut self, frame: &mut Frame, area: Rect, focused: bool) {
         self.height = area.height;
+        self.link_hits.clear();
         if self.width != area.width {
             self.width = area.width;
-            self.rows = preview_rows(&self.source, self.width);
+            self.rows = preview_rows(&self.source, self.width, self.follow_link);
             self.rows_with_scrollbar = None;
         }
 
         let height = usize::from(area.height);
         let lines = if self.rows.len() > height && self.width > 1 {
             self.rows_with_scrollbar
-                .get_or_insert_with(|| preview_rows(&self.source, self.width - 1))
+                .get_or_insert_with(|| preview_rows(&self.source, self.width - 1, self.follow_link))
         } else {
             &self.rows
         };
@@ -430,14 +485,21 @@ impl Preview {
         self.offset = self.offset.min(lines.len().saturating_sub(height));
         let rows = ListRows::single_lines(lines.len(), area.height);
         let body = rows.body(area);
-        for (visible_row, line) in lines.iter().skip(self.offset).take(height).enumerate() {
+        for (visible_row, (line, links)) in lines.iter().skip(self.offset).take(height).enumerate()
+        {
             let row = Rect::new(body.x, body.y + visible_row as u16, body.width, 1);
             frame.render_widget(line, row);
+            for link in links {
+                let start = link.columns.start.min(usize::from(row.width)) as u16;
+                let end = link.columns.end.min(usize::from(row.width)) as u16;
+                let bounds = Rect::new(row.x + start, row.y, end - start, 1);
+                self.link_hits.push((bounds, link.destination.clone()));
+            }
         }
         self.scroll.draw(frame, area, rows, self.offset, focused);
     }
 
-    fn handle_key(&mut self, key: KeyEvent) {
+    pub(super) fn handle_key(&mut self, key: KeyEvent) {
         if key.modifiers != KeyModifiers::NONE {
             return;
         }
@@ -455,9 +517,21 @@ impl Preview {
     }
 }
 
-fn preview_rows(source: &str, width: u16) -> Vec<Line<'static>> {
+fn preview_rows(
+    source: &str,
+    width: u16,
+    follow_link: Option<fn(&str) -> bool>,
+) -> Vec<PreviewRow> {
     let width = usize::from(width);
-    Markdown::parse(source, width).rows(width)
+    if let Some(follow_link) = follow_link {
+        return Markdown::parse_linked(source, width, follow_link).linked_rows(width);
+    }
+
+    Markdown::parse(source, width)
+        .rows(width)
+        .into_iter()
+        .map(|line| (line, Vec::new()))
+        .collect()
 }
 
 impl Editor {
@@ -537,7 +611,7 @@ impl Draft {
     }
 }
 
-fn clipboard_markdown(text: &str) -> String {
+pub(super) fn clipboard_markdown(text: &str) -> String {
     let mut markdown = String::with_capacity(text.len());
     let mut characters = text.chars().peekable();
 
@@ -560,6 +634,15 @@ fn clipboard_markdown(text: &str) -> String {
 fn read_editor(path: &Path) -> io::Result<Editor> {
     let saved_text = read_sidecar(path)?;
     let text = saved_text.as_deref().unwrap_or_default();
+    let widget = editor_widget(text);
+
+    Ok(Editor {
+        widget: RefCell::new(widget),
+        saved_text,
+    })
+}
+
+pub(super) fn editor_widget(text: &str) -> TextArea<'static> {
     // Keep empty lines, including the final newline, when reopening a Markdown file.
     let lines = text.split('\n').map(str::to_owned).collect();
     let mut widget = TextArea::new(lines);
@@ -567,10 +650,17 @@ fn read_editor(path: &Path) -> io::Result<Editor> {
     widget.set_cursor_line_style(Style::default());
     widget.set_wrap_mode(WrapMode::WordOrGlyph);
 
-    Ok(Editor {
-        widget: RefCell::new(widget),
-        saved_text,
-    })
+    widget
+}
+
+pub(super) fn draw_editor(frame: &mut Frame, area: Rect, widget: &mut TextArea<'_>, focused: bool) {
+    let cursor = if focused {
+        Style::default().fg(theme::BACKGROUND).bg(theme::ACCENT)
+    } else {
+        Style::default()
+    };
+    widget.set_cursor_style(cursor);
+    frame.render_widget(&*widget, area);
 }
 
 fn read_sidecar(path: &Path) -> io::Result<Option<String>> {

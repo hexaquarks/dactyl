@@ -5,7 +5,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use dactyl::assistant::{
     Answer, AnswerFuture, AnswerProgress, AssistantError, AssistantPrompt, AssistantTransport,
     Passage,
@@ -15,7 +15,7 @@ use dactyl::library::{Library, ReadingPosition};
 use dactyl::paper::{Paper, PaperId};
 use dactyl::projects::ProjectCommand;
 use dactyl::workspace::{Workspace, research::ResearchStore};
-use ratatui::{Terminal, backend::TestBackend};
+use ratatui::{Terminal, backend::TestBackend, layout::Rect, text::Line};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use time::OffsetDateTime;
@@ -28,6 +28,130 @@ const SCREEN_WIDTH: u16 = 132;
 const SCREEN_HEIGHT: u16 = 32;
 const QUESTION: &str = "What does the PDF show?";
 const ANSWER: &str = "The **measured signal** rises.";
+
+#[test]
+fn notebook_copies_the_chosen_answer_and_opens_its_exact_physical_pages() {
+    let profile = TestProfile::new();
+    let paper = profile.notebook_paper();
+    let project = ResearchStore::new(profile.library_dir())
+        .apply_project(ProjectCommand::Create {
+            name: "Agent evaluations".into(),
+            papers: Vec::new(),
+        })
+        .unwrap()
+        .id;
+    let path = profile
+        .library_dir()
+        .join("workspace/projects")
+        .join(project.to_string())
+        .join("notebook.md");
+    Library::new(profile.library_dir())
+        .save(
+            paper.clone(),
+            ReadingPosition {
+                page: 12,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let turns = [
+        CompletedTurn {
+            question: "How were budgets matched?".into(),
+            answer: "Both studies used the same token ceiling.\n\nEvidence limit: only two trials are shown.".into(),
+            cited_pages: vec![2, 7],
+        },
+        CompletedTurn {
+            question: "How does it generalize?".into(),
+            answer: "The available evidence is insufficient.".into(),
+            cited_pages: vec![],
+        },
+    ];
+    profile.storage().checkpoint(&paper.id, &turns).unwrap();
+
+    let mut workspace = profile.offline_workspace();
+    open(&mut workspace, &paper);
+    assert_eq!(workspace.active_document().unwrap().2.page, 12);
+    focus_chat(&mut workspace);
+    wait_for_screen(&mut workspace, "How does it generalize?");
+
+    start_notebook_capture(&mut workspace);
+    press(&mut workspace, KeyCode::Up, KeyModifiers::NONE);
+    append_answer(&mut workspace);
+    wait_for_screen(&mut workspace, "Open notebook");
+    assert_eq!(workspace.active_document().unwrap().2.page, 12);
+    let markdown = fs::read_to_string(&path).unwrap();
+    assert!(markdown.contains("Evidence limit"));
+    assert!(!markdown.contains("generalize"));
+    for page in [2, 7] {
+        assert!(markdown.contains(&format!("dactyl://arxiv/2610.90002/v1?p={page}")));
+    }
+
+    start_notebook_capture(&mut workspace);
+    append_answer(&mut workspace);
+    wait_for(&mut workspace, |_| {
+        fs::read_to_string(&path).unwrap().contains("generalize")
+    });
+    wait_for_screen(&mut workspace, "Open notebook");
+    let markdown = fs::read_to_string(&path).unwrap();
+    assert_eq!(markdown.matches("<!-- dactyl-transfer:").count(), 2);
+    assert!(markdown.contains("](dactyl://arxiv/2610.90002/v1)"));
+
+    press(&mut workspace, KeyCode::Char('x'), KeyModifiers::CONTROL);
+    press(&mut workspace, KeyCode::Char('o'), KeyModifiers::NONE);
+    wait_for_screen(&mut workspace, "Agent evaluations / Notebook");
+    wait_for_screen(&mut workspace, "same token ceiling");
+    press(&mut workspace, KeyCode::Char('g'), KeyModifiers::NONE);
+    wait_for_screen(&mut workspace, "2610.90002v1  p. 2");
+    press(&mut workspace, KeyCode::Enter, KeyModifiers::NONE);
+    wait_for(&mut workspace, |workspace| {
+        workspace
+            .active_document()
+            .is_some_and(|(_, _, position)| position.page == 2)
+    });
+    press(&mut workspace, KeyCode::Esc, KeyModifiers::NONE);
+    wait_for_screen(&mut workspace, "2610.90002v1  p. 2");
+    press(&mut workspace, KeyCode::Down, KeyModifiers::NONE);
+    press(&mut workspace, KeyCode::Enter, KeyModifiers::NONE);
+    wait_for(&mut workspace, |workspace| {
+        workspace
+            .active_document()
+            .is_some_and(|(_, _, position)| position.page == 7)
+    });
+}
+
+fn start_notebook_capture(workspace: &mut Workspace) {
+    press(workspace, KeyCode::Char('x'), KeyModifiers::CONTROL);
+    press(workspace, KeyCode::Char('a'), KeyModifiers::NONE);
+    let label = "Send answer to notebook";
+    wait_for_screen(workspace, label);
+    let screen = render(workspace);
+    let (row, column) = screen
+        .lines()
+        .enumerate()
+        .find_map(|(row, line)| {
+            let byte = line.find(label)?;
+            Some((row as u16, Line::raw(&line[..byte]).width() as u16))
+        })
+        .unwrap();
+    assert!(workspace.handle_mouse(
+        MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            row,
+            column,
+            modifiers: KeyModifiers::NONE,
+        },
+        Rect::new(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT),
+    ));
+    wait_for_screen(workspace, "Completed answers");
+}
+
+fn append_answer(workspace: &mut Workspace) {
+    press(workspace, KeyCode::Enter, KeyModifiers::NONE);
+    press(workspace, KeyCode::Enter, KeyModifiers::NONE);
+    wait_for_screen(workspace, "To Agent evaluations");
+    press(workspace, KeyCode::Tab, KeyModifiers::NONE);
+    press(workspace, KeyCode::Enter, KeyModifiers::NONE);
+}
 
 #[test]
 fn saving_after_an_answer_restores_markdown_and_references_offline_after_restart() {
@@ -415,6 +539,21 @@ impl TestProfile {
 
     fn cache_dir(&self) -> PathBuf {
         self.0.path().join("cache")
+    }
+
+    fn notebook_paper(&self) -> Paper {
+        let paper = Paper {
+            id: PaperId::new("2610.90002", 1.try_into().unwrap()),
+            title: "Measuring inference under constraints".into(),
+            ..self.paper(1)
+        };
+        fs::write(
+            self.cache_dir().join(format!("{}.pdf", paper.id)),
+            include_bytes!("fixtures/notebook-pages.pdf"),
+        )
+        .unwrap();
+
+        paper
     }
 
     fn offline_workspace(&self) -> Workspace {

@@ -126,7 +126,12 @@ impl Workspace {
             .selected_question(&projects)
             .map(|question| question.id());
 
-        (selected, self.questions.actions(&projects))
+        let mut actions = self.questions.actions(&projects);
+        if selected.is_some() {
+            actions.push(QuestionAction::SendToNotebook);
+        }
+
+        (selected, actions)
     }
 
     pub(super) fn run_question_action(&mut self, action: QuestionAction, expected: Option<Uuid>) {
@@ -253,6 +258,9 @@ impl Workspace {
                         ReaderOrigin::ProjectQuestions(project),
                     );
                 }
+            }
+            Some(QuestionEffect::SendToNotebook { project, question }) => {
+                self.capture_question_to_notebook(project, &question);
             }
             Some(QuestionEffect::OpenActions) => self.open_actions(),
             Some(QuestionEffect::BackFromEvidence) => self.finish_evidence_page_choice(),

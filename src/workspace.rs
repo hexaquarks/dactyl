@@ -6,6 +6,11 @@ mod keybindings;
 mod library;
 mod library_worker;
 mod navigation;
+mod notebook;
+mod notebook_capture;
+mod notebook_routes;
+mod notebook_sources;
+mod notebook_store;
 mod notes;
 mod pane_navigation;
 mod pane_sizes;
@@ -26,13 +31,6 @@ mod view;
 
 #[cfg(test)]
 mod graphics_tests;
-
-// The notebook will compile this alongside its production callers.
-#[cfg(test)]
-mod notebook_sources;
-
-#[cfg(test)]
-mod notebook_store;
 
 use std::cell::{Cell, RefCell};
 use std::io::{self, Write};
@@ -88,6 +86,8 @@ pub struct Workspace {
     graphics: RefCell<PageGraphics>,
     assistant: Assistant,
     notes: Notes,
+    notebook: notebook::Notebook,
+    notebook_origin: Option<navigation::NotebookOrigin>,
 }
 
 struct PendingQuit {
@@ -125,6 +125,8 @@ impl Default for Workspace {
             graphics: RefCell::default(),
             assistant: Assistant::default(),
             notes: Notes::default(),
+            notebook: notebook::Notebook::default(),
+            notebook_origin: None,
         }
     }
 }
@@ -149,10 +151,12 @@ impl Workspace {
         let sizes_path = PaneSizes::path(&library_dir);
         let pane_sizes = PaneSizes::load(&sizes_path);
 
+        let notebook = notebook::Notebook::in_profile(library_dir.clone());
         let dashboard =
             library::Dashboard::new(library_dir, sizes_path, pane_sizes, cache.clone())?;
         dashboard.request_projects();
         Ok(Self {
+            notebook,
             dashboard,
             pane_sizes,
             pdf_loads: Some(PdfLoads::new(cache)),
@@ -211,7 +215,9 @@ impl Workspace {
             return;
         };
 
-        if !reader.tracks_reading_position() {
+        if !reader.tracks_reading_position()
+            || matches!(self.reader_origin, Some(ReaderOrigin::ProjectNotebook(_)))
+        {
             return;
         }
 
@@ -272,13 +278,17 @@ impl Workspace {
 
     /// Persist edits before leaving the terminal.
     pub fn finish_notes(&mut self) -> io::Result<()> {
-        self.notes.finish()?;
+        self.notes.finish().and(self.notebook.finish())?;
         self.ensure_noted_paper();
         Ok(())
     }
 
     /// Keep the current paper and surface its draft if a write fails.
     pub fn flush_notes_before_leaving(&mut self) -> bool {
+        if !self.notebook.ready_to_leave() {
+            return false;
+        }
+
         if self.notes.flush().is_ok() {
             self.ensure_noted_paper();
             return true;
@@ -353,6 +363,7 @@ impl Workspace {
         }
         let assistant_changed = self.poll_assistant();
         let notes_changed = self.notes.poll(now);
+        let notebook_changed = self.notebook.poll();
         self.ensure_noted_paper();
         let thinking_changed = self.assistant.advance_thinking(now) && self.chat_feedback_visible();
         let findings_changed = self.discovery.poll_findings(now);
@@ -366,6 +377,7 @@ impl Workspace {
             || graphics_changed
             || assistant_changed
             || notes_changed
+            || notebook_changed
             || thinking_changed
             || findings_changed
             || favorites_changed
@@ -538,6 +550,7 @@ impl Workspace {
         self.actions.is_some()
             || self.project_ui.has_dialog()
             || self.questions.overlay_open()
+            || self.notebook.capture.is_some()
             || self.shortcuts.is_some()
             || self.confirmation.is_some()
             || self.assistant.provider_dialog_open()

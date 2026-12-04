@@ -10,7 +10,8 @@ use dactyl::arxiv::{Completion, FeedResults};
 use dactyl::assistant::{Answer, AnswerFuture, AssistantPrompt, AssistantTransport, Passage};
 use dactyl::library::{Library, ReadingPosition};
 use dactyl::paper::{Paper, PaperId};
-use dactyl::workspace::Workspace;
+use dactyl::projects::{ProjectCommand, ProjectId};
+use dactyl::workspace::{Workspace, research::ResearchStore};
 use ratatui::{Terminal, backend::TestBackend, layout::Rect};
 use tempfile::TempDir;
 use time::OffsetDateTime;
@@ -18,6 +19,221 @@ use tokio::sync::oneshot;
 
 const PDF: &[u8] = include_bytes!("fixtures/physical-pages.pdf");
 const TIMEOUT: Duration = Duration::from_secs(5);
+
+#[test]
+fn project_notebook_reopens_saved_markdown_and_keeps_paper_notes_separate() {
+    let profile = Profile::new();
+    let project = profile.create_notebook_project();
+    let path = profile.notebook_path(project);
+    fs::write(profile.notes_path(1), "# Paper-only notes\n").unwrap();
+    let mut workspace = profile.workspace();
+    open_notebook(&mut workspace);
+
+    wait_for(&mut workspace, |workspace| {
+        screen(workspace).contains("Write first note")
+    });
+    press(&mut workspace, KeyCode::Char('e'));
+    assert!(workspace.handle_paste("# Comparison\n\nBoth papers used the same budget.".into()));
+    press(&mut workspace, KeyCode::Esc);
+    wait_for(&mut workspace, |_| path.exists());
+    wait_for(&mut workspace, |workspace| {
+        screen(workspace).contains("e  Edit")
+    });
+
+    let mut restarted = profile.workspace();
+    open_notebook(&mut restarted);
+    wait_for(&mut restarted, |workspace| {
+        screen(workspace).contains("Both papers used the same budget.")
+    });
+    assert_eq!(
+        fs::read_to_string(path).unwrap(),
+        "# Comparison\n\nBoth papers used the same budget."
+    );
+    assert_eq!(
+        fs::read_to_string(profile.notes_path(1)).unwrap(),
+        "# Paper-only notes\n"
+    );
+}
+
+#[test]
+fn notebook_conflict_keeps_editor_focus_and_recovers_local_bytes() {
+    let profile = Profile::new();
+    let project = profile.create_notebook_project();
+    let path = profile.notebook_path(project);
+    let directory = path.parent().unwrap();
+    fs::create_dir_all(directory).unwrap();
+    fs::write(&path, "Original").unwrap();
+    let mut workspace = profile.workspace();
+    open_notebook(&mut workspace);
+    wait_for(&mut workspace, |workspace| {
+        screen(workspace).contains("Original")
+    });
+
+    press(&mut workspace, KeyCode::Char('e'));
+    assert!(workspace.handle_paste("Local draft ".into()));
+    fs::write(&path, "External result").unwrap();
+    press(&mut workspace, KeyCode::Esc);
+    wait_for(&mut workspace, |workspace| {
+        screen(workspace).contains("notebook changed on disk")
+    });
+    let tiny = screen_at(&workspace, 36, 7);
+    assert!(tiny.contains("Keep recovery copy"), "{tiny}");
+    assert!(workspace.handle_paste("continued ".into()));
+    assert_eq!(fs::read_to_string(&path).unwrap(), "External result");
+
+    prefix(&mut workspace, 'S');
+    wait_for(&mut workspace, |workspace| {
+        screen(workspace).contains("Draft kept")
+    });
+    let copy = fs::read_dir(directory)
+        .unwrap()
+        .map(Result::unwrap)
+        .find(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".dactyl-notebook-")
+        })
+        .unwrap();
+    assert_eq!(
+        fs::read_to_string(copy.path()).unwrap(),
+        "Local draft continued Original"
+    );
+
+    press(&mut workspace, KeyCode::Esc);
+    wait_for(&mut workspace, |workspace| {
+        screen(workspace).contains("External result")
+    });
+    assert_eq!(fs::read_to_string(path).unwrap(), "External result");
+}
+
+#[test]
+fn reopening_a_notebook_never_edits_an_old_snapshot_during_reload() {
+    let profile = Profile::new();
+    let project = profile.create_notebook_project();
+    let path = profile.notebook_path(project);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, "Original").unwrap();
+    let mut workspace = profile.workspace();
+    open_notebook(&mut workspace);
+    wait_for(&mut workspace, |workspace| {
+        screen(workspace).contains("Original")
+    });
+    press(&mut workspace, KeyCode::Esc);
+
+    fs::write(&path, "External result").unwrap();
+    open_notebook(&mut workspace);
+    press(&mut workspace, KeyCode::Char('e'));
+    assert!(!workspace.handle_paste("Should wait for reload ".into()));
+    wait_for(&mut workspace, |workspace| {
+        screen(workspace).contains("External result")
+    });
+
+    press(&mut workspace, KeyCode::Char('e'));
+    assert!(workspace.handle_paste("Reviewed ".into()));
+    press(&mut workspace, KeyCode::Esc);
+    wait_for(&mut workspace, |_| {
+        fs::read_to_string(&path).unwrap() == "Reviewed External result"
+    });
+}
+
+#[test]
+fn held_notebook_lock_retries_a_paper_note_capture_without_rewriting_the_note() {
+    let profile = Profile::new();
+    let project = profile.create_notebook_project();
+    let path = profile.notebook_path(project);
+    let directory = path.parent().unwrap();
+    fs::create_dir_all(directory).unwrap();
+    let lock = fs::File::create(directory.join(".notebook.lock")).unwrap();
+    lock.try_lock().unwrap();
+
+    let original = "# Methods\n\nOur note referenced [p. 2].\n";
+    fs::write(profile.notes_path(1), original).unwrap();
+    let mut workspace = profile.workspace();
+    open(&mut workspace, profile.paper(1));
+    toggle_notes(&mut workspace);
+    prefix(&mut workspace, 'a');
+    click_label(&mut workspace, "Send note excerpt to notebook");
+
+    assert!(workspace.handle_paste("A focused excerpt [p. 2].".into()));
+    press(&mut workspace, KeyCode::Tab);
+    press(&mut workspace, KeyCode::Enter);
+    press(&mut workspace, KeyCode::Down);
+    press(&mut workspace, KeyCode::Enter);
+    press(&mut workspace, KeyCode::Enter);
+    press(&mut workspace, KeyCode::Tab);
+    press(&mut workspace, KeyCode::Enter);
+    wait_for(&mut workspace, |workspace| {
+        screen(workspace).contains("Retry append")
+    });
+    assert!(!path.exists());
+
+    lock.unlock().unwrap();
+    press(&mut workspace, KeyCode::Enter);
+    wait_for(&mut workspace, |workspace| {
+        screen(workspace).contains("Open notebook")
+    });
+    let markdown = fs::read_to_string(path).unwrap();
+    assert_eq!(markdown.matches("A focused excerpt").count(), 1);
+    assert!(markdown.contains("dactyl://arxiv/astro-ph%2F0601001/v1)"));
+    assert!(!markdown.contains("?p="));
+    assert_eq!(fs::read_to_string(profile.notes_path(1)).unwrap(), original);
+    assert!(screen(&workspace).contains("Our note referenced"));
+}
+
+#[test]
+fn compact_notebook_source_links_open_on_click_and_return_to_the_preview() {
+    let profile = Profile::new();
+    let project = profile.create_notebook_project();
+    let path = profile.notebook_path(project);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let paper = profile.paper(1);
+    fs::write(
+        &path,
+        concat!(
+            "# Findings\n\n[Read one](dactyl://arxiv/astro-ph%2F0601001/v1?p=2)\n",
+            "\n[Outside the PDF](dactyl://arxiv/astro-ph%2F0601001/v1?p=88)\n",
+        ),
+    )
+    .unwrap();
+    let mut workspace = profile.workspace();
+    open_notebook(&mut workspace);
+    wait_for(&mut workspace, |workspace| {
+        screen(workspace).contains("Read one")
+    });
+
+    let (width, height) = (55, 13);
+    let preview = screen_at(&workspace, width, height);
+    let (row, text) = preview
+        .lines()
+        .enumerate()
+        .find(|(_, line)| line.contains("Read one"))
+        .unwrap();
+    let column = text[..text.find("Read one").unwrap()].chars().count();
+    assert!(workspace.handle_mouse(
+        MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            row: row as u16,
+            column: column as u16,
+            modifiers: KeyModifiers::NONE
+        },
+        Rect::new(0, 0, width, height),
+    ));
+    wait_for_document(&mut workspace, &paper.id);
+    assert_eq!(workspace.active_document().unwrap().2.page, 2);
+    press(&mut workspace, KeyCode::Esc);
+    assert!(screen_at(&workspace, width, height).contains("Read one"));
+    press(&mut workspace, KeyCode::Char('g'));
+    assert!(screen_at(&workspace, 36, 7).contains("astro-ph/0601001v1  p. 2"));
+    press(&mut workspace, KeyCode::Down);
+    press(&mut workspace, KeyCode::Enter);
+    wait_for(&mut workspace, |workspace| {
+        screen(workspace).contains("PDF has 3 physical pages")
+    });
+    assert!(workspace.active_document().is_none());
+    press(&mut workspace, KeyCode::Esc);
+    assert!(screen_at(&workspace, 36, 7).contains("astro-ph/0601001v1  p. 88"));
+}
 
 #[test]
 fn notes_open_for_the_loaded_paper_and_accept_a_multiline_draft() {
@@ -566,6 +782,58 @@ impl Profile {
         self.cache_dir()
             .join(format!("astro-ph_0601001v{version}.notes.md"))
     }
+
+    fn create_notebook_project(&self) -> ProjectId {
+        ResearchStore::new(self.library_dir())
+            .apply_project(ProjectCommand::Create {
+                name: "Agent evaluations".into(),
+                papers: Vec::new(),
+            })
+            .unwrap()
+            .id
+    }
+
+    fn notebook_path(&self, project: ProjectId) -> PathBuf {
+        self.library_dir()
+            .join("workspace/projects")
+            .join(project.to_string())
+            .join("notebook.md")
+    }
+}
+
+fn open_notebook(workspace: &mut Workspace) {
+    if !screen(workspace)
+        .lines()
+        .any(|line| line.contains("  Notebook"))
+    {
+        click_label(workspace, "Agent evaluations");
+    }
+    click_label(workspace, "  Notebook");
+}
+
+fn click_label(workspace: &mut Workspace, label: &str) {
+    let area = Rect::new(0, 0, 120, 28);
+    wait_for(workspace, |workspace| screen(workspace).contains(label));
+    let screen = screen(workspace);
+    let (row, column) = screen
+        .lines()
+        .enumerate()
+        .find_map(|(row, line)| {
+            let byte = line.find(label)?;
+            let column = ratatui::text::Line::raw(&line[..byte]).width();
+            Some((row as u16, column as u16))
+        })
+        .unwrap();
+
+    workspace.handle_mouse(
+        MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            row,
+            column,
+            modifiers: KeyModifiers::NONE,
+        },
+        area,
+    );
 }
 
 fn open(workspace: &mut Workspace, paper: Paper) {

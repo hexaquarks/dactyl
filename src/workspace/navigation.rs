@@ -16,6 +16,12 @@ pub(super) enum ReaderOrigin {
     Browse(Box<BrowseOrigin>),
     ProjectPapers(ProjectId),
     ProjectQuestions(ProjectId),
+    ProjectNotebook(ProjectId),
+}
+
+pub(super) struct NotebookOrigin {
+    panes: PaneOrigin,
+    reader: Option<SuspendedReader>,
 }
 
 pub(super) struct BrowseVisit {
@@ -138,7 +144,8 @@ impl Workspace {
             | Destination::ReadingQueue
             | Destination::ManageProjects
             | Destination::ProjectPapers(_)
-            | Destination::ProjectQuestions(_) => None,
+            | Destination::ProjectQuestions(_)
+            | Destination::ProjectNotebook(_) => None,
         };
         self.discovery.open_scope(followed_subject);
         self.browse = Some(BrowseVisit {
@@ -190,6 +197,9 @@ impl Workspace {
                 self.show_project_destination(destination);
             }
             Action::Navigate(Destination::ProjectQuestions(id)) => self.show_question_project(id),
+            Action::Navigate(Destination::ProjectNotebook(id)) => {
+                self.show_project_notebook(id, false);
+            }
         }
     }
 
@@ -337,6 +347,11 @@ impl Workspace {
                 self.restore_browse(*origin);
             }
             Some(ReaderOrigin::ProjectQuestions(id)) => self.show_question_project(id),
+            Some(ReaderOrigin::ProjectNotebook(id)) => {
+                self.destination = Destination::ProjectNotebook(id);
+                self.notebook.visible = true;
+                self.focus_pane(Focus::Content);
+            }
             Some(ReaderOrigin::ProjectPapers(id)) => {
                 self.destination = Destination::ProjectPapers(id);
                 self.focus_pane(Focus::Content);
@@ -344,6 +359,47 @@ impl Workspace {
                 self.refresh_projects();
             }
             None => self.restore_panes(PaneOrigin::saved_list()),
+        }
+    }
+
+    pub(super) fn show_project_notebook(&mut self, id: ProjectId, remember_origin: bool) {
+        let Some(target) = self.notebook_target(id) else {
+            return;
+        };
+        if !self.flush_notes_before_leaving() || !self.notebook.open(target) {
+            return;
+        }
+
+        self.dismiss_browse();
+        self.notebook_origin = remember_origin.then(|| {
+            let panes = self.pane_origin();
+            let reader = self.reader.take().map(|reader| SuspendedReader {
+                reader,
+                viewport: self.graphics.get_mut().take_viewport(),
+                origin: self.reader_origin.take(),
+                notes: std::mem::take(&mut self.notes),
+            });
+
+            NotebookOrigin { panes, reader }
+        });
+        self.reader_origin = None;
+        self.notes.detach();
+        self.reset_reader();
+        self.destination = Destination::ProjectNotebook(id);
+        self.notebook.appended = None;
+        self.focus_pane(Focus::Content);
+    }
+
+    pub(super) fn close_notebook_destination(&mut self) {
+        self.notebook.visible = false;
+        if let Some(origin) = self.notebook_origin.take() {
+            self.restore_panes(origin.panes);
+            if let Some(reader) = origin.reader {
+                self.resume_reader(reader);
+                self.load_reader_chat(false);
+            }
+        } else if let Destination::ProjectNotebook(id) = self.destination {
+            self.show_project_destination(Destination::ProjectPapers(id));
         }
     }
 

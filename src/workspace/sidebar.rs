@@ -49,6 +49,7 @@ pub(super) enum Destination {
     ManageProjects,
     ProjectPapers(ProjectId),
     ProjectQuestions(ProjectId),
+    ProjectNotebook(ProjectId),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -162,7 +163,9 @@ impl Sidebar {
             KeyCode::Left | KeyCode::Char('h') => {
                 if let Entry::Project(id)
                 | Entry::Leaf(
-                    Destination::ProjectPapers(id) | Destination::ProjectQuestions(id),
+                    Destination::ProjectPapers(id)
+                    | Destination::ProjectQuestions(id)
+                    | Destination::ProjectNotebook(id),
                 ) = self.selected
                 {
                     self.expanded_projects.remove(&id);
@@ -296,7 +299,7 @@ impl Sidebar {
             let mut entry_lines = std::mem::take(&mut lines[index]);
             let active = match entries[index] {
                 Entry::Project(id) => {
-                    matches!(active_destination, Destination::ProjectPapers(active) | Destination::ProjectQuestions(active) if id == active)
+                    matches!(active_destination, Destination::ProjectPapers(active) | Destination::ProjectQuestions(active) | Destination::ProjectNotebook(active) if id == active)
                         && !self.expanded_projects.contains(&id)
                 }
                 entry => entry == Entry::Leaf(active_destination),
@@ -337,6 +340,7 @@ impl Sidebar {
             if self.expanded_projects.contains(&id) {
                 entries.push(Entry::Leaf(Destination::ProjectPapers(id)));
                 entries.push(Entry::Leaf(Destination::ProjectQuestions(id)));
+                entries.push(Entry::Leaf(Destination::ProjectNotebook(id)));
             }
         }
 
@@ -393,6 +397,7 @@ impl Entry {
                 vec![project_branch_line(width, icon, name)]
             }
             Self::Leaf(Destination::ProjectPapers(_)) => child_lines("Papers", width, height),
+            Self::Leaf(Destination::ProjectNotebook(_)) => child_lines("Notebook", width, height),
             Self::Leaf(Destination::ProjectQuestions(id)) => {
                 let count = sidebar
                     .open_questions

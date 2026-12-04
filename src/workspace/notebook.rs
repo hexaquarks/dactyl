@@ -1,0 +1,998 @@
+use std::cell::RefCell;
+use std::io;
+use std::path::PathBuf;
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::thread;
+
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use ratatui::{
+    Frame,
+    layout::{Position, Rect},
+    text::Line,
+};
+use ratatui_textarea::{CursorMove, TextArea};
+use uuid::Uuid;
+
+use crate::paper::PaperId;
+use crate::scrollbar::{ListRows, ListScroll, Scroll};
+use crate::theme;
+
+use super::{
+    input::move_list_selection,
+    notebook_capture::{Capture, Target},
+    notebook_sources::{self, SourceLink},
+    notebook_store as store,
+    notes::{Preview, clipboard_markdown, draw_editor, editor_widget},
+    text::truncate,
+    view::below_header,
+};
+
+#[derive(Default)]
+pub(super) struct Notebook {
+    library: Option<PathBuf>,
+    document: Option<Document>,
+    job: Option<Receiver<Outcome>>,
+    pub(super) visible: bool,
+    pub(super) capture: Option<Capture>,
+    pub(super) targets: Vec<Target>,
+    pub(super) appended: Option<Target>,
+    controls: RefCell<Vec<(Rect, Control)>>,
+}
+
+struct Document {
+    target: Target,
+    path: PathBuf,
+    baseline: Option<String>,
+    edit: Option<RefCell<TextArea<'static>>>,
+    edit_preview: bool,
+    typing: bool,
+    selected_control: usize,
+    loaded: bool,
+    feedback: Option<String>,
+    failed: bool,
+    recovered: bool,
+    preview: RefCell<Preview>,
+    sources: Option<Sources>,
+}
+
+struct Sources {
+    entries: Vec<SourceLink>,
+    state: RefCell<SourceRows>,
+}
+
+#[derive(Default)]
+struct SourceRows {
+    selection: usize,
+    hits: Vec<(Rect, usize)>,
+    scroll: ListScroll,
+    open: Rect,
+    back: Rect,
+}
+
+#[derive(Clone, Copy)]
+enum Control {
+    Key(KeyCode),
+    Preview,
+    Save,
+    Recover,
+}
+
+enum Outcome {
+    Loaded(io::Result<Option<String>>),
+    Saved {
+        text: String,
+        exit: bool,
+        result: io::Result<()>,
+    },
+    Appended {
+        target: Target,
+        suffix: Option<String>,
+        result: io::Result<String>,
+    },
+    Recovered(io::Result<PathBuf>),
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum ReaderAction {
+    Page,
+    Note,
+    Chat,
+}
+
+impl ReaderAction {
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::Page => "Send this page to notebook…",
+            Self::Note => "Send note excerpt to notebook…",
+            Self::Chat => "Send answer to notebook…",
+        }
+    }
+}
+
+pub(super) enum Navigation {
+    Stay,
+    Close,
+    OpenSource(SourceLink),
+    CloseSources,
+}
+
+impl Notebook {
+    pub(super) fn in_profile(library: PathBuf) -> Self {
+        Self {
+            library: Some(library),
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn open(&mut self, target: Target) -> bool {
+        let Some(library) = &self.library else {
+            return false;
+        };
+
+        if self
+            .document
+            .as_ref()
+            .is_some_and(|doc| doc.target.id == target.id)
+        {
+            let doc = self.document.as_mut().expect("the notebook target matched");
+            doc.target = target;
+            doc.sources = None;
+            if !self.visible && doc.edit.is_none() && self.job.is_none() {
+                doc.loaded = false;
+                let path = doc.path.clone();
+                self.load(path);
+            }
+            self.visible = true;
+            return true;
+        }
+
+        if self.job.is_some() || self.document.as_ref().is_some_and(Document::dirty) {
+            return false;
+        }
+
+        let path = store::path(library, target.id);
+        self.document = Some(Document {
+            path: path.clone(),
+            target,
+            baseline: None,
+            edit: None,
+            edit_preview: false,
+            typing: false,
+            selected_control: 0,
+            loaded: false,
+            feedback: None,
+            failed: false,
+            recovered: false,
+            preview: RefCell::new(Preview::with_links(|link| {
+                SourceLink::parse_destination(link).is_some()
+            })),
+            sources: None,
+        });
+        self.visible = true;
+        self.load(path);
+
+        true
+    }
+
+    fn load(&mut self, path: PathBuf) {
+        self.start(move || Outcome::Loaded(store::load(&path)));
+    }
+
+    pub(super) fn keyboard(&mut self, key: KeyEvent) -> Navigation {
+        if self.job.is_some() && self.document.as_ref().is_some_and(|doc| doc.edit.is_some()) {
+            return Navigation::Stay;
+        }
+
+        let Some(doc) = &mut self.document else {
+            return Navigation::Close;
+        };
+
+        if key.modifiers == KeyModifiers::CONTROL && key.code == KeyCode::Char('s') {
+            if doc.loaded {
+                self.save(false);
+            } else if self.job.is_none() {
+                let path = doc.path.clone();
+                self.load(path);
+            }
+
+            return Navigation::Stay;
+        }
+        if doc.sources.is_some() {
+            return doc.source_key(key);
+        }
+        if key.code == KeyCode::Esc && key.modifiers == KeyModifiers::NONE {
+            if doc.edit.is_some() {
+                self.save(true);
+                return Navigation::Stay;
+            }
+
+            return Navigation::Close;
+        }
+
+        if let Some(editor) = &mut doc.edit {
+            if matches!(key.code, KeyCode::Tab | KeyCode::BackTab) {
+                doc.typing = !doc.typing;
+                doc.selected_control = 0;
+            } else if !doc.typing && key.modifiers == KeyModifiers::NONE {
+                let controls = doc.buttons(false);
+                match key.code {
+                    KeyCode::Left => {
+                        doc.selected_control = doc.selected_control.saturating_sub(1);
+                    }
+                    KeyCode::Right => {
+                        let last = controls.len().saturating_sub(1);
+                        doc.selected_control = (doc.selected_control + 1).min(last);
+                    }
+                    KeyCode::Enter => {
+                        if let Some((_, _, control)) = controls.get(doc.selected_control) {
+                            return self.run_control(*control);
+                        }
+                    }
+                    _ => {}
+                }
+            } else if doc.edit_preview {
+                doc.preview.get_mut().handle_key(key);
+            } else if doc.typing && editor.get_mut().input(key) {
+                doc.recovered = false;
+            }
+
+            return Navigation::Stay;
+        }
+        if key.modifiers != KeyModifiers::NONE {
+            return Navigation::Stay;
+        }
+
+        match key.code {
+            KeyCode::Char('e') if doc.loaded => doc.begin_edit(),
+            KeyCode::Enter if doc.loaded && doc.is_empty() => doc.begin_edit(),
+            KeyCode::Char('g') if doc.loaded => doc.open_sources(),
+            KeyCode::Char('r') if !doc.loaded && self.job.is_none() => {
+                let path = doc.path.clone();
+                self.load(path);
+            }
+            _ => doc.preview.get_mut().handle_key(key),
+        }
+
+        Navigation::Stay
+    }
+
+    pub(super) fn paste(&mut self, text: &str) -> bool {
+        if let Some(capture) = &mut self.capture {
+            return capture.paste(text);
+        }
+        if self.job.is_some() || !self.visible {
+            return false;
+        }
+
+        let Some(doc) = self
+            .document
+            .as_mut()
+            .filter(|doc| doc.typing && !doc.edit_preview)
+        else {
+            return false;
+        };
+        let Some(editor) = &mut doc.edit else {
+            return false;
+        };
+        if editor.get_mut().insert_str(clipboard_markdown(text)) {
+            doc.recovered = false;
+            return true;
+        }
+
+        false
+    }
+
+    pub(super) fn is_editing(&self) -> bool {
+        self.visible && self.document.as_ref().is_some_and(|doc| doc.edit.is_some())
+    }
+
+    pub(super) fn sources_open(&self) -> bool {
+        self.document
+            .as_ref()
+            .is_some_and(|doc| doc.sources.is_some())
+    }
+
+    pub(super) fn toggle_preview(&mut self) {
+        if self.job.is_some() {
+            return;
+        }
+        if let Some(doc) = self.document.as_mut().filter(|doc| doc.edit.is_some()) {
+            doc.edit_preview = !doc.edit_preview;
+            doc.typing = true;
+            doc.sync_preview();
+        }
+    }
+
+    pub(super) fn recover(&mut self) {
+        if self.job.is_some() {
+            return;
+        }
+        let Some(doc) = self
+            .document
+            .as_ref()
+            .filter(|doc| doc.failed && doc.edit.is_some())
+        else {
+            return;
+        };
+        let path = doc.path.clone();
+        let text = doc.text();
+
+        self.start(move || Outcome::Recovered(store::recover(&path, &text)));
+    }
+
+    pub(super) fn ready_to_leave(&mut self) -> bool {
+        if self.job.is_some() {
+            return false;
+        }
+        if self.document.as_ref().is_some_and(Document::dirty) {
+            self.visible = true;
+            self.save(true);
+            return false;
+        }
+
+        true
+    }
+
+    pub(super) fn finish(&mut self) -> io::Result<()> {
+        if let Some(receiver) = &self.job {
+            let outcome = receiver.recv().map_err(io::Error::other)?;
+            self.job = None;
+            self.apply(outcome);
+        }
+        let Some(doc) = self.document.as_ref().filter(|doc| doc.dirty()) else {
+            return Ok(());
+        };
+
+        let text = doc.text();
+        if let Err(error) = store::save(&doc.path, doc.baseline.as_deref(), &text) {
+            let recovery = store::recover(&doc.path, &text)?;
+            return Err(io::Error::new(
+                error.kind(),
+                format!("{error}. Notebook draft kept at {}", recovery.display()),
+            ));
+        }
+
+        Ok(())
+    }
+
+    fn save(&mut self, exit: bool) {
+        if self.job.is_some() {
+            return;
+        }
+        let Some(doc) = self.document.as_mut().filter(|doc| doc.edit.is_some()) else {
+            return;
+        };
+        if exit && doc.recovered {
+            doc.finish_edit();
+            let path = doc.path.clone();
+            self.load(path);
+            return;
+        }
+        if exit && !doc.dirty() {
+            doc.finish_edit();
+            return;
+        }
+        let baseline = doc.baseline.clone();
+        let text = doc.text();
+        let path = doc.path.clone();
+
+        self.start(move || {
+            let result = store::save(&path, baseline.as_deref(), &text);
+            Outcome::Saved { text, exit, result }
+        });
+    }
+
+    pub(super) fn append(&mut self, target: Target, transfer: Uuid, markdown: String) {
+        let Some(library) = &self.library else {
+            self.fail_capture("Notebook storage is unavailable".into());
+            return;
+        };
+        if self.job.is_some() {
+            self.fail_capture("Wait for the current notebook write, then retry".into());
+            return;
+        }
+        if !self.targets.iter().any(|project| project.id == target.id) {
+            self.fail_capture("This project is no longer available".into());
+            return;
+        }
+
+        let path = store::path(library, target.id);
+        if let Some(doc) = self
+            .document
+            .as_ref()
+            .filter(|doc| doc.target.id == target.id && doc.dirty())
+        {
+            let text = doc.text();
+            let baseline = doc.baseline.clone();
+
+            self.start(move || {
+                let result =
+                    store::append_to_text(&text, transfer, &markdown).and_then(|appended| {
+                        store::save(&path, baseline.as_deref(), &appended)?;
+                        Ok(appended)
+                    });
+                let suffix = result
+                    .as_ref()
+                    .ok()
+                    .map(|appended| appended[text.len()..].to_owned());
+                Outcome::Appended {
+                    target,
+                    suffix,
+                    result,
+                }
+            });
+        } else {
+            self.start(move || {
+                let result = store::append(&path, transfer, &markdown);
+                Outcome::Appended {
+                    target,
+                    suffix: None,
+                    result,
+                }
+            });
+        }
+    }
+
+    fn start(&mut self, run: impl FnOnce() -> Outcome + Send + 'static) {
+        let (sender, receiver) = mpsc::channel();
+        let worker = thread::Builder::new()
+            .name("project-notebook".into())
+            .spawn(move || {
+                let _ = sender.send(run());
+            });
+
+        match worker {
+            Ok(_) => self.job = Some(receiver),
+            Err(error) => self.report_worker_error(error.to_string()),
+        }
+    }
+
+    pub(super) fn poll(&mut self) -> bool {
+        let Some(job) = &self.job else {
+            return false;
+        };
+        let outcome = match job.try_recv() {
+            Ok(outcome) => outcome,
+            Err(TryRecvError::Empty) => return false,
+            Err(TryRecvError::Disconnected) => {
+                self.job = None;
+                self.report_worker_error("Notebook worker stopped. Retry the operation".into());
+                return true;
+            }
+        };
+
+        self.job = None;
+        self.apply(outcome);
+        true
+    }
+
+    fn report_worker_error(&mut self, message: String) {
+        if self.capture.is_some() {
+            self.fail_capture(message);
+        } else if let Some(doc) = &mut self.document {
+            doc.fail(message);
+        }
+    }
+
+    fn fail_capture(&mut self, message: String) {
+        if let Some(capture) = &mut self.capture {
+            capture.failed(message);
+        }
+    }
+
+    fn apply(&mut self, outcome: Outcome) {
+        match outcome {
+            Outcome::Appended {
+                target,
+                suffix,
+                result,
+            } => self.did_append(target, suffix, result),
+            outcome => {
+                if let Some(doc) = &mut self.document {
+                    doc.apply(outcome);
+                }
+            }
+        }
+    }
+
+    fn did_append(&mut self, target: Target, suffix: Option<String>, result: io::Result<String>) {
+        let text = match result {
+            Ok(text) => text,
+            Err(error) => {
+                self.fail_capture(format!("Could not append. {error}"));
+                return;
+            }
+        };
+
+        if let Some(doc) = self
+            .document
+            .as_mut()
+            .filter(|doc| doc.target.id == target.id)
+        {
+            if let Some(editor) = &mut doc.edit {
+                let editor = editor.get_mut();
+                let current = editor.lines().join("\n");
+                let suffix = suffix.as_deref().or_else(|| text.strip_prefix(&current));
+                if let Some(suffix) = suffix {
+                    editor.cancel_selection();
+                    editor.move_cursor(CursorMove::Bottom);
+                    editor.move_cursor(CursorMove::End);
+                    editor.insert_str(suffix);
+                } else {
+                    *editor = editor_widget(&text);
+                }
+            }
+
+            doc.baseline = Some(text);
+            doc.failed = false;
+            doc.recovered = false;
+            doc.feedback = None;
+            doc.sync_preview();
+        }
+
+        self.capture = None;
+        self.appended = Some(target);
+    }
+
+    pub(super) fn draw(
+        &self,
+        frame: &mut Frame,
+        area: Rect,
+        focused: bool,
+        title: impl Fn(&PaperId) -> Option<String>,
+    ) {
+        let mut controls = self.controls.borrow_mut();
+        controls.clear();
+
+        let Some(doc) = &self.document else {
+            return;
+        };
+        if area.is_empty() {
+            return;
+        }
+
+        let header = format!("{} / Notebook", doc.target.name);
+        frame.render_widget(
+            Line::styled(
+                truncate(&header, area.width.into()),
+                theme::pane_title(focused),
+            ),
+            Rect { height: 1, ..area },
+        );
+        let gap = u16::from(area.height > 3 + u16::from(doc.feedback.is_some()));
+        let mut body = below_header(area, 1 + gap);
+        if let Some(sources) = &doc.sources {
+            if area.height <= 4 {
+                body = below_header(area, 1);
+            }
+            sources.draw(frame, body, title);
+            return;
+        }
+        if body.is_empty() {
+            return;
+        }
+
+        let buttons = doc.buttons(self.job.is_some());
+        let footer = Rect::new(body.x, body.bottom() - 1, body.width, 1);
+        body.height -= 1;
+        let selected = (doc.edit.is_some() && !doc.typing && self.job.is_none())
+            .then_some(doc.selected_control);
+        draw_controls(frame, footer, &buttons, &mut controls, selected);
+
+        if let Some(message) = &doc.feedback
+            && !body.is_empty()
+        {
+            let style = if doc.failed {
+                theme::text().fg(theme::ERROR)
+            } else {
+                theme::text()
+            };
+            frame.render_widget(
+                Line::styled(truncate(message, body.width.into()), style),
+                Rect { height: 1, ..body },
+            );
+            body = below_header(body, 1);
+        }
+        if !doc.loaded || body.is_empty() {
+            return;
+        }
+        if let Some(editor) = &doc.edit
+            && !doc.edit_preview
+        {
+            draw_editor(frame, body, &mut editor.borrow_mut(), focused && doc.typing);
+        } else {
+            doc.preview.borrow_mut().draw(frame, body, focused);
+        }
+    }
+
+    pub(super) fn mouse(&mut self, mouse: MouseEvent) -> Navigation {
+        if let Some(sources) = self.document.as_mut().and_then(|doc| doc.sources.as_mut()) {
+            let navigation = sources.mouse(mouse);
+            if matches!(navigation, Navigation::CloseSources) {
+                if let Some(doc) = &mut self.document {
+                    doc.sources = None;
+                }
+                return Navigation::Stay;
+            }
+
+            return navigation;
+        }
+
+        let point = Position::new(mouse.column, mouse.row);
+        if mouse.kind == MouseEventKind::Down(MouseButton::Left) {
+            let clicked = self
+                .controls
+                .get_mut()
+                .iter()
+                .find(|(area, _)| area.contains(point));
+            if let Some(&(_, control)) = clicked {
+                return self.run_control(control);
+            }
+        }
+        let Some(doc) = &mut self.document else {
+            return Navigation::Stay;
+        };
+        if let Some(editor) = &mut doc.edit
+            && !doc.edit_preview
+        {
+            if matches!(
+                mouse.kind,
+                MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
+            ) {
+                editor.get_mut().input(mouse);
+            }
+        } else {
+            let preview = doc.preview.get_mut();
+            if mouse.kind == MouseEventKind::Down(MouseButton::Left)
+                && let Some(source) = preview
+                    .link_at(point)
+                    .and_then(SourceLink::parse_destination)
+            {
+                return Navigation::OpenSource(source);
+            }
+            preview.mouse(mouse);
+        }
+
+        Navigation::Stay
+    }
+
+    pub(super) fn cancel_drag(&mut self) {
+        if let Some(doc) = &mut self.document {
+            doc.preview.get_mut().cancel_drag();
+            if let Some(sources) = &mut doc.sources {
+                sources.state.get_mut().scroll.cancel_drag();
+            }
+        }
+    }
+
+    pub(super) fn scrollbar_mouse(&mut self, mouse: MouseEvent) -> bool {
+        let Some(doc) = self.document.as_mut().filter(|_| self.visible) else {
+            return false;
+        };
+        if let Some(sources) = &mut doc.sources {
+            return sources.scrollbar_mouse(mouse);
+        }
+
+        (doc.edit.is_none() || doc.edit_preview) && doc.preview.get_mut().scrollbar_mouse(mouse)
+    }
+
+    fn run_control(&mut self, control: Control) -> Navigation {
+        match control {
+            Control::Key(key) => return self.keyboard(key.into()),
+            Control::Preview => self.toggle_preview(),
+            Control::Save => self.save(false),
+            Control::Recover => self.recover(),
+        }
+
+        Navigation::Stay
+    }
+}
+
+impl Document {
+    fn text(&self) -> String {
+        self.edit.as_ref().map_or_else(
+            || self.baseline.clone().unwrap_or_default(),
+            |editor| editor.borrow().lines().join("\n"),
+        )
+    }
+
+    fn dirty(&self) -> bool {
+        self.edit.is_some()
+            && !self.recovered
+            && self.text() != self.baseline.as_deref().unwrap_or_default()
+    }
+
+    fn is_empty(&self) -> bool {
+        self.baseline
+            .as_deref()
+            .is_none_or(|text| text.trim().is_empty())
+    }
+
+    fn begin_edit(&mut self) {
+        self.edit = Some(RefCell::new(editor_widget(&self.text())));
+        self.typing = true;
+        self.recovered = false;
+    }
+
+    fn finish_edit(&mut self) {
+        self.edit = None;
+        self.edit_preview = false;
+        self.typing = false;
+        self.sync_preview();
+    }
+
+    fn sync_preview(&mut self) {
+        let text = self.text();
+        let visible = text
+            .split_inclusive('\n')
+            .filter(|line| !store::is_transfer_marker(line.trim_end_matches(['\r', '\n'])))
+            .collect();
+        self.preview.get_mut().replace_source(visible);
+    }
+
+    fn open_sources(&mut self) {
+        self.sources = Some(Sources {
+            entries: notebook_sources::extract(&self.text()),
+            state: RefCell::default(),
+        });
+    }
+
+    fn source_key(&mut self, key: KeyEvent) -> Navigation {
+        if key.modifiers != KeyModifiers::NONE {
+            return Navigation::Stay;
+        }
+        if key.code == KeyCode::Esc {
+            self.sources = None;
+            return Navigation::Stay;
+        }
+
+        let sources = self.sources.as_mut().expect("the source picker owns input");
+        let state = sources.state.get_mut();
+        if key.code == KeyCode::Enter {
+            return sources
+                .entries
+                .get(state.selection)
+                .cloned()
+                .map_or(Navigation::Stay, Navigation::OpenSource);
+        }
+
+        state.selection = move_list_selection(
+            key.code,
+            state.selection,
+            sources.entries.len(),
+            state.hits.len(),
+        );
+        Navigation::Stay
+    }
+
+    fn buttons(&self, pending: bool) -> Vec<(&'static str, &'static str, Control)> {
+        if pending {
+            return vec![(
+                "",
+                if self.loaded {
+                    "Saving…"
+                } else {
+                    "Loading notebook…"
+                },
+                Control::Key(KeyCode::Null),
+            )];
+        }
+        if !self.loaded {
+            return vec![
+                ("r", "Retry", Control::Key(KeyCode::Char('r'))),
+                ("Esc", "Back", Control::Key(KeyCode::Esc)),
+            ];
+        }
+        if self.edit.is_some() {
+            if self.failed {
+                return vec![
+                    ("", "Retry", Control::Save),
+                    ("", "Keep recovery copy", Control::Recover),
+                ];
+            }
+
+            let preview = if self.edit_preview { "Edit" } else { "Preview" };
+            return vec![
+                ("Esc", "Back", Control::Key(KeyCode::Esc)),
+                ("^X v", preview, Control::Preview),
+                ("^S", "Save", Control::Save),
+            ];
+        }
+        if self.is_empty() {
+            return vec![("e", "Write first note", Control::Key(KeyCode::Char('e')))];
+        }
+
+        vec![
+            ("e", "Edit", Control::Key(KeyCode::Char('e'))),
+            ("g", "Sources", Control::Key(KeyCode::Char('g'))),
+        ]
+    }
+
+    fn fail(&mut self, message: String) {
+        self.feedback = Some(message);
+        self.failed = true;
+        if self.edit.is_some() {
+            self.edit_preview = false;
+            self.typing = true;
+        }
+    }
+
+    fn apply(&mut self, outcome: Outcome) {
+        match outcome {
+            Outcome::Loaded(Ok(text)) => {
+                self.baseline = text;
+                self.loaded = true;
+                self.failed = false;
+                self.feedback = None;
+                self.sync_preview();
+            }
+            Outcome::Loaded(Err(error)) => self.fail(format!("Could not load notebook. {error}")),
+            Outcome::Saved {
+                text,
+                result: Ok(()),
+                exit,
+            } => {
+                self.baseline = Some(text);
+                self.failed = false;
+                self.feedback = None;
+                if exit {
+                    self.finish_edit();
+                }
+            }
+            Outcome::Saved {
+                result: Err(error), ..
+            } => self.fail(format!("Could not save. {error}")),
+            Outcome::Recovered(Ok(path)) => {
+                self.feedback = Some(format!("Draft kept at {}", path.display()));
+                self.failed = false;
+                self.recovered = true;
+            }
+            Outcome::Recovered(Err(error)) => {
+                self.fail(format!("Could not keep a recovery copy. {error}"))
+            }
+            Outcome::Appended { .. } => unreachable!("append changes the source dialog, too"),
+        }
+    }
+}
+
+impl Sources {
+    fn draw(&self, frame: &mut Frame, area: Rect, title: impl Fn(&PaperId) -> Option<String>) {
+        if area.height < 2 {
+            return;
+        }
+
+        frame.render_widget(
+            Line::styled("Sources", theme::pane_title(true)),
+            Rect { height: 1, ..area },
+        );
+        let gap = u16::from(area.height > 4);
+        let list = below_header(area, 1 + gap);
+        let body = Rect {
+            height: list.height.saturating_sub(1),
+            ..list
+        };
+        let footer = Rect::new(list.x, list.bottom() - 1, list.width, 1);
+        let mut state = self.state.borrow_mut();
+        let mut controls = Vec::new();
+        draw_controls(
+            frame,
+            footer,
+            &[
+                ("Enter", "Open", Control::Key(KeyCode::Enter)),
+                ("Esc", "Back", Control::Key(KeyCode::Esc)),
+            ],
+            &mut controls,
+            None,
+        );
+        state.open = controls.first().map_or(Rect::default(), |(area, _)| *area);
+        state.back = controls.get(1).map_or(Rect::default(), |(area, _)| *area);
+        state.hits.clear();
+        if self.entries.is_empty() {
+            frame.render_widget("No notebook citations", body);
+            return;
+        }
+
+        let rows = ListRows::single_lines(self.entries.len(), body.height);
+        let list_body = rows.body(body);
+        let selection = state.selection;
+        let window = state.scroll.visible(&rows, Some(selection));
+        state.scroll.draw(frame, body, rows, window.start, true);
+
+        for (row, index) in window.enumerate() {
+            let source = &self.entries[index];
+            let id = source.paper_id();
+            let location = source
+                .page()
+                .map_or_else(|| "Paper only".into(), |page| format!("p. {page}"));
+            let name = title(id).map_or_else(String::new, |name| format!("  {name}"));
+            let row = Rect::new(list_body.x, list_body.y + row as u16, list_body.width, 1);
+            let mut style = theme::text();
+            if index == selection {
+                style = style.bg(theme::SELECTION).fg(theme::ACCENT);
+            }
+            frame.render_widget(
+                Line::styled(
+                    truncate(&format!("{id}  {location}{name}"), row.width.into()),
+                    style,
+                ),
+                row,
+            );
+            state.hits.push((row, index));
+        }
+    }
+
+    fn scrollbar_mouse(&mut self, mouse: MouseEvent) -> bool {
+        let state = self.state.get_mut();
+        if let Some(scroll) = state.scroll.mouse(mouse) {
+            if let Scroll::To(window) = scroll {
+                state.selection = state
+                    .selection
+                    .clamp(window.start, window.end.saturating_sub(1).max(window.start));
+            }
+            return true;
+        }
+
+        false
+    }
+
+    fn mouse(&mut self, mouse: MouseEvent) -> Navigation {
+        let state = self.state.get_mut();
+        match mouse.kind {
+            MouseEventKind::ScrollUp => state.selection = state.selection.saturating_sub(1),
+            MouseEventKind::ScrollDown => {
+                state.selection = (state.selection + 1).min(self.entries.len().saturating_sub(1))
+            }
+            MouseEventKind::Down(MouseButton::Left) => {
+                let point = Position::new(mouse.column, mouse.row);
+                if state.back.contains(point) {
+                    return Navigation::CloseSources;
+                }
+                if state.open.contains(point) {
+                    return self
+                        .entries
+                        .get(state.selection)
+                        .cloned()
+                        .map_or(Navigation::Stay, Navigation::OpenSource);
+                }
+                if let Some(&(_, index)) = state.hits.iter().find(|(area, _)| area.contains(point))
+                {
+                    state.selection = index;
+                    return Navigation::OpenSource(self.entries[index].clone());
+                }
+            }
+            _ => {}
+        }
+
+        Navigation::Stay
+    }
+}
+
+fn draw_controls(
+    frame: &mut Frame,
+    area: Rect,
+    buttons: &[(&str, &str, Control)],
+    hits: &mut Vec<(Rect, Control)>,
+    selected: Option<usize>,
+) {
+    let mut column = area.x;
+    for (index, &(key, label, code)) in buttons.iter().enumerate() {
+        let mut line = if key.is_empty() {
+            let clickable = !matches!(code, Control::Key(KeyCode::Null));
+            Line::styled(label.to_owned(), theme::pane_title(clickable))
+        } else {
+            theme::shortcuts(&[(key, label)])
+        };
+        let width = area.right().saturating_sub(column).min(line.width() as u16);
+        if width == 0 {
+            break;
+        }
+        if selected == Some(index) {
+            line = line.style(theme::text().bg(theme::SELECTION));
+        }
+
+        let bounds = Rect::new(column, area.y, width, area.height);
+        frame.render_widget(line, bounds);
+        hits.push((bounds, code));
+        column += width.saturating_add(2);
+    }
+}

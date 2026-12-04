@@ -6,7 +6,7 @@ use ratatui::{
     widgets::{Block, BorderType, Clear, Paragraph},
 };
 
-use super::questions::QuestionAction;
+use super::{notebook::ReaderAction, questions::QuestionAction};
 use crate::{paper::Paper, theme};
 use uuid::Uuid;
 
@@ -53,6 +53,7 @@ pub(super) enum Command {
     Question(QuestionAction),
     CaptureProjectQuestion,
     AttachQuestionEvidence,
+    CaptureNotebook(ReaderAction),
 }
 
 impl Command {
@@ -61,6 +62,7 @@ impl Command {
             Self::Question(action) => action.label(),
             Self::CaptureProjectQuestion => "Capture project question…",
             Self::AttachQuestionEvidence => "Add this page to a question…",
+            Self::CaptureNotebook(action) => action.label(),
             Self::SaveToLibrary => "Save to library",
             Self::RetryLibraryMembership => "Retry adding paper to library",
             Self::SaveAndQueue => "Save & queue",
@@ -281,7 +283,7 @@ impl Workspace {
             return Some((&reader.paper, source));
         }
 
-        if self.question_screen() {
+        if self.question_screen() || self.notebook_screen() {
             return None;
         }
         if self.on_reading_queue() {
@@ -325,6 +327,18 @@ impl Workspace {
                 Command::CaptureProjectQuestion,
                 Command::AttachQuestionEvidence,
             ]);
+        }
+
+        if self.has_notebook_target() && self.evidence_target().is_none() {
+            let capture = match source {
+                Source::ReaderPdf => Some(ReaderAction::Page),
+                Source::ReaderNotes => Some(ReaderAction::Note),
+                Source::ReaderChat if !self.assistant.finalized_turns(&paper.id).is_empty() => {
+                    Some(ReaderAction::Chat)
+                }
+                _ => None,
+            };
+            commands.extend(capture.map(Command::CaptureNotebook));
         }
 
         commands
@@ -371,6 +385,9 @@ impl Workspace {
 
     pub(super) fn execute_action(&mut self, command: Command, target: Target) {
         match (command, target.source) {
+            (Command::CaptureNotebook(action), _) => {
+                self.begin_notebook_capture(action, &target.paper.id);
+            }
             (Command::CaptureProjectQuestion, _) => {
                 self.open_question_capture(&target.paper.id, false)
             }

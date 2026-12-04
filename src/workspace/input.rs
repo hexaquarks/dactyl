@@ -24,6 +24,9 @@ impl Workspace {
     }
 
     pub fn accepts_paste(&self) -> bool {
+        if self.notebook_screen() || self.notebook.capture.is_some() {
+            return true;
+        }
         if self.questions.overlay_open() {
             return true;
         }
@@ -48,6 +51,13 @@ impl Workspace {
     }
 
     pub fn handle_paste(&mut self, mut text: String) -> bool {
+        if self.notebook.capture.is_some() {
+            return self.notebook.paste(&text);
+        }
+        if self.notebook_screen() && self.focus.get() == Focus::Content && !self.overlay_open() {
+            self.prefix.cancel();
+            return self.notebook.paste(&text);
+        }
         if self.questions.overlay_open() {
             return self.questions.paste(&text);
         }
@@ -134,6 +144,9 @@ impl Workspace {
         {
             return ControlFlow::Continue(());
         }
+        if self.notebook_dialog_key(key) {
+            return ControlFlow::Continue(());
+        }
         if self.handle_actions(Event::Key(key), self.screen.get()) {
             return ControlFlow::Continue(());
         }
@@ -161,7 +174,10 @@ impl Workspace {
             PrefixInput::Pass => {}
         }
 
-        if (key.code, key.modifiers) == (KeyCode::Char('d'), KeyModifiers::CONTROL) {
+        if (key.code, key.modifiers) == (KeyCode::Char('d'), KeyModifiers::CONTROL)
+            && (!self.notebook_screen()
+                || (!self.notebook.is_editing() && !self.notebook.sources_open()))
+        {
             self.show_discovery();
         } else if self.browse.is_some() {
             self.handle_browse_key(key);
@@ -186,6 +202,17 @@ impl Workspace {
     }
 
     fn handle_pane_key(&mut self, key: KeyEvent) {
+        let tab = matches!(key.code, KeyCode::Tab | KeyCode::BackTab);
+        let help = key.code == KeyCode::Char('?') && !self.notebook.is_editing();
+        if self.notebook_screen()
+            && self.focus.get() == Focus::Content
+            && (!tab || self.notebook.is_editing())
+            && !help
+        {
+            self.notebook_key(key);
+            return;
+        }
+
         if self.focus.get() == Focus::Content
             && key.code == KeyCode::Char('a')
             && key.modifiers == KeyModifiers::NONE
@@ -257,7 +284,7 @@ impl Workspace {
     }
 
     pub(super) fn selected_library_paper(&self) -> Option<&Paper> {
-        if self.project_screen() || self.question_screen() {
+        if self.project_screen() || self.question_screen() || self.notebook_screen() {
             return None;
         }
         match self.focus.get() {
@@ -308,6 +335,9 @@ impl Workspace {
             'p' => self.focus_pane(Focus::Content),
             'n' => self.show_discovery(),
             'a' => self.open_actions(),
+            'o' if self.notebook.appended.is_some() => self.open_appended_notebook(),
+            'v' if self.notebook_screen() => self.notebook.toggle_preview(),
+            'S' if self.notebook_screen() => self.notebook.recover(),
             't' => self.toggle_treeview(screen),
             'r' => self.show_tree(),
             // The wide workspace has one row of work panes, so both commands use the same zoom.
@@ -375,6 +405,7 @@ impl Workspace {
         self.discovery.cancel_drag();
         self.assistant.cancel_list_drag();
         self.notes.cancel_scroll_drag();
+        self.notebook.cancel_drag();
         if let Some(help) = &mut self.shortcuts {
             help.cancel_drag();
         }
@@ -406,6 +437,9 @@ impl Workspace {
         if self.project_ui.has_dialog() {
             return self.handle_project_mouse(mouse, screen);
         }
+        if self.notebook_dialog_mouse(mouse, screen) {
+            return true;
+        }
         if self.handle_actions(Event::Mouse(mouse), screen) {
             return true;
         }
@@ -416,6 +450,10 @@ impl Workspace {
             return true;
         }
         let filter_focused = self.library_field_has_focus();
+        if self.notebook_screen() && self.notebook.scrollbar_mouse(mouse) {
+            self.focus_pane(Focus::Content);
+            return true;
+        }
         if !filter_focused && self.handle_list_mouse(mouse, screen) {
             return true;
         }
@@ -428,6 +466,16 @@ impl Workspace {
         }
         if filter_focused {
             return self.handle_library_field_mouse(mouse, screen);
+        }
+        if self.notebook_screen()
+            && self
+                .workspace_layout(screen)
+                .paper
+                .contains(Position::new(mouse.column, mouse.row))
+        {
+            self.focus_pane(Focus::Content);
+            self.notebook_mouse(mouse);
+            return true;
         }
         if self.handle_question_mouse(mouse, self.workspace_layout(screen).paper)
             || self.handle_project_mouse(mouse, self.workspace_layout(screen).paper)
@@ -508,6 +556,7 @@ impl Workspace {
         }
         if self.browse.is_none()
             && !self.project_screen()
+            && !self.notebook_screen()
             && self.reader.is_none()
             && !self.on_reading_queue()
             && !layout.paper.is_empty()
@@ -723,6 +772,7 @@ impl Workspace {
             || self.browse.is_some()
             || self.library_field_has_focus()
             || self.focus.get() == Focus::Assistant
+            || (self.notebook_screen() && self.notebook.is_editing())
         {
             return false;
         }

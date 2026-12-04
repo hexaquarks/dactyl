@@ -43,6 +43,14 @@ impl SourceLink {
         Some(Self { paper_id, page })
     }
 
+    pub(super) fn paper_id(&self) -> &PaperId {
+        &self.paper_id
+    }
+
+    pub(super) fn page(&self) -> Option<NonZeroUsize> {
+        self.page
+    }
+
     pub(super) fn markdown_link(&self) -> String {
         let mut label = format!("arXiv {}", self.paper_id);
         if let Some(page) = self.page {
@@ -63,7 +71,7 @@ impl SourceLink {
         destination
     }
 
-    fn parse_destination(destination: &str) -> Option<Self> {
+    pub(super) fn parse_destination(destination: &str) -> Option<Self> {
         let target = destination.strip_prefix(SOURCE_PREFIX)?;
         let (edition, page) = match target.split_once(PAGE_QUERY_PREFIX) {
             Some((edition, page)) => (edition, Some(page.parse::<NonZeroUsize>().ok()?)),

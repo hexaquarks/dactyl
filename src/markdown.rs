@@ -21,6 +21,18 @@ pub(crate) struct Markdown {
     styles: Vec<StyledText>,
     /// Byte offsets in `text` where a fitted display math row begins.
     fitted_row_starts: Vec<usize>,
+    links: Vec<RenderedLink>,
+}
+
+#[derive(Clone)]
+struct RenderedLink {
+    bytes: Range<usize>,
+    destination: String,
+}
+
+pub(crate) struct RowLink {
+    pub(crate) columns: Range<usize>,
+    pub(crate) destination: String,
 }
 
 #[derive(Clone)]
@@ -35,20 +47,59 @@ impl Markdown {
     }
 
     pub(crate) fn parse(source: &str, width: usize) -> Self {
-        Self::parse_with_fences(source, width, false)
+        Self::parse_with_options(source, width, false, None)
     }
 
     pub(crate) fn parse_partial(source: &str, width: usize) -> Self {
-        Self::parse_with_fences(source, width, true)
+        Self::parse_with_options(source, width, true, None)
     }
 
-    fn parse_with_fences(source: &str, width: usize, show_code_fences: bool) -> Self {
+    pub(crate) fn parse_linked(source: &str, width: usize, follow: fn(&str) -> bool) -> Self {
+        Self::parse_with_options(source, width, false, Some(follow))
+    }
+
+    pub(crate) fn linked_rows(&self, width: usize) -> Vec<(Line<'static>, Vec<RowLink>)> {
+        wrapped_ranges(&self.text, width, &self.fitted_row_starts)
+            .into_iter()
+            .map(|row| {
+                let line = styled_row(&self.text, &self.styles, row.start, row.end);
+                let links = self
+                    .links
+                    .iter()
+                    .filter_map(|link| {
+                        let start = link.bytes.start.max(row.start);
+                        let end = link.bytes.end.min(row.end);
+                        if start >= end {
+                            return None;
+                        }
+
+                        let start_column = math::display_width(&self.text[row.start..start]);
+                        let end_column = math::display_width(&self.text[row.start..end]);
+                        Some(RowLink {
+                            columns: start_column..end_column,
+                            destination: link.destination.clone(),
+                        })
+                    })
+                    .collect();
+
+                (line, links)
+            })
+            .collect()
+    }
+
+    fn parse_with_options(
+        source: &str,
+        width: usize,
+        show_code_fences: bool,
+        follow: Option<fn(&str) -> bool>,
+    ) -> Self {
         let options = parser_options();
         let parser_source = normalize_tex_delimiters(source, options);
         let mut renderer = Renderer {
             source,
             width,
             show_code_fences,
+            follow,
             ..Renderer::default()
         };
 
@@ -162,6 +213,8 @@ struct Renderer<'a> {
     fitted_row_starts: Vec<usize>,
     style_stack: Vec<Style>,
     destinations: Vec<Destination<'a>>,
+    links: Vec<RenderedLink>,
+    follow: Option<fn(&str) -> bool>,
     lists: Vec<Option<u64>>,
     quote_colors: Vec<Color>,
     pending_breaks: usize,
@@ -172,6 +225,8 @@ struct Renderer<'a> {
 struct Destination<'a> {
     text: CowStr<'a>,
     label_start: usize,
+    image: bool,
+    followed: bool,
 }
 
 struct VisibleFence<'a> {
@@ -400,10 +455,15 @@ impl<'a> Renderer<'a> {
             Style::new()
         };
 
+        let followed = clickable
+            && self.follow.is_some_and(|follow| follow(&text))
+            && !self.destinations.iter().any(|parent| parent.image);
         self.push_style(style);
         self.destinations.push(Destination {
             text,
             label_start: self.text.len(),
+            image: !clickable,
+            followed,
         });
     }
 
@@ -415,12 +475,21 @@ impl<'a> Renderer<'a> {
 
         if label.is_empty() {
             self.write(&destination.text);
-        } else if !destination.text.is_empty() && label != destination.text.as_ref() {
+        } else if !destination.followed
+            && !destination.text.is_empty()
+            && label != destination.text.as_ref()
+        {
             self.write(" (");
             self.write(&destination.text);
             self.write(")");
         }
 
+        if destination.followed {
+            self.links.push(RenderedLink {
+                bytes: destination.label_start..self.text.len(),
+                destination: destination.text.into_string(),
+            });
+        }
         self.style_stack.pop();
     }
 
@@ -609,6 +678,7 @@ impl<'a> Renderer<'a> {
             text: self.text,
             styles: self.styles,
             fitted_row_starts: self.fitted_row_starts,
+            links: self.links,
         }
     }
 }
@@ -641,6 +711,13 @@ pub(crate) fn wrap_text(
     styles: &[StyledText],
     fitted_row_starts: &[usize],
 ) -> Vec<Line<'static>> {
+    wrapped_ranges(text, width, fitted_row_starts)
+        .into_iter()
+        .map(|bytes| styled_row(text, styles, bytes.start, bytes.end))
+        .collect()
+}
+
+fn wrapped_ranges(text: &str, width: usize, fitted_row_starts: &[usize]) -> Vec<Range<usize>> {
     let mut rows = Vec::new();
     let mut line_start = 0;
     let options = textwrap::Options::new(width)
@@ -651,20 +728,10 @@ pub(crate) fn wrap_text(
         let paragraph = physical_line.trim_end_matches('\n');
         if fitted_row_starts.binary_search(&line_start).is_ok() {
             // Preserve math rows already fitted to the terminal's grapheme widths.
-            rows.push(styled_row(
-                text,
-                styles,
-                line_start,
-                line_start + paragraph.len(),
-            ));
+            rows.push(line_start..line_start + paragraph.len());
         } else {
             for bytes in paragraph_rows(paragraph, &options) {
-                rows.push(styled_row(
-                    text,
-                    styles,
-                    line_start + bytes.start,
-                    line_start + bytes.end,
-                ));
+                rows.push(line_start + bytes.start..line_start + bytes.end);
             }
         }
 
