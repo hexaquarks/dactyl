@@ -13,6 +13,7 @@ mod paper_side;
 mod pdf_loading;
 mod pdf_loads;
 mod projects;
+pub mod questions;
 mod queue;
 mod queue_worker;
 mod reader;
@@ -27,6 +28,7 @@ mod graphics_tests;
 
 use std::cell::{Cell, RefCell};
 use std::io::{self, Write};
+use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -39,6 +41,7 @@ use crate::assistant::{Assistant, AssistantTransport, Findings, PaperEvidence, R
 use crate::library::ReadingPosition;
 use crate::page_graphics::PageGraphics;
 use crate::paper::{Paper, PaperId};
+use crate::paper_source::PaperSource;
 use crate::pdf::{PdfCache, PdfDocument};
 use confirmation::Confirmation;
 use keybindings::Prefix;
@@ -200,6 +203,10 @@ impl Workspace {
             return;
         };
 
+        if reader.has_pinned_source() {
+            return;
+        }
+
         // A resize can change a displayed row without moving the reader's requested anchor.
         let requested = reader.position;
         if requested == reader.last_presented_request {
@@ -235,12 +242,28 @@ impl Workspace {
     }
 
     fn start_reader(&mut self, paper: Paper, origin: ReaderOrigin) {
+        self.start_reader_instance(reader::Reader::new(paper), origin);
+    }
+
+    /// Open a citation at its physical PDF page through the existing reader worker.
+    pub fn open_paper_source(&mut self, source: PaperSource) -> bool {
+        if !self.prepare_paper_change() {
+            return false;
+        }
+
+        self.dismiss_browse();
+        self.destination = Destination::Saved;
+        let origin = ReaderOrigin::Saved(self.dashboard.origin());
+        self.start_reader_instance(reader::Reader::for_source(source), origin);
+        true
+    }
+
+    fn start_reader_instance(&mut self, mut reader: reader::Reader, origin: ReaderOrigin) {
         self.reader_origin = Some(origin);
         self.zoom = None;
         self.assistant.select_paper(None);
         self.graphics.get_mut().clear();
 
-        let mut reader = reader::Reader::new(paper);
         if let Some(loads) = &mut self.pdf_loads {
             loads.request(&reader.paper, LoadMode::Open);
         } else {
@@ -301,6 +324,22 @@ impl Workspace {
     /// The active paper, its cached PDF, and the current physical reading position.
     pub fn active_document(&self) -> Option<(&Paper, &PdfDocument, ReadingPosition)> {
         self.reader.as_ref().and_then(ready_document)
+    }
+
+    /// Snapshot the displayed page before a form moves focus away from a ready reader.
+    pub fn current_paper_source(&self) -> Option<PaperSource> {
+        let (paper, document, requested) = self.active_document()?;
+        let position = self
+            .graphics
+            .borrow()
+            .displayed_position()
+            .unwrap_or(requested);
+        let page = NonZeroUsize::new(position.page)?;
+        if page.get() > document.page_count() {
+            return None;
+        }
+
+        Some(PaperSource::new(paper.clone(), page))
     }
 
     /// Apply completed background work and report whether the terminal needs to redraw.

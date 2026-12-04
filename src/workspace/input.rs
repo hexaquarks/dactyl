@@ -619,10 +619,12 @@ impl Workspace {
                     return;
                 };
 
-                if let Some(key) = reader.toolbar_key(point) {
-                    self.handle_content_key(key);
-                } else {
-                    self.graphics.get_mut().begin_drag(point);
+                match reader.toolbar_key(point) {
+                    Some(KeyCode::Esc) => self.return_from_paper(),
+                    Some(key) => self.handle_content_key(key),
+                    None => {
+                        self.graphics.get_mut().begin_drag(point);
+                    }
                 }
             }
             Focus::Assistant => {

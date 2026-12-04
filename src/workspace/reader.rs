@@ -15,6 +15,7 @@ use crate::library::ReadingPosition;
 use crate::math::render_prose;
 use crate::page_graphics::{GraphicsStatus, PageGraphics};
 use crate::paper::Paper;
+use crate::paper_source::PaperSource;
 use crate::pdf::PdfDocument;
 use crate::theme;
 
@@ -26,7 +27,7 @@ const MIN_COMPACT_PDF_ROWS: u16 = 3;
 const PAGE_INDICATOR_ROWS: u16 = 1;
 const MAX_TITLE_ROWS: u16 = 2;
 const CONTROL_GAP: u16 = 1;
-const SHORTCUT_EXTRA_COLUMNS: u16 = 5;
+const SHORTCUT_PADDING_COLUMNS: u16 = 4;
 const SAVED_WITH_ICON: &str = "✓ Saved";
 
 pub(super) struct Reader {
@@ -35,7 +36,8 @@ pub(super) struct Reader {
     pub last_presented_request: ReadingPosition,
     pub(super) opened_at: Option<time::OffsetDateTime>,
     state: LoadState,
-    toolbar_keys: RefCell<Vec<(Rect, char)>>,
+    source: Option<PaperSource>,
+    toolbar_keys: RefCell<Vec<(Rect, KeyCode)>>,
 }
 
 enum LoadState {
@@ -55,10 +57,21 @@ impl Reader {
             paper,
             toolbar_keys: RefCell::default(),
             state: LoadState::Loading { downloading: false },
+            source: None,
             position: ReadingPosition::default(),
             last_presented_request: ReadingPosition::default(),
             opened_at: None,
         }
+    }
+
+    pub(super) fn for_source(source: PaperSource) -> Self {
+        let mut reader = Self::new(source.opening_paper());
+        reader.source = Some(source);
+        reader
+    }
+
+    pub(super) fn has_pinned_source(&self) -> bool {
+        self.source.is_some()
     }
 
     pub(super) fn is_loading(&self) -> bool {
@@ -80,8 +93,22 @@ impl Reader {
     }
 
     pub(super) fn finish_open(&mut self, result: io::Result<PdfDocument>, resume: ReadingPosition) {
+        let result = match &self.source {
+            Some(source) => result
+                .map_err(|error| io::Error::new(error.kind(), format!("{source}: {error}")))
+                .and_then(|document| {
+                    let page = source.page_in(&document)?;
+                    let position = ReadingPosition {
+                        page: page.get(),
+                        ..ReadingPosition::default()
+                    };
+                    Ok((document, position))
+                }),
+            None => result.map(|document| (document, resume)),
+        };
+
         self.state = match result {
-            Ok(document) => {
+            Ok((document, resume)) => {
                 self.opened_at = Some(time::OffsetDateTime::now_utc());
                 self.position = ReadingPosition {
                     page: resume.page.clamp(1, document.page_count()),
@@ -253,7 +280,14 @@ impl Reader {
             }
             LoadState::Failed(error) => {
                 graphics.clear();
-                draw_empty_state(frame, body, error);
+                if body.height == 1
+                    && let Some(source) = &self.source
+                {
+                    let location = format!("{} / page {}", source.paper().id, source.page());
+                    draw_empty_state(frame, body, &location);
+                } else {
+                    draw_empty_state(frame, body, error);
+                }
                 GraphicsStatus::Failed
             }
         };
@@ -290,12 +324,16 @@ impl Reader {
         let save = if let Some(status) = dashboard.save_status(&self.paper.id) {
             Some((status, None))
         } else if self.document().is_some() {
-            Some(("Save", Some('s')))
+            Some(("Save", Some(KeyCode::Char('s'))))
         } else {
             None
         };
-        let retry = (self.can_retry() || graphics.can_retry()).then_some(("Retry", Some('r')));
-        let controls = [retry, save];
+        let retry = (self.can_retry() || graphics.can_retry())
+            .then_some(("Retry", Some(KeyCode::Char('r'))));
+        let back = self
+            .has_pinned_source()
+            .then_some(("Back", Some(KeyCode::Esc)));
+        let controls = [retry, back, save];
 
         // Keep page and zoom visible, then fit action labels before gutters and shortcuts.
         let label_width = Line::raw(&label).width() as u16;
@@ -308,13 +346,13 @@ impl Reader {
         let padding = theme::PANEL_PADDING.min(area.width.saturating_sub(minimum_width) / 2);
         let area = area.inner(Margin::new(padding, 0));
 
-        let shortcut_count = controls
+        let shortcut_columns = controls
             .iter()
             .flatten()
-            .filter(|(_, key)| key.is_some())
-            .count() as u16;
-        // A shortcut adds a leading space, two separating spaces, the key, and a trailing space.
-        let show_shortcuts = minimum_width + shortcut_count * SHORTCUT_EXTRA_COLUMNS <= area.width;
+            .filter_map(|(_, key)| *key)
+            .map(|key| key.to_string().len() as u16 + SHORTCUT_PADDING_COLUMNS)
+            .sum::<u16>();
+        let show_shortcuts = minimum_width + shortcut_columns <= area.width;
         let controls_start = area.left().saturating_add(label_width + CONTROL_GAP);
         let with_version = format!("{label}  {}", self.paper.id);
         let version_width = Line::raw(&with_version).width();
@@ -374,7 +412,7 @@ impl Reader {
             .borrow()
             .iter()
             .find(|(rect, _)| rect.contains(point))
-            .map(|(_, key)| KeyCode::Char(*key))
+            .map(|(_, key)| *key)
     }
 
     fn draw_page(
