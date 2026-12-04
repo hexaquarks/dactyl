@@ -120,12 +120,18 @@ impl FormLayout {
             frame.render_widget(surface, self.area);
 
             // A small unbordered frame spends its first row on the focused panel.
-            let heading = format!("Discover / {}", pane.label());
-            frame.render_widget(Line::styled(heading, theme::dialog_title()), self.body);
+            frame.render_widget(Self::compact_heading(pane), self.body);
         }
 
         draw_rule(frame, self.rule);
         frame.render_widget(Paragraph::new(help), self.help);
+    }
+
+    pub(super) fn compact_heading(pane: Pane) -> Line<'static> {
+        Line::styled(
+            format!("Discover / {}", pane.label()),
+            theme::dialog_title(),
+        )
     }
 
     pub(super) fn button_areas(&self, action: Option<&str>, show_findings: bool) -> [Rect; 3] {

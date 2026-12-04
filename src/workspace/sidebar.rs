@@ -3,8 +3,8 @@ use std::cell::RefCell;
 use crossterm::event::{KeyCode, MouseEvent};
 use ratatui::{
     Frame,
-    layout::{Margin, Position, Rect},
-    style::{Modifier, Style},
+    layout::{Position, Rect},
+    style::Style,
     text::Line,
     widgets::Paragraph,
 };
@@ -15,105 +15,106 @@ use crate::{
     theme,
 };
 
-use super::{input::move_list_selection, text::wrapped_excerpt, view::below_header};
+use super::{
+    input::move_list_selection,
+    library::TITLE as SAVED_LABEL,
+    text::{truncate, wrapped_excerpt},
+    view::below_header,
+};
 
-const CONTENT_INSET: u16 = 1;
-const HEADER_HEIGHT: u16 = 4;
-const SECTION_HEADER_GAP: u16 = 1;
-const DESTINATION_COUNT: usize = 2;
-const CATEGORY_ROW: usize = DESTINATION_COUNT;
-const FIRST_SUBJECT: usize = CATEGORY_ROW + 1;
-const DASHBOARD_LABEL: &str = "Dashboard";
-const CATEGORY_LABEL: &str = "Categories";
-const DESTINATION_PREFIX_COLUMNS: usize = 4;
-const COMPACT_PREFIX_COLUMNS: usize = 2;
-const SUBJECT_INDENT_COLUMNS: usize = DESTINATION_PREFIX_COLUMNS + 1;
-const DISCLOSURE_COLUMNS: usize = 3;
-const ENTRY_WITH_SUBTITLE_HEIGHT: u16 = 2;
+const BROWSE_LABEL: &str = "Browse arXiv";
+const FOLLOWING_LABEL: &str = "Following";
+const GROUP_HEADING_ROWS: u16 = 2;
+const GROUP_GAP: u16 = 1;
+const BRAND_ROWS: u16 = 2;
+const SUBJECT_INDENT_COLUMNS: usize = 5;
+// Leave room for the three destinations and the first child before adding group headings.
+const MIN_GROUPED_HEIGHT: u16 = GROUP_HEADING_ROWS * 2 + GROUP_GAP + ROOTS.len() as u16 + 1;
+const ROOTS: [Entry; 3] = [Entry::Saved, Entry::Browse, Entry::Following];
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Entry {
+    #[default]
+    Saved,
+    Browse,
+    Following,
+    StarSubjects,
+    Subject(&'static str),
+}
 
 #[derive(Default)]
 pub(super) struct Sidebar {
-    selected: usize,
-    categories_open: bool,
-    visible_entries: RefCell<Vec<(usize, Rect)>>,
+    selected: Entry,
+    following_open: bool,
+    hits: RefCell<Vec<(Entry, Rect)>>,
     scroll: RefCell<ListScroll>,
 }
 
 pub(super) enum Action {
-    Dashboard(Option<String>),
-    Discover,
+    Saved,
+    Browse,
+    StarSubjects,
+    BrowseSubject(&'static str),
 }
 
 impl Sidebar {
-    pub(super) fn handle_key(&mut self, key: KeyCode, subjects: &[String]) -> Option<Action> {
+    pub(super) fn saved_selected(&self) -> bool {
+        self.selected == Entry::Saved
+    }
+
+    pub(super) fn handle_key(
+        &mut self,
+        key: KeyCode,
+        favorites: &[&'static str],
+    ) -> Option<Action> {
+        let entries = self.entries(favorites);
+        let index = self.selection_index(&entries);
+        self.selected = entries[index];
+
         match key {
-            KeyCode::Enter => return self.activate(subjects),
-            KeyCode::Left | KeyCode::Char('h') if self.selected >= CATEGORY_ROW => {
-                self.categories_open = false;
-                self.selected = CATEGORY_ROW;
+            KeyCode::Enter => return self.activate(self.selected, favorites),
+            KeyCode::Left | KeyCode::Char('h')
+                if matches!(
+                    self.selected,
+                    Entry::Following | Entry::StarSubjects | Entry::Subject(_)
+                ) =>
+            {
+                self.following_open = false;
+                self.selected = Entry::Following;
             }
-            KeyCode::Right | KeyCode::Char('l') if self.selected == CATEGORY_ROW => {
-                self.categories_open = true;
+            KeyCode::Right | KeyCode::Char('l') if self.selected == Entry::Following => {
+                self.following_open = true;
             }
             _ => {
-                self.selected = move_list_selection(
-                    key,
-                    self.selected,
-                    self.row_count(subjects),
-                    self.visible_entries.get_mut().len(),
-                );
+                let next =
+                    move_list_selection(key, index, entries.len(), self.hits.get_mut().len());
+                self.selected = entries[next];
             }
         }
 
         None
     }
 
-    pub(super) fn selected_subject<'a>(&self, subjects: &'a [String]) -> Option<&'a str> {
-        let index = self.selected.checked_sub(FIRST_SUBJECT)?;
-        subjects.get(index).map(String::as_str)
-    }
-
-    pub(super) fn restore_selection(&mut self, previous: Option<&str>, subjects: &[String]) {
-        if let Some(previous) = previous
-            && let Some(index) = subjects.iter().position(|subject| subject == previous)
-        {
-            self.selected = FIRST_SUBJECT + index;
-        }
-
-        self.selected = self.selected.min(self.row_count(subjects) - 1);
-
-        self.visible_entries.get_mut().clear();
-        let scroll = self.scroll.get_mut();
-        scroll.clear_geometry();
-        scroll.cancel_drag();
-    }
-
-    pub(super) fn select_at(&mut self, point: Position) -> bool {
-        let hit = self
-            .visible_entries
+    pub(super) fn click(&mut self, point: Position, favorites: &[&'static str]) -> Option<Action> {
+        let &(entry, _) = self
+            .hits
             .get_mut()
             .iter()
-            .find(|(_, area)| area.contains(point));
-        let Some(&(index, _)) = hit else {
-            return false;
-        };
-
-        self.selected = index;
-        true
+            .find(|(_, area)| area.contains(point))?;
+        self.activate(entry, favorites)
     }
 
-    pub(super) fn activate(&mut self, subjects: &[String]) -> Option<Action> {
-        match self.selected {
-            0 => Some(Action::Dashboard(None)),
-            1 => Some(Action::Discover),
-            CATEGORY_ROW if !subjects.is_empty() => {
-                self.categories_open = !self.categories_open;
+    fn activate(&mut self, entry: Entry, favorites: &[&'static str]) -> Option<Action> {
+        self.selected = entry;
+        match entry {
+            Entry::Saved => Some(Action::Saved),
+            Entry::Browse => Some(Action::Browse),
+            Entry::Following => {
+                self.following_open = !self.following_open;
                 None
             }
-            index if self.categories_open => {
-                let subject = subjects.get(index.checked_sub(FIRST_SUBJECT)?)?;
-                Some(Action::Dashboard(Some(subject.clone())))
-            }
+            Entry::StarSubjects if favorites.is_empty() => Some(Action::StarSubjects),
+            Entry::Subject(code) if favorites.contains(&code) => Some(Action::BrowseSubject(code)),
             _ => None,
         }
     }
@@ -122,9 +123,13 @@ impl Sidebar {
         self.scroll.get_mut().cancel_drag();
     }
 
-    pub(super) fn scroll_mouse(&mut self, mouse: MouseEvent) -> bool {
+    pub(super) fn scroll_mouse(&mut self, mouse: MouseEvent, favorites: &[&'static str]) -> bool {
         match self.scroll.get_mut().mouse(mouse) {
-            Some(Scroll::To(window)) => self.selected = clamp_selection(self.selected, &window),
+            Some(Scroll::To(window)) => {
+                let entries = self.entries(favorites);
+                let index = clamp_selection(self.selection_index(&entries), &window);
+                self.selected = entries.get(index).copied().unwrap_or(Entry::Following);
+            }
             Some(Scroll::Consumed) => {}
             None => return false,
         }
@@ -132,10 +137,17 @@ impl Sidebar {
         true
     }
 
-    pub(super) fn draw(&self, frame: &mut Frame, area: Rect, subjects: &[String], focused: bool) {
+    pub(super) fn draw(
+        &self,
+        frame: &mut Frame,
+        area: Rect,
+        favorites: &[&'static str],
+        saved_count: usize,
+        focused: bool,
+    ) {
         let mut scroll = self.scroll.borrow_mut();
-        let mut visible_entries = self.visible_entries.borrow_mut();
-        visible_entries.clear();
+        let mut hits = self.hits.borrow_mut();
+        hits.clear();
 
         if area.is_empty() {
             scroll.clear_geometry();
@@ -143,200 +155,199 @@ impl Sidebar {
             return;
         }
 
-        let (header, content) = areas(area);
-        frame.render_widget(
-            Paragraph::new(vec![
-                Line::styled(" dactyl", theme::pane_title(true).bold()),
-                Line::default(),
-                Line::default(),
-                Line::styled(" LIBRARY", theme::pane_title(focused)),
-            ]),
-            header,
-        );
+        let content = draw_brand(frame, area);
+        let entries = self.entries(favorites);
+        let selected = self.selection_index(&entries);
 
-        if content.is_empty() {
-            scroll.clear_geometry();
-            scroll.cancel_drag();
-            return;
-        }
-
-        let roots = self.row_count(subjects).min(FIRST_SUBJECT);
-        let subject_rows = usize::from(content.height).saturating_sub(roots).max(1);
-        // Size the first child with room for the scrollbar that may appear on expansion.
-        let narrow_width = usize::from(content.width.saturating_sub(1).max(1));
-        let first_subject_height = subjects.first().map_or(0, |code| {
-            subject_lines(code, narrow_width, subject_rows).len()
-        });
-        let subtitle_height =
-            roots * usize::from(ENTRY_WITH_SUBTITLE_HEIGHT) + first_subject_height;
-        let subtitles = usize::from(content.height) >= subtitle_height
-            && usize::from(content.width) > CATEGORY_LABEL.len();
-
-        let entries_at =
-            |area: Rect| self.entries(area.width.into(), subjects, roots, subtitles, subject_rows);
-        let mut entries = entries_at(content);
-        let mut heights = ListRows::new(entries.iter().map(Vec::len), content.height);
-        let body = heights.body(content);
-        if body != content {
-            entries = entries_at(body);
-            heights = ListRows::new(entries.iter().map(Vec::len), body.height);
-        }
-
-        let window = scroll.visible(&heights, Some(self.selected));
-
-        let mut y = body.y;
-        for (index, lines) in entries
-            .into_iter()
-            .enumerate()
-            .take(window.end)
-            .skip(window.start)
-        {
-            let entry = Rect::new(body.x, y, body.width, lines.len() as u16);
-            self.draw_entry(frame, entry, index, focused, lines);
-            visible_entries.push((index, entry));
-            y = entry.bottom();
-        }
-
-        // Herdr's navigation scrollbar keeps the thin thumb while the sidebar has focus.
-        scroll.draw(frame, content, heights, window.start, false);
-    }
-
-    fn entries(
-        &self,
-        width: usize,
-        subjects: &[String],
-        roots: usize,
-        subtitles: bool,
-        subject_rows: usize,
-    ) -> Vec<Vec<String>> {
-        let prefix = if width >= CATEGORY_LABEL.len() + DESTINATION_PREFIX_COLUMNS {
-            DESTINATION_PREFIX_COLUMNS
-        } else if width >= CATEGORY_LABEL.len() + COMPACT_PREFIX_COLUMNS {
-            COMPACT_PREFIX_COLUMNS
-        } else {
-            0
+        let show_sections = content.height >= MIN_GROUPED_HEIGHT;
+        let heading = |entry| section_heading(entry, show_sections);
+        let render_entries = |width| {
+            entries
+                .iter()
+                .map(|&entry| {
+                    entry.lines(
+                        width,
+                        usize::from(content.height),
+                        saved_count,
+                        self.following_open,
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        let row_heights = |lines: &[Vec<Line<'_>>]| {
+            ListRows::new(
+                entries.iter().zip(lines).map(|(&entry, lines)| {
+                    lines.len() + usize::from(heading(entry).map_or(0, |(_, rows)| rows))
+                }),
+                content.height,
+            )
         };
 
-        let mut entries = Vec::with_capacity(self.row_count(subjects));
-        for (index, (icon, label, subtitle)) in [
-            ("⌂", DASHBOARD_LABEL, "Saved"),
-            ("⌕", "Discover", "Browse"),
-            ("≡", CATEGORY_LABEL, "Topics"),
-        ]
-        .into_iter()
-        .enumerate()
-        .take(roots)
-        {
-            let mut title = match prefix {
-                DESTINATION_PREFIX_COLUMNS => format!(" {icon}  {label}"),
-                COMPACT_PREFIX_COLUMNS => format!("{icon} {label}"),
-                _ => label.to_owned(),
-            };
-            if index == CATEGORY_ROW && width >= prefix + label.len() + DISCLOSURE_COLUMNS {
-                title.push_str(if self.categories_open { "  −" } else { "  +" });
-            }
-
-            let mut lines = vec![title];
-            if subtitles {
-                lines.push(format!("{:prefix$}{subtitle}", ""));
-            }
-
-            entries.push(lines);
+        let mut lines = render_entries(content.width);
+        let mut rows = row_heights(&lines);
+        let body = rows.body(content);
+        if body != content {
+            lines = render_entries(body.width);
+            rows = row_heights(&lines);
         }
 
-        if self.categories_open {
-            entries.extend(
-                subjects
-                    .iter()
-                    .map(|code| subject_lines(code, width, subject_rows)),
+        let window = scroll.visible(&rows, Some(selected));
+        let mut y = body.y;
+        for index in window.clone() {
+            if let Some((label, rows)) = heading(entries[index]) {
+                let top_gap = rows - GROUP_HEADING_ROWS;
+                let title = Rect::new(body.x, y + top_gap, body.width, 1);
+                frame.render_widget(Line::styled(label, theme::muted().bold()), title);
+                y += rows;
+            }
+
+            let entry_lines = std::mem::take(&mut lines[index]);
+            let bounds = Rect::new(body.x, y, body.width, entry_lines.len() as u16);
+            frame.render_widget(
+                Paragraph::new(entry_lines).style(entry_style(index == selected, focused)),
+                bounds,
             );
+            hits.push((entries[index], bounds));
+            y = bounds.bottom();
+        }
+
+        // Herdr keeps the navigation thumb thin, even while the sidebar has focus.
+        scroll.draw(frame, content, rows, window.start, false);
+    }
+
+    fn entries(&self, favorites: &[&'static str]) -> Vec<Entry> {
+        let mut entries = ROOTS.to_vec();
+        if self.following_open {
+            if favorites.is_empty() {
+                entries.push(Entry::StarSubjects);
+            } else {
+                entries.extend(favorites.iter().copied().map(Entry::Subject));
+            }
         }
 
         entries
     }
 
-    fn draw_entry(
-        &self,
-        frame: &mut Frame,
-        entry: Rect,
-        index: usize,
-        focused: bool,
-        lines: Vec<String>,
-    ) {
-        let selected = index == self.selected;
-        let style = if selected && focused {
-            Style::new().fg(theme::SELECTION).bg(theme::ACCENT).bold()
-        } else if selected {
-            Style::new().fg(theme::TEXT).bg(theme::SELECTION).bold()
-        } else {
-            Style::new().fg(theme::TEXT)
-        };
-        let subtitle_color = if selected && focused {
-            theme::DIVIDER
-        } else {
-            theme::MUTED
-        };
-        let subtitle_style = Style::new()
-            .fg(subtitle_color)
-            .remove_modifier(Modifier::BOLD);
-        let lines = lines
-            .into_iter()
-            .enumerate()
-            .map(|(row, line)| {
-                if index < FIRST_SUBJECT && row > 0 {
-                    Line::styled(line, subtitle_style)
-                } else {
-                    Line::raw(line)
-                }
-            })
-            .collect::<Vec<_>>();
-
-        frame.render_widget(Paragraph::new(lines).style(style), entry);
-    }
-
-    fn row_count(&self, subjects: &[String]) -> usize {
-        if subjects.is_empty() {
-            return DESTINATION_COUNT;
-        }
-
-        FIRST_SUBJECT
-            + if self.categories_open {
-                subjects.len()
-            } else {
-                0
-            }
+    fn selection_index(&self, entries: &[Entry]) -> usize {
+        entries
+            .iter()
+            .position(|&entry| entry == self.selected)
+            .unwrap_or(ROOTS.len() - 1)
     }
 }
 
-fn subject_lines(code: &str, width: usize, rows: usize) -> Vec<String> {
-    let label = Taxonomy::bundled().subject_label(code);
-    let indent = width
-        .saturating_sub(CATEGORY_LABEL.len())
-        .min(SUBJECT_INDENT_COLUMNS);
+impl Entry {
+    fn lines(
+        self,
+        width: u16,
+        height: usize,
+        saved_count: usize,
+        open: bool,
+    ) -> Vec<Line<'static>> {
+        let width = usize::from(width);
+        let disclosure = if open { "▾" } else { "▸" };
+        match self {
+            Self::Saved => vec![saved_line(width, saved_count)],
+            Self::Browse => {
+                let label = if width >= BROWSE_LABEL.len() {
+                    BROWSE_LABEL
+                } else {
+                    "Browse"
+                };
+                vec![destination_line(width, "⌕", label)]
+            }
+            Self::Following => vec![destination_line(width, disclosure, FOLLOWING_LABEL)],
+            Self::StarSubjects => child_lines("Star subjects", width, height),
+            Self::Subject(code) => {
+                child_lines(&Taxonomy::bundled().subject_label(code), width, height)
+            }
+        }
+    }
+}
 
-    wrapped_excerpt(&label, width - indent, rows)
-        .into_iter()
-        .map(|line| format!("{:indent$}{line}", ""))
+fn saved_line(width: usize, count: usize) -> Line<'static> {
+    let count = count.to_string();
+    let label_width = width.saturating_sub(count.len() + 1);
+    let label = if label_width >= SAVED_LABEL.len() {
+        SAVED_LABEL
+    } else {
+        "Saved"
+    };
+
+    if label_width < label.len() {
+        return destination_line(width, "⌂", label);
+    }
+
+    let title = destination_line(label_width, "⌂", label);
+    let padding = width - title.width() - count.len();
+    Line::raw(format!("{title}{:padding$}{count}", ""))
+}
+
+fn destination_line(width: usize, icon: &str, label: &str) -> Line<'static> {
+    let wide = format!(" {icon}  {label}");
+    let compact = format!("{icon} {label}");
+    let title = if Line::raw(&wide).width() <= width {
+        wide
+    } else if Line::raw(&compact).width() <= width {
+        compact
+    } else if width == 1 {
+        // At one column the initial still distinguishes the destinations.
+        label.chars().take(1).collect()
+    } else {
+        truncate(label, width)
+    };
+
+    Line::raw(title)
+}
+
+fn child_lines(label: &str, width: usize, height: usize) -> Vec<Line<'static>> {
+    let indent = width
+        .saturating_sub(BROWSE_LABEL.len())
+        .min(SUBJECT_INDENT_COLUMNS);
+    let rows = wrapped_excerpt(label, width - indent, height);
+    rows.into_iter()
+        .map(|line| Line::raw(format!("{:indent$}{line}", "")))
         .collect()
 }
 
-fn areas(area: Rect) -> (Rect, Rect) {
-    let full_header = HEADER_HEIGHT + SECTION_HEADER_GAP;
-    if area.height < full_header + 3 {
-        return (Rect::default(), area);
+fn section_heading(entry: Entry, visible: bool) -> Option<(&'static str, u16)> {
+    if !visible {
+        return None;
     }
 
-    // In a narrow sidebar keep the longest destination clear of the scrollbar.
-    let label_and_track = CATEGORY_LABEL.len() as u16 + 1;
-    let extra_columns = area.width.saturating_sub(label_and_track);
-    let left = extra_columns.min(CONTENT_INSET);
-    let right = (extra_columns - left).min(CONTENT_INSET);
-    let mut inner = area.inner(Margin::new(0, 1));
-    inner.x += left;
-    inner.width -= left + right;
-    let header = Rect {
-        height: HEADER_HEIGHT,
-        ..inner
-    };
-    (header, below_header(inner, full_header))
+    match entry {
+        Entry::Saved => Some((" LIBRARY", GROUP_HEADING_ROWS)),
+        Entry::Browse => Some((" DISCOVER", GROUP_HEADING_ROWS + GROUP_GAP)),
+        _ => None,
+    }
+}
+
+fn draw_brand(frame: &mut Frame, mut area: Rect) -> Rect {
+    let extra = area.width.saturating_sub(SAVED_LABEL.len() as u16 + 2);
+    if extra > 0 {
+        area.x += 1;
+        area.width -= 1;
+    }
+    if extra > 1 {
+        area.width -= 1;
+    }
+    if area.height >= BRAND_ROWS + MIN_GROUPED_HEIGHT {
+        frame.render_widget(
+            Line::styled(" dactyl", theme::pane_title(true).bold()),
+            area,
+        );
+        return below_header(area, BRAND_ROWS);
+    }
+
+    area
+}
+
+fn entry_style(selected: bool, focused: bool) -> Style {
+    if selected && focused {
+        Style::new().fg(theme::SELECTION).bg(theme::ACCENT).bold()
+    } else if selected {
+        Style::new().fg(theme::TEXT).bg(theme::SELECTION).bold()
+    } else {
+        Style::new().fg(theme::TEXT)
+    }
 }

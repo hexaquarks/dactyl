@@ -10,6 +10,8 @@ pub(super) enum Target {
     Primary,
     Feed,
     Date,
+    Global,
+    ClearQuery,
     Field(Pane),
     CategoryList(CategoryList),
     Star(usize),
@@ -27,6 +29,8 @@ pub(super) struct HitAreas {
     pub(super) category_tabs: [(Rect, CategoryList); 2],
     pub(super) stars: Vec<(Rect, usize)>,
     pub(super) papers: Panel,
+    pub(super) global: Rect,
+    pub(super) clear_query: Rect,
     pub(super) abstract_body: Rect,
     pub(super) findings: Viewport,
 }
@@ -38,12 +42,18 @@ impl HitAreas {
         }
         self.screen = screen;
         self.buttons = buttons;
+        self.global = Rect::default();
+        self.clear_query = Rect::default();
         self.abstract_body = Rect::default();
         self.findings.clear_geometry();
         self.categories.clear();
         self.category_tabs = [(Rect::default(), CategoryList::All); 2];
         self.stars.clear();
         self.papers.clear();
+    }
+
+    pub(super) fn inline_button(&self) -> Rect {
+        self.buttons[2]
     }
 
     pub(super) fn target(&self, mouse: MouseEvent, screen: Rect) -> Option<Target> {
@@ -108,6 +118,12 @@ impl HitAreas {
             return Some(Target::Findings);
         }
 
+        if self.global.contains(position) {
+            return Some(Target::Global);
+        }
+        if self.clear_query.contains(position) {
+            return Some(Target::ClearQuery);
+        }
         if self.papers.feed.contains(position) {
             return Some(Target::Feed);
         }

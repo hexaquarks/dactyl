@@ -200,7 +200,8 @@ pub(super) fn draw(frame: &mut Frame, workspace: &Workspace) {
     workspace.sidebar.draw(
         frame,
         layout.tree,
-        workspace.dashboard.subjects(),
+        &workspace.discovery.favorite_subjects(),
+        workspace.dashboard.saved_count(),
         workspace.focus.get() == Focus::Navigation,
     );
     draw_paper(frame, &layout, workspace);
@@ -290,7 +291,7 @@ fn draw_paper(frame: &mut Frame, layout: &WorkspaceLayout, workspace: &Workspace
             &workspace.pdf_loading,
         );
     } else {
-        let content = draw_dashboard_title(frame, inner, workspace.dashboard.subject(), focused);
+        let content = draw_dashboard_title(frame, inner, &workspace.dashboard, focused);
         workspace.dashboard.draw(
             frame,
             content,
@@ -400,17 +401,27 @@ pub(super) fn chat_pane_content(workspace: &Workspace, area: Rect) -> Rect {
 fn draw_dashboard_title(
     frame: &mut Frame,
     area: Rect,
-    subject: Option<&str>,
+    dashboard: &library::Dashboard,
     focused: bool,
 ) -> Rect {
     if area.height <= 1 {
+        dashboard.draw_filter_controls(frame, Rect::default(), 0);
         return area;
     }
 
-    let label = subject.map(|code| Taxonomy::bundled().subject_label(code));
+    let (heading, label) = if dashboard.selecting_subject() {
+        (library::FILTER_TITLE, None)
+    } else {
+        (
+            library::TITLE,
+            dashboard
+                .subject()
+                .map(|code| Taxonomy::bundled().subject_label(code)),
+        )
+    };
     let title = label.as_ref().map_or_else(
-        || library::TITLE.to_owned(),
-        |label| format!("{}  /  {label}", library::TITLE),
+        || heading.to_owned(),
+        |label| format!("{heading}  /  {label}"),
     );
     let title_width = Line::raw(&title).width();
     let padded = if usize::from(area.width) >= title_width + 2 * usize::from(theme::PANEL_PADDING) {
@@ -420,8 +431,10 @@ fn draw_dashboard_title(
     };
     let width = usize::from(padded.width);
     let title_capacity = usize::from(area.height - 1);
+    let wrap_for_controls =
+        title_capacity > 1 && title_width + dashboard.clear_control_width() > width;
     let lines = if let Some(label) = label
-        && title_width > width
+        && (title_width > width || wrap_for_controls)
     {
         let mut lines = Vec::new();
         if title_capacity > 1 {
@@ -434,6 +447,7 @@ fn draw_dashboard_title(
         wrapped_excerpt(&title, width, 1)
     };
     let title_rows = lines.len() as u16;
+    let first_line_width = lines.first().map_or(0, |line| Span::raw(line).width());
     let title_area = Rect {
         height: title_rows,
         ..padded
@@ -443,6 +457,7 @@ fn draw_dashboard_title(
         Paragraph::new(lines).style(theme::pane_title(focused)),
         title_area,
     );
+    dashboard.draw_filter_controls(frame, title_area, first_line_width);
 
     let gap = u16::from(area.height - title_rows + 1 >= MIN_DASHBOARD_HEIGHT_WITH_GUTTER);
     below_header(area, title_rows + gap)

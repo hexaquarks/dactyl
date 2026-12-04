@@ -60,8 +60,8 @@ def test_sigterm_restores_terminal(binary=BINARY):
 
         with subprocess.Popen([binary], stdin=slave, stdout=slave, stderr=slave, env=environment) as child:
             try:
-                output = read_until(master, b"Dashboard")
-                assert b"Dashboard" in output, "Dactyl did not draw its initial workspace"
+                output = read_until(master, b"Saved papers")
+                assert b"Saved papers" in output, "Dactyl did not draw its initial workspace"
                 assert ENTER_ALTERNATE_SCREEN in output
                 assert ENABLE_SGR_MOUSE in output
                 assert terminal_settings(slave) != original_settings, "Dactyl did not enter raw mode"

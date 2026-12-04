@@ -456,6 +456,10 @@ fn draw_results(
     } else {
         show_heading.then(|| papers_heading(discovery, area.width))
     };
+    let mut heading_width = heading.as_ref().map_or(0, Line::width);
+    if !show_heading {
+        heading_width = heading_width.max(FormLayout::compact_heading(Pane::Papers).width());
+    }
     let (prompt, wrapped_scope) = if editing {
         search_prompt(discovery, area)
     } else {
@@ -471,6 +475,9 @@ fn draw_results(
         MIN_ROWS_WITH_FEED_CONTROLS,
     );
     hits.papers.field = field;
+    if discovery.input.is_none() {
+        draw_scope_actions(frame, area, field, discovery, heading_width, hits);
+    }
 
     let has_findings_room = discovery.findings.is_none()
         || body.width >= MIN_FINDINGS_COLUMNS
@@ -566,6 +573,42 @@ fn draw_results(
     }
 
     None
+}
+
+fn draw_scope_actions(
+    frame: &mut Frame,
+    area: Rect,
+    field: Rect,
+    discovery: &Discovery,
+    heading_width: usize,
+    hits: &mut HitAreas,
+) {
+    if discovery.subject.is_some() && area.height > 1 {
+        let inline_button = hits.inline_button();
+        let right = if inline_button.y == area.y && !inline_button.is_empty() {
+            inline_button.x
+        } else {
+            area.right()
+        };
+        let global = feed_control(Some("g"), "All arXiv");
+        let width = global.width() as u16;
+        if usize::from(right.saturating_sub(area.x))
+            >= heading_width + usize::from(width) + usize::from(FEED_CONTROL_GAP)
+        {
+            hits.global = Rect::new(right - width, area.y, width, 1);
+            frame.render_widget(global, hits.global);
+        }
+    }
+
+    if !discovery.text.is_empty() && !field.is_empty() {
+        let clear = feed_control(Some("x"), "Clear");
+        let width = clear.width() as u16;
+        if field.width >= width + MIN_DRAFT_COLUMNS {
+            hits.clear_query = Rect::new(field.right() - width, field.y, width, 1);
+            hits.papers.field.width -= width;
+            frame.render_widget(clear, hits.clear_query);
+        }
+    }
 }
 
 fn section_title(pane: Pane) -> Line<'static> {

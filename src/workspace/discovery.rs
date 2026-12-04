@@ -21,6 +21,7 @@ use crate::{
     assistant::Findings,
     paper::Paper,
     scrollbar::{ListScroll, Scroll, clamp_selection},
+    taxonomy::{Kind, Taxonomy},
 };
 
 use self::{
@@ -101,6 +102,24 @@ impl Discovery {
         Self {
             tree: SubjectTree::with_profile(library),
             ..Self::default()
+        }
+    }
+
+    pub(super) fn favorite_subjects(&self) -> Vec<&'static str> {
+        self.tree.favorite_codes().collect()
+    }
+
+    pub(super) fn show_subjects_to_star(&mut self) {
+        self.show_category_list(CategoryList::All);
+    }
+
+    pub(super) fn browse_subject(&mut self, code: &str) {
+        if let Some(index) = Taxonomy::bundled()
+            .nodes()
+            .iter()
+            .position(|node| node.kind == Kind::Subject && node.code == code)
+        {
+            self.choose_subject(index);
         }
     }
 
@@ -263,6 +282,8 @@ impl Discovery {
                 None
             }
             Target::Date => self.handle_picker_key(KeyCode::Char('d')),
+            Target::Global => self.handle_picker_key(KeyCode::Char('g')),
+            Target::ClearQuery => self.handle_picker_key(KeyCode::Char('x')),
             Target::CategoryList(list) => {
                 self.show_category_list(list);
                 None
@@ -376,15 +397,19 @@ impl Discovery {
             }
             _ if self.pane == Pane::Categories => {
                 if let Some(index) = self.tree.handle_key(key) {
-                    self.subject = Some(index);
-                    self.pane = Pane::Papers;
-                    self.queue_query(false);
+                    self.choose_subject(index);
                 }
             }
             _ => return self.handle_results_key(key),
         }
 
         None
+    }
+
+    fn choose_subject(&mut self, index: usize) {
+        self.subject = Some(index);
+        self.pane = Pane::Papers;
+        self.queue_query(false);
     }
 
     fn page_categories(&mut self, forward: bool) {

@@ -214,7 +214,7 @@ def test_nested_herdr_retains_visible_pdf_pixels(directory):
                 eventually(screen, lambda frame: all(word in frame for word in text), f"Missing {text}")
 
             herdr("pane", "run", pane, shlex.join([str(binary), str(profile)]))
-            expect("Dashboard", "Discover")
+            expect("Saved papers", "Browse arXiv")
             assert outer_red_cells() < MIN_RED_CELLS
             herdr("pane", "send-keys", pane, "Ctrl+x", "n")
             expect("Discover", "Categories")

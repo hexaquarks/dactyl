@@ -16,8 +16,8 @@ fn launch_displays_the_library_and_dashboard_without_chat() {
     let screen = render(&workspace, WIDE_COLUMNS, WIDE_ROWS);
 
     assert!(screen.contains("dactyl"));
-    assert!(screen.contains("Dashboard"));
-    assert!(screen.contains("Discover"));
+    assert!(screen.contains("LIBRARY"));
+    assert!(screen.contains("Browse arXiv"));
     assert!(screen.contains("Saved papers"));
     assert!(screen.contains("No saved papers"));
     assert!(!screen.contains("AI Chat"));
@@ -32,7 +32,7 @@ fn navigation_highlights_discover_and_enter_opens_the_picker() {
 
     press(&mut workspace, KeyCode::Down);
     let navigation = render(&workspace, WIDE_COLUMNS, TALL_ROWS);
-    assert!(navigation.contains("Discover"), "{navigation}");
+    assert!(navigation.contains("Browse arXiv"), "{navigation}");
     assert!(navigation.contains("No saved papers"), "{navigation}");
     assert!(navigation.contains("Shortcuts"), "{navigation}");
 
@@ -45,7 +45,7 @@ fn navigation_highlights_discover_and_enter_opens_the_picker() {
 
     press(&mut workspace, KeyCode::Esc);
     let navigation = render(&workspace, WIDE_COLUMNS, TALL_ROWS);
-    assert!(navigation.contains("Discover"), "{navigation}");
+    assert!(navigation.contains("Browse arXiv"), "{navigation}");
     assert!(navigation.contains("No saved papers"), "{navigation}");
 }
 
@@ -54,19 +54,19 @@ fn compact_layout_shows_each_focused_workspace_pane_in_order() {
     let mut workspace = Workspace::default();
 
     let navigation = render(&workspace, COMPACT_COLUMNS, ROWS);
-    assert!(navigation.contains("Dashboard"));
-    assert!(navigation.contains("Discover"));
+    assert!(navigation.contains("Saved papers"));
+    assert!(navigation.contains("Browse arXiv"));
     assert!(!navigation.contains("AI Chat"));
 
     press(&mut workspace, KeyCode::Tab);
     let dashboard = render(&workspace, COMPACT_COLUMNS, ROWS);
     assert!(dashboard.contains("No saved papers"));
-    assert!(!dashboard.contains("Discover"));
+    assert!(!dashboard.contains("Browse arXiv"));
     assert!(!dashboard.contains("AI Chat"));
 
     press(&mut workspace, KeyCode::Tab);
     let navigation = render(&workspace, COMPACT_COLUMNS, ROWS);
-    assert!(navigation.contains("Dashboard"));
+    assert!(navigation.contains("Browse arXiv"));
 }
 
 #[test]
@@ -77,7 +77,7 @@ fn shift_tab_reverses_workspace_focus() {
     assert!(render(&workspace, COMPACT_COLUMNS, ROWS).contains("No saved papers"));
 
     assert_eq!(workspace.handle_key(back_tab), ControlFlow::Continue(()));
-    assert!(render(&workspace, COMPACT_COLUMNS, ROWS).contains("Discover"));
+    assert!(render(&workspace, COMPACT_COLUMNS, ROWS).contains("Browse arXiv"));
 }
 
 #[test]
@@ -86,8 +86,8 @@ fn three_rows_keep_the_picker_dismissible_and_allow_switching_sides() {
 
     let mut workspace = Workspace::default();
     let navigation = render(&workspace, COMPACT_COLUMNS, SHORT_ROWS);
-    assert!(navigation.contains("Dashboard"), "{navigation}");
-    assert!(navigation.contains("Discover"), "{navigation}");
+    assert!(navigation.contains("Saved papers"), "{navigation}");
+    assert!(navigation.contains("Browse arXiv"), "{navigation}");
 
     press(&mut workspace, KeyCode::Down);
     press(&mut workspace, KeyCode::Enter);
@@ -104,7 +104,7 @@ fn three_rows_keep_the_picker_dismissible_and_allow_switching_sides() {
 
     press(&mut workspace, KeyCode::Esc);
     let navigation = render(&workspace, COMPACT_COLUMNS, SHORT_ROWS);
-    assert!(navigation.contains("Discover"), "{navigation}");
+    assert!(navigation.contains("Browse arXiv"), "{navigation}");
 }
 
 #[test]
@@ -115,7 +115,7 @@ fn key_release_does_not_move_focus() {
     let _ = workspace.handle_key(release);
     let screen = render(&workspace, COMPACT_COLUMNS, ROWS);
 
-    assert!(screen.contains("Dashboard"));
+    assert!(screen.contains("Browse arXiv"));
 }
 
 #[test]
@@ -148,7 +148,9 @@ fn tiny_terminal_still_shows_the_focused_pane() {
 
     let screen = render(&workspace, 12, 1);
 
-    assert!(screen.contains("Dashboard"));
+    assert!(screen.contains("Saved"), "{screen}");
+    press(&mut workspace, KeyCode::Down);
+    assert!(render(&workspace, 12, 1).contains("Browse"));
     let _ = render(&workspace, 1, 1);
 }
 

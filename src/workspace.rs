@@ -297,12 +297,10 @@ impl Workspace {
 
     fn poll_library(&mut self) -> bool {
         let mut restored_papers = Vec::new();
-        let changed =
-            self.dashboard
-                .poll(&mut self.sidebar, self.pane_drag.is_some(), |id, turns| {
-                    self.assistant.restore_chat(&id, turns);
-                    restored_papers.push(id);
-                });
+        let changed = self.dashboard.poll(self.pane_drag.is_some(), |id, turns| {
+            self.assistant.restore_chat(&id, turns);
+            restored_papers.push(id);
+        });
 
         // A reload can make previously conflicting local turns eligible to save again.
         for id in restored_papers {
