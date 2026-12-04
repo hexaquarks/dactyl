@@ -8,6 +8,7 @@ mod page_graphics;
 pub mod paper;
 mod paper_files;
 pub mod pdf;
+pub mod projects;
 mod scrollbar;
 pub mod taxonomy;
 pub mod theme;
