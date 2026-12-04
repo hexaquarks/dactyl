@@ -29,11 +29,10 @@ const GROUP_GAP: u16 = 1;
 const BRAND_ROWS: u16 = 2;
 const SUBJECT_INDENT_COLUMNS: usize = 5;
 // Leave room for the three destinations and the first child before adding group headings.
-const MIN_GROUPED_HEIGHT: u16 = GROUP_HEADING_ROWS * 2 + GROUP_GAP + ROOTS.len() as u16 + 1;
-const ROOTS: [Entry; 3] = [
+const MIN_GROUPED_HEIGHT: u16 = GROUP_HEADING_ROWS * 2 + GROUP_GAP + 4;
+const ROOTS: [Entry; 2] = [
     Entry::Leaf(Destination::Saved),
     Entry::Leaf(Destination::Browse),
-    Entry::Following,
 ];
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -48,7 +47,6 @@ pub(super) enum Destination {
 enum Entry {
     Leaf(Destination),
     Following,
-    StarSubjects,
 }
 
 impl Default for Entry {
@@ -67,7 +65,6 @@ pub(super) struct Sidebar {
 
 pub(super) enum Action {
     Navigate(Destination),
-    StarSubjects,
 }
 
 #[derive(Clone, Copy)]
@@ -114,7 +111,7 @@ impl Sidebar {
             KeyCode::Left | KeyCode::Char('h')
                 if matches!(
                     self.selected,
-                    Entry::Following | Entry::StarSubjects | Entry::Leaf(Destination::Followed(_))
+                    Entry::Following | Entry::Leaf(Destination::Followed(_))
                 ) =>
             {
                 self.following_open = false;
@@ -149,10 +146,8 @@ impl Sidebar {
                 self.following_open = !self.following_open;
                 None
             }
-            Entry::StarSubjects if favorites.is_empty() => Some(Action::StarSubjects),
             Entry::Leaf(Destination::Followed(code)) if !favorites.contains(&code) => None,
             Entry::Leaf(destination) => Some(Action::Navigate(destination)),
-            _ => None,
         }
     }
 
@@ -260,16 +255,17 @@ impl Sidebar {
 
     fn entries(&self, favorites: &[&'static str]) -> Vec<Entry> {
         let mut entries = ROOTS.to_vec();
+        if favorites.is_empty() {
+            return entries;
+        }
+
+        entries.push(Entry::Following);
         if self.following_open {
-            if favorites.is_empty() {
-                entries.push(Entry::StarSubjects);
-            } else {
-                entries.extend(
-                    favorites
-                        .iter()
-                        .map(|&code| Entry::Leaf(Destination::Followed(code))),
-                );
-            }
+            entries.extend(
+                favorites
+                    .iter()
+                    .map(|&code| Entry::Leaf(Destination::Followed(code))),
+            );
         }
 
         entries
@@ -304,7 +300,6 @@ impl Entry {
                 vec![destination_line(width, "⌕", label)]
             }
             Self::Following => vec![destination_line(width, disclosure, FOLLOWING_LABEL)],
-            Self::StarSubjects => child_lines("Star subjects", width, height),
             Self::Leaf(Destination::Followed(code)) => {
                 child_lines(&Taxonomy::bundled().subject_label(code), width, height)
             }

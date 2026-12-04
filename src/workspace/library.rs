@@ -8,7 +8,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::PathBuf;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent};
 use ratatui::layout::{Position, Rect};
@@ -28,7 +28,9 @@ use super::pane_sizes::PaneSizes;
 
 pub(super) const TITLE: &str = "Saved papers";
 pub(super) const SAVED_STATUS: &str = "Saved";
+pub(super) const NOTE_MEMBERSHIP_ERROR: &str = "Note saved locally. Retry adding paper to library";
 const WORKER_UNAVAILABLE: &str = "Library worker is unavailable";
+const PDF_AVAILABILITY_INTERVAL: Duration = Duration::from_secs(2);
 
 #[derive(Default)]
 pub(super) struct Dashboard {
@@ -41,6 +43,7 @@ pub(super) struct Dashboard {
     loading: bool,
     refresh_after_load: bool,
     initialized: bool,
+    initial_empty: bool,
     pub(super) pane_save_failed: bool,
     load_error: Option<String>,
     positions: HashMap<PaperId, LocalPosition>,
@@ -48,7 +51,14 @@ pub(super) struct Dashboard {
     removing: HashSet<PaperId>,
     pub(super) removal_error: Option<String>,
     write_errors: HashMap<PaperId, WriteError>,
+    cached_pdf: Option<CachedPdfCheck>,
     chat_checkpoints: HashMap<PaperId, ChatCheckpoint>,
+}
+
+struct CachedPdfCheck {
+    id: PaperId,
+    checked_at: Instant,
+    exists: Option<bool>,
 }
 
 pub(super) enum Action {
@@ -65,11 +75,13 @@ enum Field {
 enum SaveKind {
     Position,
     Metadata,
+    Note,
 }
 
 enum WriteError {
     Save(String),
     Position(String),
+    NoteMembership,
 }
 
 #[derive(Default)]
@@ -353,7 +365,7 @@ impl Dashboard {
                 Reply::PaneSizesSaved(result) => self.pane_save_failed = result.is_err(),
                 Reply::Loaded(result) => self.finish_load(result),
                 Reply::Saved(id, result) => {
-                    self.pending.remove(&id);
+                    let kind = self.pending.remove(&id);
 
                     match result {
                         Ok(record) => {
@@ -362,9 +374,15 @@ impl Dashboard {
                             self.write_errors.remove(&id);
                         }
                         Err(error) => {
-                            let message = format!("Save failed: {error}");
-                            self.write_errors.insert(id, WriteError::Save(message));
+                            self.record_save_failure(id, kind, &error.to_string());
                         }
+                    }
+                }
+                Reply::CachedPdfChecked(id, exists) => {
+                    if let Some(check) = &mut self.cached_pdf
+                        && check.id == id
+                    {
+                        check.exists = Some(exists);
                     }
                 }
                 Reply::Removed(id) => {
@@ -415,6 +433,10 @@ impl Dashboard {
         self.loading
     }
 
+    pub(super) fn take_initial_empty(&mut self) -> bool {
+        std::mem::take(&mut self.initial_empty)
+    }
+
     pub(super) fn is_refreshing(&self) -> bool {
         self.loading && self.initialized
     }
@@ -445,9 +467,16 @@ impl Dashboard {
         self.submit_save(paper, None, SaveKind::Metadata);
     }
 
+    pub(super) fn ensure_saved_from_note(&mut self, paper: Paper) {
+        self.submit_save(paper, None, SaveKind::Note);
+    }
+
     fn submit_save(&mut self, paper: Paper, position: Option<ReadingPosition>, kind: SaveKind) {
         let id = paper.id.clone();
-        if self.pending.contains_key(&id) {
+        if let Some(pending) = self.pending.get_mut(&id) {
+            if kind == SaveKind::Note {
+                *pending = kind;
+            }
             return;
         }
         if let Some(position) = position {
@@ -458,9 +487,27 @@ impl Dashboard {
             self.write_errors.remove(&id);
             self.pending.insert(id, kind);
         } else {
-            let message = format!("Save failed: {WORKER_UNAVAILABLE}");
-            self.write_errors.insert(id, WriteError::Save(message));
+            self.record_save_failure(id, Some(kind), WORKER_UNAVAILABLE);
         }
+    }
+
+    fn record_save_failure(&mut self, id: PaperId, kind: Option<SaveKind>, error: &str) {
+        let failure = if kind == Some(SaveKind::Note) {
+            WriteError::NoteMembership
+        } else {
+            WriteError::Save(format!("Save failed: {error}"))
+        };
+        self.write_errors.insert(id, failure);
+    }
+
+    pub(super) fn note_membership_failed(&self, id: &PaperId) -> bool {
+        matches!(self.write_errors.get(id), Some(WriteError::NoteMembership))
+    }
+
+    pub(super) fn needs_note_membership(&self, id: &PaperId) -> bool {
+        self.saved.position(id).is_none()
+            && !self.removing.contains(id)
+            && !self.note_membership_failed(id)
     }
 
     pub(super) fn can_remove(&self, id: &PaperId) -> bool {
@@ -495,6 +542,11 @@ impl Dashboard {
     fn reconcile_load(&mut self, result: io::Result<SavedPapers>) {
         match result {
             Ok(saved) => {
+                if !self.initialized {
+                    self.initial_empty =
+                        saved.entries().is_empty() && saved.unreadable_records() == 0;
+                }
+
                 self.positions.retain(|id, position| {
                     // A read can finish ahead of a newly queued write. Keep its local
                     // value until the worker acknowledges it and a later read sees disk.
@@ -686,7 +738,49 @@ impl Dashboard {
         }
     }
 
+    pub(super) fn observe_cached_pdf(&mut self, id: &PaperId, path: PathBuf, now: Instant) {
+        let previous = self.cached_pdf.as_ref().filter(|check| &check.id == id);
+        if previous
+            .is_some_and(|check| now.duration_since(check.checked_at) < PDF_AVAILABILITY_INTERVAL)
+        {
+            return;
+        }
+
+        let exists = previous.and_then(|check| check.exists);
+        if self.send(Request::CheckCachedPdf(id.clone(), path)) {
+            self.cached_pdf = Some(CachedPdfCheck {
+                id: id.clone(),
+                checked_at: now,
+                exists,
+            });
+        }
+    }
+
+    pub(super) fn browse_save_status(&self, id: &PaperId) -> Option<&'static str> {
+        let status = self.save_status(id)?;
+        let needs_pdf = self
+            .cached_pdf
+            .as_ref()
+            .is_some_and(|check| &check.id == id && check.exists == Some(false));
+        if status == SAVED_STATUS && needs_pdf {
+            Some("Saved. PDF downloads on open")
+        } else {
+            Some(status)
+        }
+    }
+
+    pub(super) fn membership_error(&self, id: &PaperId) -> Option<&str> {
+        match self.write_errors.get(id) {
+            Some(WriteError::Save(message)) => Some(message),
+            Some(WriteError::NoteMembership) => Some(NOTE_MEMBERSHIP_ERROR),
+            _ => None,
+        }
+    }
+
     pub(super) fn write_error(&self, id: &PaperId) -> Option<&str> {
+        if self.note_membership_failed(id) {
+            return Some(NOTE_MEMBERSHIP_ERROR);
+        }
         if let Some(WriteError::Save(message) | WriteError::Position(message)) =
             self.write_errors.get(id)
         {

@@ -25,7 +25,7 @@ fn launch_displays_the_library_and_dashboard_without_chat() {
 }
 
 #[test]
-fn navigation_highlights_discover_and_enter_opens_the_picker() {
+fn navigation_enter_opens_browse_in_place_of_saved_papers() {
     const TALL_ROWS: u16 = 38;
 
     let mut workspace = Workspace::default();
@@ -37,16 +37,15 @@ fn navigation_highlights_discover_and_enter_opens_the_picker() {
     assert!(navigation.contains("Shortcuts"), "{navigation}");
 
     press(&mut workspace, KeyCode::Enter);
-    let picker = render(&workspace, WIDE_COLUMNS, TALL_ROWS);
-    assert!(picker.contains("Discover"), "{picker}");
-    assert!(picker.contains("Categories"), "{picker}");
-    assert!(picker.contains("Papers"), "{picker}");
-    assert!(picker.contains("Hide tree"), "{picker}");
+    let browse = render(&workspace, WIDE_COLUMNS, TALL_ROWS);
+    assert!(browse.contains("Browse arXiv"), "{browse}");
+    assert!(browse.contains("Subjects"), "{browse}");
+    assert!(browse.contains("Papers"), "{browse}");
+    assert!(browse.contains("Hide tree"), "{browse}");
+    assert!(!browse.contains("No saved papers"), "{browse}");
 
     press(&mut workspace, KeyCode::Esc);
-    let navigation = render(&workspace, WIDE_COLUMNS, TALL_ROWS);
-    assert!(navigation.contains("Browse arXiv"), "{navigation}");
-    assert!(navigation.contains("No saved papers"), "{navigation}");
+    assert_eq!(render(&workspace, WIDE_COLUMNS, TALL_ROWS), browse);
 }
 
 #[test]
@@ -81,7 +80,7 @@ fn shift_tab_reverses_workspace_focus() {
 }
 
 #[test]
-fn three_rows_keep_the_picker_dismissible_and_allow_switching_sides() {
+fn three_rows_allow_switching_browse_sides_and_returning_with_the_tree() {
     const SHORT_ROWS: u16 = 3;
 
     let mut workspace = Workspace::default();
@@ -92,19 +91,20 @@ fn three_rows_keep_the_picker_dismissible_and_allow_switching_sides() {
     press(&mut workspace, KeyCode::Down);
     press(&mut workspace, KeyCode::Enter);
     let categories = render(&workspace, COMPACT_COLUMNS, SHORT_ROWS);
-    assert!(categories.contains("Categories"), "{categories}");
-    assert!(
-        categories.contains("Tab") && categories.contains("Esc"),
-        "{categories}"
-    );
+    assert!(categories.contains("Subjects"), "{categories}");
 
     press(&mut workspace, KeyCode::Tab);
     let papers = render(&workspace, COMPACT_COLUMNS, SHORT_ROWS);
     assert!(papers.contains("Papers"), "{papers}");
 
     press(&mut workspace, KeyCode::Esc);
+    assert_eq!(render(&workspace, COMPACT_COLUMNS, SHORT_ROWS), papers);
+
+    let prefix = KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL);
+    assert_eq!(workspace.handle_key(prefix), ControlFlow::Continue(()));
+    press(&mut workspace, KeyCode::Char('r'));
     let navigation = render(&workspace, COMPACT_COLUMNS, SHORT_ROWS);
-    assert!(navigation.contains("Browse arXiv"), "{navigation}");
+    assert!(navigation.contains("Saved papers"), "{navigation}");
 }
 
 #[test]
@@ -119,7 +119,7 @@ fn key_release_does_not_move_focus() {
 }
 
 #[test]
-fn resizing_the_picker_keeps_its_active_side() {
+fn resizing_browse_keeps_its_active_side() {
     let mut workspace = Workspace::default();
     press(&mut workspace, KeyCode::Down);
     press(&mut workspace, KeyCode::Enter);
@@ -127,7 +127,7 @@ fn resizing_the_picker_keeps_its_active_side() {
 
     let wide = render(&workspace, WIDE_COLUMNS, WIDE_ROWS);
     assert!(
-        wide.contains("Categories") && wide.contains("Papers"),
+        wide.contains("Subjects") && wide.contains("Papers"),
         "{wide}"
     );
 

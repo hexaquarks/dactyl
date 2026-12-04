@@ -19,13 +19,14 @@ pub(super) enum Target {
     Choice(Pane, usize),
     Scroll(Pane),
     Abstract,
+    ShowAbstract,
     Findings,
 }
 
 #[derive(Default)]
 pub(super) struct HitAreas {
     screen: Rect,
-    buttons: [Rect; 3],
+    buttons: [Rect; 4],
     pub(super) categories: Panel,
     pub(super) category_tabs: [(Rect, CategoryList); 2],
     pub(super) stars: Vec<(Rect, usize)>,
@@ -38,7 +39,7 @@ pub(super) struct HitAreas {
 }
 
 impl HitAreas {
-    pub(super) fn reset(&mut self, screen: Rect, buttons: [Rect; 3]) {
+    pub(super) fn reset(&mut self, screen: Rect, buttons: [Rect; 4]) {
         if self.screen != screen {
             self.findings.end_drag();
         }
@@ -113,7 +114,7 @@ impl HitAreas {
         if self.pane_toggle.contains(position) {
             return Some(Target::TogglePane);
         }
-        let [cancel, primary, findings] = self.buttons;
+        let [cancel, primary, findings, abstract_button] = self.buttons;
         if cancel.contains(position) {
             return Some(Target::Cancel);
         }
@@ -122,6 +123,9 @@ impl HitAreas {
         }
         if findings.contains(position) {
             return Some(Target::Findings);
+        }
+        if abstract_button.contains(position) {
+            return Some(Target::ShowAbstract);
         }
 
         if self.global.contains(position) {

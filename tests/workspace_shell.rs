@@ -26,6 +26,7 @@ const WORKER_POLL_INTERVAL: Duration = Duration::from_millis(5);
 fn sidebar_glyphs_keep_labels_aligned_in_normal_and_narrow_layouts() {
     let mut workspace = Workspace::default();
     for (width, height) in [(COLUMNS, ROWS), (COMPACT_COLUMNS, 18)] {
+        prefix(&mut workspace, 'r');
         let sidebar = draw(&workspace, width, height);
         let screen = text(&sidebar);
         assert!(screen.contains("⌂  Saved papers"), "{screen}");
@@ -51,14 +52,13 @@ fn sidebar_glyphs_keep_labels_aligned_in_normal_and_narrow_layouts() {
         };
 
         assert!(workspace.handle_mouse(click, sidebar.area));
-        assert!(text(&draw(&workspace, width, height)).contains("Categories"));
-        press(&mut workspace, KeyCode::Esc);
+        assert!(text(&draw(&workspace, width, height)).contains("Subjects"));
     }
 
+    prefix(&mut workspace, 'r');
     let narrow = text(&draw(&workspace, 12, 15));
-    assert!(narrow.contains("Saved"), "{narrow}");
-    assert!(narrow.contains("Following"), "{narrow}");
     assert!(narrow.contains("Saved  0"), "{narrow}");
+    assert!(!narrow.contains("Following"), "{narrow}");
 }
 
 #[test]
@@ -563,9 +563,10 @@ fn shutdown_retries_the_latest_divider_after_a_temporary_save_failure() {
     // A file where the preferences directory belongs makes the first save fail.
     let blocker = library.join("workspace");
     std::fs::write(&blocker, "").unwrap();
-    let mut workspace = Workspace::with_profile(library.clone(), cache.clone()).unwrap();
+    let mut workspace = offline_workspace(profile.path());
 
     draw(&workspace, COLUMNS, ROWS);
+    prefix(&mut workspace, 'r');
     prefix(&mut workspace, 'L');
     wait_for_worker(&mut workspace, |workspace| {
         text(&draw(workspace, COLUMNS, ROWS)).contains("Could not save pane sizes")
@@ -695,11 +696,13 @@ fn prefix_feedback_and_searchable_help_keep_the_workspace_underneath() {
 
     press(&mut workspace, KeyCode::Esc);
     press(&mut workspace, KeyCode::Esc);
+    assert_eq!(draw(&workspace, COLUMNS, ROWS), initial);
+
     press(&mut workspace, KeyCode::Char('j'));
     press(&mut workspace, KeyCode::Enter);
-    let discover = draw(&workspace, COLUMNS, ROWS);
-    assert!(text(&discover).contains("Categories"));
-    assert_eq!(discover[(COLUMNS - 1, 0)], initial[(COLUMNS - 1, 0)]);
+    let browse = text(&draw(&workspace, COLUMNS, ROWS));
+    assert!(browse.contains("Subjects"), "{browse}");
+    assert!(!browse.contains("No saved papers"), "{browse}");
 }
 
 #[test]
@@ -954,7 +957,7 @@ fn text(buffer: &Buffer) -> String {
 }
 
 #[test]
-fn mouse_focus_divider_and_picker_routing_follow_the_rendered_workspace() {
+fn mouse_focus_divider_and_browse_routing_follow_the_rendered_workspace() {
     let profile = tempfile::tempdir().unwrap();
     let mut workspace = offline_workspace(profile.path());
     prefix(&mut workspace, 'r');
@@ -989,17 +992,25 @@ fn mouse_focus_divider_and_picker_routing_follow_the_rendered_workspace() {
     let resized = draw(&workspace, COLUMNS, ROWS);
     assert_eq!(resized[(CHAT_LEFT + 6, 0)].symbol(), "┌");
 
-    workspace.handle_mouse(click(MouseEventKind::ScrollDown, 6, 7), screen);
-    press(&mut workspace, KeyCode::Enter);
-    let picker = text(&draw(&workspace, COLUMNS, ROWS));
-    assert!(picker.contains("Categories"));
-    workspace.handle_mouse(click(MouseEventKind::Down(MouseButton::Left), 1, 6), screen);
-    assert!(text(&draw(&workspace, COLUMNS, ROWS)).contains("Categories"));
+    prefix(&mut workspace, 'n');
+    let browse = draw(&workspace, COLUMNS, ROWS);
+    assert!(text(&browse).contains("Subjects"));
+
+    click_label(&mut workspace, &browse, "DISCOVER");
+    assert!(text(&draw(&workspace, COLUMNS, ROWS)).contains("Subjects"));
+
     press(&mut workspace, KeyCode::Esc);
-    assert_eq!(
-        draw(&workspace, COLUMNS, ROWS)[(CHAT_LEFT + 6, 0)].symbol(),
-        "┌"
-    );
+    let restored = draw(&workspace, COLUMNS, ROWS);
+    assert_eq!(restored[(CHAT_LEFT + 6, 0)].symbol(), "┌");
+
+    let (column, row) = label_location(&restored, "Saved papers");
+    assert!(workspace.handle_mouse(click(MouseEventKind::ScrollDown, column, row), screen));
+    press(&mut workspace, KeyCode::Enter);
+    let destination = text(&draw(&workspace, COLUMNS, ROWS));
+    assert!(destination.contains("Subjects"), "{destination}");
+
+    press(&mut workspace, KeyCode::Esc);
+    assert_eq!(text(&draw(&workspace, COLUMNS, ROWS)), destination);
 }
 
 #[test]
@@ -1022,7 +1033,7 @@ fn prefix_right_replaces_the_library_with_paper_at_compact_sizes() {
 }
 
 #[test]
-fn prefix_n_opens_discover_and_escape_restores_chat_focus() {
+fn prefix_n_opens_browse_and_escape_restores_chat_focus() {
     for (width, height) in [(128, 38), (58, 28)] {
         let profile = tempfile::tempdir().unwrap();
         let mut workspace = offline_workspace(profile.path());
@@ -1032,11 +1043,9 @@ fn prefix_n_opens_discover_and_escape_restores_chat_focus() {
         let chat = draw(&workspace, width, height);
 
         prefix(&mut workspace, 'n');
-        let discover = text(&draw(&workspace, width, height));
-        assert!(
-            discover.contains("Categories"),
-            "{width}x{height}: {discover}"
-        );
+        let browse = text(&draw(&workspace, width, height));
+        assert!(browse.contains("Subjects"), "{width}x{height}: {browse}");
+        prefix(&mut workspace, 'n');
 
         press(&mut workspace, KeyCode::Esc);
         assert_eq!(draw(&workspace, width, height), chat);
@@ -1045,7 +1054,7 @@ fn prefix_n_opens_discover_and_escape_restores_chat_focus() {
 
 #[test]
 fn browse_replaces_the_reader_and_the_sidebar_can_open_saved_directly() {
-    for (width, height) in [(160, 44), (80, 24)] {
+    for (width, height, compact) in [(160, 44, false), (58, 24, true)] {
         let profile = tempfile::tempdir().unwrap();
         let mut workspace = offline_workspace(profile.path());
         prefix(&mut workspace, 'p');
@@ -1059,7 +1068,10 @@ fn browse_replaces_the_reader_and_the_sidebar_can_open_saved_directly() {
         assert!(!browse.contains("AI Chat | Notes"), "{browse}");
         assert!(!browse.contains("Cancel"), "{browse}");
 
-        prefix(&mut workspace, 'r');
+        press(&mut workspace, KeyCode::Tab);
+        if compact {
+            prefix(&mut workspace, 'r');
+        }
         let tree = draw(&workspace, width, height);
         click_label(&mut workspace, &tree, "Saved papers");
 

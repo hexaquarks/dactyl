@@ -24,7 +24,8 @@ impl Workspace {
 
     pub fn accepts_paste(&self) -> bool {
         // Bracket pastes on Discover lists too, so clipboard text cannot trigger picker shortcuts.
-        self.accepts_provider_paste()
+        self.actions.is_some()
+            || self.accepts_provider_paste()
             || self.discovery_has_focus()
             || self.library_field_has_focus()
             || self.paper_side_has_focus()
@@ -221,7 +222,9 @@ impl Workspace {
 
     fn handle_right_pane_key(&mut self, key: KeyEvent) -> bool {
         if self.notes.visible {
-            self.notes.handle_key(key)
+            let handled = self.notes.handle_key(key);
+            self.ensure_noted_paper();
+            handled
         } else {
             self.handle_assistant_key(key)
         }

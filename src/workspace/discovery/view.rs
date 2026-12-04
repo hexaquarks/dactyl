@@ -89,16 +89,17 @@ pub(in crate::workspace) fn draw(
     thumbnail_visible: bool,
     loading: &PdfLoading,
 ) {
-    let layout = FormLayout::new(area);
     let pane = discovery.visible_pane();
+    let layout = FormLayout::new(area, pane);
     let [categories, papers] = layout.content_areas(pane);
     let split = !categories.is_empty() && !papers.is_empty();
     let (back, action) = button_labels(discovery);
     let has_findings_action = can_show_findings(discovery);
     let mut findings =
         (has_findings_action && discovery.findings.is_none()).then_some("Findings [i]");
-    let mut buttons = layout.button_areas(back, action, has_findings_action);
-    if findings.is_some() && buttons[2].is_empty() {
+    let show_abstract = has_findings_action && discovery.findings.is_none();
+    let mut buttons = layout.button_areas(back, action, has_findings_action, show_abstract);
+    if findings.is_some() && buttons[2].is_empty() && area.height > 3 {
         let width = if papers.width >= MIN_INLINE_FINDINGS_COLUMNS {
             INLINE_FINDINGS_WIDTH
         } else if papers.width >= MIN_SHORT_FINDINGS_COLUMNS {
@@ -175,7 +176,7 @@ fn button_labels(discovery: &Discovery) -> (Option<&'static str>, Option<&'stati
         return (Some("Back"), Some("Apply"));
     }
     let dismiss = if discovery.findings_pending() {
-        Some("Stop")
+        Some("Stop [Esc]")
     } else if discovery.findings.is_some() {
         Some("Back")
     } else {
@@ -1046,7 +1047,9 @@ fn draw_paper_details(frame: &mut Frame, area: Rect, paper: &Paper) -> [Rect; 2]
         MAX_DETAILS_TITLE_ROWS,
     );
     let image_rows = (area.height / 2).min(MAX_THUMBNAIL_ROWS);
-    let [image, caption, _, title_area, abstract_area] = Layout::vertical([
+    let [heading, _, image, caption, _, title_area, abstract_area] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Length(1),
         Constraint::Length(image_rows),
         Constraint::Length(THUMBNAIL_CAPTION_ROWS),
         Constraint::Length(1),
@@ -1054,6 +1057,10 @@ fn draw_paper_details(frame: &mut Frame, area: Rect, paper: &Paper) -> [Rect; 2]
         Constraint::Min(0),
     ])
     .areas(area);
+    frame.render_widget(
+        Line::styled("Preview", theme::muted().add_modifier(Modifier::BOLD)),
+        heading,
+    );
 
     let title = title.into_iter().map(Line::raw).collect::<Vec<_>>();
     frame.render_widget(
@@ -1282,6 +1289,7 @@ const ABSTRACT_HINT: Binding = ("a", "Abstract");
 const OPEN_HINT: Binding = ("Enter", "Open");
 const BROWSE_HINT: Binding = ("j/k", "Browse");
 const CATEGORY_LIST_HINT: Binding = ("v", "Lists");
+const COMPACT_HELP_WIDTH: usize = 56;
 
 fn help_line(discovery: &Discovery, width: usize, split: bool) -> Line<'static> {
     if discovery.abstract_scroll.get().is_some() {
@@ -1328,9 +1336,9 @@ fn help_line(discovery: &Discovery, width: usize, split: bool) -> Line<'static> 
                 && discovery.tree.node(index).kind == Kind::Subject
             {
                 let action = if discovery.tree.is_favorite(index) {
-                    "Unstar"
+                    "Unfollow"
                 } else {
-                    "Star"
+                    "Follow"
                 };
                 secondary.push(("s", action));
             }
@@ -1362,6 +1370,12 @@ fn help_line(discovery: &Discovery, width: usize, split: bool) -> Line<'static> 
         }
     }
 
+    if width <= COMPACT_HELP_WIDTH {
+        if pane == Pane::Papers && has_selected_paper {
+            primary.retain(|binding| *binding != tab);
+        }
+        secondary.truncate(2usize.saturating_sub(primary.len()));
+    }
     let line = fit_shortcuts(&primary, &secondary, width);
     if line.width() > width && primary.contains(&ABSTRACT_HINT) {
         return fit_shortcuts(&[OPEN_HINT, ABSTRACT_HINT, ("Tab", "")], &[], width);

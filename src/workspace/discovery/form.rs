@@ -15,13 +15,16 @@ const SPLIT_GAP: u16 = 3;
 const MIN_SPLIT_WIDTH: u16 = 68;
 const MIN_SPLIT_HEIGHT: u16 = 8;
 const MIN_SPACED_HEADING_HEIGHT: u16 = 12;
-const MIN_HELP_HEIGHT: u16 = 9;
+const MIN_HELP_HEIGHT: u16 = 6;
+const MIN_SUBJECT_HELP_HEIGHT: u16 = 9;
 const MIN_BUTTON_HEIGHT: u16 = 5;
 const BUTTON_GAP: u16 = 2;
 const BUTTON_PADDING: u16 = 4;
-const BACK_WIDTH: u16 = 10;
+const BACK_WIDTH: u16 = 12;
 const FINDINGS_BUTTON_WIDTH: u16 = 15;
 const TOGGLE_WIDTH: u16 = 12;
+const ABSTRACT_WIDTH: u16 = 12;
+const MIN_PADDED_WIDTH: u16 = 24;
 
 pub(super) struct FormLayout {
     pub(super) body: Rect,
@@ -31,14 +34,18 @@ pub(super) struct FormLayout {
 }
 
 impl FormLayout {
-    pub(super) fn new(area: Rect) -> Self {
-        let inner = area.inner(Margin::new(u16::from(area.width > 2), 0));
+    pub(super) fn new(area: Rect, pane: Pane) -> Self {
+        let inner = area.inner(Margin::new(u16::from(area.width >= MIN_PADDED_WIDTH), 0));
+        let min_help_height = match pane {
+            Pane::Categories => MIN_SUBJECT_HELP_HEIGHT,
+            Pane::Papers => MIN_HELP_HEIGHT,
+        };
         let [heading, _, body, buttons, help] = Layout::vertical([
-            Constraint::Length(u16::from(inner.height > 1)),
+            Constraint::Length(u16::from(inner.height > 2)),
             Constraint::Length(u16::from(inner.height >= MIN_SPACED_HEADING_HEIGHT)),
             Constraint::Min(0),
             Constraint::Length(u16::from(inner.height >= MIN_BUTTON_HEIGHT)),
-            Constraint::Length(u16::from(inner.height >= MIN_HELP_HEIGHT)),
+            Constraint::Length(u16::from(inner.height >= min_help_height)),
         ])
         .areas(inner);
 
@@ -89,7 +96,8 @@ impl FormLayout {
         back: Option<&str>,
         action: Option<&str>,
         show_findings: bool,
-    ) -> [Rect; 3] {
+        show_abstract: bool,
+    ) -> [Rect; 4] {
         let row = self.buttons;
         let action_width = action.map_or(0, |label| {
             (label.chars().count() as u16 + BUTTON_PADDING).min(row.width / 2)
@@ -106,7 +114,13 @@ impl FormLayout {
         } else {
             0
         };
-        let findings = if show_findings && available >= back_width + FINDINGS_BUTTON_WIDTH {
+        let abstract_width = if show_abstract && available >= ABSTRACT_WIDTH {
+            ABSTRACT_WIDTH
+        } else {
+            0
+        };
+        let findings_width = abstract_width + back_width + FINDINGS_BUTTON_WIDTH + BUTTON_GAP;
+        let findings = if show_findings && available >= findings_width {
             button_from_right(row, right, FINDINGS_BUTTON_WIDTH)
         } else {
             Rect::default()
@@ -118,17 +132,21 @@ impl FormLayout {
         };
         let back_width = back_width.min(back_edge.saturating_sub(row.x));
         let back = button_from_right(row, back_edge, back_width);
-
-        [back, primary, findings]
+        let abstract_button = Rect {
+            width: abstract_width,
+            ..row
+        };
+        [back, primary, findings, abstract_button]
     }
 
     pub(super) fn draw_buttons(
         frame: &mut Frame,
-        [back, primary, findings]: [Rect; 3],
+        [back, primary, findings, abstract_button]: [Rect; 4],
         back_label: Option<&str>,
         action: Option<&str>,
         findings_label: Option<&str>,
     ) {
+        draw_button(frame, abstract_button, "Abstract [a]", false);
         if let Some(label) = back_label {
             draw_button(frame, back, label, false);
         }

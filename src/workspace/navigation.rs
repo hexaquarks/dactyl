@@ -93,7 +93,15 @@ impl Workspace {
     }
 
     fn show_browse(&mut self, destination: Destination, entry: BrowseEntry) {
-        if entry == BrowseEntry::Shortcut && self.browse.is_some() {
+        if entry == BrowseEntry::Shortcut
+            && let Some(visit) = &mut self.browse
+        {
+            if visit.destination != destination {
+                self.discovery.close_details();
+                self.discovery.open_scope(None);
+                visit.destination = destination;
+                self.destination = destination;
+            }
             self.focus_pane(Focus::Content);
             return;
         }
@@ -102,7 +110,7 @@ impl Workspace {
         }
 
         let behind = self.pane_origin();
-        self.discovery.clear_findings();
+        self.discovery.close_details();
         if entry == BrowseEntry::Destination {
             self.reader_origin = None;
             self.notes.detach();
@@ -113,7 +121,7 @@ impl Workspace {
             Destination::Followed(code) => Some(code),
             Destination::Browse | Destination::Saved => None,
         };
-        self.discovery.select_scope(followed_subject);
+        self.discovery.open_scope(followed_subject);
         self.browse = Some(BrowseVisit {
             destination,
             behind,
@@ -138,7 +146,7 @@ impl Workspace {
 
     pub(super) fn dismiss_browse(&mut self) {
         if let Some(visit) = self.browse.take() {
-            self.discovery.clear_findings();
+            self.discovery.close_details();
             self.restore_panes(visit.behind);
         }
     }
@@ -154,10 +162,6 @@ impl Workspace {
             Action::Navigate(destination @ Destination::Followed(_)) => {
                 self.show_browse(destination, BrowseEntry::Destination);
             }
-            Action::StarSubjects => {
-                self.discovery.show_subjects_to_star();
-                self.show_browse(Destination::Browse, BrowseEntry::Destination);
-            }
         }
     }
 
@@ -167,7 +171,7 @@ impl Workspace {
         }
 
         self.browse = None;
-        self.discovery.clear_findings();
+        self.discovery.close_details();
         self.reader_origin = None;
         self.reset_reader();
         self.destination = Destination::Saved;

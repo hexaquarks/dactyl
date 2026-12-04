@@ -91,7 +91,7 @@ impl Pane {
 
     fn label(self) -> &'static str {
         match self {
-            Self::Categories => "Categories",
+            Self::Categories => "Subjects",
             Self::Papers => "Papers",
         }
     }
@@ -191,11 +191,44 @@ impl Discovery {
         self.tree.favorite_codes().collect()
     }
 
-    pub(super) fn show_subjects_to_star(&mut self) {
-        self.show_category_list(CategoryList::All);
+    pub(super) fn focus_papers(&mut self) {
+        self.pane = Pane::Papers;
     }
 
-    pub(super) fn select_scope(&mut self, scope: Option<&'static str>) {
+    pub(super) fn close_details(&mut self) {
+        self.abstract_scroll.set(None);
+        self.clear_findings();
+    }
+
+    pub(super) fn open_scope(&mut self, scope: Option<&'static str>) {
+        self.select_scope(scope);
+        let Some(code) = scope else {
+            return;
+        };
+
+        self.pane = Pane::Papers;
+        self.input = None;
+        let is_recent_subject = self.subject_code() == Some(code)
+            && self.text.is_empty()
+            && self.feed == Feed::default()
+            && self.publication_window == PublicationWindow::default();
+        if is_recent_subject {
+            return;
+        }
+
+        if let Some(index) = Taxonomy::bundled()
+            .nodes()
+            .iter()
+            .position(|node| node.kind == Kind::Subject && node.code == code)
+        {
+            self.text.clear();
+            self.feed = Feed::default();
+            self.publication_window = PublicationWindow::default();
+            self.choose_subject(index);
+        }
+    }
+
+    fn select_scope(&mut self, scope: Option<&'static str>) {
         if self.scope == scope {
             return;
         }
@@ -209,15 +242,6 @@ impl Discovery {
         let mut initial = Self::default().origin();
         initial.scope = scope;
         self.restore_scope(initial);
-
-        if let Some(code) = scope
-            && let Some(index) = Taxonomy::bundled()
-                .nodes()
-                .iter()
-                .position(|node| node.kind == Kind::Subject && node.code == code)
-        {
-            self.choose_subject(index);
-        }
     }
 
     fn draft_mut(&mut self) -> Option<&mut String> {
@@ -378,6 +402,7 @@ impl Discovery {
                 None
             }
             Target::Findings => self.request_findings(),
+            Target::ShowAbstract => self.handle_results_key(KeyCode::Char('a')),
             Target::Feed => {
                 self.cycle_feed();
                 None

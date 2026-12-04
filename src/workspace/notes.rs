@@ -49,6 +49,7 @@ struct Draft {
     path: PathBuf,
     editor: io::Result<Editor>,
     save: SaveState,
+    nonempty_write: bool,
 }
 
 struct Editor {
@@ -75,6 +76,7 @@ impl Notes {
             path,
             editor,
             save: SaveState::Clean,
+            nonempty_write: false,
         });
     }
 
@@ -207,6 +209,12 @@ impl Notes {
         }
 
         Ok(())
+    }
+
+    pub(super) fn take_nonempty_write(&mut self) -> bool {
+        self.draft
+            .as_mut()
+            .is_some_and(|draft| std::mem::take(&mut draft.nonempty_write))
     }
 
     pub(super) fn recover_failed_draft(&mut self) {
@@ -458,6 +466,7 @@ impl Draft {
             return Err(result);
         }
 
+        self.nonempty_write = !text.trim().is_empty();
         editor.saved_text = Some(text);
         self.save = SaveState::Clean;
         Ok(())

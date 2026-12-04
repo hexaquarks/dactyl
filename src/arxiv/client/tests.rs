@@ -125,10 +125,12 @@ fn a_failed_announcements_request_keeps_both_upstream_errors_visible() {
 
     let screen = render_compact_picker(&workspace);
     assert!(screen.contains("HTTP 403 Forbidden"), "{screen}");
-    assert!(
-        screen.contains("HTTP 503") && screen.contains("Service Unavailable"),
-        "{screen}"
-    );
+    let message = screen
+        .lines()
+        .flat_map(|line| line.trim_matches('"').split_whitespace())
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(message.contains("HTTP 503 Service Unavailable"), "{screen}");
     assert!(screen.contains("Retry"), "{screen}");
     assert!(workspace.selected_paper().is_none());
 }

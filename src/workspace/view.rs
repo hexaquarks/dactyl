@@ -575,6 +575,16 @@ fn status_message(
     }
 
     if workspace.browse.is_some() {
+        if let Some(paper) = workspace.discovery.selected_paper() {
+            if let Some(error) = workspace.dashboard.membership_error(&paper.id) {
+                message.show_error(error.to_owned());
+            } else if let Some(status) = workspace.dashboard.browse_save_status(&paper.id) {
+                message.separate();
+                message
+                    .line
+                    .push_span(Span::styled(status, theme::pane_title(false)));
+            }
+        }
         if workspace.browse_can_go_back() {
             message.add_action(StatusCommand::Key(KeyCode::Esc), "Esc", "Back");
         }
@@ -617,7 +627,13 @@ fn status_message(
     let in_library = workspace.focus.get() == Focus::Navigation
         || (workspace.focus.get() == Focus::Content && workspace.reader.is_none());
     let notes_need_status = !workspace.notes.visible || notes_content(layout.chat).height <= 1;
-    let error = if notes_need_status && let Some(error) = workspace.notes.error() {
+    let failed_note_membership = workspace
+        .reader
+        .as_ref()
+        .is_some_and(|reader| workspace.dashboard.note_membership_failed(&reader.paper.id));
+    let error = if failed_note_membership {
+        Some(super::library::NOTE_MEMBERSHIP_ERROR.into())
+    } else if notes_need_status && let Some(error) = workspace.notes.error() {
         Some(error)
     } else if in_library {
         workspace.dashboard.removal_error.clone().or_else(|| {

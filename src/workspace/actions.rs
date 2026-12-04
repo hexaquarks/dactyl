@@ -31,12 +31,14 @@ pub(super) struct Target {
 #[derive(Clone, Copy)]
 pub(super) enum Command {
     SaveToLibrary,
+    RetryLibraryMembership,
 }
 
 impl Command {
     fn label(self) -> &'static str {
         match self {
             Self::SaveToLibrary => "Save to library",
+            Self::RetryLibraryMembership => "Retry adding paper to library",
         }
     }
 }
@@ -207,6 +209,9 @@ impl Workspace {
     }
 
     pub(super) fn available_actions(&self, paper: &Paper, source: Source) -> Vec<Command> {
+        if self.dashboard.note_membership_failed(&paper.id) {
+            return vec![Command::RetryLibraryMembership];
+        }
         if self.dashboard.save_status(&paper.id).is_some() {
             return Vec::new();
         }
@@ -221,20 +226,21 @@ impl Workspace {
 
     pub(super) fn execute_action(&mut self, command: Command, target: Target) {
         match (command, target.source) {
+            (Command::RetryLibraryMembership, _) => {
+                self.dashboard.ensure_saved_from_note(target.paper);
+            }
             (Command::SaveToLibrary, Source::Browse) => {
                 self.dashboard.ensure_saved(target.paper);
             }
             (
                 Command::SaveToLibrary,
                 Source::ReaderPdf | Source::ReaderNotes | Source::ReaderChat,
-            ) => {
-                if self
-                    .reader
-                    .as_ref()
-                    .is_some_and(|reader| reader.paper.id == target.paper.id)
-                {
-                    self.handle_content_key(KeyCode::Char('s'));
-                }
+            ) if self
+                .reader
+                .as_ref()
+                .is_some_and(|reader| reader.paper.id == target.paper.id) =>
+            {
+                self.handle_content_key(KeyCode::Char('s'));
             }
             _ => {}
         }

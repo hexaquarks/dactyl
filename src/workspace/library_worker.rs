@@ -24,6 +24,7 @@ pub(super) enum Request {
         position: Option<ReadingPosition>,
     },
     Remove(PaperId),
+    CheckCachedPdf(PaperId, PathBuf),
     UpdatePosition(PaperId, ReadingPosition),
     LoadChat(PaperId, usize),
     CheckpointChat(PaperId, Vec<CompletedTurn>),
@@ -35,6 +36,7 @@ pub(super) enum Reply {
     Loaded(io::Result<SavedPapers>),
     PaneSizesSaved(io::Result<()>),
     Saved(PaperId, io::Result<SavedPaper>),
+    CachedPdfChecked(PaperId, bool),
     Removed(PaperId),
     RemovalFailed(PaperId, io::Error, io::Result<SavedPapers>),
     Missing(PaperId),
@@ -108,6 +110,7 @@ fn run(
                 Ok(()) => Reply::Removed(id),
                 Err(error) => Reply::RemovalFailed(id, error, library.load()),
             },
+            Request::CheckCachedPdf(id, path) => Reply::CachedPdfChecked(id, path.is_file()),
             Request::UpdatePosition(id, position) => {
                 match library.update_position_if_saved(&id, position) {
                     Ok(false) => Reply::Missing(id),
