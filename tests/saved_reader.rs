@@ -868,7 +868,7 @@ fn a_saved_refresh_reopens_at_the_other_sessions_latest_position() {
 }
 
 #[test]
-fn refreshing_from_the_tree_does_not_save_an_unchanged_reader_frame() {
+fn refresh_and_resize_do_not_save_without_reader_movement() {
     let profile = TestProfile::new();
     let mut workspace = saved_dashboard(&profile, &["Atlas"]);
     let id = profile.paper("Atlas", 1).id;
@@ -919,6 +919,17 @@ fn refreshing_from_the_tree_does_not_save_an_unchanged_reader_frame() {
     wait_until_screen_at(&mut workspace, wide.width, wide.height, |screen| {
         screen.contains("Page 2 / 3") && screen.contains("Retry")
     });
+    workspace.record_pdf_presentation();
+
+    let compact = Rect::new(0, 0, 110, 32);
+    render_at(&workspace, compact.width, compact.height);
+    let deadline = Instant::now() + WAIT_FOR_WORKER;
+    while workspace.pdf_graphics_pending() {
+        assert!(Instant::now() < deadline, "The resized PDF did not finish");
+        thread::sleep(POLL_INTERVAL);
+        workspace.poll();
+        render_at(&workspace, compact.width, compact.height);
+    }
     workspace.record_pdf_presentation();
     drop(workspace);
 

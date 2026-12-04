@@ -136,6 +136,16 @@ impl PageGraphics {
         self.displayed.as_ref().map(|view| view.position)
     }
 
+    pub(crate) fn displayed_position_for(
+        &self,
+        requested: ReadingPosition,
+    ) -> Option<ReadingPosition> {
+        self.displayed
+            .as_ref()
+            .filter(|view| view.requested_position == requested)
+            .map(|view| view.position)
+    }
+
     pub(crate) fn displayed_percent(&self) -> Option<u16> {
         self.displayed.as_ref().map(|view| view.percent)
     }

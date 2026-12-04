@@ -32,7 +32,7 @@ const SAVED_WITH_ICON: &str = "✓ Saved";
 pub(super) struct Reader {
     pub paper: Paper,
     pub position: ReadingPosition,
-    pub last_presented_position: Option<ReadingPosition>,
+    pub last_presented_request: ReadingPosition,
     state: LoadState,
     toolbar_keys: RefCell<Vec<(Rect, char)>>,
 }
@@ -55,7 +55,7 @@ impl Reader {
             toolbar_keys: RefCell::default(),
             state: LoadState::Loading { downloading: false },
             position: ReadingPosition::default(),
-            last_presented_position: None,
+            last_presented_request: ReadingPosition::default(),
         }
     }
 
@@ -84,6 +84,7 @@ impl Reader {
                     page: resume.page.clamp(1, document.page_count()),
                     ..resume
                 };
+                self.last_presented_request = self.position;
 
                 LoadState::Ready(document)
             }

@@ -175,15 +175,18 @@ impl Workspace {
         let Some(reader) = &mut self.reader else {
             return;
         };
-        let Some(displayed) = self.graphics.get_mut().displayed_position() else {
-            return;
-        };
 
-        // A library refresh can change the saved position while this frame is still on screen.
-        if reader.last_presented_position == Some(displayed) {
+        // A resize can change a displayed row without moving the reader's requested anchor.
+        let requested = reader.position;
+        if requested == reader.last_presented_request {
             return;
         }
-        reader.last_presented_position = Some(displayed);
+
+        // During a cold turn the graphics can still show the last requested page.
+        let Some(displayed) = self.graphics.get_mut().displayed_position_for(requested) else {
+            return;
+        };
+        reader.last_presented_request = requested;
 
         let id = &reader.paper.id;
         if displayed != self.dashboard.position(id) {
