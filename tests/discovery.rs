@@ -1331,6 +1331,12 @@ fn press(workspace: &mut Workspace, key: KeyCode) {
     assert_eq!(flow, ControlFlow::Continue(()));
 }
 
+fn prefix(workspace: &mut Workspace, action: char) {
+    let key = KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL);
+    assert_eq!(workspace.handle_key(key), ControlFlow::Continue(()));
+    press(workspace, KeyCode::Char(action));
+}
+
 fn retry_is_first_in_footer(screen: &str) -> bool {
     screen.lines().any(|line| {
         line.trim_matches('"')
@@ -2248,6 +2254,53 @@ fn following_uses_live_favorites_and_preserves_global_search() {
     let empty = render(&restarted, 55, 18);
     assert!(empty.contains("Star subjects"), "{empty}");
     assert!(!empty.contains("Astrophysics of Galaxies"), "{empty}");
+}
+
+#[test]
+fn switching_between_browse_saved_and_following_preserves_the_general_result() {
+    for (width, height) in [(160, 44), (80, 24)] {
+        let profile = tempfile::tempdir().unwrap();
+        let mut workspace =
+            Workspace::with_profile(profile.path().join("library"), profile.path().join("pdf"))
+                .unwrap();
+        focus_galaxies(&mut workspace);
+        press(&mut workspace, KeyCode::Char('s'));
+        press(&mut workspace, KeyCode::Char('/'));
+        type_text(&mut workspace, "graph search");
+        press(&mut workspace, KeyCode::Enter);
+        let global = workspace.take_discovery_update().unwrap();
+        complete(&mut workspace, global, PAPERS);
+        press(&mut workspace, KeyCode::Down);
+        let selected = workspace.selected_paper().unwrap().id.clone();
+
+        prefix(&mut workspace, 'r');
+        render(&workspace, width, height);
+        press(&mut workspace, KeyCode::End);
+        press(&mut workspace, KeyCode::Enter);
+        press(&mut workspace, KeyCode::Down);
+        press(&mut workspace, KeyCode::Enter);
+        let followed = workspace.take_discovery_update().unwrap();
+        assert_eq!(parameter(&followed, "search_query"), "cat:astro-ph.GA");
+
+        prefix(&mut workspace, 'r');
+        render(&workspace, width, height);
+        press(&mut workspace, KeyCode::Home);
+        press(&mut workspace, KeyCode::Enter);
+        complete(&mut workspace, followed, PAPERS);
+        let saved = render(&workspace, width, height);
+        assert!(saved.contains("Saved papers"), "{saved}");
+        assert!(!saved.contains("graph search"), "{saved}");
+
+        prefix(&mut workspace, 'r');
+        render(&workspace, width, height);
+        press(&mut workspace, KeyCode::Home);
+        press(&mut workspace, KeyCode::Down);
+        press(&mut workspace, KeyCode::Enter);
+        let browse = render(&workspace, width, height);
+        assert!(browse.contains("graph search"), "{browse}");
+        assert_eq!(workspace.selected_paper().unwrap().id, selected);
+        assert!(workspace.take_discovery_update().is_none());
+    }
 }
 
 #[test]

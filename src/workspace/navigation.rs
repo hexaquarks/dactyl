@@ -109,6 +109,11 @@ impl Workspace {
             self.reset_reader();
         }
 
+        let followed_subject = match destination {
+            Destination::Followed(code) => Some(code),
+            Destination::Browse | Destination::Saved => None,
+        };
+        self.discovery.select_scope(followed_subject);
         self.browse = Some(BrowseVisit {
             destination,
             behind,
@@ -146,8 +151,7 @@ impl Workspace {
             Action::Navigate(Destination::Browse) => {
                 self.show_browse(Destination::Browse, BrowseEntry::Destination);
             }
-            Action::Navigate(destination @ Destination::Followed(code)) => {
-                self.discovery.browse_subject(code);
+            Action::Navigate(destination @ Destination::Followed(_)) => {
                 self.show_browse(destination, BrowseEntry::Destination);
             }
             Action::StarSubjects => {
@@ -177,9 +181,7 @@ impl Workspace {
             return;
         }
 
-        let Some(results) = self.discovery.origin() else {
-            return;
-        };
+        let results = self.discovery.origin();
         let mut visit = self.browse.take().expect("Browse produced the paper");
         self.discovery.clear_findings();
         self.discovery.preview.get_mut().hide();

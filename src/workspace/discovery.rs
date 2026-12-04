@@ -8,6 +8,7 @@ pub(super) mod view;
 
 use std::{
     cell::{Cell, RefCell},
+    collections::HashMap,
     path::Path,
     sync::Arc,
     time::Instant,
@@ -32,6 +33,8 @@ use self::{
 
 #[derive(Default)]
 pub(super) struct Discovery {
+    scope: Option<&'static str>,
+    hidden_scopes: HashMap<Option<&'static str>, Origin>,
     tree: SubjectTree,
     pane: Pane,
     subject: Option<usize>,
@@ -57,6 +60,7 @@ pub(super) enum Action {
 }
 
 pub(super) struct Origin {
+    scope: Option<&'static str>,
     tree: tree::Origin,
     pane: Pane,
     subject: Option<usize>,
@@ -64,9 +68,8 @@ pub(super) struct Origin {
     feed: Feed,
     publication_window: PublicationWindow,
     query: Option<Query>,
-    papers: Arc<[Paper]>,
-    announcements: bool,
-    selected: PaperId,
+    results: Results,
+    selected: Option<PaperId>,
     categories_top: usize,
     papers_top: usize,
 }
@@ -99,7 +102,7 @@ enum Input {
     Search(String),
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 enum Results {
     #[default]
     Idle,
@@ -114,17 +117,11 @@ enum Results {
 }
 
 impl Discovery {
-    pub(super) fn origin(&self) -> Option<Origin> {
-        let Results::Loaded {
-            papers,
-            announcements,
-        } = &self.results
-        else {
-            return None;
-        };
+    pub(super) fn origin(&self) -> Origin {
         let hits = self.hits.borrow();
 
-        Some(Origin {
+        Origin {
+            scope: self.scope,
             tree: self.tree.origin(),
             pane: self.pane,
             subject: self.subject,
@@ -132,15 +129,23 @@ impl Discovery {
             feed: self.feed,
             publication_window: self.publication_window,
             query: self.active_query.clone(),
-            papers: papers.clone(),
-            announcements: *announcements,
-            selected: self.selected_paper()?.id.clone(),
+            results: self.results.clone(),
+            selected: self.selected_paper().map(|paper| paper.id.clone()),
             categories_top: hits.categories.scroll.start(),
             papers_top: hits.papers.scroll.start(),
-        })
+        }
     }
 
     pub(super) fn restore(&mut self, origin: Origin) {
+        if self.scope != origin.scope {
+            self.hidden_scopes.insert(self.scope, self.origin());
+            self.hidden_scopes.remove(&origin.scope);
+        }
+        self.restore_scope(origin);
+    }
+
+    fn restore_scope(&mut self, origin: Origin) {
+        self.scope = origin.scope;
         self.tree.restore(origin.tree);
         self.pane = origin.pane;
         self.subject = origin.subject;
@@ -155,20 +160,24 @@ impl Discovery {
         // Ignore any response from a query sent during the detour.
         self.generation += 1;
         self.update = None;
-        self.result_cursor = origin
-            .papers
-            .iter()
-            .position(|paper| paper.id == origin.selected)
-            .unwrap_or_default();
-        self.results = Results::Loaded {
-            papers: origin.papers,
-            announcements: origin.announcements,
+        self.result_cursor = match (&origin.results, origin.selected) {
+            (Results::Loaded { papers, .. }, Some(selected)) => papers
+                .iter()
+                .position(|paper| paper.id == selected)
+                .unwrap_or_default(),
+            _ => 0,
         };
+        self.results = origin.results;
 
         let mut hits = mouse::HitAreas::default();
         hits.categories.scroll = ListScroll::at(origin.categories_top);
         hits.papers.scroll = ListScroll::at(origin.papers_top);
         *self.hits.get_mut() = hits;
+
+        if matches!(self.results, Results::Loading) {
+            // The shared arXiv client only serves the newest request.
+            self.queue_query(true);
+        }
     }
 
     pub(super) fn with_profile(library: &Path) -> Self {
@@ -186,11 +195,26 @@ impl Discovery {
         self.show_category_list(CategoryList::All);
     }
 
-    pub(super) fn browse_subject(&mut self, code: &str) {
-        if let Some(index) = Taxonomy::bundled()
-            .nodes()
-            .iter()
-            .position(|node| node.kind == Kind::Subject && node.code == code)
+    pub(super) fn select_scope(&mut self, scope: Option<&'static str>) {
+        if self.scope == scope {
+            return;
+        }
+
+        self.hidden_scopes.insert(self.scope, self.origin());
+        if let Some(origin) = self.hidden_scopes.remove(&scope) {
+            self.restore_scope(origin);
+            return;
+        }
+
+        let mut initial = Self::default().origin();
+        initial.scope = scope;
+        self.restore_scope(initial);
+
+        if let Some(code) = scope
+            && let Some(index) = Taxonomy::bundled()
+                .nodes()
+                .iter()
+                .position(|node| node.kind == Kind::Subject && node.code == code)
         {
             self.choose_subject(index);
         }
