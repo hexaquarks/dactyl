@@ -1,4 +1,4 @@
-use std::fmt;
+use std::{collections::HashSet, fmt};
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -39,6 +39,17 @@ impl Project {
     pub fn papers(&self) -> &[PaperId] {
         &self.papers
     }
+
+    fn extend_papers(&mut self, papers: impl IntoIterator<Item = PaperId>) -> usize {
+        let initial_count = self.papers.len();
+        for paper in papers {
+            if !self.papers.contains(&paper) {
+                self.papers.push(paper);
+            }
+        }
+
+        self.papers.len() - initial_count
+    }
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -53,9 +64,131 @@ pub enum ProjectError {
     DuplicateName,
     Missing,
     Archived,
+    InvalidRecords,
+}
+
+impl fmt::Display for ProjectError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let message = match self {
+            Self::BlankName => "Enter a project name.",
+            Self::DuplicateName => "Project name already exists.",
+            Self::Missing => "Project is no longer available.",
+            Self::Archived => "Project is archived.",
+            Self::InvalidRecords => "Invalid project records.",
+        };
+        formatter.write_str(message)
+    }
+}
+
+impl std::error::Error for ProjectError {}
+
+#[derive(Debug)]
+pub enum ProjectCommand {
+    Create { name: String, papers: Vec<PaperId> },
+    Rename { id: ProjectId, name: String },
+    Archive(ProjectId),
+    Restore(ProjectId),
+    Add { id: ProjectId, papers: Vec<PaperId> },
+    Remove { id: ProjectId, paper: PaperId },
+}
+
+impl ProjectCommand {
+    /// Check these editions under the research-state write lock before applying the command.
+    pub fn saved_editions(&self) -> &[PaperId] {
+        match self {
+            Self::Create { papers, .. } | Self::Add { papers, .. } => papers,
+            _ => &[],
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ProjectMemberships {
+    pub active: usize,
+    pub archived: usize,
 }
 
 impl Projects {
+    pub fn validate(&self) -> Result<(), ProjectError> {
+        let mut ids = HashSet::new();
+        let mut active_names = HashSet::new();
+
+        for project in &self.records {
+            if !ids.insert(project.id)
+                || project.name.is_empty()
+                || project.name.trim() != project.name
+            {
+                return Err(ProjectError::InvalidRecords);
+            }
+            if !project.archived && !active_names.insert(project.name.to_lowercase()) {
+                return Err(ProjectError::InvalidRecords);
+            }
+
+            let unique_papers: HashSet<_> = project.papers.iter().collect();
+            if unique_papers.len() != project.papers.len() {
+                return Err(ProjectError::InvalidRecords);
+            }
+        }
+
+        Ok(())
+    }
+
+    pub fn apply(&mut self, command: ProjectCommand) -> Result<ProjectId, ProjectError> {
+        let id = match command {
+            ProjectCommand::Create { name, papers } => {
+                return self.create_with_papers(&name, papers);
+            }
+            ProjectCommand::Rename { id, name } => {
+                self.rename(id, &name)?;
+                id
+            }
+            ProjectCommand::Archive(id) => {
+                self.archive(id)?;
+                id
+            }
+            ProjectCommand::Restore(id) => {
+                self.restore(id)?;
+                id
+            }
+            ProjectCommand::Add { id, papers } => {
+                self.add_papers(id, papers)?;
+                id
+            }
+            ProjectCommand::Remove { id, paper } => {
+                self.remove_paper(id, &paper)?;
+                id
+            }
+        };
+        Ok(id)
+    }
+
+    pub fn memberships(&self, paper: &PaperId) -> ProjectMemberships {
+        let mut counts = ProjectMemberships::default();
+        for project in &self.records {
+            if project.papers.contains(paper) {
+                if project.archived {
+                    counts.archived += 1;
+                } else {
+                    counts.active += 1;
+                }
+            }
+        }
+
+        counts
+    }
+
+    /// Remove library membership in every project during coordinated Saved removal.
+    pub fn remove_saved_edition(&mut self, paper: &PaperId) -> bool {
+        let mut changed = false;
+        for project in &mut self.records {
+            let before = project.papers.len();
+            project.papers.retain(|member| member != paper);
+            changed |= before != project.papers.len();
+        }
+
+        changed
+    }
+
     pub fn records(&self) -> &[Project] {
         &self.records
     }
@@ -65,16 +198,25 @@ impl Projects {
     }
 
     pub fn create(&mut self, name: &str) -> Result<ProjectId, ProjectError> {
+        self.create_with_papers(name, [])
+    }
+
+    fn create_with_papers(
+        &mut self,
+        name: &str,
+        papers: impl IntoIterator<Item = PaperId>,
+    ) -> Result<ProjectId, ProjectError> {
         let name = self.validated_name(name, None)?.to_owned();
         let id = ProjectId(Uuid::new_v4());
-
-        self.records.push(Project {
+        let mut project = Project {
             id,
             name,
             archived: false,
             papers: Vec::new(),
-        });
+        };
+        project.extend_papers(papers);
 
+        self.records.push(project);
         Ok(id)
     }
 
@@ -109,16 +251,8 @@ impl Projects {
         papers: impl IntoIterator<Item = PaperId>,
     ) -> Result<usize, ProjectError> {
         let index = self.active_index(id)?;
-        let project_papers = &mut self.records[index].papers;
-        let initial_count = project_papers.len();
 
-        for paper in papers {
-            if !project_papers.contains(&paper) {
-                project_papers.push(paper);
-            }
-        }
-
-        Ok(project_papers.len() - initial_count)
+        Ok(self.records[index].extend_papers(papers))
     }
 
     pub fn remove_paper(&mut self, id: ProjectId, paper: &PaperId) -> Result<bool, ProjectError> {

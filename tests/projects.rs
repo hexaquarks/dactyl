@@ -252,3 +252,77 @@ fn unlink_preserves_the_other_project_and_the_saved_edition_at_page_nine() {
         thread::sleep(READER_POLL_INTERVAL);
     }
 }
+
+#[test]
+fn confirmed_creation_and_add_expose_the_complete_exact_version_selection() {
+    use dactyl::projects::ProjectCommand;
+
+    let v1 = PaperId::new("2611.34934", NonZeroU32::MIN);
+    let v2 = PaperId::new(v1.arxiv_id(), NonZeroU32::new(2).unwrap());
+    let command = ProjectCommand::Create {
+        name: " Agent evaluations ".into(),
+        papers: vec![v1.clone(), v2.clone()],
+    };
+    assert_eq!(command.saved_editions(), &[v1.clone(), v2.clone()]);
+
+    let mut projects = Projects::default();
+    let id = projects.apply(command).unwrap();
+    assert_eq!(projects.get(id).unwrap().name(), "Agent evaluations");
+    assert_eq!(projects.get(id).unwrap().papers(), &[v1, v2]);
+}
+
+#[test]
+fn saved_unlink_counts_and_removes_exact_memberships_even_in_archived_projects() {
+    let v1 = PaperId::new("2611.34934", NonZeroU32::MIN);
+    let v2 = PaperId::new(v1.arxiv_id(), NonZeroU32::new(2).unwrap());
+    let mut projects = Projects::default();
+    let active = projects.create("Agent evaluations").unwrap();
+    let archived = projects.create("Replication").unwrap();
+    projects
+        .add_papers(active, [v1.clone(), v2.clone()])
+        .unwrap();
+    projects.add_papers(archived, [v1.clone()]).unwrap();
+    projects.archive(archived).unwrap();
+
+    let counts = projects.memberships(&v1);
+    assert_eq!(counts.active, 1);
+    assert_eq!(counts.archived, 1);
+    assert!(projects.remove_saved_edition(&v1));
+    assert!(!projects.remove_saved_edition(&v1));
+    assert_eq!(projects.get(active).unwrap().papers(), &[v2]);
+    assert!(projects.get(archived).unwrap().papers().is_empty());
+    assert!(projects.get(archived).unwrap().is_archived());
+}
+
+#[test]
+fn persisted_project_validation_rejects_ambiguous_ids_names_and_memberships() {
+    let mut projects = Projects::default();
+    let active = projects.create("Agent evaluations").unwrap();
+    let archived = projects.create("Replication").unwrap();
+    projects.archive(archived).unwrap();
+    assert!(projects.validate().is_ok());
+
+    let records = serde_json::to_value(&projects).unwrap();
+    let mut duplicate_id = records.clone();
+    duplicate_id[1]["id"] = serde_json::json!(active);
+    let mut duplicate_active_name = records.clone();
+    duplicate_active_name[1]["name"] = serde_json::json!("agent evaluations");
+    duplicate_active_name[1]["archived"] = serde_json::json!(false);
+    let mut invalid_name = records.clone();
+    invalid_name[0]["name"] = serde_json::json!(" Agent evaluations ");
+    let mut duplicate_papers = records;
+    duplicate_papers[0]["papers"] = serde_json::json!([
+        {"arxiv_id": "2611.34934", "version": 1},
+        {"arxiv_id": "2611.34934", "version": 1}
+    ]);
+
+    for malformed in [
+        duplicate_id,
+        duplicate_active_name,
+        invalid_name,
+        duplicate_papers,
+    ] {
+        let loaded: Projects = serde_json::from_value(malformed).unwrap();
+        assert!(loaded.validate().is_err());
+    }
+}
