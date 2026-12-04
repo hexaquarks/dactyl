@@ -439,7 +439,11 @@ impl Dashboard {
 
         self.positions.entry(id.clone()).or_default().latest = position;
 
-        if self.send(Request::Save(paper, position)) {
+        let request = Request::Save {
+            paper,
+            position: Some(position),
+        };
+        if self.send(request) {
             self.write_errors.remove(&id);
             self.pending.insert(id);
         } else {

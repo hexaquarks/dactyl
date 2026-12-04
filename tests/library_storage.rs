@@ -194,6 +194,64 @@ fn concurrent_saves_preserve_all_cross_listed_subjects() {
     assert_eq!(saved.by_subject().len(), WRITERS);
 }
 
+#[test]
+fn two_clients_ensuring_the_same_edition_keep_one_record_and_preserve_resume() {
+    let profile = tempdir().unwrap();
+    let first_client = Library::new(profile.path().to_owned());
+    let second_client = Library::new(profile.path().to_owned());
+    let original = paper(NonZeroU32::MIN, &["astro-ph.GA"]);
+    let mut result_metadata = original.clone();
+    result_metadata.title = "A different title from the feed".into();
+    let ready = Barrier::new(2);
+
+    let inserted_paper = thread::scope(|scope| {
+        let first = scope.spawn(|| {
+            ready.wait();
+            first_client.ensure_saved(original.clone()).unwrap()
+        });
+
+        ready.wait();
+        let second = second_client.ensure_saved(result_metadata.clone()).unwrap();
+        assert_eq!(first.join().unwrap(), second);
+        assert_eq!(second.position, ReadingPosition::default());
+
+        second.paper
+    });
+
+    let resume = ReadingPosition {
+        page: 9,
+        pdf_scroll_row: 6,
+        pdf_scroll_page_rows: 42,
+    };
+    first_client.update_position(&original.id, resume).unwrap();
+    let repeated = second_client.ensure_saved(result_metadata).unwrap();
+
+    assert_eq!(repeated.paper, inserted_paper);
+    assert_eq!(repeated.position, resume);
+
+    let restarted = Library::new(profile.path().to_owned()).load().unwrap();
+    assert_eq!(restarted.entries(), &[repeated]);
+}
+
+#[test]
+fn ensure_saved_leaves_an_unreadable_record_intact_for_recovery() {
+    let profile = tempdir().unwrap();
+    let library = Library::new(profile.path().to_owned());
+    let result = paper(NonZeroU32::MIN, &["astro-ph.GA"]);
+    let path = profile.path().join(format!("{}.json", result.id));
+    let unreadable = b"{incomplete";
+    fs::write(&path, unreadable).unwrap();
+
+    assert!(library.ensure_saved(result.clone()).is_err());
+    assert_eq!(fs::read(&path).unwrap(), unreadable);
+    assert_eq!(library.load().unwrap().unreadable_records(), 1);
+
+    fs::remove_file(path).unwrap();
+    let saved = library.ensure_saved(result.clone()).unwrap();
+    assert_eq!(saved.paper, result);
+    assert_eq!(saved.position, ReadingPosition::default());
+}
+
 fn paper(version: NonZeroU32, categories: &[&str]) -> Paper {
     Paper {
         id: PaperId::new("2501.01234", version),

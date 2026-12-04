@@ -141,11 +141,28 @@ impl Library {
         Ok(saved)
     }
 
-    pub fn save(&self, mut paper: Paper, position: ReadingPosition) -> io::Result<SavedPaper> {
+    pub fn save(&self, paper: Paper, position: ReadingPosition) -> io::Result<SavedPaper> {
+        self.save_record(paper, Some(position))
+    }
+
+    /// Save a missing edition at page one, or return the existing record as stored on disk.
+    pub fn ensure_saved(&self, paper: Paper) -> io::Result<SavedPaper> {
+        self.save_record(paper, None)
+    }
+
+    fn save_record(
+        &self,
+        mut paper: Paper,
+        position: Option<ReadingPosition>,
+    ) -> io::Result<SavedPaper> {
         let path = self.path(&paper.id)?;
         let _lock = self.lock_writes()?;
 
         if let Some(existing) = read_optional_record(&path)? {
+            if position.is_none() {
+                return Ok(existing);
+            }
+
             paper.categories.extend(existing.paper.categories);
             paper.published_at = paper.published_at.or(existing.paper.published_at);
         }
@@ -155,7 +172,10 @@ impl Library {
             .categories
             .retain(|category| unique.insert(category.clone()));
 
-        let record = SavedPaper { paper, position };
+        let record = SavedPaper {
+            paper,
+            position: position.unwrap_or_default(),
+        };
         self.write_record(&path, &record)?;
 
         Ok(record)

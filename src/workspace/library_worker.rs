@@ -18,7 +18,11 @@ pub(super) struct LibraryWorker {
 
 pub(super) enum Request {
     Load,
-    Save(Paper, ReadingPosition),
+    Save {
+        paper: Paper,
+        /// None creates membership while preserving an existing position.
+        position: Option<ReadingPosition>,
+    },
     Remove(PaperId),
     UpdatePosition(PaperId, ReadingPosition),
     LoadChat(PaperId, usize),
@@ -91,9 +95,14 @@ fn run(
     for request in requests {
         let reply = match request {
             Request::Load => Reply::Loaded(library.load()),
-            Request::Save(paper, position) => {
+            Request::Save { paper, position } => {
                 let id = paper.id.clone();
-                Reply::Saved(id, library.save(paper, position))
+                let result = match position {
+                    Some(position) => library.save(paper, position),
+                    None => library.ensure_saved(paper),
+                };
+
+                Reply::Saved(id, result)
             }
             Request::Remove(id) => match library.remove(&id) {
                 Ok(()) => Reply::Removed(id),
@@ -148,4 +157,122 @@ fn checkpoint_chat(
     chats.try_checkpoint(id, turns)?;
 
     Ok(turns.len())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::path::Path;
+    use std::time::Duration;
+
+    use crate::arxiv::parse_feed;
+    use crate::pdf::PdfCache;
+    use crate::workspace::notes::Notes;
+
+    use super::*;
+
+    const REPLY_TIMEOUT: Duration = Duration::from_secs(5);
+
+    #[test]
+    fn worker_saves_result_metadata_without_opening_the_pdf() {
+        let profile = tempfile::tempdir().unwrap();
+        let library_path = profile.path().join("library");
+        let cache = PdfCache::new(profile.path().join("pdfs"));
+        let worker = start_worker(&library_path);
+        let paper = fixture_paper();
+        let pdf_path = cache.cached_path(&paper.id).unwrap();
+
+        let record = save_metadata(&worker, paper.clone()).unwrap();
+        assert_eq!(record.paper, paper);
+        assert_eq!(record.position, ReadingPosition::default());
+        assert!(!pdf_path.parent().unwrap().exists());
+        drop(worker);
+
+        let restarted = Library::new(library_path).load().unwrap();
+        assert_eq!(restarted.entries(), &[record]);
+    }
+
+    #[test]
+    fn retry_after_a_persisted_note_and_failed_membership_keeps_the_note_and_resume() {
+        let profile = tempfile::tempdir().unwrap();
+        let library_path = profile.path().join("library");
+        let pdf_directory = profile.path().join("pdfs");
+        let cache = PdfCache::new(pdf_directory.clone());
+        let worker = start_worker(&library_path);
+        let paper = fixture_paper();
+
+        let pdf_path = cache.cached_path(&paper.id).unwrap();
+        fs::create_dir(&pdf_directory).unwrap();
+        fs::write(
+            &pdf_path,
+            include_bytes!("../../tests/fixtures/physical-pages.pdf"),
+        )
+        .unwrap();
+        let note_path = pdf_path.with_extension("notes.md");
+        let text = "The first fixture note.";
+        let mut notes = Notes::default();
+        notes.visible = true;
+        notes.attach(&pdf_path);
+        assert!(notes.handle_paste(text));
+        notes.flush().unwrap();
+        assert_eq!(fs::read_to_string(&note_path).unwrap(), text);
+
+        // Break only library writes. The real note sidecar stays writable.
+        let lock = library_path.join(".lock");
+        fs::create_dir_all(&lock).unwrap();
+        assert!(save_metadata(&worker, paper.clone()).is_err());
+
+        let other_client = Library::new(library_path);
+        assert!(other_client.load().unwrap().entries().is_empty());
+        let persisted_note = fs::read(&note_path).unwrap();
+        assert_eq!(persisted_note, text.as_bytes());
+
+        fs::remove_dir(lock).unwrap();
+        let resume = ReadingPosition {
+            page: 2,
+            pdf_scroll_row: 3,
+            pdf_scroll_page_rows: 35,
+        };
+        other_client.save(paper.clone(), resume).unwrap();
+
+        let retried = save_metadata(&worker, paper).unwrap();
+        assert_eq!(retried.position, resume);
+        assert_eq!(other_client.load().unwrap().entries(), &[retried]);
+        assert_eq!(fs::read(note_path).unwrap(), persisted_note);
+    }
+
+    fn start_worker(path: &Path) -> LibraryWorker {
+        LibraryWorker::start(
+            Library::new(path.to_owned()),
+            ConversationStorage::new(path),
+            PaneSizes::path(path),
+            PaneSizes::default(),
+        )
+        .unwrap()
+    }
+
+    fn fixture_paper() -> Paper {
+        parse_feed(include_str!("../../tests/fixtures/arxiv/papers.xml"))
+            .unwrap()
+            .remove(0)
+    }
+
+    fn save_metadata(worker: &LibraryWorker, paper: Paper) -> io::Result<SavedPaper> {
+        let expected_id = paper.id.clone();
+        worker
+            .requests
+            .send(Request::Save {
+                paper,
+                position: None,
+            })
+            .unwrap();
+
+        match worker.replies.recv_timeout(REPLY_TIMEOUT).unwrap() {
+            Reply::Saved(id, result) => {
+                assert_eq!(id, expected_id);
+                result
+            }
+            _ => panic!("Expected a save reply"),
+        }
+    }
 }
