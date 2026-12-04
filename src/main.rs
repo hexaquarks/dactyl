@@ -200,6 +200,10 @@ fn update_discovery(workspace: &mut Workspace, arxiv: &Client) -> bool {
 
 fn update_inbox(workspace: &mut Workspace, arxiv: &Client) -> bool {
     let mut changed = false;
+    while let Some(request) = workspace.take_inbox_cancellation() {
+        let _ = arxiv.cancel_coverage(request);
+    }
+
     while let Some(request) = workspace.take_inbox_request() {
         if let Err(error) = arxiv.submit_coverage(request.clone()) {
             changed |= workspace.finish_inbox_coverage(CoverageCompletion {

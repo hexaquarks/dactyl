@@ -77,6 +77,12 @@ impl Client {
             .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "arXiv worker has stopped"))
     }
 
+    pub fn cancel_coverage(&self, request: CoverageRequest) -> io::Result<()> {
+        self.updates
+            .send(Work::CancelCoverage(request))
+            .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "arXiv worker has stopped"))
+    }
+
     pub fn try_coverage_completion(&self) -> Option<CoverageCompletion> {
         self.coverage_completions.try_recv().ok()
     }
@@ -123,6 +129,7 @@ impl Client {
 enum Work {
     Discover(Request),
     Coverage(CoverageRequest),
+    CancelCoverage(CoverageRequest),
 }
 
 struct Outgoing {
@@ -170,6 +177,10 @@ impl WorkQueue {
                 {
                     self.coverage.push_back(CoverageJob::new(request));
                 }
+            }
+            Work::CancelCoverage(request) => {
+                self.coverage
+                    .retain(|job| !job.request.same_check(&request));
             }
         }
     }
@@ -226,9 +237,13 @@ fn run(
             {
                 return;
             }
-        } else if let Some(completion) =
-            check_coverage(&mut queue, &http, &endpoint, &mut last_start)
-            && outgoing.coverage.send(completion).is_err()
+        } else if let Some(completion) = check_coverage(
+            &mut queue,
+            &http,
+            &endpoint,
+            &announcements,
+            &mut last_start,
+        ) && outgoing.coverage.send(completion).is_err()
         {
             return;
         }
@@ -271,47 +286,80 @@ fn check_coverage(
     queue: &mut WorkQueue,
     http: &Result<HttpClient, reqwest::Error>,
     endpoint: &Url,
+    announcements: &Url,
     last_start: &mut Option<Instant>,
 ) -> Option<CoverageCompletion> {
     let job = queue.coverage.front_mut()?;
+    let request = job.request.clone();
     let result = match http {
-        Ok(http) => fetch_coverage_page(http, job, endpoint, last_start),
+        Ok(http) => fetch_coverage_page(http, job, endpoint, announcements, last_start),
         Err(error) => Some(CoverageResult::Failed(format!(
             "Could not initialize coverage HTTP client: {error}"
         ))),
-    }?;
+    };
 
-    // Coalesce duplicates that arrived during the final blocking HTTP call.
+    // Take cancellation and duplicate updates that arrived during the blocking page.
     if queue.read_updates(Duration::ZERO, false) {
         return None;
     }
 
-    let job = queue
+    let index = queue
         .coverage
-        .pop_front()
-        .expect("coverage job is still queued");
-    Some(CoverageCompletion {
-        request: job.request,
-        result,
-    })
+        .iter()
+        .position(|job| job.request.same_check(&request))?;
+    if let Some(result) = result {
+        queue.coverage.remove(index);
+        Some(CoverageCompletion { request, result })
+    } else {
+        // A long catch-up shares the worker with other followed subjects.
+        let job = queue
+            .coverage
+            .remove(index)
+            .expect("active coverage is still queued");
+        queue.coverage.push_back(job);
+        None
+    }
 }
 
 fn fetch_coverage_page(
     http: &HttpClient,
     job: &mut CoverageJob,
     endpoint: &Url,
+    announcements: &Url,
     last_start: &mut Option<Instant>,
 ) -> Option<CoverageResult> {
+    if job.daily_fallback {
+        let url = announcement_url(announcements, job.request.subject());
+        let reason = match legacy_request(http, url, last_start, announcements::parse_feed) {
+            Ok(_) => "Only daily announcements are available".into(),
+            Err(error) => format!(
+                "Full search unavailable. Daily announcements failed ({})",
+                error.message()
+            ),
+        };
+        return Some(CoverageResult::Limited { reason });
+    }
+
     match legacy_request(http, job.url(endpoint), last_start, parse_search_page) {
         Ok(page) => job.accept_page(page),
-        Err(FetchError::Http(StatusCode::FORBIDDEN)) => Some(CoverageResult::Limited {
-            reason: "Full arXiv search is unavailable".into(),
-        }),
+        Err(FetchError::Http(StatusCode::FORBIDDEN)) => {
+            job.daily_fallback = true;
+            None
+        }
         Err(FetchError::Feed(error @ FeedError::Incomplete(_))) => Some(CoverageResult::Limited {
             reason: error.to_string(),
         }),
+        Err(FetchError::Connection(message)) => Some(CoverageResult::Offline(message)),
         Err(error) => Some(CoverageResult::Failed(error.message())),
     }
+}
+
+fn announcement_url(endpoint: &Url, category: &str) -> Url {
+    let mut url = endpoint.clone();
+    url.path_segments_mut()
+        .expect("arXiv announcement URL has a path")
+        .push(category);
+    url
 }
 
 fn build_http() -> Result<HttpClient, reqwest::Error> {
@@ -398,10 +446,7 @@ fn discover_recent(
         return Err(search_error.message());
     };
 
-    let mut url = announcements.clone();
-    url.path_segments_mut()
-        .expect("arXiv announcement URL has a path")
-        .push(category);
+    let url = announcement_url(announcements, category);
 
     if superseded(until_next_request(*last_start)) {
         return Ok(None);
@@ -423,6 +468,7 @@ fn discover_recent(
 enum FetchError {
     Http(StatusCode),
     Feed(FeedError),
+    Connection(String),
     Other(String),
 }
 
@@ -431,7 +477,7 @@ impl FetchError {
         match self {
             Self::Http(status) => format!("arXiv returned HTTP {status}"),
             Self::Feed(error) => error.to_string(),
-            Self::Other(message) => message,
+            Self::Connection(message) | Self::Other(message) => message,
         }
     }
 }
@@ -445,7 +491,13 @@ fn legacy_request<T>(
 ) -> Result<T, FetchError> {
     *last_start = Some(Instant::now());
     let response = http.get(url).send().map_err(|error| {
-        FetchError::Other(format!("Could not request arXiv: {}", error.without_url()))
+        let unreachable = error.is_connect();
+        let message = format!("Could not request arXiv: {}", error.without_url());
+        if unreachable {
+            FetchError::Connection(message)
+        } else {
+            FetchError::Other(message)
+        }
     })?;
 
     let status = response.status();

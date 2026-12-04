@@ -61,6 +61,7 @@ impl InboxEvent {
 pub enum RefreshStatus {
     Complete,
     Limited(String),
+    Offline(String),
     Failed(String),
     Stale,
 }
@@ -183,6 +184,7 @@ impl InboxState {
         let papers = match result {
             CoverageResult::Complete(papers) => papers,
             CoverageResult::Limited { reason } => return RefreshStatus::Limited(reason),
+            CoverageResult::Offline(reason) => return RefreshStatus::Offline(reason),
             CoverageResult::Failed(reason) => return RefreshStatus::Failed(reason),
         };
 

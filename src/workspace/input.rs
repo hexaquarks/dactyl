@@ -639,9 +639,7 @@ impl Workspace {
             self.focus_pane(Focus::Content);
         }
 
-        let before_follows = self.discovery.favorite_subjects();
         let (redraw, action) = self.discovery.handle_mouse(mouse, screen);
-        self.observe_follow_changes(&before_follows);
         self.apply_discovery_action(action);
         redraw
     }

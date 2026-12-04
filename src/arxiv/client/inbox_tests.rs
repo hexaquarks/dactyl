@@ -297,3 +297,107 @@ fn timestamp(value: &str) -> OffsetDateTime {
 fn assert_spacing(first: Instant, next: Instant) {
     assert!(next.duration_since(first) >= MIN_REQUEST_INTERVAL - Duration::from_millis(100));
 }
+
+#[test]
+fn inbox_daily_announcements_are_limited_and_do_not_seed_a_baseline() {
+    static RATE_LIMIT: Mutex<Option<Instant>> = Mutex::new(None);
+    let (endpoint, requests) = serve([
+        ("403 Forbidden", super::FORBIDDEN),
+        ("200 OK", super::ANNOUNCEMENTS),
+    ]);
+    let client = spawn_client(endpoint.clone(), endpoint, &RATE_LIMIT).unwrap();
+    let mut inbox = InboxState::default();
+    let followed_at = timestamp("2026-11-30T12:00:00Z");
+    let through = timestamp("2026-12-01T12:00:00Z");
+    inbox.follow("eess.AS", followed_at);
+
+    let refresh = inbox.refresh_request("eess.AS", through).unwrap();
+    client.submit_coverage(refresh).unwrap();
+
+    let (search, search_start) = requests.recv_timeout(FIXTURE_TIMEOUT).unwrap();
+    let (fallback, fallback_start) = requests.recv_timeout(FIXTURE_TIMEOUT).unwrap();
+    assert!(search.starts_with("GET /api/query?"));
+    assert_eq!(fallback, "GET /atom/eess.AS HTTP/1.1\r\n");
+    assert_spacing(search_start, fallback_start);
+
+    let completion = client
+        .coverage_completions
+        .recv_timeout(FIXTURE_TIMEOUT)
+        .unwrap();
+    let status = inbox.apply(completion, through);
+    assert_eq!(
+        status,
+        RefreshStatus::Limited("Only daily announcements are available".into())
+    );
+    assert_eq!(inbox.checkpoint("eess.AS"), None);
+    assert!(inbox.events().is_empty());
+}
+
+#[test]
+fn unfollowing_during_a_held_page_skips_the_remaining_pages() {
+    static RATE_LIMIT: Mutex<Option<Instant>> = Mutex::new(None);
+    let (release, hold) = mpsc::channel();
+    let (endpoint, requests) = serve_before_response(
+        [
+            ("200 OK", inbox_page(0, 31, 100..125)),
+            ("200 OK", inbox_page(0, 0, 100..100)),
+        ],
+        move || hold.recv_timeout(FIXTURE_TIMEOUT).unwrap(),
+    );
+    let client = spawn_client(endpoint.clone(), endpoint, &RATE_LIMIT).unwrap();
+    let mut inbox = InboxState::default();
+    let followed = timestamp("2026-10-01T12:00:30Z");
+    let through = timestamp("2026-10-02T18:00:42Z");
+    inbox.follow("cs.AI", followed);
+    inbox.follow("cs.CL", followed);
+
+    let old = inbox.refresh_request("cs.AI", through).unwrap();
+    client.submit_coverage(old.clone()).unwrap();
+    let (request, _) = requests.recv_timeout(FIXTURE_TIMEOUT).unwrap();
+    assert!(request.contains("cat%3Acs.AI"));
+
+    client.cancel_coverage(old).unwrap();
+    client
+        .submit_coverage(inbox.refresh_request("cs.CL", through).unwrap())
+        .unwrap();
+    release.send(()).unwrap();
+
+    let (request, _) = requests.recv_timeout(FIXTURE_TIMEOUT).unwrap();
+    assert!(request.contains("cat%3Acs.CL"), "{request}");
+    release.send(()).unwrap();
+    let completion = client
+        .coverage_completions
+        .recv_timeout(FIXTURE_TIMEOUT)
+        .unwrap();
+    assert_eq!(completion.request.subject(), "cs.CL");
+    assert!(matches!(completion.result, CoverageResult::Complete(papers) if papers.is_empty()));
+}
+
+#[test]
+fn an_unreachable_metadata_endpoint_reports_offline_coverage() {
+    static RATE_LIMIT: Mutex<Option<Instant>> = Mutex::new(None);
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let endpoint = Url::parse(&format!(
+        "http://{}/api/query",
+        listener.local_addr().unwrap()
+    ))
+    .unwrap();
+    drop(listener);
+
+    let client = spawn_client(endpoint.clone(), endpoint, &RATE_LIMIT).unwrap();
+    let mut inbox = InboxState::default();
+    let followed = timestamp("2026-10-01T12:00:30Z");
+    let through = timestamp("2026-10-02T18:00:42Z");
+    inbox.follow("cs.AI", followed);
+
+    client
+        .submit_coverage(inbox.refresh_request("cs.AI", through).unwrap())
+        .unwrap();
+
+    let completion = client
+        .coverage_completions
+        .recv_timeout(FIXTURE_TIMEOUT)
+        .unwrap();
+    assert!(matches!(completion.result, CoverageResult::Offline(_)));
+    assert_eq!(inbox.checkpoint("cs.AI"), None);
+}

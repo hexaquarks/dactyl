@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, BTreeSet, VecDeque},
+    collections::{BTreeMap, VecDeque},
     io,
     path::Path,
     sync::mpsc,
@@ -8,9 +8,16 @@ use std::{
 
 use time::{Duration, OffsetDateTime, UtcOffset};
 
-use crate::arxiv::{CoverageCompletion, CoverageRequest, CoverageResult};
+use crate::{
+    arxiv::{CoverageCompletion, CoverageRequest, CoverageResult},
+    workspace::discovery::favorites::Membership,
+};
 
-use super::{EventId, InboxState, RefreshStatus, store::InboxStore, view::InboxView};
+use super::{
+    EventId, Follow, InboxState, RefreshStatus,
+    store::InboxStore,
+    view::{BROWSE_CURRENT, InboxView, Status},
+};
 
 const STALE_AFTER: Duration = Duration::minutes(15);
 
@@ -20,10 +27,12 @@ pub(in crate::workspace) struct Inbox {
     pub view: InboxView,
     worker: Option<Worker>,
     loading: bool,
-    refresh_pending: bool,
+    refresh_pending: Option<bool>,
+    refresh_after_pending: bool,
     imported: bool,
     batch_total: usize,
     outgoing: VecDeque<CoverageRequest>,
+    canceled: VecDeque<CoverageRequest>,
     running: BTreeMap<String, CoverageRequest>,
     problems: BTreeMap<String, RefreshStatus>,
     storage_error: Option<String>,
@@ -32,15 +41,9 @@ pub(in crate::workspace) struct Inbox {
 
 #[derive(Clone)]
 enum Edit {
-    Follow {
-        subject: String,
-        following: bool,
-        at: OffsetDateTime,
-    },
-    Mark {
-        id: EventId,
-        read: bool,
-    },
+    Follow(String),
+    Mark { id: EventId, read: bool },
+    Toggle(EventId),
 }
 
 enum Work {
@@ -80,7 +83,11 @@ impl Inbox {
     }
 
     pub fn refresh(&mut self, force: bool) {
-        if self.refresh_pending || self.worker.is_none() {
+        if let Some(pending_force) = self.refresh_pending {
+            self.refresh_after_pending |= force && !pending_force;
+            return;
+        }
+        if self.worker.is_none() {
             return;
         }
 
@@ -91,19 +98,19 @@ impl Inbox {
         }
 
         let at = OffsetDateTime::now_utc();
-        self.refresh_pending = self.submit(Work::Refresh { at, force });
+        self.refresh_pending = self.submit(Work::Refresh { at, force }).then_some(force);
     }
 
-    pub fn following_changed(&mut self, subject: String, following: bool, at: OffsetDateTime) {
-        self.submit_edit(Edit::Follow {
-            subject,
-            following,
-            at,
-        });
+    pub fn following_changed(&mut self, subject: String) {
+        self.submit_edit(Edit::Follow(subject));
     }
 
     pub fn mark(&mut self, id: EventId, read: bool) {
         self.submit_edit(Edit::Mark { id, read });
+    }
+
+    pub fn toggle_read(&mut self, id: EventId) {
+        self.submit_edit(Edit::Toggle(id));
     }
 
     fn submit_edit(&mut self, edit: Edit) {
@@ -129,6 +136,10 @@ impl Inbox {
         self.outgoing.pop_front()
     }
 
+    pub fn take_cancellation(&mut self) -> Option<CoverageRequest> {
+        self.canceled.pop_front()
+    }
+
     pub fn finish(&mut self, completion: CoverageCompletion) -> bool {
         if !self.is_running(&completion.request) {
             return false;
@@ -149,6 +160,9 @@ impl Inbox {
                 }
                 CoverageResult::Failed(reason) => {
                     self.complete_request(&request, RefreshStatus::Failed(reason))
+                }
+                CoverageResult::Offline(reason) => {
+                    self.complete_request(&request, RefreshStatus::Offline(reason))
                 }
                 CoverageResult::Complete(_) => {
                     unreachable!("complete coverage is persisted in the worker")
@@ -183,7 +197,7 @@ impl Inbox {
                 }
             }
             Reply::Refreshed { at, force, data } => {
-                self.refresh_pending = false;
+                self.refresh_pending = None;
                 match data {
                     Ok((state, imported)) => {
                         self.imported |= imported;
@@ -192,6 +206,9 @@ impl Inbox {
                     }
                     Err(error) => self.report_storage(error),
                 }
+                if std::mem::take(&mut self.refresh_after_pending) {
+                    self.refresh(true);
+                }
             }
             Reply::Edited { edit, data } => self.finish_edit(edit, data),
             Reply::Applied { request, data } => match data {
@@ -199,10 +216,11 @@ impl Inbox {
                     self.complete_request(&request, status);
                     self.replace_state(state);
                 }
-                Err(error) => {
+                Err(error) if self.is_running(&request) => {
                     self.running.remove(request.subject());
                     self.report_storage(error);
                 }
+                Err(_) => {}
             },
         }
     }
@@ -212,18 +230,13 @@ impl Inbox {
             Ok((state, ())) => {
                 self.retriable_edits
                     .retain(|failed| !failed.same_record(&edit));
-                if matches!(edit, Edit::Mark { .. }) {
+                if matches!(edit, Edit::Mark { .. } | Edit::Toggle(_)) {
                     self.view.after_read(&state);
                 }
                 self.replace_state(state);
 
-                if let Edit::Follow {
-                    subject,
-                    following: true,
-                    at,
-                } = edit
-                {
-                    self.queue_subject(&subject, at);
+                if let Edit::Follow(subject) = edit {
+                    self.queue_subject(&subject, OffsetDateTime::now_utc());
                 }
             }
             Err(error) => {
@@ -234,7 +247,13 @@ impl Inbox {
     }
 
     fn replace_state(&mut self, state: InboxState) {
-        self.running.retain(|_, request| state.is_current(request));
+        self.running.retain(|_, request| {
+            let current = state.is_current(request);
+            if !current {
+                self.canceled.push_back(request.clone());
+            }
+            current
+        });
         self.outgoing.retain(|request| state.is_current(request));
         self.problems
             .retain(|subject, _| state.follows.contains_key(subject));
@@ -314,9 +333,12 @@ impl Inbox {
         self.storage_error = Some(format!("Inbox storage: {error}"));
     }
 
-    pub fn status(&self) -> Vec<String> {
+    pub fn status(&self) -> Status {
         if self.loading {
-            return vec!["Loading inbox…".into()];
+            return Status {
+                lines: vec!["Loading inbox…".into()],
+                ..Status::default()
+            };
         }
 
         let mut status = Vec::new();
@@ -332,54 +354,69 @@ impl Inbox {
             ));
         }
 
-        if let Some((subject, problem)) = self.problems.first_key_value() {
-            let (kind, reason) = match problem {
-                RefreshStatus::Limited(reason) => ("Limited coverage", reason),
-                RefreshStatus::Failed(reason) => ("Check failed", reason),
-                _ => unreachable!("only failures are kept as problems"),
-            };
-            status.push(format!("{kind} for {subject}. {reason}"));
-        }
-
         let pending = self
             .state
             .follows
             .values()
             .any(|follow| follow.checkpoint.is_none());
-        if pending && self.running.is_empty() {
-            status.push("Waiting for first check".into());
+        if pending {
+            let message = if self.running.is_empty() {
+                "Waiting for first check"
+            } else {
+                "First check pending"
+            };
+            status.push(message.into());
         }
+
+        for (subject, problem) in &self.problems {
+            let (kind, reason) = match problem {
+                RefreshStatus::Limited(reason) => ("Limited coverage", reason),
+                RefreshStatus::Failed(reason) => ("Check failed", reason),
+                RefreshStatus::Offline(reason) if self.state.events().is_empty() => {
+                    ("Offline", reason)
+                }
+                RefreshStatus::Offline(reason) => ("Offline, showing cached papers", reason),
+                _ => unreachable!("only failures are kept as problems"),
+            };
+            status.push(format!("{kind} for {subject}. {reason}"));
+        }
+
         if self.imported {
             status.push("Existing follows are tracked from this check".into());
         }
 
-        if let Some(last) = self
+        let last_success = if let Some(last) = self
             .state
             .follows
             .values()
             .filter_map(|follow| follow.checkpoint)
             .max()
         {
-            let checked = date_and_minute(last);
-            if status.is_empty()
-                && let Some(since) = self
-                    .state
-                    .follows
-                    .values()
-                    .map(|follow| follow.followed_at)
-                    .min()
+            if let Some(since) = self
+                .state
+                .follows
+                .values()
+                .filter(|follow| follow.checkpoint.is_some())
+                .map(|follow| follow.followed_at)
+                .min()
             {
                 status.push(format!(
-                    "Following since {}. Browse current papers",
+                    "Following since {}. {BROWSE_CURRENT}",
                     date_and_minute(since)
                 ));
             }
-            status.push(format!("Last success {checked}"));
-        } else if self.state.follows.is_empty() && status.is_empty() {
-            status.push("No followed subjects".into());
-        }
+            Some(format!("Last success {}", date_and_minute(last)))
+        } else {
+            if self.state.follows.is_empty() && status.is_empty() {
+                status.push("No followed subjects".into());
+            }
+            None
+        };
 
-        status
+        Status {
+            lines: status,
+            last_success,
+        }
     }
 }
 
@@ -393,27 +430,8 @@ impl Edit {
     fn same_record(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Mark { id, .. }, Self::Mark { id: next, .. }) => id == next,
-            (Self::Follow { subject, .. }, Self::Follow { subject: next, .. }) => subject == next,
+            (Self::Follow(subject), Self::Follow(next)) => subject == next,
             _ => false,
-        }
-    }
-
-    fn apply(&self, state: &mut InboxState) {
-        match self {
-            Self::Follow {
-                subject,
-                following,
-                at,
-            } => {
-                if *following {
-                    state.follow(subject, *at);
-                } else {
-                    state.unfollow(subject);
-                }
-            }
-            Self::Mark { id, read } => {
-                state.set_read(id, *read);
-            }
         }
     }
 }
@@ -469,28 +487,67 @@ fn handle_work(store: &InboxStore, work: Work) -> Reply {
     match work {
         Work::Load => Reply::Loaded(store.load()),
         Work::Refresh { at, force } => {
-            let data = store
-                .followed_subjects()
-                .and_then(|codes| store.update(|state| sync_follows(state, &codes, at)));
+            let data = store.update_with_following(|state, membership| {
+                sync_follows(state, membership, Some(at))
+            });
             Reply::Refreshed { at, force, data }
         }
         Work::Edit(edit) => {
-            let data = store.update(|state| edit.apply(state));
+            let data = match &edit {
+                Edit::Follow(_) => store.update_with_following(|state, membership| {
+                    sync_follows(state, membership, None);
+                }),
+                Edit::Mark { id, read } => store.update(|state| {
+                    state.set_read(id, *read);
+                }),
+                Edit::Toggle(id) => store.update(|state| {
+                    if let Some(event) = state.event(id) {
+                        let read = !event.is_read();
+                        state.set_read(id, read);
+                    }
+                }),
+            };
             Reply::Edited { edit, data }
         }
         Work::Apply(completion, observed_at) => {
             let request = completion.request.clone();
-            let data = store.update(|state| state.apply(completion, observed_at));
+            let data = store.update_with_following(|state, membership| {
+                sync_follows(state, membership, None);
+                state.apply(completion, observed_at)
+            });
             Reply::Applied { request, data }
         }
     }
 }
 
-fn sync_follows(state: &mut InboxState, codes: &BTreeSet<String>, at: OffsetDateTime) -> bool {
-    state.follows.retain(|subject, _| codes.contains(subject));
+fn sync_follows(
+    state: &mut InboxState,
+    membership: &Membership,
+    track_legacy_at: Option<OffsetDateTime>,
+) -> bool {
+    state
+        .follows
+        .retain(|subject, _| membership.contains_key(subject));
     let mut imported = false;
-    for code in codes {
-        if !state.follows.contains_key(code) {
+    for (code, stamp) in membership {
+        if let Some(stamp) = stamp {
+            let stamp_changed = state
+                .follows
+                .get(code)
+                .is_none_or(|follow| follow.id != stamp.id);
+            if stamp_changed {
+                state.follows.insert(
+                    code.clone(),
+                    Follow {
+                        id: stamp.id,
+                        followed_at: stamp.at,
+                        checkpoint: None,
+                    },
+                );
+            }
+        } else if let Some(at) = track_legacy_at
+            && !state.follows.contains_key(code)
+        {
             state.follow(code, at);
             imported = true;
         }

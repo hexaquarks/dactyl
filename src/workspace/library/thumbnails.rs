@@ -29,6 +29,7 @@ struct Key {
     id: PaperId,
     revision: PdfRevision,
     bounds: Size,
+    stored_only: bool,
 }
 
 pub(super) enum Status {
@@ -78,6 +79,37 @@ impl Thumbnails {
     }
 
     pub(super) fn draw(&mut self, frame: &mut Frame, bounds: Rect, id: &PaperId) -> Status {
+        self.draw_thumbnail(frame, bounds, id, false)
+    }
+
+    pub(in crate::workspace) fn has_stored(&self, id: &PaperId) -> bool {
+        let Some(pdfs) = &self.pdfs else {
+            return false;
+        };
+        let ready = pdfs
+            .cached_path(id)
+            .and_then(|path| PdfRevision::read(&path))
+            .and_then(|revision| pdfs.thumbnail_path(id, revision.bytes));
+
+        ready.is_ok_and(|path| path.is_file())
+    }
+
+    pub(in crate::workspace) fn draw_stored(
+        &mut self,
+        frame: &mut Frame,
+        bounds: Rect,
+        id: &PaperId,
+    ) {
+        self.draw_thumbnail(frame, bounds, id, true);
+    }
+
+    fn draw_thumbnail(
+        &mut self,
+        frame: &mut Frame,
+        bounds: Rect,
+        id: &PaperId,
+        stored_only: bool,
+    ) -> Status {
         let Some(pdfs) = &self.pdfs else {
             return Status::Unavailable;
         };
@@ -102,6 +134,7 @@ impl Thumbnails {
                 id: id.clone(),
                 revision,
                 bounds: bounds.as_size(),
+                stored_only,
             });
         self.visible.push(key.clone());
 
@@ -276,5 +309,9 @@ fn load_thumbnail(
     let pdf = pdfs.cached_path(&key.id)?;
     let image = pdfs.thumbnail_path(&key.id, key.revision.bytes)?;
 
-    renderer.render_cached(&pdf, &image, key.revision, key.bounds, cancelled)
+    if key.stored_only {
+        renderer.render_existing(&pdf, &image, key.revision, key.bounds, cancelled)
+    } else {
+        renderer.render_cached(&pdf, &image, key.revision, key.bounds, cancelled)
+    }
 }

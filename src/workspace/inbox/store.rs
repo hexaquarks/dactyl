@@ -1,5 +1,4 @@
 use std::{
-    collections::BTreeSet,
     fs::{self, File},
     io,
     path::{Path, PathBuf},
@@ -7,7 +6,7 @@ use std::{
 
 use tempfile::NamedTempFile;
 
-use crate::workspace::discovery::favorites::{FAVORITES_FILE, read_codes};
+use crate::workspace::discovery::favorites::{Membership, with_membership};
 
 use super::InboxState;
 
@@ -30,8 +29,14 @@ impl InboxStore {
         }
     }
 
-    pub(super) fn followed_subjects(&self) -> io::Result<BTreeSet<String>> {
-        read_codes(&self.workspace.join(FAVORITES_FILE))
+    pub(super) fn update_with_following<T>(
+        &self,
+        apply: impl FnOnce(&mut InboxState, &Membership) -> T,
+    ) -> io::Result<(InboxState, T)> {
+        // Keep the membership stable until rows and coverage have committed.
+        with_membership(&self.workspace, |membership| {
+            self.update(|state| apply(state, &membership))
+        })
     }
 
     pub fn update<T>(
@@ -46,6 +51,16 @@ impl InboxStore {
             .open(self.workspace.join("inbox.lock"))?;
         lock.try_lock()?;
 
+        let result = self.write_locked(apply);
+        // Release the lock explicitly if a child inherited the descriptor before exec.
+        let _ = lock.unlock();
+        result
+    }
+
+    fn write_locked<T>(
+        &self,
+        apply: impl FnOnce(&mut InboxState) -> T,
+    ) -> io::Result<(InboxState, T)> {
         // Each operation starts with the latest disk state so independent updates can merge.
         let mut state = self.load()?;
         let result = apply(&mut state);

@@ -194,6 +194,10 @@ impl Discovery {
         self.tree.favorite_codes().collect()
     }
 
+    pub(super) fn take_follow_change(&mut self) -> Option<String> {
+        self.tree.take_follow_change()
+    }
+
     pub(super) fn show_inbox_subjects(&mut self, followed: bool) {
         let list = if followed {
             CategoryList::Favorites

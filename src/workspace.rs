@@ -379,9 +379,8 @@ impl Workspace {
         self.ensure_noted_paper();
         let thinking_changed = self.assistant.advance_thinking(now) && self.chat_feedback_visible();
         let findings_changed = self.discovery.poll_findings(now);
-        let before_follows = self.discovery.favorite_subjects();
         let favorites_changed = self.discovery.poll_favorites();
-        self.observe_follow_changes(&before_follows);
+        self.observe_follow_changes();
         let inbox_changed = self.inbox.poll();
 
         browse_started
@@ -648,9 +647,7 @@ impl Workspace {
     }
 
     fn handle_discovery_key(&mut self, key: KeyEvent) {
-        let before_follows = self.discovery.favorite_subjects();
         let action = self.discovery.handle_key(key);
-        self.observe_follow_changes(&before_follows);
         self.apply_discovery_action(action);
     }
 

@@ -1,6 +1,5 @@
 use crossterm::event::{KeyCode, MouseEvent};
 use ratatui::layout::Rect;
-use time::OffsetDateTime;
 
 use crate::{
     arxiv::{CoverageCompletion, CoverageRequest},
@@ -55,15 +54,14 @@ impl Workspace {
         mouse: MouseEvent,
         content: Rect,
     ) -> bool {
-        if !content.contains(ratatui::layout::Position::new(mouse.column, mouse.row)) {
-            return false;
+        let (handled, command) = self.inbox.view.mouse(mouse, content);
+        if handled {
+            self.focus_pane(Focus::Content);
         }
-
-        self.focus_pane(Focus::Content);
-        if let Some(command) = self.inbox.view.mouse(mouse, content) {
+        if let Some(command) = command {
             self.handle_inbox_command(command);
         }
-        true
+        handled
     }
 
     fn handle_inbox_command(&mut self, command: Command) {
@@ -79,10 +77,8 @@ impl Workspace {
                 }
             }
             Command::ToggleRead => {
-                if let Some(id) = self.inbox.view.selected().cloned()
-                    && let Some(event) = self.inbox.state.event(&id)
-                {
-                    self.inbox.mark(id, !event.is_read());
+                if let Some(id) = self.inbox.view.selected().cloned() {
+                    self.inbox.toggle_read(id);
                 }
             }
             Command::Actions => self.open_actions(),
@@ -131,23 +127,18 @@ impl Workspace {
         self.focus_pane(Focus::Content);
     }
 
-    pub(in crate::workspace) fn observe_follow_changes(&mut self, previous: &[&'static str]) {
-        let current = self.discovery.favorite_subjects();
-        if current == previous {
-            return;
-        }
-
-        let now = OffsetDateTime::now_utc();
-        for code in previous.iter().filter(|code| !current.contains(code)) {
-            self.inbox.following_changed((*code).into(), false, now);
-        }
-        for code in current.iter().filter(|code| !previous.contains(code)) {
-            self.inbox.following_changed((*code).into(), true, now);
+    pub(in crate::workspace) fn observe_follow_changes(&mut self) {
+        while let Some(subject) = self.discovery.take_follow_change() {
+            self.inbox.following_changed(subject);
         }
     }
 
     pub fn take_inbox_request(&mut self) -> Option<CoverageRequest> {
         self.inbox.take_request()
+    }
+
+    pub fn take_inbox_cancellation(&mut self) -> Option<CoverageRequest> {
+        self.inbox.take_cancellation()
     }
 
     pub fn finish_inbox_coverage(&mut self, completion: CoverageCompletion) -> bool {

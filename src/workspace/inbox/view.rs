@@ -12,12 +12,46 @@ use time::UtcOffset;
 use crate::{
     scrollbar::{ListRows, ListScroll, Scroll, clamp_selection},
     theme,
-    workspace::{input::move_list_selection, text::wrapped_excerpt, view::below_header},
+    workspace::{
+        input::move_list_selection,
+        library::thumbnails::Thumbnails,
+        text::{truncate, wrapped_excerpt},
+        view::below_header,
+    },
 };
 
 use super::{EventId, InboxEvent, InboxState};
 
 pub(in crate::workspace) const TITLE: &str = "What's new";
+pub(super) const BROWSE_CURRENT: &str = "Browse current papers";
+const COVER_WIDTH: u16 = 20;
+const MIN_WIDTH_WITH_COVER: u16 = 78;
+const MIN_HEIGHT_WITH_COVER: u16 = 8;
+
+pub(in crate::workspace) struct Controls {
+    pub focused: bool,
+    pub actions_available: bool,
+}
+
+#[derive(Default)]
+pub(in crate::workspace) struct Status {
+    pub lines: Vec<String>,
+    pub last_success: Option<String>,
+}
+
+impl Status {
+    fn visible(&self, rows: u16) -> impl Iterator<Item = &str> {
+        let rows = usize::from(rows);
+        let show_success = self.last_success.is_some() && (rows > 1 || self.lines.is_empty());
+        let available = rows.saturating_sub(usize::from(show_success));
+
+        self.lines.iter().take(available).map(String::as_str).chain(
+            self.last_success
+                .as_deref()
+                .filter(|_| show_success && rows > 0),
+        )
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(in crate::workspace) enum Command {
@@ -115,42 +149,53 @@ impl InboxView {
         self.scroll.get_mut().cancel_drag();
     }
 
-    pub(in crate::workspace) fn mouse(&mut self, mouse: MouseEvent, area: Rect) -> Option<Command> {
+    pub(in crate::workspace) fn mouse(
+        &mut self,
+        mouse: MouseEvent,
+        area: Rect,
+    ) -> (bool, Option<Command>) {
         let hits = self.hits.get_mut();
         if hits.area != area {
             self.scroll.get_mut().cancel_drag();
-            return None;
+            return (false, None);
         }
 
         if let Some(scroll) = self.scroll.get_mut().mouse(mouse) {
             if let Scroll::To(window) = scroll {
                 self.selected = clamp_selection(self.selected, &window);
             }
-            return None;
+            return (true, None);
         }
 
         let point = Position::new(mouse.column, mouse.row);
         match mouse.kind {
             MouseEventKind::Down(MouseButton::Left) => {
-                if let Some((command, _)) =
-                    hits.commands.iter().find(|(_, rect)| rect.contains(point))
+                if let Some((command, _)) = hits
+                    .commands
+                    .iter()
+                    .find(|(_, bounds)| bounds.contains(point))
                 {
-                    return Some(*command);
+                    return (true, Some(*command));
                 }
-                if let Some((index, _)) = hits.rows.iter().find(|(_, rect)| rect.contains(point)) {
+                if let Some((index, _)) =
+                    hits.rows.iter().find(|(_, bounds)| bounds.contains(point))
+                {
                     self.selected = *index;
+                    return (true, None);
                 }
             }
             MouseEventKind::ScrollUp if hits.list.contains(point) => {
                 self.selected = self.selected.saturating_sub(1);
+                return (true, None);
             }
             MouseEventKind::ScrollDown if hits.list.contains(point) => {
                 self.selected = (self.selected + 1).min(self.rows.len().saturating_sub(1));
+                return (true, None);
             }
             _ => {}
         }
 
-        None
+        (false, None)
     }
 
     pub(in crate::workspace) fn draw(
@@ -158,9 +203,9 @@ impl InboxView {
         frame: &mut Frame,
         area: Rect,
         state: &InboxState,
-        status: &[String],
-        focused: bool,
-        actions_available: bool,
+        status: &Status,
+        controls: Controls,
+        thumbnails: &mut Thumbnails,
     ) {
         let mut hits = self.hits.borrow_mut();
         *hits = HitTargets {
@@ -171,11 +216,16 @@ impl InboxView {
             return;
         }
 
-        frame.render_widget(Line::styled(TITLE, theme::text().bold()), line_at(area, 0));
-        if actions_available && self.selected().is_some() {
+        let mode = if self.unread_only { "Unread" } else { "All" };
+        let title = Line::from(vec![
+            Span::styled(TITLE, theme::text().bold()),
+            Span::styled(format!("  {mode}"), theme::muted()),
+        ]);
+        let title_width = title.width() as u16;
+        frame.render_widget(title, line_at(area, 0));
+        if controls.actions_available && self.selected().is_some() {
             let actions = " Actions ";
             let width = actions.len() as u16;
-            let title_width = TITLE.len() as u16;
             if area.width > width + title_width {
                 let label = Rect::new(area.right() - width, area.y, width, 1);
                 frame.render_widget(
@@ -197,36 +247,56 @@ impl InboxView {
         );
         body.height -= footer_height;
 
+        let empty = if !self.rows.is_empty() {
+            None
+        } else if self.marked_last {
+            Some("Marked read")
+        } else if self.unread_only && !state.events().is_empty() {
+            Some("No unread papers")
+        } else if state
+            .follows
+            .values()
+            .any(|follow| follow.checkpoint.is_some())
+        {
+            Some("No papers yet")
+        } else {
+            None
+        };
+        if let Some(message) = empty.filter(|_| !body.is_empty()) {
+            frame.render_widget(Line::styled(message, theme::muted()), line_at(body, 0));
+            body = below_header(body, 1);
+        }
+
         let status_budget = if self.rows.is_empty() {
             body.height
         } else {
             body.height.saturating_sub(2)
         };
-        let statuses = status.iter().take(status_budget.min(3).into());
+        let status_cap = if area.height >= 18 { 6 } else { 3 };
+        let statuses = status.visible(status_budget.min(status_cap));
         let mut status_height = 0;
         for line in statuses {
-            frame.render_widget(
-                Line::styled(line.as_str(), theme::muted()),
-                line_at(body, status_height),
-            );
+            draw_status_line(frame, line_at(body, status_height), line, &mut hits);
             status_height += 1;
         }
         body = below_header(body, status_height);
 
-        if self.rows.is_empty() && body.height > 0 {
-            let empty = if self.marked_last {
-                "Marked read"
-            } else if self.unread_only && !state.events().is_empty() {
-                "No unread papers"
-            } else if status.is_empty() {
-                "No papers yet"
-            } else {
-                ""
-            };
-            frame.render_widget(Line::styled(empty, theme::muted()), line_at(body, 0));
+        if body.width >= MIN_WIDTH_WITH_COVER
+            && body.height >= MIN_HEIGHT_WITH_COVER
+            && let Some(event) = self.selected().and_then(|id| state.event(id))
+            && thumbnails.has_stored(&event.paper.id)
+        {
+            let cover = Rect::new(
+                body.right() - COVER_WIDTH,
+                body.y,
+                COVER_WIDTH,
+                MIN_HEIGHT_WITH_COVER,
+            );
+            thumbnails.draw_stored(frame, cover, &event.paper.id);
+            body.width -= COVER_WIDTH + 1;
         }
 
-        self.draw_rows(frame, body, state, focused, &mut hits);
+        self.draw_rows(frame, body, state, controls.focused, &mut hits);
         self.draw_footer(frame, footer, state, &mut hits);
     }
 
@@ -248,11 +318,12 @@ impl InboxView {
         let render_rows = |width| {
             self.rows
                 .iter()
-                .map(|id| {
+                .enumerate()
+                .map(|(index, id)| {
                     let record = state
                         .event(id)
                         .expect("inbox view and state updated together");
-                    paper_lines(record, width, area.height)
+                    paper_lines(record, width, area.height, index == self.selected)
                 })
                 .collect::<Vec<_>>()
         };
@@ -273,9 +344,7 @@ impl InboxView {
             let lines = std::mem::take(&mut lines[index]);
             let bounds = Rect::new(body.x, row, body.width, lines.len() as u16);
             let selected = index == self.selected;
-            let style = if selected && focused {
-                theme::text().fg(theme::BACKGROUND).bg(theme::ACCENT)
-            } else if selected {
+            let style = if selected {
                 theme::text().bg(theme::SELECTION)
             } else {
                 theme::text()
@@ -300,24 +369,35 @@ impl InboxView {
             return;
         }
 
-        let filter = if self.marked_last || self.unread_only {
+        let compact = area.width < 40;
+        let filter = if self.marked_last || (self.unread_only && self.rows.is_empty()) {
             "Show all"
+        } else if compact {
+            "View"
         } else {
-            "All"
+            "Filter"
         };
         let mut controls = Vec::new();
+        if state.follows.is_empty() {
+            let browse = if compact { "Browse" } else { "Browse subjects" };
+            controls.push(("b", browse, Command::Browse));
+        }
         if let Some(event) = self.selected().and_then(|id| state.event(id)) {
-            let mark = if event.is_read() { "Unread" } else { "Read" };
+            let mark = if event.is_read() && !compact {
+                "Unread"
+            } else if event.is_read() {
+                "New"
+            } else {
+                "Read"
+            };
             controls.extend([
                 ("↵", "Open", Command::Open),
                 ("m", mark, Command::ToggleRead),
             ]);
         }
         controls.push(("f", filter, Command::Filter));
-        controls.push(("r", "Refresh", Command::Refresh));
-        if self.rows.is_empty() {
-            controls.push(("b", "Browse subjects", Command::Browse));
-        }
+        let refresh = if compact { "Check" } else { "Refresh" };
+        controls.push(("r", refresh, Command::Refresh));
 
         let mut x = area.x;
         for (key, label, command) in controls {
@@ -329,32 +409,69 @@ impl InboxView {
             let bounds = Rect::new(x, area.y, width, 1);
             frame.render_widget(text, bounds);
             hits.commands.push((command, bounds));
-            x += width + 1;
+            x += width + u16::from(!compact);
         }
     }
+}
+
+fn draw_status_line(frame: &mut Frame, area: Rect, message: &str, hits: &mut HitTargets) {
+    let Some(prefix) = message
+        .strip_suffix(BROWSE_CURRENT)
+        .filter(|text| text.starts_with("Following since "))
+    else {
+        frame.render_widget(Line::styled(message, theme::muted()), area);
+        return;
+    };
+
+    let full_width = Line::raw(message).width();
+    let label = if full_width > usize::from(area.width) {
+        "Browse"
+    } else {
+        BROWSE_CURRENT
+    };
+    let label_width = (label.len() as u16).min(area.width);
+    let prefix = truncate(prefix, usize::from(area.width - label_width));
+    let action = Rect::new(
+        area.x + Line::raw(&prefix).width() as u16,
+        area.y,
+        label_width,
+        1,
+    );
+    hits.commands.push((Command::Browse, action));
+
+    frame.render_widget(
+        Line::from(vec![
+            Span::styled(prefix, theme::muted()),
+            Span::styled(label, theme::muted().fg(theme::ACCENT)),
+        ]),
+        area,
+    );
 }
 
 fn line_at(area: Rect, offset: u16) -> Rect {
     Rect::new(area.x, area.y + offset, area.width, 1)
 }
 
-fn paper_lines(event: &InboxEvent, width: u16, height: u16) -> Vec<Line<'static>> {
+fn paper_lines(event: &InboxEvent, width: u16, height: u16, selected: bool) -> Vec<Line<'static>> {
     let (status, style) = if event.is_read() {
         ("Read", theme::muted())
     } else {
-        ("NEW", theme::text().fg(theme::ACCENT).bold())
+        ("NEW", theme::muted().fg(theme::ACCENT).bold())
     };
     let status_width = 6;
-    let title_columns = usize::from(width).saturating_sub(status_width);
+    let indent = status_width + 2;
+    let title_columns = usize::from(width).saturating_sub(indent);
     let title_rows = if height >= 8 { 2 } else { 1 };
     let mut title = wrapped_excerpt(&event.paper.title, title_columns, title_rows).into_iter();
 
+    let pointer = if selected { "❯ " } else { "  " };
     let mut lines = vec![Line::from(vec![
+        Span::styled(pointer, theme::muted().fg(theme::ACCENT)),
         Span::styled(format!("{status:<status_width$}"), style),
         Span::raw(title.next().unwrap_or_default()),
     ])];
     for continuation in title {
-        lines.push(Line::raw(format!("{:status_width$}{continuation}", "")));
+        lines.push(Line::raw(format!("{:indent$}{continuation}", "")));
     }
 
     if height > 1 {
@@ -365,10 +482,13 @@ fn paper_lines(event: &InboxEvent, width: u16, height: u16) -> Vec<Line<'static>
             .collect::<Vec<_>>()
             .join(", ");
         let date = event.event_time().to_offset(UtcOffset::UTC).date();
-        lines.push(Line::styled(
-            format!("      {date}  {reasons}"),
-            theme::muted(),
-        ));
+        let metadata = format!("{date}  {reasons}");
+        for line in wrapped_excerpt(&metadata, title_columns, 1) {
+            lines.push(Line::styled(
+                format!("{:indent$}{line}", ""),
+                theme::muted(),
+            ));
+        }
     }
     lines
 }

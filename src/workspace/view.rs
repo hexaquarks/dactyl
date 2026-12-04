@@ -471,8 +471,11 @@ fn draw_paper(frame: &mut Frame, layout: &WorkspaceLayout, workspace: &Workspace
             inner,
             &workspace.inbox.state,
             &workspace.inbox.status(),
-            focused,
-            actions_available,
+            super::inbox::view::Controls {
+                focused,
+                actions_available,
+            },
+            &mut workspace.dashboard.thumbnails.borrow_mut(),
         );
     } else if workspace.project_screen() {
         workspace.dashboard.hide();

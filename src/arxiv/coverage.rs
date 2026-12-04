@@ -44,11 +44,13 @@ pub struct CoverageCompletion {
 pub enum CoverageResult {
     Complete(Vec<Paper>),
     Limited { reason: String },
+    Offline(String),
     Failed(String),
 }
 
 pub(super) struct CoverageJob {
     pub request: CoverageRequest,
+    pub daily_fallback: bool,
     window_start: OffsetDateTime,
     window_end: OffsetDateTime,
     final_minute: OffsetDateTime,
@@ -69,6 +71,7 @@ impl CoverageJob {
 
         Self {
             request,
+            daily_fallback: false,
             window_start,
             window_end,
             final_minute,
