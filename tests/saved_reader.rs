@@ -160,6 +160,95 @@ fn saved_search_previews_and_cancels_without_losing_the_selected_edition() {
 }
 
 #[test]
+fn search_preview_scrolls_with_the_mouse_and_cancel_restores_the_old_viewport() {
+    let profile = TestProfile::new();
+    let titles: Vec<_> = (1..=14)
+        .map(|index| format!("Fixture paper {index:02}"))
+        .collect();
+    let names: Vec<_> = titles.iter().map(String::as_str).collect();
+    let mut workspace = saved_dashboard(&profile, &names);
+    let screen = Rect::new(0, 0, 55, 13);
+    let initial = dashboard_label(&workspace, screen, "Fixture paper 01");
+    assert_selected(&workspace, screen, "Fixture paper 01");
+
+    press(&mut workspace, KeyCode::Char('/'));
+    assert!(workspace.handle_paste("fixture".into()));
+    render_at(&workspace, screen.width, screen.height);
+    mouse(&mut workspace, screen, initial, MouseEventKind::ScrollDown);
+    assert_selected(&workspace, screen, "Fixture paper 02");
+    assert!(workspace.accepts_paste());
+
+    let track = label_in(&workspace, screen, screen, "▕");
+    let bottom = Position::new(track.x, screen.height - 3);
+    click(&mut workspace, screen, bottom);
+    assert!(!render_at(&workspace, screen.width, screen.height).contains("Fixture paper 02"));
+
+    press(&mut workspace, KeyCode::Esc);
+    assert_selected(&workspace, screen, "Fixture paper 01");
+    assert_eq!(
+        dashboard_label(&workspace, screen, "Fixture paper 01"),
+        initial
+    );
+}
+
+#[test]
+fn searching_a_legacy_id_ignores_case_and_the_caret_follows_focus() {
+    let profile = TestProfile::new();
+    let library = Library::new(profile.library_dir());
+    let mut paper = profile.paper("Legacy archive", 2);
+    let id = PaperId::new("Hep-Th/9901234", paper.id.version());
+    paper.id = id.clone();
+    library.save(paper, ReadingPosition::default()).unwrap();
+
+    let mut workspace = profile.workspace();
+    press(&mut workspace, KeyCode::Tab);
+    wait_for_screen(&mut workspace, "Legacy archive");
+    let screen = Rect::new(0, 0, 100, 24);
+    let query = "hep-th/9901234V2";
+    press(&mut workspace, KeyCode::Char('/'));
+    assert!(workspace.handle_paste(query.into()));
+    assert_selected(&workspace, screen, "Legacy archive");
+
+    let field = label_in(&workspace, screen, screen, query);
+    let caret = Position::new(field.x + query.len() as u16, field.y);
+    let mut terminal = Terminal::new(TestBackend::new(screen.width, screen.height)).unwrap();
+    terminal.draw(|frame| workspace.draw(frame)).unwrap();
+    assert_eq!(terminal.backend().buffer()[caret].bg, dactyl::theme::ACCENT);
+
+    let _ = workspace.handle_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL));
+    press(&mut workspace, KeyCode::Char('r'));
+    terminal.draw(|frame| workspace.draw(frame)).unwrap();
+    assert_ne!(terminal.backend().buffer()[caret].bg, dactyl::theme::ACCENT);
+    assert!(!workspace.accepts_paste());
+    assert!(library.load().unwrap().position(&id).is_some());
+}
+
+#[test]
+fn search_caret_movement_and_delete_edit_the_preview_without_removing_a_paper() {
+    let profile = TestProfile::new();
+    let mut workspace = saved_dashboard(&profile, &["Galaxy paper"]);
+    let size = Rect::new(0, 0, 55, 13);
+    press(&mut workspace, KeyCode::Char('/'));
+    assert!(workspace.handle_paste("xgalaxz".into()));
+    for key in [
+        KeyCode::Home,
+        KeyCode::Delete,
+        KeyCode::End,
+        KeyCode::Left,
+        KeyCode::Delete,
+        KeyCode::Char('y'),
+    ] {
+        press(&mut workspace, key);
+    }
+
+    let preview = render_at(&workspace, size.width, size.height);
+    assert!(preview.contains("Search galaxy"), "{preview}");
+    assert!(preview.contains("1 of 1"), "{preview}");
+    assert!(!preview.contains("Remove from Library?"), "{preview}");
+    assert_selected(&workspace, size, "Galaxy paper");
+}
+
+#[test]
 fn returning_to_a_filtered_saved_list_prefers_a_surviving_neighbor_over_an_inserted_revision() {
     let profile = TestProfile::new();
     let library = Library::new(profile.library_dir());
@@ -283,6 +372,28 @@ fn uncategorized_can_be_combined_with_search_and_cleared_from_the_empty_results(
     let cleared = render_at(&workspace, compact.width, compact.height);
     assert!(cleared.contains("Unclassified archive"), "{cleared}");
     assert!(!cleared.contains("0 of 1"), "{cleared}");
+}
+
+#[test]
+fn removing_the_only_saved_edition_offers_browse_even_with_an_active_query() {
+    let profile = TestProfile::new();
+    let mut workspace = saved_dashboard(&profile, &["Fixture architecture"]);
+    let screen = Rect::new(0, 0, 55, 13);
+    press(&mut workspace, KeyCode::Char('/'));
+    assert!(workspace.handle_paste("architecture".into()));
+    press(&mut workspace, KeyCode::Enter);
+    assert_selected(&workspace, screen, "Fixture architecture");
+
+    for key in [KeyCode::Delete, KeyCode::Right, KeyCode::Enter] {
+        press(&mut workspace, key);
+    }
+    let empty = wait_until_screen_at(&mut workspace, screen.width, screen.height, |screen| {
+        !screen.contains("Fixture architecture") && !screen.contains("Remove from Library?")
+    });
+    assert!(empty.contains("No saved papers"), "{empty}");
+    assert!(!empty.contains("Clear filters"), "{empty}");
+    press(&mut workspace, KeyCode::Enter);
+    assert!(render_at(&workspace, screen.width, screen.height).contains("Categories"));
 }
 
 #[test]
@@ -964,6 +1075,7 @@ fn sidebar_group_headings_and_gaps_do_not_activate_destinations() {
         assert!(render_at(&workspace, width, height).contains("Computer Science"));
         press(&mut workspace, KeyCode::Esc);
 
+        let following = label_in(&workspace, screen, sidebar, "Following");
         click(&mut workspace, screen, following);
         let empty = label_in(&workspace, screen, sidebar, "Star subjects");
         click(&mut workspace, screen, empty);

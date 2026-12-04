@@ -259,7 +259,10 @@ impl Browser {
 
 impl SearchRow {
     fn new(index: usize, paper: &Paper) -> Self {
-        let mut fields = vec![paper.title.to_lowercase(), paper.id.to_string()];
+        let mut fields = vec![
+            paper.title.to_lowercase(),
+            paper.id.to_string().to_lowercase(),
+        ];
         fields.extend(paper.authors.iter().map(|author| author.to_lowercase()));
 
         Self { index, fields }

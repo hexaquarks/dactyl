@@ -610,21 +610,6 @@ fn nested_browse_restores_each_result_and_the_interrupted_chat_draft() {
         press(workspace, KeyCode::Enter);
         workspace.take_discovery_update().unwrap()
     };
-    let wait_for_document = |workspace: &mut Workspace, id: &PaperId| {
-        let deadline = Instant::now() + PDF_FIXTURE_TIMEOUT;
-        loop {
-            workspace.poll();
-            if workspace
-                .active_document()
-                .is_some_and(|(paper, _, _)| &paper.id == id)
-            {
-                break;
-            }
-            assert!(Instant::now() < deadline, "{}", render(workspace, 80, 24));
-            thread::sleep(WORKER_POLL_INTERVAL);
-        }
-    };
-
     let request = search(&mut workspace, "original galaxy");
     complete(&mut workspace, request, PAPERS);
     press(&mut workspace, KeyCode::End);
@@ -686,6 +671,66 @@ fn nested_browse_restores_each_result_and_the_interrupted_chat_draft() {
     assert!(render(&workspace, 100, 24).contains("return to the earlier edition"));
     press(&mut workspace, KeyCode::Esc);
     assert!(workspace.active_document().is_none());
+}
+
+#[test]
+fn a_browse_detour_restores_the_sidebar_leaf_when_the_tree_had_focus() {
+    let profile = tempfile::tempdir().unwrap();
+    let cache = profile.path().join("pdf");
+    std::fs::create_dir(&cache).unwrap();
+    let papers = parse_feed(PAPERS).unwrap();
+    for paper in &papers {
+        let filename = format!("{}.pdf", paper.id.to_string().replace('/', "_"));
+        std::fs::write(cache.join(filename), PDF).unwrap();
+    }
+
+    let mut workspace = Workspace::with_profile(profile.path().join("library"), cache).unwrap();
+    workspace.open(papers[0].clone());
+    wait_for_document(&mut workspace, &papers[0].id);
+    let show_tree = |workspace: &mut Workspace| {
+        let _ = workspace.handle_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL));
+        press(workspace, KeyCode::Char('r'));
+    };
+    show_tree(&mut workspace);
+
+    open_shortcut(&mut workspace);
+    press(&mut workspace, KeyCode::Char('/'));
+    type_text(&mut workspace, "galaxy");
+    press(&mut workspace, KeyCode::Enter);
+    let request = workspace.take_discovery_update().unwrap();
+    complete(&mut workspace, request, PAPERS);
+    press(&mut workspace, KeyCode::End);
+    press(&mut workspace, KeyCode::Enter);
+    wait_for_document(&mut workspace, &papers[1].id);
+    show_tree(&mut workspace);
+    render(&workspace, 100, 24);
+    press(&mut workspace, KeyCode::Down);
+    let _ = workspace.handle_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL));
+    press(&mut workspace, KeyCode::Char('t'));
+    press(&mut workspace, KeyCode::Esc);
+    assert!(render(&workspace, 100, 24).contains("Categories"));
+
+    press(&mut workspace, KeyCode::Esc);
+    assert_eq!(workspace.active_document().unwrap().0.id, papers[0].id);
+    assert!(render(&workspace, 100, 24).contains("Following"));
+    press(&mut workspace, KeyCode::Enter);
+    assert!(workspace.active_document().is_none());
+    assert!(!render(&workspace, 100, 24).contains("Categories"));
+}
+
+fn wait_for_document(workspace: &mut Workspace, id: &PaperId) {
+    let deadline = Instant::now() + PDF_FIXTURE_TIMEOUT;
+    loop {
+        workspace.poll();
+        if workspace
+            .active_document()
+            .is_some_and(|(paper, _, _)| &paper.id == id)
+        {
+            break;
+        }
+        assert!(Instant::now() < deadline, "{}", render(workspace, 80, 24));
+        thread::sleep(WORKER_POLL_INTERVAL);
+    }
 }
 
 fn serve_pdf(path: &str) -> (String, thread::JoinHandle<String>) {

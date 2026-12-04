@@ -5,7 +5,7 @@ use super::{
     notes::Notes,
     pdf_loads::LoadMode,
     reader::Reader,
-    sidebar::{Action, Destination},
+    sidebar::{self, Action, Destination},
 };
 
 pub(super) enum ReaderOrigin {
@@ -43,6 +43,7 @@ struct PaneOrigin {
     focus: Focus,
     last_work_pane: Focus,
     zoom: Option<Focus>,
+    sidebar: Option<(sidebar::Origin, bool)>,
 }
 
 impl ReaderOrigin {
@@ -62,11 +63,14 @@ impl ReaderOrigin {
 
 impl Workspace {
     fn pane_origin(&self) -> PaneOrigin {
+        let focus = self.focus.get();
         PaneOrigin {
             destination: self.destination,
-            focus: self.focus.get(),
+            focus,
             last_work_pane: self.last_work_pane,
             zoom: self.zoom,
+            sidebar: (focus == Focus::Navigation)
+                .then(|| (self.sidebar.origin(), self.wide_tree_visible)),
         }
     }
 
@@ -75,6 +79,11 @@ impl Workspace {
         self.focus.set(origin.focus);
         self.last_work_pane = origin.last_work_pane;
         self.zoom = origin.zoom;
+        if let Some((sidebar, tree_visible)) = origin.sidebar {
+            self.wide_tree_visible = tree_visible;
+            self.sidebar
+                .restore(sidebar, &self.discovery.favorite_subjects());
+        }
     }
 
     pub(super) fn show_discovery(&mut self) {
@@ -257,6 +266,7 @@ impl PaneOrigin {
             focus: Focus::Content,
             last_work_pane: Focus::Content,
             zoom: None,
+            sidebar: None,
         }
     }
 }

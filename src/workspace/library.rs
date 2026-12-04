@@ -10,7 +10,7 @@ use std::io;
 use std::path::PathBuf;
 use std::time::Instant;
 
-use crossterm::event::{KeyCode, KeyEvent, MouseEvent};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent};
 use ratatui::layout::{Position, Rect};
 
 use crate::conversation_storage::{CompletedTurn, ConversationStorage};
@@ -147,6 +147,11 @@ impl Dashboard {
                 };
                 self.browser.restore(search.previous, &self.saved);
             }
+            KeyCode::Up | KeyCode::Down | KeyCode::PageUp | KeyCode::PageDown
+                if key.modifiers == KeyModifiers::NONE =>
+            {
+                self.browser.handle_key(key.code);
+            }
             _ => {
                 if search.edit(key) {
                     self.preview_search();
@@ -161,7 +166,7 @@ impl Dashboard {
         };
 
         let mut filters = self.browser.filters().clone();
-        filters.query = search.query().to_owned();
+        filters.query = search.query();
         self.browser.filter(filters, &self.saved);
     }
 
@@ -211,7 +216,9 @@ impl Dashboard {
 
     pub(super) fn restore(&mut self, origin: Origin) {
         self.field = None;
-        self.browser.restore(origin, &self.saved);
+        if !self.empty() {
+            self.browser.restore(origin, &self.saved);
+        }
     }
 
     pub(super) fn refresh(&mut self) {
@@ -242,8 +249,7 @@ impl Dashboard {
                     self.apply_subject(subject);
                 }
             }
-            None => self.browser.select_at(point),
-            _ => {}
+            Some(Field::Search(_)) | None => self.browser.select_at(point),
         }
 
         None
@@ -259,8 +265,7 @@ impl Dashboard {
     pub(super) fn scroll_mouse(&mut self, mouse: MouseEvent) -> bool {
         match &mut self.field {
             Some(Field::Subject(picker)) => picker.scroll_mouse(mouse),
-            Some(Field::Search(_)) => false,
-            None => self.browser.scroll_mouse(mouse),
+            Some(Field::Search(_)) | None => self.browser.scroll_mouse(mouse),
         }
     }
 
@@ -281,7 +286,6 @@ impl Dashboard {
             && (!self.loading || self.initialized)
             && self.load_error.is_none()
             && self.saved.unreadable_records() == 0
-            && *self.browser.filters() == Filters::default()
     }
 
     pub(super) fn begin_frame(&self) {
@@ -461,6 +465,12 @@ impl Dashboard {
             _ => None,
         };
         self.browser.refresh(&self.saved);
+
+        if self.saved_count() == 0 && self.saved.unreadable_records() == 0 {
+            self.field = None;
+            self.browser.filter(Filters::default(), &self.saved);
+            return;
+        }
 
         if let Some(subject) = subject_selection {
             self.field = Some(Field::Subject(filter::Picker::new(

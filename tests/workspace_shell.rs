@@ -235,7 +235,7 @@ fn paper_modes_share_the_header_and_preserve_drafts_and_preview_scroll() {
         assert!(text(&preview).contains("!Last observation"));
         click_label(&mut workspace, &preview, "Notes");
         assert!(!workspace.handle_paste("Ignored in preview".into()));
-        assert_eq!(draw(&workspace, width, height), preview);
+        assert_same_notes_viewport(&draw(&workspace, width, height), &preview, header);
 
         click_label(&mut workspace, &preview, "AI Chat");
         let restored_chat = draw(&workspace, width, height);
@@ -245,13 +245,22 @@ fn paper_modes_share_the_header_and_preserve_drafts_and_preview_scroll() {
         prefix(&mut workspace, 'm');
         let restored = draw(&workspace, width, height);
         assert_eq!(assert_mode_header(&restored, "Notes"), header);
-        // Compare the Notes viewport without the PDF pane's independent animation.
-        let (column, row) = header;
-        let viewport = Rect::new(column, row, width - column, height - row - 1);
-        for point in viewport.positions() {
-            assert_eq!(restored[point], preview[point], "{point:?}");
-        }
+        assert_same_notes_viewport(&restored, &preview, header);
         assert_eq!(workspace.active_document().unwrap().2.page, 2);
+    }
+}
+
+fn assert_same_notes_viewport(actual: &Buffer, expected: &Buffer, header: (u16, u16)) {
+    // The PDF loading animation is independent of the Notes viewport.
+    let (column, row) = header;
+    let viewport = Rect::new(
+        column,
+        row,
+        actual.area.width - column,
+        actual.area.height - row - 1,
+    );
+    for point in viewport.positions() {
+        assert_eq!(actual[point], expected[point], "{point:?}");
     }
 }
 

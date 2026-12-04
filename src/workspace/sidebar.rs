@@ -70,7 +70,32 @@ pub(super) enum Action {
     StarSubjects,
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct Origin {
+    selected: Entry,
+    following_open: bool,
+    top: usize,
+}
+
 impl Sidebar {
+    pub(super) fn origin(&self) -> Origin {
+        Origin {
+            selected: self.selected,
+            following_open: self.following_open,
+            top: self.scroll.borrow().start(),
+        }
+    }
+
+    pub(super) fn restore(&mut self, origin: Origin, favorites: &[&'static str]) {
+        self.following_open = origin.following_open;
+        self.selected = origin.selected;
+
+        let entries = self.entries(favorites);
+        self.selected = entries[self.selection_index(&entries)];
+        *self.scroll.get_mut() = ListScroll::at(origin.top);
+        self.hits.get_mut().clear();
+    }
+
     pub(super) fn saved_selected(&self) -> bool {
         self.selected == Entry::Leaf(Destination::Saved)
     }

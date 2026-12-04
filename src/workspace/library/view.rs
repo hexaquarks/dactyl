@@ -38,7 +38,7 @@ impl Dashboard {
         }
 
         let warning = self.load_warning();
-        let mut body = self.draw_filters(frame, content);
+        let mut body = self.draw_filters(frame, content, focused && previews_visible);
         let has_rows = self.browser.counts().0 > 0;
         if has_rows
             && body.height > 1
@@ -139,7 +139,7 @@ impl Dashboard {
         }
     }
 
-    fn draw_filters(&self, frame: &mut Frame, area: Rect) -> Rect {
+    fn draw_filters(&self, frame: &mut Frame, area: Rect, focused: bool) -> Rect {
         if area.height <= 1 {
             return area;
         }
@@ -158,7 +158,7 @@ impl Dashboard {
             }
 
             let bounds = Rect::new(field_x, header.y, header.right() - field_x, 1);
-            search.draw(frame, bounds);
+            search.draw(frame, bounds, focused);
             return self.draw_scope(frame, below_header(area, 1), false);
         }
 
