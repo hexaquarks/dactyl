@@ -525,6 +525,7 @@ dependencies = [
  "kitty-graphics-protocol",
  "lru",
  "nix 0.31.4",
+ "percent-encoding",
  "pulldown-cmark",
  "rand 0.10.4",
  "ratatui",

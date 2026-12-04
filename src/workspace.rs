@@ -27,6 +27,10 @@ mod view;
 #[cfg(test)]
 mod graphics_tests;
 
+// The notebook will compile this alongside its production callers.
+#[cfg(test)]
+mod notebook_sources;
+
 use std::cell::{Cell, RefCell};
 use std::io::{self, Write};
 use std::path::PathBuf;

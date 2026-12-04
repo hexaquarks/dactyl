@@ -36,6 +36,9 @@ unicode-segmentation = "1"
 uuid = { version = "1", features = ["serde", "v4"] }
 zeroize = "1"
 
+[dev-dependencies]
+percent-encoding = "2.3"
+
 [target.'cfg(unix)'.dependencies]
 nix = { version = "0.31", features = ["process", "signal"] }
 rustix = { version = "1", features = ["event"] }

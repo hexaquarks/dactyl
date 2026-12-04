@@ -43,12 +43,7 @@ impl Markdown {
     }
 
     fn parse_with_fences(source: &str, width: usize, show_code_fences: bool) -> Self {
-        let options = Options::ENABLE_STRIKETHROUGH
-            | Options::ENABLE_TASKLISTS
-            | Options::ENABLE_TABLES
-            | Options::ENABLE_GFM
-            | Options::ENABLE_MATH;
-
+        let options = parser_options();
         let parser_source = normalize_tex_delimiters(source, options);
         let mut renderer = Renderer {
             source,
@@ -69,6 +64,14 @@ impl Markdown {
         renderer.write(source);
         renderer.finish()
     }
+}
+
+pub(crate) fn parser_options() -> Options {
+    Options::ENABLE_STRIKETHROUGH
+        | Options::ENABLE_TASKLISTS
+        | Options::ENABLE_TABLES
+        | Options::ENABLE_GFM
+        | Options::ENABLE_MATH
 }
 
 /// CommonMark treats TeX's bracket delimiters as escaped punctuation. Only
