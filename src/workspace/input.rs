@@ -252,11 +252,11 @@ impl Workspace {
 
     fn confirm_library_removal(&mut self) {
         if let Some(paper) = self.selected_library_paper() {
-            let memberships = SavedMemberships::count(
-                &paper.id,
-                self.project_ui.projects(),
-                &self.project_queue_snapshot,
-            );
+            let memberships = SavedMemberships {
+                projects: self.project_ui.projects().memberships(&paper.id),
+                queued: self.dashboard.queue.contains(&paper.id),
+                finished: self.dashboard.queue.is_finished(&paper.id),
+            };
             self.confirmation = Some(Confirmation::remove(paper, memberships));
         }
     }

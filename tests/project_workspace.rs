@@ -7,6 +7,7 @@ use std::{
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use dactyl::{
+    arxiv::{Completion, FeedResults},
     library::{Library, ReadingPosition},
     paper::{Paper, PaperId},
     projects::ProjectCommand,
@@ -206,6 +207,86 @@ fn saved_removal_rechecks_membership_counts_before_deleting() {
     app.wait("Agent evaluations");
     app.press(KeyCode::Delete);
     app.wait("1 active, 0 archived, 0 queue");
+}
+
+#[test]
+fn opening_projects_from_saved_search_moves_input_to_the_project_form() {
+    let mut app = Fixture::new();
+    app.wait("Budget Study");
+    app.click("Budget Study", 25);
+    app.press(KeyCode::Char('/'));
+    app.wait("Search");
+    app.click("Manage projects", 0);
+    app.wait("No active projects");
+
+    app.create_project("Agent evaluations");
+    assert_eq!(app.store.load_projects().unwrap().records().len(), 1);
+}
+
+#[test]
+fn tiny_saved_removal_shows_edition_and_all_counts_before_confirmation() {
+    let mut app = Fixture::with_projects(|store, paper| {
+        store
+            .apply_project(ProjectCommand::Create {
+                name: "Agent evaluations".into(),
+                papers: vec![paper.clone()],
+            })
+            .unwrap();
+    });
+    app.wait("Agent evaluations");
+    app.click("Budget Study", 25);
+    let area = ratatui::layout::Rect::new(0, 0, 36, 7);
+    app.terminal.backend_mut().resize(area.width, area.height);
+    app.terminal.resize(area).unwrap();
+    app.screen();
+    app.press(KeyCode::Delete);
+
+    let screen = app.screen();
+    for visible in ["2611.34934v1", "1 active, 0 archived, 0 queue", "Cancel"] {
+        assert!(screen.contains(visible), "Missing {visible} in:\n{screen}");
+    }
+}
+
+#[test]
+fn browse_reopening_the_current_project_edition_preserves_its_project_origin() {
+    let mut app = Fixture::with_projects(|store, paper| {
+        store
+            .apply_project(ProjectCommand::Create {
+                name: "Agent evaluations".into(),
+                papers: vec![paper.clone()],
+            })
+            .unwrap();
+    });
+    app.wait("Agent evaluations");
+    app.click("Agent evaluations", 0);
+    app.wait("Agent evaluations / Papers");
+    app.press(KeyCode::Enter);
+    app.wait("Page 9 / 9");
+
+    let _ = app
+        .workspace
+        .handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL));
+    app.wait("Categories");
+    app.press(KeyCode::Char('/'));
+    assert!(app.workspace.handle_paste("budget".into()));
+    app.press(KeyCode::Enter);
+    let request = app.workspace.take_discovery_update().unwrap();
+    let saved = app.library.load().unwrap();
+    let paper = saved.entries()[0].paper.clone();
+    app.workspace.finish_discovery(Completion {
+        generation: request.generation,
+        result: Ok(FeedResults::Papers(vec![paper])),
+    });
+
+    app.wait("Budget Study");
+    app.press(KeyCode::Enter);
+    app.wait("Page 9 / 9");
+    app.press(KeyCode::Esc);
+    app.wait("Categories");
+    app.press(KeyCode::Esc);
+    app.wait("Page 9 / 9");
+    app.press(KeyCode::Esc);
+    app.wait("Agent evaluations / Papers");
 }
 
 struct Fixture {

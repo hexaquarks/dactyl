@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tempfile::NamedTempFile;
 
-use crate::library::{Library, SavedPaper};
-use crate::paper::PaperId;
+use crate::library::{Library, SaveOutcome, SavedPaper};
+use crate::paper::{Paper, PaperId};
 use crate::projects::{ProjectCommand, ProjectId, ProjectMemberships, Projects};
 
 pub use queue::{
@@ -39,6 +39,7 @@ pub struct ProjectUpdate {
 pub struct SavedMemberships {
     pub projects: ProjectMemberships,
     pub queued: bool,
+    pub finished: bool,
 }
 
 impl SavedMemberships {
@@ -48,6 +49,7 @@ impl SavedMemberships {
         Self {
             projects: projects.memberships(id),
             queued,
+            finished: queue.is_finished(id),
         }
     }
 }
@@ -118,21 +120,32 @@ impl ResearchStore {
     }
 
     pub fn load_projects(&self) -> io::Result<Projects> {
-        self.load_project_snapshot().map(|(projects, _)| projects)
-    }
-
-    pub(super) fn load_project_snapshot(&self) -> io::Result<(Projects, ReadingQueue)> {
         let _lock = self.library.lock_writes()?;
-        let state = self.read_and_recover()?;
 
-        Ok((state.projects, state.queue))
+        Ok(self.read_and_recover()?.projects)
     }
 
     pub fn apply_project(&self, command: ProjectCommand) -> io::Result<ProjectUpdate> {
+        self.apply_project_with_source(command, None, |_| {})
+    }
+
+    pub(super) fn apply_project_with_source(
+        &self,
+        command: ProjectCommand,
+        source: Option<Paper>,
+        on_saved: impl FnOnce(SaveOutcome),
+    ) -> io::Result<ProjectUpdate> {
         let _lock = self.library.lock_writes()?;
         let mut state = self.read_and_recover()?;
+        let source_id = source.as_ref().map(|paper| &paper.id);
+        if source_id.is_some_and(|id| !command.saved_editions().contains(id)) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Source edition is not selected",
+            ));
+        }
         for id in command.saved_editions() {
-            if !self.library.is_saved(id)? {
+            if Some(id) != source_id && !self.library.is_saved(id)? {
                 return Err(io::Error::new(
                     io::ErrorKind::NotFound,
                     format!("{id} is no longer saved. Refresh and select an edition."),
@@ -140,7 +153,11 @@ impl ResearchStore {
             }
         }
 
+        // Validate against the latest project state before saving unsaved source metadata.
         let id = state.projects.apply(command).map_err(io::Error::other)?;
+        if let Some(paper) = source {
+            on_saved(self.library.ensure_saved_locked(paper)?);
+        }
         self.write_state(&state)?;
 
         Ok(ProjectUpdate {

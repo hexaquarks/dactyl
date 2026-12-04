@@ -61,8 +61,10 @@ impl FormLayout {
             height,
         );
         let inner = area.inner(FORM_MARGIN);
+        let compact_footer = inner.height < FOOTER_HEIGHT + BODY_SPACING_ROWS + 1;
+        let footer = if compact_footer { 1 } else { FOOTER_HEIGHT };
         let body = Rect {
-            height: inner.height.saturating_sub(FOOTER_HEIGHT),
+            height: inner.height.saturating_sub(footer),
             ..inner
         };
 
@@ -80,7 +82,7 @@ impl FormLayout {
             Rect::new(submit_x, body.bottom(), action_width, button_height),
         ];
 
-        let help = if inner.height >= FOOTER_HEIGHT {
+        let help = if !compact_footer {
             Rect::new(inner.x, inner.bottom() - 1, inner.width, 1)
         } else {
             Rect::default()
@@ -107,15 +109,20 @@ impl Confirmation {
     }
 
     pub(super) fn remove(paper: &Paper, memberships: SavedMemberships) -> Self {
+        let finished = if memberships.finished {
+            "\nFinished status cleared"
+        } else {
+            ""
+        };
         Self {
             action: ConfirmedAction::Remove(paper.id.clone(), memberships),
             message: format!(
-                "{}  {}\n\nMemberships removed: {} active, {} archived, {} queue.\nThe PDF, notes, and chat are kept.",
+                "{}\nMemberships removed\n{} active, {} archived, {} queue{finished}\n\n{}\n\nThe PDF, notes, and chat are kept.",
                 paper.id,
-                render_prose(&paper.title),
                 memberships.projects.active,
                 memberships.projects.archived,
-                usize::from(memberships.queued)
+                usize::from(memberships.queued),
+                render_prose(&paper.title)
             ),
             submit_focused: false,
             scroll: 0,

@@ -40,6 +40,7 @@ impl Workspace {
             return;
         }
 
+        self.dashboard.queue.depart();
         self.project_ui.clear_feedback();
         self.browse = None;
         self.reader_origin = None;
@@ -62,10 +63,7 @@ impl Workspace {
     pub(in crate::workspace) fn poll_projects(&mut self) {
         for reply in self.dashboard.take_project_replies() {
             match reply {
-                ProjectReply::Loaded(Ok((projects, queue))) => {
-                    self.project_ui.replace(projects);
-                    self.project_queue_snapshot = queue;
-                }
+                ProjectReply::Loaded(Ok(projects)) => self.project_ui.replace(projects),
                 ProjectReply::Loaded(Err(error)) => self.project_ui.load_failed(error.to_string()),
                 ProjectReply::Written(Ok((projects, feedback))) => {
                     self.project_ui.completed(projects, feedback);

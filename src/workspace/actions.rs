@@ -254,11 +254,7 @@ impl Workspace {
         }
 
         let focus = self.focus.get();
-        if focus == Focus::Navigation
-            || (self.destination == super::sidebar::Destination::Saved
-                && self.reader.is_none()
-                && self.dashboard.editing_filter())
-        {
+        if focus == Focus::Navigation {
             return None;
         }
         if let Some(reader) = &self.reader {
@@ -287,6 +283,9 @@ impl Workspace {
                 .map(|paper| (paper, Source::ProjectPapers));
         }
 
+        if self.dashboard.editing_filter() {
+            return None;
+        }
         self.dashboard
             .openable_paper()
             .map(|paper| (paper, Source::Saved))

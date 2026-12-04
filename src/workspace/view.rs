@@ -734,6 +734,7 @@ fn status_message(
         if workspace.browse_can_go_back() && message.fits_action("Esc", "Back", width_with_help) {
             message.add_action(StatusCommand::Key(KeyCode::Esc), "Esc", "Back");
         }
+        append_project_feedback(workspace, width_with_help, &mut message);
         return message;
     }
 
@@ -829,9 +830,25 @@ fn status_message(
         message.show_error(error);
     } else if !retry && workspace.dashboard.pane_save_failed {
         message.show_error("Could not save pane sizes".into());
+    } else {
+        append_project_feedback(workspace, width_with_help, &mut message);
     }
 
     message
+}
+
+fn append_project_feedback(workspace: &Workspace, width: usize, message: &mut StatusMessage) {
+    let Some(feedback) = workspace.project_ui.feedback() else {
+        return;
+    };
+    let remaining = width.saturating_sub(message.line.width() + 2);
+    if remaining > 0 {
+        message.separate();
+        message.line.push_span(Span::styled(
+            super::text::truncate(feedback, remaining),
+            theme::muted(),
+        ));
+    }
 }
 
 fn append_actions_control(

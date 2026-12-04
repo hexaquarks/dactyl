@@ -186,12 +186,26 @@ impl Library {
 
     fn save_record(
         &self,
+        paper: Paper,
+        position: ReadingPosition,
+        mode: SaveMode,
+    ) -> io::Result<SaveOutcome> {
+        let _lock = self.lock_writes()?;
+        self.save_record_locked(paper, position, mode)
+    }
+
+    /// Use this when a research-state transaction already holds the library write lock.
+    pub(crate) fn ensure_saved_locked(&self, paper: Paper) -> io::Result<SaveOutcome> {
+        self.save_record_locked(paper, ReadingPosition::default(), SaveMode::Ensure)
+    }
+
+    fn save_record_locked(
+        &self,
         mut paper: Paper,
         position: ReadingPosition,
         mode: SaveMode,
     ) -> io::Result<SaveOutcome> {
         let path = self.path(&paper.id)?;
-        let _lock = self.lock_writes()?;
         let existing = read_optional_record(&path)?;
         let created = existing.is_none();
 

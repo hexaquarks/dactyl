@@ -33,7 +33,12 @@ pub(super) struct BrowseOrigin {
     visit: BrowseVisit,
     results: discovery::Origin,
     behind: Option<SuspendedReader>,
-    reopened_queue_paper: Option<PaperId>,
+    reopened_reader: Option<ReopenedReader>,
+}
+
+enum ReopenedReader {
+    ReadingQueue(PaperId),
+    ProjectPapers(ProjectId),
 }
 
 struct SuspendedReader {
@@ -226,14 +231,18 @@ impl Workspace {
 
         if self.reading_edition(&paper.id) {
             // Reselecting the current edition updates its route without nesting another reader.
-            let (behind, reopened_queue_paper) = match self.reader_origin.take() {
+            let (behind, reopened_reader) = match self.reader_origin.take() {
                 Some(ReaderOrigin::Browse(origin)) if visit.entry == BrowseEntry::Shortcut => {
                     visit.behind = origin.visit.behind;
-                    (origin.behind, origin.reopened_queue_paper)
+                    (origin.behind, origin.reopened_reader)
                 }
                 Some(ReaderOrigin::ReadingQueue(id)) if visit.entry == BrowseEntry::Shortcut => {
                     visit.behind.destination = Destination::ReadingQueue;
-                    (None, Some(id))
+                    (None, Some(ReopenedReader::ReadingQueue(id)))
+                }
+                Some(ReaderOrigin::ProjectPapers(id)) if visit.entry == BrowseEntry::Shortcut => {
+                    visit.behind.destination = Destination::ProjectPapers(id);
+                    (None, Some(ReopenedReader::ProjectPapers(id)))
                 }
                 _ => {
                     visit.behind = PaneOrigin::saved_list();
@@ -244,7 +253,7 @@ impl Workspace {
                 visit,
                 results,
                 behind,
-                reopened_queue_paper,
+                reopened_reader,
             })));
             self.focus_pane(Focus::Content);
             return;
@@ -271,16 +280,16 @@ impl Workspace {
             visit,
             results,
             behind,
-            reopened_queue_paper: None,
+            reopened_reader: None,
         }));
         self.start_reader(paper, origin);
     }
 
     pub(super) fn return_from_paper(&mut self) {
-        // A Browse shortcut that reselected the same queue paper shares the live reader.
+        // A Browse shortcut that reselected the same paper shares the live reader.
         let keep_reader = matches!(
             self.reader_origin.as_ref(),
-            Some(ReaderOrigin::Browse(origin)) if origin.reopened_queue_paper.is_some()
+            Some(ReaderOrigin::Browse(origin)) if origin.reopened_reader.is_some()
         );
         let can_return = if keep_reader {
             self.flush_notes_before_leaving()
@@ -310,9 +319,12 @@ impl Workspace {
             }
             Some(ReaderOrigin::Browse(mut origin)) => {
                 self.reader_origin = origin
-                    .reopened_queue_paper
+                    .reopened_reader
                     .take()
-                    .map(ReaderOrigin::ReadingQueue);
+                    .map(|reader| match reader {
+                        ReopenedReader::ReadingQueue(id) => ReaderOrigin::ReadingQueue(id),
+                        ReopenedReader::ProjectPapers(id) => ReaderOrigin::ProjectPapers(id),
+                    });
                 self.restore_browse(*origin);
             }
             Some(ReaderOrigin::ProjectPapers(id)) => {
