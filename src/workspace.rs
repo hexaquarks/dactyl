@@ -13,6 +13,7 @@ mod paper_side;
 mod pdf_loading;
 mod pdf_loads;
 mod reader;
+pub mod research;
 mod shortcut_help;
 mod sidebar;
 mod text;
