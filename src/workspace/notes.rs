@@ -302,7 +302,10 @@ impl Notes {
         if let Some((bounds, action)) = self.action(area, membership_error) {
             frame.render_widget(action, bounds);
 
-            let reserved = 1 + u16::from(error.is_some());
+            let warning_rows = error
+                .as_deref()
+                .map_or(0, |message| feedback_rows(message, area.width));
+            let reserved = 1 + warning_rows;
             let gap = u16::from(area.height > bounds.height + reserved);
             body = below_header(area, bounds.height + gap);
         }

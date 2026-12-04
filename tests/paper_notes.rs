@@ -162,9 +162,11 @@ fn quitting_after_a_first_note_reports_failed_membership_before_exiting() {
         compact.contains("Note saved locally. Retry adding paper to library"),
         "{compact}"
     );
-    let tiny = screen_at(&workspace, 36, 7);
-    assert!(tiny.contains("Note saved locally."), "{tiny}");
-    assert!(tiny.contains("paper to library"), "{tiny}");
+    for height in [7, 9, 10] {
+        let tiny = screen_at(&workspace, 36, height);
+        assert!(tiny.contains("Note saved locally."), "{tiny}");
+        assert!(tiny.contains("paper to library"), "{tiny}");
+    }
 
     let quit = KeyEvent::new(KeyCode::Char('q'), KeyModifiers::CONTROL);
     assert_eq!(workspace.handle_key(quit), ControlFlow::Break(()));
