@@ -329,15 +329,16 @@ impl Workspace {
         if self.browse.is_some() {
             return self.handle_discover_mouse(mouse, screen);
         }
-        if self.library_field_has_focus() {
-            return self.handle_library_field_mouse(mouse, screen);
-        }
-        if self.handle_list_mouse(mouse, screen) {
+        let filter_focused = self.library_field_has_focus();
+        if !filter_focused && self.handle_list_mouse(mouse, screen) {
             return true;
         }
         if self.handle_pane_drag(mouse, screen) {
             self.graphics.get_mut().end_drag();
             return true;
+        }
+        if filter_focused {
+            return self.handle_library_field_mouse(mouse, screen);
         }
 
         self.handle_pdf_drag(mouse)

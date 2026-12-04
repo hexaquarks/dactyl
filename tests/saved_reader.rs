@@ -348,6 +348,9 @@ fn saved_open_waits_for_the_return_refresh_before_using_a_cached_edition() {
 fn a_failed_return_refresh_keeps_open_disabled_until_retry_succeeds() {
     let profile = TestProfile::new();
     let mut workspace = saved_dashboard(&profile, &["Atlas"]);
+    press(&mut workspace, KeyCode::Char('/'));
+    assert!(workspace.handle_paste("Atlas".into()));
+    press(&mut workspace, KeyCode::Enter);
     press(&mut workspace, KeyCode::Enter);
     wait_for_screen(&mut workspace, PAGE_ONE);
 
@@ -366,12 +369,97 @@ fn a_failed_return_refresh_keeps_open_disabled_until_retry_succeeds() {
     );
     assert!(!failed.contains("Enter  Open"), "{failed}");
 
+    let screen = Rect::new(0, 0, 36, 7);
+    let tiny = render_at(&workspace, screen.width, screen.height);
+    assert!(tiny.contains("Load failed"), "{tiny}");
+    assert!(
+        tiny.contains("Retry") && tiny.contains("2501.01234v1"),
+        "{tiny}"
+    );
+    assert!(!tiny.contains("Enter  Open"), "{tiny}");
+
+    press(&mut workspace, KeyCode::Char('/'));
+    let clear_draft = KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL);
+    let _ = workspace.handle_key(clear_draft);
+    assert!(workspace.handle_paste("unmatched".into()));
+    press(&mut workspace, KeyCode::Enter);
+    let no_matches = render_at(&workspace, screen.width, screen.height);
+    assert!(no_matches.contains("Load failed"), "{no_matches}");
+    assert!(no_matches.contains("0 of 1"), "{no_matches}");
+    assert!(
+        no_matches.contains("No matching saved papers"),
+        "{no_matches}"
+    );
+    assert_eq!(no_matches.matches("Retry").count(), 1, "{no_matches}");
+
     fs::remove_file(&root).unwrap();
     fs::rename(&backup, &root).unwrap();
-    press(&mut workspace, KeyCode::Char('r'));
+    let retry = dashboard_label(&workspace, screen, "Retry");
+    click(&mut workspace, screen, retry);
+    wait_until_screen_at(&mut workspace, screen.width, screen.height, |screen| {
+        screen.contains("0 of 1") && !screen.contains("Load failed") && !screen.contains("Retry")
+    });
+    press(&mut workspace, KeyCode::Char('x'));
     wait_for_screen(&mut workspace, "Enter  Open");
     press(&mut workspace, KeyCode::Enter);
     wait_for_screen(&mut workspace, PAGE_ONE);
+}
+
+#[test]
+fn sidebar_divider_drag_keeps_the_saved_filter_and_its_focus() {
+    let screen = Rect::new(0, 0, 100, 24);
+    let divider = Position::new(24, 8);
+    let wider = Position::new(31, divider.y);
+
+    for field_key in ['/', 'f'] {
+        let profile = TestProfile::new();
+        let mut workspace = saved_dashboard(&profile, &["Atlas", "Binary stars"]);
+        press(&mut workspace, KeyCode::Char(field_key));
+        let field_heading = if field_key == '/' {
+            assert!(workspace.handle_paste("Atla".into()));
+            "Search saved papers"
+        } else {
+            press(&mut workspace, KeyCode::Down);
+            "Filter saved papers"
+        };
+        assert!(render_at(&workspace, screen.width, screen.height).contains(field_heading));
+
+        click(&mut workspace, screen, divider);
+        mouse(
+            &mut workspace,
+            screen,
+            wider,
+            MouseEventKind::Drag(MouseButton::Left),
+        );
+        mouse(
+            &mut workspace,
+            screen,
+            wider,
+            MouseEventKind::Up(MouseButton::Left),
+        );
+
+        let after = render_at(&workspace, screen.width, screen.height);
+        assert!(after.contains(field_heading), "{after}");
+        assert_eq!(label_in(&workspace, screen, screen, "┌").x, wider.x);
+
+        if field_key == '/' {
+            assert!(workspace.handle_paste("s".into()));
+            let draft = render_at(&workspace, screen.width, screen.height);
+            assert!(
+                draft.contains("Search Atlas") && draft.contains("1 of 2"),
+                "{draft}"
+            );
+            press(&mut workspace, KeyCode::Esc);
+            assert_selected(&workspace, screen, "Atlas");
+        } else {
+            press(&mut workspace, KeyCode::Enter);
+            let filtered = render_at(&workspace, screen.width, screen.height);
+            assert!(
+                filtered.contains("Cosmology and Nongalactic Astrophysics"),
+                "{filtered}"
+            );
+        }
+    }
 }
 
 #[test]

@@ -18,6 +18,9 @@ use crate::workspace::{
 const HEADER_MIN_HEIGHT_WITH_GAP: u16 = 8;
 const CONTROL_GAP: usize = 2;
 const MIN_FIELD_WIDTH: u16 = 12;
+// Wrapped controls and search scope can use seven rows before the list and warning.
+const MIN_ROWS_WITH_LOAD_WARNING: u16 = 9;
+const NO_MATCHING_PAPERS: &str = "No matching saved papers";
 
 impl Dashboard {
     pub(in crate::workspace) fn draw(
@@ -37,11 +40,13 @@ impl Dashboard {
             return;
         }
 
+        let load_error_in_status = self.shows_load_error_in_status(area);
         let warning = self.load_warning();
         let mut body = self.draw_filters(frame, content, focused && previews_visible);
         let has_rows = self.browser.counts().0 > 0;
         if has_rows
             && body.height > 1
+            && !load_error_in_status
             && let Some(warning) = &warning
         {
             body.height -= 1;
@@ -51,7 +56,11 @@ impl Dashboard {
 
         if !has_rows {
             self.browser.clear_hits();
-            self.draw_empty(frame, body, warning.as_deref());
+            if load_error_in_status {
+                draw_empty_state(frame, padded(body), NO_MATCHING_PAPERS);
+            } else {
+                self.draw_empty(frame, body, warning.as_deref());
+            }
             return;
         }
 
@@ -248,7 +257,7 @@ impl Dashboard {
                 .field
                 .is_none()
                 .then_some((KeyCode::Char('x'), "x", "Clear filters"));
-            ("No matching saved papers", clear)
+            (NO_MATCHING_PAPERS, clear)
         };
 
         let content = padded(area);
@@ -279,6 +288,13 @@ impl Dashboard {
 
         let unreadable = self.saved.unreadable_records();
         (unreadable > 0).then(|| format!("Unreadable saved records: {unreadable}"))
+    }
+
+    pub(in crate::workspace) fn shows_load_error_in_status(&self, area: Rect) -> bool {
+        self.load_error.is_some()
+            && self.removal_error.is_none()
+            && self.saved_count() > 0
+            && area.height < MIN_ROWS_WITH_LOAD_WARNING
     }
 
     fn draw_controls(&self, frame: &mut Frame, area: Rect, controls: &[(KeyCode, &str, &str)]) {

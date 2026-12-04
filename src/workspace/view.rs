@@ -435,10 +435,11 @@ impl StatusBar {
         let pdf = format!("{prefix} p");
         let full_help = theme::shortcuts(&[(&help, "Shortcuts")]);
         let short_help = theme::shortcuts(&[(&help, "Help")]);
+        let help_key = Line::from(theme::keycap(&help));
         let message_budget = width.saturating_sub(short_help.width());
-        let status = status_message(workspace, layout.chat, message_budget);
+        let status = status_message(workspace, layout, message_budget);
         let message = status.line;
-        let error_needs_space = status.has_error && message.width() + short_help.width() > width;
+        let error_needs_space = status.has_error && message.width() + help_key.width() > width;
 
         let (mut controls, help_width) = if error_needs_space {
             (Line::default(), 0)
@@ -459,7 +460,6 @@ impl StatusBar {
                 (short_help, help_width)
             } else {
                 // Keep complete labeled actions clickable on the shortest footer.
-                let help_key = Line::from(theme::keycap(&help));
                 let help_width = help_key.width();
                 (help_key, help_width)
             }
@@ -552,7 +552,7 @@ impl StatusMessage {
 
 fn status_message(
     workspace: &Workspace,
-    right_pane: Rect,
+    layout: &WorkspaceLayout,
     width_with_help: usize,
 ) -> StatusMessage {
     let mut message = StatusMessage::default();
@@ -591,11 +591,16 @@ fn status_message(
 
     let in_library = workspace.focus.get() == Focus::Navigation
         || (workspace.focus.get() == Focus::Content && workspace.reader.is_none());
-    let notes_need_status = !workspace.notes.visible || notes_content(right_pane).height <= 1;
+    let notes_need_status = !workspace.notes.visible || notes_content(layout.chat).height <= 1;
     let error = if notes_need_status && let Some(error) = workspace.notes.error() {
         Some(error)
     } else if in_library {
-        workspace.dashboard.removal_error.clone()
+        workspace.dashboard.removal_error.clone().or_else(|| {
+            workspace
+                .dashboard
+                .shows_load_error_in_status(pane_content(layout.paper))
+                .then(|| "Load failed".into())
+        })
     } else {
         None
     };
