@@ -98,7 +98,7 @@ def test_slash_login(binary, directory):
         tmux("new-session", "-d", "-s", "paper-chat", "-x", "120", "-y", "24", launch)
         expect_screen("PDF terminal fixture", absent=("AI Chat",))
         press("C-x", "p", "Enter")
-        expect_screen("Page 1 / 2", "AI Chat", "Ctrl-x m  Notes")
+        expect_screen("Page 1 / 2", "AI Chat | Notes", "Ctrl-x m  Notes")
         press("C-j")
         type_text("/")
         expect_screen(SELECTED_LOGIN, "/logout", "/model")

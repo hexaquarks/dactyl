@@ -1,5 +1,4 @@
 use ratatui::{
-    Frame,
     layout::{Margin, Rect},
     style::{Color, Style},
     text::{Line, Span},
@@ -47,14 +46,9 @@ pub fn pane_title(focused: bool) -> Style {
     Style::default().fg(if focused { ACCENT } else { MUTED })
 }
 
-const PAPER_SIDE_SWITCH_KEY: &str = "Ctrl-x m";
 const KEYCAP_PADDING: &str = " ";
 const MIN_PADDED_PAPER_SIDE_WIDTH: u16 = 38;
 const MIN_PADDED_PAPER_SIDE_HEIGHT: u16 = 15;
-pub(crate) const CHAT_LABEL: &str = "Chat";
-pub(crate) const NOTES_LABEL: &str = "Notes";
-pub(crate) const PAPER_SIDE_SWITCH_WIDTH: u16 =
-    (PAPER_SIDE_SWITCH_KEY.len() + 2 * KEYCAP_PADDING.len() + 1 + NOTES_LABEL.len()) as u16;
 
 pub(crate) fn paper_side_content(area: Rect) -> Rect {
     if area.height >= MIN_PADDED_PAPER_SIDE_HEIGHT && area.width >= MIN_PADDED_PAPER_SIDE_WIDTH {
@@ -62,49 +56,6 @@ pub(crate) fn paper_side_content(area: Rect) -> Rect {
     } else {
         area
     }
-}
-
-/// Keep the destination visible when the pane is too narrow for the title and shortcut.
-pub(crate) fn draw_paper_side_heading(
-    frame: &mut Frame,
-    area: Rect,
-    title: &'static str,
-    focused: bool,
-    context: Option<Span<'_>>,
-    destination: &'static str,
-) {
-    let mut label = Line::styled(title, pane_title(focused));
-    let mut switch = Line::from(vec![
-        keycap(PAPER_SIDE_SWITCH_KEY),
-        Span::styled(format!(" {destination}"), text()),
-    ]);
-    if switch.width() > usize::from(area.width) {
-        switch.spans[0] = keycap("^X m");
-    }
-
-    if switch.width() > usize::from(area.width) {
-        frame.render_widget(label, area);
-        return;
-    }
-
-    let switch_width = switch.width() as u16;
-    let label_width = area.width.saturating_sub(switch_width + 1);
-    if let Some(context) = context
-        && label.width() + 2 + context.width() <= usize::from(label_width)
-    {
-        label.push_span("  ");
-        label.push_span(context);
-    }
-    if label.width() <= usize::from(label_width) {
-        frame.render_widget(label, area);
-    }
-
-    let switch_area = Rect {
-        x: area.right() - switch_width,
-        width: switch_width,
-        ..area
-    };
-    frame.render_widget(switch, switch_area);
 }
 
 pub fn keycap(key: &str) -> Span<'static> {

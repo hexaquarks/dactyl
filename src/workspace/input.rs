@@ -12,6 +12,7 @@ use super::{
     Focus, Workspace,
     confirmation::{Confirmation, ConfirmedAction, DialogAction},
     keybindings::PrefixInput,
+    paper_side,
     shortcut_help::ShortcutHelp,
     sidebar, view,
 };
@@ -185,7 +186,7 @@ impl Workspace {
             'H' | 'J' | 'K' | 'L' => self.resize_directional_pane(command, screen),
             '=' => self.reset_pane_sizes(),
             'c' => self.cycle_pane(false),
-            'm' => self.toggle_notes(),
+            'm' => self.select_paper_side(self.paper_side_mode().opposite()),
             'v' if self.paper_side_has_focus() && self.notes.visible => self.notes.toggle_preview(),
             'S' if self.paper_side_has_focus() && self.notes.visible => {
                 self.notes.recover_failed_draft();
@@ -201,14 +202,15 @@ impl Workspace {
         }
     }
 
-    fn toggle_notes(&mut self) {
+    fn select_paper_side(&mut self, mode: paper_side::PaperSideMode) {
         if self.active_document().is_none() {
             return;
         }
 
-        self.notes.visible = !self.notes.visible;
-        self.notes.edit();
-        self.attach_notes();
+        if mode != self.paper_side_mode() {
+            self.notes.visible = mode == paper_side::PaperSideMode::Notes;
+            self.attach_notes();
+        }
         self.focus_pane(Focus::Assistant);
     }
 
@@ -336,7 +338,7 @@ impl Workspace {
             } else if self.focus.get() == Focus::Assistant {
                 return self
                     .assistant
-                    .handle_command_mouse(mouse, view::pane_content(layout.chat));
+                    .handle_command_mouse(mouse, view::chat_suggestions_area(self, layout.chat));
             }
         }
 
@@ -429,7 +431,10 @@ impl Workspace {
                 }
             }
             Focus::Assistant => {
-                if self.notes.visible {
+                let heading = view::paper_side_heading(self, area);
+                if let Some(mode) = paper_side::mode_at(heading, point) {
+                    self.select_paper_side(mode);
+                } else if self.notes.visible {
                     if self.notes.action_at(view::notes_content(area), point) {
                         self.notes.toggle_preview();
                     }

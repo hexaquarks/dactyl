@@ -594,12 +594,6 @@ fn compact_pane_shows_the_question_draft_and_physical_page_citation() {
         .unwrap();
 
     let screen = terminal.backend().to_string();
-    let switch = "Ctrl-x m  Notes";
-    assert!(screen.contains(switch));
-    let shortcut_column = 22 - switch.len() as u16;
-    let key_cell = &terminal.backend().buffer()[(shortcut_column, 0)];
-    assert_eq!(key_cell.fg, crate::theme::TEXT);
-    assert_eq!(key_cell.bg, crate::theme::KEYCAP);
     assert!(screen.contains("Intermediate"));
     assert!(screen.contains("[PDF p. 1]"));
     assert!(screen.contains("• Ten photons."));

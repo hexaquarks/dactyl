@@ -7,7 +7,7 @@ pub(super) const MIN_PANE_WIDTH: u16 = 8;
 const MIN_UPPER_HEIGHT: u16 = 3;
 const PANE_BORDER_ROWS: u16 = 2;
 const PANE_BORDER_COLUMNS: u16 = 2;
-pub(super) const MIN_CHAT_WIDTH: u16 = crate::theme::PAPER_SIDE_SWITCH_WIDTH + PANE_BORDER_COLUMNS;
+pub(super) const MIN_CHAT_WIDTH: u16 = super::paper_side::SEGMENTS_WIDTH + PANE_BORDER_COLUMNS;
 pub(super) const MIN_CHAT_HEIGHT: u16 = 11;
 const PANE_RESIZE_CELLS: i32 = 10;
 

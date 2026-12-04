@@ -95,25 +95,29 @@ fn reopening_the_paper_preserves_its_notes_chat_draft_and_split() {
 
         assert!(workspace.handle_paste("A draft question".into()));
         let chat = draw(&workspace, width, height);
-        assert_shaded_switch(&chat, "Notes");
+        assert_mode_header(&chat, "AI Chat");
 
         prefix(&mut workspace, 'm');
         let notes = draw(&workspace, width, height);
-        assert_shaded_switch(&notes, "Chat");
+        assert_mode_header(&notes, "Notes");
         assert!(workspace.handle_paste("# Observation\n".into()));
 
-        let (chat_title_column, chat_title_row) = label_location(&chat, "AI Chat");
-        let (notes_title_column, notes_title_row) = label_location(&notes, "Notes");
+        let (chat_title_column, chat_title_row) = label_location(&chat, "AI Chat | Notes");
+        let (notes_title_column, notes_title_row) = label_location(&notes, "AI Chat | Notes");
         assert_eq!(
             (chat_title_column, chat_title_row),
             (notes_title_column, notes_title_row)
         );
-        let (chat_key_column, _) = header_location(&chat, "Notes");
-        let (notes_key_column, _) = header_location(&notes, "Chat");
-        assert_eq!(
-            chat_key_column + "Notes".len() as u16,
-            notes_key_column + "Chat".len() as u16
-        );
+        if width >= COMPACT_COLUMNS {
+            assert_shaded_switch(&chat, "Notes");
+            assert_shaded_switch(&notes, "AI Chat");
+            let (chat_key_column, _) = header_location(&chat, "Notes");
+            let (notes_key_column, _) = header_location(&notes, "AI Chat");
+            assert_eq!(
+                chat_key_column + "Notes".len() as u16,
+                notes_key_column + "AI Chat".len() as u16
+            );
+        }
 
         let edited = draw(&workspace, width, height);
         let (_, action_row) = label_location(&edited, "Preview");
@@ -133,7 +137,7 @@ fn reopening_the_paper_preserves_its_notes_chat_draft_and_split() {
         });
         let _ = workspace.handle_key(focus_chat);
         let reopened = draw(&workspace, width, height);
-        assert_shaded_switch(&reopened, "Chat");
+        assert_mode_header(&reopened, "Notes");
 
         assert!(text(&reopened).contains("# Observation"));
         prefix(&mut workspace, 'v');
@@ -145,7 +149,7 @@ fn reopening_the_paper_preserves_its_notes_chat_draft_and_split() {
         prefix(&mut workspace, 'm');
         let restored = draw(&workspace, width, height);
         assert!(text(&restored).contains("A draft question"));
-        assert_shaded_switch(&restored, "Notes");
+        assert_mode_header(&restored, "AI Chat");
 
         if width == COLUMNS {
             let divider = (SIDEBAR_WIDTH + 1..width)
@@ -160,7 +164,7 @@ fn reopening_the_paper_preserves_its_notes_chat_draft_and_split() {
 }
 
 #[test]
-fn the_switch_label_fits_after_shrinking_the_side_pane_to_its_limit() {
+fn the_segments_stay_clickable_at_the_minimum_pane_width() {
     let profile = tempfile::tempdir().unwrap();
     let mut workspace = offline_workspace(profile.path());
     draw(&workspace, COLUMNS, ROWS);
@@ -169,9 +173,116 @@ fn the_switch_label_fits_after_shrinking_the_side_pane_to_its_limit() {
         prefix(&mut workspace, 'L');
     }
 
-    assert_shaded_switch(&draw(&workspace, COLUMNS, ROWS), "Notes");
+    let narrow = draw(&workspace, COLUMNS, ROWS);
+    assert!(!text(&narrow).contains("Ctrl-x m"));
+    click_label(&mut workspace, &narrow, "Notes");
+    let notes = draw(&workspace, COLUMNS, ROWS);
+    assert_mode_header(&notes, "Notes");
+    assert!(!text(&notes).contains("Ctrl-x m"));
+
     prefix(&mut workspace, 'm');
-    assert_shaded_switch(&draw(&workspace, COLUMNS, ROWS), "Chat");
+    assert_mode_header(&draw(&workspace, COLUMNS, ROWS), "AI Chat");
+}
+
+#[test]
+fn paper_modes_share_the_header_and_preserve_drafts_and_preview_scroll() {
+    for (width, height) in [(132, 34), (58, 24), (36, 12), (24, 7)] {
+        let profile = tempfile::tempdir().unwrap();
+        let mut workspace = offline_workspace(profile.path());
+        draw(&workspace, width, height);
+        press(&mut workspace, KeyCode::Right);
+        let focus_chat = KeyEvent::new(KeyCode::Char('j'), KeyModifiers::CONTROL);
+        let _ = workspace.handle_key(focus_chat);
+
+        assert!(workspace.handle_paste("Draft question".into()));
+        press(&mut workspace, KeyCode::Left);
+        let chat = draw(&workspace, width, height);
+        let header = assert_mode_header(&chat, "AI Chat");
+        click_label(&mut workspace, &chat, "AI Chat");
+        press(&mut workspace, KeyCode::Char('!'));
+        assert!(text(&draw(&workspace, width, height)).contains("Draft questio!n"));
+
+        click_label(&mut workspace, &chat, "Notes");
+        let notes = draw(&workspace, width, height);
+        assert_eq!(assert_mode_header(&notes, "Notes"), header);
+        assert!(!text(&notes).contains("Draft questio!n"));
+
+        if width >= COMPACT_COLUMNS {
+            assert_shaded_switch(&chat, "Notes");
+            assert_shaded_switch(&notes, "AI Chat");
+        }
+        assert_eq!(text(&chat).contains("PDF 2"), width >= 36);
+        assert_eq!(text(&notes).contains("PDF 2"), width >= 36);
+
+        let mut markdown = String::from("# Observations\n\n");
+
+        // Give the preview enough wrapped rows to scroll in the widest layout.
+        for _ in 0..30 {
+            markdown.push_str("One more line.\n\n");
+        }
+        markdown.push_str("Last observation");
+
+        assert!(workspace.handle_paste(markdown));
+        press(&mut workspace, KeyCode::Home);
+        let edit = draw(&workspace, width, height);
+        click_label(&mut workspace, &edit, "Notes");
+        press(&mut workspace, KeyCode::Char('!'));
+        assert!(text(&draw(&workspace, width, height)).contains("!Last observation"));
+
+        prefix(&mut workspace, 'v');
+        press(&mut workspace, KeyCode::End);
+        let preview = draw(&workspace, width, height);
+        assert!(text(&preview).contains("!Last observation"));
+        click_label(&mut workspace, &preview, "Notes");
+        assert!(!workspace.handle_paste("Ignored in preview".into()));
+        assert_eq!(draw(&workspace, width, height), preview);
+
+        click_label(&mut workspace, &preview, "AI Chat");
+        let restored_chat = draw(&workspace, width, height);
+        assert_eq!(assert_mode_header(&restored_chat, "AI Chat"), header);
+        assert!(text(&restored_chat).contains("Draft questio!n"));
+
+        prefix(&mut workspace, 'm');
+        assert_eq!(draw(&workspace, width, height), preview);
+        assert_eq!(workspace.active_document().unwrap().2.page, 2);
+    }
+}
+
+fn assert_mode_header(screen: &Buffer, active: &str) -> (u16, u16) {
+    use dactyl::theme::{ACCENT, BACKGROUND, TEXT};
+
+    let title = "AI Chat | Notes";
+    let screenshot = text(screen);
+    assert_eq!(screenshot.matches(title).count(), 1, "{screenshot}");
+    let (column, row) = label_location(screen, title);
+
+    for label in ["AI Chat", "Notes"] {
+        let start = column + title.find(label).unwrap() as u16;
+        let end = start + label.len() as u16;
+        let (foreground, background) = if label == active {
+            (BACKGROUND, ACCENT)
+        } else {
+            (TEXT, BACKGROUND)
+        };
+
+        for x in start - 1..=end {
+            assert_eq!(screen[(x, row)].fg, foreground, "{label} at {x}");
+            assert_eq!(screen[(x, row)].bg, background, "{label} at {x}");
+        }
+    }
+
+    (column, row)
+}
+
+fn click_label(workspace: &mut Workspace, screen: &Buffer, label: &str) {
+    let (column, row) = label_location(screen, label);
+    let click = MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column,
+        row,
+        modifiers: KeyModifiers::NONE,
+    };
+    assert!(workspace.handle_mouse(click, screen.area));
 }
 
 #[test]
@@ -502,7 +613,7 @@ fn compact_library_uses_the_full_height_and_restores_the_paper_split() {
     prefix(&mut workspace, 't');
     let library = draw(&workspace, width, height);
     assert!(text(&library).contains("Discover"));
-    assert!(!text(&library).contains("Ctrl-x m  Notes"));
+    assert!(!text(&library).contains("AI Chat"));
     assert!(!text(&library).contains("┌"));
 
     prefix(&mut workspace, 'K');
@@ -589,6 +700,7 @@ fn keybindings_show_chat_level_and_transcript_controls() {
 
     for (keys, action) in [
         ("Ctrl+J", "Focus chat or notes"),
+        ("Ctrl-x m", "Switch between AI Chat and Notes"),
         ("←/→", "Change level with empty draft"),
         ("prefix+←/→", "Change level while typing"),
         ("↑/↓", "Scroll transcript"),

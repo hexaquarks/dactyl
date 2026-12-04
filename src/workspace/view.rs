@@ -16,6 +16,7 @@ use super::{
     keybindings::Prefix,
     library,
     pane_navigation::{MIN_CHAT_HEIGHT, MIN_CHAT_WIDTH, MIN_PANE_WIDTH, clamp_split_size},
+    paper_side,
     text::wrapped_excerpt,
 };
 
@@ -212,7 +213,7 @@ pub(super) fn draw(frame: &mut Frame, workspace: &Workspace) {
     {
         workspace
             .assistant
-            .draw_command_suggestions(frame, pane_content(layout.chat));
+            .draw_command_suggestions(frame, chat_suggestions_area(workspace, layout.chat));
     }
     workspace.assistant.draw_provider_dialog(frame);
 
@@ -306,31 +307,10 @@ fn draw_right_pane(frame: &mut Frame, area: Rect, workspace: &Workspace) {
     }
 
     let focused = workspace.focus.get() == Focus::Assistant;
-    if workspace.notes.visible {
-        let inner = paper_side_inner(area);
-        if inner != area {
-            draw_pane_border(frame, area, focused);
-        }
-
-        let padded = theme::paper_side_content(inner);
-        let heading = Rect {
-            height: u16::from(padded.height > 1),
-            ..padded
-        };
-        theme::draw_paper_side_heading(
-            frame,
-            heading,
-            theme::NOTES_LABEL,
-            focused,
-            None,
-            theme::CHAT_LABEL,
-        );
-        workspace.notes.draw(
-            frame,
-            notes_content(area),
-            focused && !workspace.overlay_open(),
-        );
-        return;
+    let active = workspace.paper_side_mode();
+    let inner = right_pane_inner(workspace, area);
+    if inner != area {
+        draw_pane_border(frame, area, focused);
     }
 
     let current_page = workspace.active_document().map(|(_, _, requested)| {
@@ -341,19 +321,55 @@ fn draw_right_pane(frame: &mut Frame, area: Rect, workspace: &Workspace) {
             .unwrap_or(requested)
             .page
     });
-    let inner = chat_pane_content(workspace, area);
-    if inner != area {
-        draw_pane_border(frame, area, focused);
+    let accepts_input = focused && !workspace.overlay_open();
+    if workspace.notes.visible {
+        workspace
+            .notes
+            .draw(frame, notes_content(area), accepts_input);
+    } else {
+        workspace
+            .assistant
+            .draw(frame, inner, current_page, accepts_input, ACCENT, MUTED);
     }
 
-    workspace.assistant.draw(
-        frame,
-        inner,
-        current_page,
-        focused && !workspace.overlay_open(),
-        ACCENT,
-        MUTED,
-    );
+    if let Some(page) = current_page {
+        paper_side::draw_heading(frame, paper_side_heading(workspace, area), active, page);
+    }
+}
+
+pub(super) fn paper_side_heading(workspace: &Workspace, area: Rect) -> Rect {
+    if workspace.active_document().is_none() {
+        return Rect::default();
+    }
+
+    let inner = theme::paper_side_content(right_pane_inner(workspace, area));
+    let fits = if workspace.notes.visible {
+        inner.height > 1
+    } else {
+        workspace.assistant.heading_fits(inner)
+    };
+    Rect {
+        height: u16::from(fits),
+        ..inner
+    }
+}
+
+pub(super) fn chat_suggestions_area(workspace: &Workspace, area: Rect) -> Rect {
+    let inner = pane_content(area);
+    let heading = paper_side_heading(workspace, area);
+    if !heading.is_empty() && (inner.y..inner.bottom()).contains(&heading.y) {
+        return below_header(inner, heading.bottom() - inner.y);
+    }
+
+    inner
+}
+
+fn right_pane_inner(workspace: &Workspace, area: Rect) -> Rect {
+    if workspace.notes.visible {
+        paper_side_inner(area)
+    } else {
+        chat_pane_content(workspace, area)
+    }
 }
 
 pub(super) fn notes_content(area: Rect) -> Rect {
