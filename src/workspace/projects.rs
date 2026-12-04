@@ -1,5 +1,8 @@
 mod dialog;
 mod list;
+mod native;
+
+pub(super) use native::ProjectPapers;
 mod view;
 
 #[cfg(test)]

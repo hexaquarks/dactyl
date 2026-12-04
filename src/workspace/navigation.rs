@@ -1,5 +1,6 @@
 use crate::page_graphics::PdfViewport;
 use crate::paper::{Paper, PaperId};
+use crate::projects::ProjectId;
 
 use super::{
     Focus, Workspace, discovery, library,
@@ -13,6 +14,7 @@ pub(super) enum ReaderOrigin {
     Saved(library::Origin),
     ReadingQueue(PaperId),
     Browse(Box<BrowseOrigin>),
+    ProjectPapers(ProjectId),
 }
 
 pub(super) struct BrowseVisit {
@@ -112,6 +114,7 @@ impl Workspace {
         }
 
         self.dashboard.queue.depart();
+        self.project_ui.clear_feedback();
         let behind = self.pane_origin();
         self.discovery.close_details();
         if entry == BrowseEntry::Destination {
@@ -122,7 +125,11 @@ impl Workspace {
 
         let followed_subject = match destination {
             Destination::Followed(code) => Some(code),
-            Destination::Browse | Destination::Saved | Destination::ReadingQueue => None,
+            Destination::Browse
+            | Destination::Saved
+            | Destination::ReadingQueue
+            | Destination::ManageProjects
+            | Destination::ProjectPapers(_) => None,
         };
         self.discovery.open_scope(followed_subject);
         self.browse = Some(BrowseVisit {
@@ -168,6 +175,11 @@ impl Workspace {
             Action::Navigate(destination @ Destination::Followed(_)) => {
                 self.show_browse(destination, BrowseEntry::Destination);
             }
+            Action::Navigate(
+                destination @ (Destination::ManageProjects | Destination::ProjectPapers(_)),
+            ) => {
+                self.show_project_destination(destination);
+            }
         }
     }
 
@@ -177,6 +189,7 @@ impl Workspace {
         }
 
         self.dashboard.queue.depart();
+        self.project_ui.clear_feedback();
         self.browse = None;
         self.discovery.close_details();
         self.reader_origin = None;
@@ -184,6 +197,7 @@ impl Workspace {
         self.destination = Destination::Saved;
         self.focus_pane(Focus::Content);
         self.dashboard.refresh();
+        self.refresh_projects();
         true
     }
 
@@ -300,6 +314,12 @@ impl Workspace {
                     .take()
                     .map(ReaderOrigin::ReadingQueue);
                 self.restore_browse(*origin);
+            }
+            Some(ReaderOrigin::ProjectPapers(id)) => {
+                self.destination = Destination::ProjectPapers(id);
+                self.focus_pane(Focus::Content);
+                self.dashboard.refresh();
+                self.refresh_projects();
             }
             None => self.restore_panes(PaneOrigin::saved_list()),
         }

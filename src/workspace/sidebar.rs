@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::{cell::RefCell, collections::HashSet};
 
 use crossterm::event::{KeyCode, MouseEvent};
 use ratatui::{
@@ -10,6 +10,7 @@ use ratatui::{
 };
 
 use crate::{
+    projects::{ProjectId, Projects},
     scrollbar::{ListRows, ListScroll, Scroll, clamp_selection},
     taxonomy::Taxonomy,
     theme,
@@ -28,8 +29,8 @@ const GROUP_HEADING_ROWS: u16 = 2;
 const GROUP_GAP: u16 = 1;
 const BRAND_ROWS: u16 = 2;
 const SUBJECT_INDENT_COLUMNS: usize = 5;
-// Leave room for the three destinations and the first child before adding group headings.
-const MIN_GROUPED_HEIGHT: u16 = GROUP_HEADING_ROWS * 2 + GROUP_GAP + 5;
+// Keep the main destinations visible before spending rows on group headings.
+const MIN_GROUPED_HEIGHT: u16 = GROUP_HEADING_ROWS * 3 + GROUP_GAP * 2 + ROOTS.len() as u16 + 1;
 const ROOTS: [Entry; 3] = [
     Entry::Leaf(Destination::Saved),
     Entry::Leaf(Destination::ReadingQueue),
@@ -43,12 +44,15 @@ pub(super) enum Destination {
     ReadingQueue,
     Browse,
     Followed(&'static str),
+    ManageProjects,
+    ProjectPapers(ProjectId),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Entry {
     Leaf(Destination),
     Following,
+    Project(ProjectId),
 }
 
 impl Default for Entry {
@@ -61,6 +65,8 @@ impl Default for Entry {
 pub(super) struct Sidebar {
     selected: Entry,
     following_open: bool,
+    expanded_projects: HashSet<ProjectId>,
+    active_projects: Vec<(ProjectId, String)>,
     hits: RefCell<Vec<(Entry, Rect)>>,
     scroll: RefCell<ListScroll>,
 }
@@ -77,6 +83,19 @@ pub(super) struct Origin {
 }
 
 impl Sidebar {
+    pub(super) fn update_projects(&mut self, projects: &Projects) {
+        self.active_projects = projects
+            .records()
+            .iter()
+            .filter(|project| !project.is_archived())
+            .map(|project| (project.id(), project.name().to_owned()))
+            .collect();
+        self.active_projects
+            .sort_by(|left, right| left.1.cmp(&right.1));
+        self.expanded_projects
+            .retain(|id| self.active_projects.iter().any(|(active, _)| active == id));
+    }
+
     pub(super) fn origin(&self) -> Origin {
         Origin {
             selected: self.selected,
@@ -122,6 +141,19 @@ impl Sidebar {
             KeyCode::Right | KeyCode::Char('l') if self.selected == Entry::Following => {
                 self.following_open = true;
             }
+            KeyCode::Left | KeyCode::Char('h') => {
+                if let Entry::Project(id) | Entry::Leaf(Destination::ProjectPapers(id)) =
+                    self.selected
+                {
+                    self.expanded_projects.remove(&id);
+                    self.selected = Entry::Project(id);
+                }
+            }
+            KeyCode::Right | KeyCode::Char('l') => {
+                if let Entry::Project(id) = self.selected {
+                    self.expanded_projects.insert(id);
+                }
+            }
             _ => {
                 let next =
                     move_list_selection(key, index, entries.len(), self.hits.get_mut().len());
@@ -133,11 +165,22 @@ impl Sidebar {
     }
 
     pub(super) fn click(&mut self, point: Position, favorites: &[&'static str]) -> Option<Action> {
-        let &(entry, _) = self
+        let &(entry, bounds) = self
             .hits
             .get_mut()
             .iter()
             .find(|(_, area)| area.contains(point))?;
+        if let Entry::Project(id) = entry
+            && point.y == bounds.y
+            && point.x <= bounds.x.saturating_add(1)
+        {
+            self.selected = entry;
+            if !self.expanded_projects.remove(&id) {
+                self.expanded_projects.insert(id);
+            }
+            return None;
+        }
+
         self.activate(entry, favorites)
     }
 
@@ -150,6 +193,7 @@ impl Sidebar {
             }
             Entry::Leaf(Destination::Followed(code)) if !favorites.contains(&code) => None,
             Entry::Leaf(destination) => Some(Action::Navigate(destination)),
+            Entry::Project(id) => Some(Action::Navigate(Destination::ProjectPapers(id))),
         }
     }
 
@@ -199,14 +243,7 @@ impl Sidebar {
         let render_entries = |width| {
             entries
                 .iter()
-                .map(|&entry| {
-                    entry.lines(
-                        width,
-                        usize::from(content.height),
-                        saved_count,
-                        self.following_open,
-                    )
-                })
+                .map(|&entry| entry.lines(width, usize::from(content.height), saved_count, self))
                 .collect::<Vec<_>>()
         };
         let row_heights = |lines: &[Vec<Line<'_>>]| {
@@ -237,7 +274,13 @@ impl Sidebar {
             }
 
             let mut entry_lines = std::mem::take(&mut lines[index]);
-            let active = entries[index] == Entry::Leaf(active_destination);
+            let active = match entries[index] {
+                Entry::Project(id) => {
+                    active_destination == Destination::ProjectPapers(id)
+                        && !self.expanded_projects.contains(&id)
+                }
+                entry => entry == Entry::Leaf(active_destination),
+            };
             if active {
                 mark_active(&mut entry_lines);
             }
@@ -270,6 +313,14 @@ impl Sidebar {
             );
         }
 
+        entries.push(Entry::Leaf(Destination::ManageProjects));
+        for &(id, _) in &self.active_projects {
+            entries.push(Entry::Project(id));
+            if self.expanded_projects.contains(&id) {
+                entries.push(Entry::Leaf(Destination::ProjectPapers(id)));
+            }
+        }
+
         entries
     }
 
@@ -287,10 +338,10 @@ impl Entry {
         width: u16,
         height: usize,
         saved_count: usize,
-        open: bool,
+        sidebar: &Sidebar,
     ) -> Vec<Line<'static>> {
         let width = usize::from(width);
-        let disclosure = if open { "▾" } else { "▸" };
+        let disclosure = |open| if open { "▾" } else { "▸" };
         match self {
             Self::Leaf(Destination::Saved) => vec![saved_line(width, saved_count)],
             Self::Leaf(Destination::ReadingQueue) => {
@@ -304,12 +355,41 @@ impl Entry {
                 };
                 vec![destination_line(width, "⌕", label)]
             }
-            Self::Following => vec![destination_line(width, disclosure, FOLLOWING_LABEL)],
+            Self::Following => vec![destination_line(
+                width,
+                disclosure(sidebar.following_open),
+                FOLLOWING_LABEL,
+            )],
+            Self::Leaf(Destination::ManageProjects) => {
+                vec![destination_line(width, "≡", "Manage projects")]
+            }
+            Self::Project(id) => {
+                let name = sidebar
+                    .active_projects
+                    .iter()
+                    .find(|(project, _)| *project == id)
+                    .map(|(_, name)| name.as_str())
+                    .unwrap_or("Project");
+                let icon = disclosure(sidebar.expanded_projects.contains(&id));
+                vec![project_branch_line(width, icon, name)]
+            }
+            Self::Leaf(Destination::ProjectPapers(_)) => child_lines("Papers", width, height),
             Self::Leaf(Destination::Followed(code)) => {
                 child_lines(&Taxonomy::bundled().subject_label(code), width, height)
             }
         }
     }
+}
+
+fn project_branch_line(width: usize, icon: &str, name: &str) -> Line<'static> {
+    let prefix = if width >= 5 {
+        format!(" {icon}  ")
+    } else {
+        format!("{icon} ")
+    };
+    let name = truncate(name, width.saturating_sub(prefix.len() - icon.len() + 1));
+
+    Line::raw(format!("{prefix}{name}"))
 }
 
 fn saved_line(width: usize, count: usize) -> Line<'static> {
@@ -365,6 +445,9 @@ fn section_heading(entry: Entry, visible: bool) -> Option<(&'static str, u16)> {
     match entry {
         Entry::Leaf(Destination::Saved) => Some((" LIBRARY", GROUP_HEADING_ROWS)),
         Entry::Leaf(Destination::Browse) => Some((" DISCOVER", GROUP_HEADING_ROWS + GROUP_GAP)),
+        Entry::Leaf(Destination::ManageProjects) => {
+            Some((" PROJECTS", GROUP_HEADING_ROWS + GROUP_GAP))
+        }
         _ => None,
     }
 }

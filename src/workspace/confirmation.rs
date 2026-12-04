@@ -6,6 +6,7 @@ use ratatui::{
     widgets::{Block, BorderType, Borders, Clear, Paragraph, Wrap},
 };
 
+use super::research::SavedMemberships;
 use crate::math::render_prose;
 use crate::paper::{Paper, PaperId};
 use crate::theme;
@@ -21,7 +22,7 @@ const CANCEL_LABEL: &str = "Cancel";
 
 pub(super) enum ConfirmedAction {
     Quit,
-    Remove(PaperId),
+    Remove(PaperId, SavedMemberships),
 }
 
 pub(super) struct Confirmation {
@@ -105,13 +106,16 @@ impl Confirmation {
         }
     }
 
-    pub(super) fn remove(paper: &Paper) -> Self {
+    pub(super) fn remove(paper: &Paper, memberships: SavedMemberships) -> Self {
         Self {
-            action: ConfirmedAction::Remove(paper.id.clone()),
+            action: ConfirmedAction::Remove(paper.id.clone(), memberships),
             message: format!(
-                "{}  {}\n\nAny reading queue entry or Finished status for this edition will be cleared.\n\nThe PDF, notes, and chat are kept.",
+                "{}  {}\n\nMemberships removed: {} active, {} archived, {} queue.\nThe PDF, notes, and chat are kept.",
                 paper.id,
-                render_prose(&paper.title)
+                render_prose(&paper.title),
+                memberships.projects.active,
+                memberships.projects.archived,
+                usize::from(memberships.queued)
             ),
             submit_focused: false,
             scroll: 0,
@@ -125,7 +129,7 @@ impl Confirmation {
     fn labels(&self) -> (&'static str, &'static str) {
         match self.action {
             ConfirmedAction::Quit => (" Quit Dactyl? ", "Quit & discard"),
-            ConfirmedAction::Remove(_) => (" Remove from Library? ", "Remove"),
+            ConfirmedAction::Remove(..) => (" Remove from Library? ", "Remove"),
         }
     }
 

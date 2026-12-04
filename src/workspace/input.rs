@@ -13,6 +13,7 @@ use super::{
     confirmation::{Confirmation, ConfirmedAction, DialogAction},
     keybindings::PrefixInput,
     paper_side,
+    research::SavedMemberships,
     shortcut_help::ShortcutHelp,
     view,
 };
@@ -23,6 +24,10 @@ impl Workspace {
     }
 
     pub fn accepts_paste(&self) -> bool {
+        if self.project_ui.has_dialog() {
+            return true;
+        }
+
         // Bracket pastes on Discover lists too, so clipboard text cannot trigger picker shortcuts.
         self.actions.is_some()
             || self.accepts_provider_paste()
@@ -40,6 +45,10 @@ impl Workspace {
     }
 
     pub fn handle_paste(&mut self, mut text: String) -> bool {
+        if self.project_ui.has_dialog() {
+            return self.project_ui.paste(&text);
+        }
+
         if self.accepts_provider_paste() {
             return self
                 .assistant
@@ -101,6 +110,10 @@ impl Workspace {
             } else {
                 ControlFlow::Continue(())
             };
+        }
+        if self.project_ui.has_dialog() {
+            self.handle_project_key(key);
+            return ControlFlow::Continue(());
         }
         if self.is_quit_shortcut(key) {
             return self.request_quit();
@@ -172,6 +185,11 @@ impl Workspace {
                 self.dashboard.retry_load();
             }
             _ if self.focus.get() == Focus::Assistant && self.handle_right_pane_key(key) => {}
+            (KeyCode::Delete, KeyModifiers::NONE)
+                if self.focus.get() == Focus::Content && self.project_screen() =>
+            {
+                self.handle_project_key(key);
+            }
             (KeyCode::Delete, KeyModifiers::NONE) if !self.queue_has_focus() => {
                 self.confirm_library_removal()
             }
@@ -216,6 +234,9 @@ impl Workspace {
     }
 
     pub(super) fn selected_library_paper(&self) -> Option<&Paper> {
+        if self.project_screen() {
+            return None;
+        }
         match self.focus.get() {
             Focus::Content
                 if self.destination == Destination::Saved
@@ -231,8 +252,12 @@ impl Workspace {
 
     fn confirm_library_removal(&mut self) {
         if let Some(paper) = self.selected_library_paper() {
-            self.confirmation = Some(Confirmation::remove(paper));
-            self.graphics.get_mut().set_occluded(true);
+            let memberships = SavedMemberships::count(
+                &paper.id,
+                self.project_ui.projects(),
+                &self.project_queue_snapshot,
+            );
+            self.confirmation = Some(Confirmation::remove(paper, memberships));
         }
     }
 
@@ -352,6 +377,9 @@ impl Workspace {
         {
             return true;
         }
+        if self.project_ui.has_dialog() {
+            return self.handle_project_mouse(mouse, screen);
+        }
         if self.handle_actions(Event::Mouse(mouse), screen) {
             return true;
         }
@@ -374,6 +402,9 @@ impl Workspace {
         }
         if filter_focused {
             return self.handle_library_field_mouse(mouse, screen);
+        }
+        if self.handle_project_mouse(mouse, self.workspace_layout(screen).paper) {
+            return true;
         }
 
         self.handle_pdf_drag(mouse)
@@ -448,6 +479,7 @@ impl Workspace {
             }
         }
         if self.browse.is_none()
+            && !self.project_screen()
             && self.reader.is_none()
             && !self.on_reading_queue()
             && !layout.paper.is_empty()
@@ -699,7 +731,7 @@ impl Workspace {
                     ConfirmedAction::Quit => {
                         self.quit_confirmed = self.flush_notes_before_quitting();
                     }
-                    ConfirmedAction::Remove(id) => self.dashboard.remove(id),
+                    ConfirmedAction::Remove(id, expected) => self.dashboard.remove(id, expected),
                 }
             }
             None => {}

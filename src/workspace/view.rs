@@ -317,6 +317,9 @@ pub(super) fn draw(frame: &mut Frame, workspace: &Workspace) {
     if let Some(menu) = &workspace.actions {
         menu.draw(frame);
     }
+    workspace
+        .project_ui
+        .draw_dialog(frame, workspace.dashboard.saved());
     if let Some(dialog) = &workspace.confirmation {
         dialog.draw(frame);
     }
@@ -382,6 +385,9 @@ fn draw_paper(frame: &mut Frame, layout: &WorkspaceLayout, workspace: &Workspace
             .dashboard
             .queue
             .draw(frame, inner, &workspace.dashboard, focused);
+    } else if workspace.project_screen() {
+        workspace.dashboard.hide();
+        workspace.draw_project_screen(frame, inner);
     } else {
         workspace.dashboard.draw(
             frame,

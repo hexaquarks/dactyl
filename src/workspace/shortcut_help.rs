@@ -53,6 +53,22 @@ const BINDINGS: &[(&str, &str, &str)] = &[
         "Open a paper or apply / cancel an edit",
     ),
     ("Saved papers", "r", "Retry loading the library"),
+    ("Projects", "n", "New project in Manage projects"),
+    ("Projects", "f", "Show active or archived projects"),
+    (
+        "Projects",
+        "Ctrl+x a",
+        "Actions for the project or selected paper",
+    ),
+    ("Project papers", "a", "Browse saved papers to add"),
+    (
+        "Project papers",
+        "Delete",
+        "Remove the selected edition from this project",
+    ),
+    ("Add papers", "Tab", "Focus search or paper rows"),
+    ("Add papers", "Space", "Toggle the selected edition"),
+    ("Add papers", "Enter", "Add selected papers"),
     ("Library", "Delete", "Remove selected saved paper"),
     (
         "Workspace",

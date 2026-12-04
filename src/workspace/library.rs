@@ -1,4 +1,4 @@
-mod browser;
+pub(super) mod browser;
 mod filter;
 pub(super) mod row;
 mod search;
@@ -24,12 +24,14 @@ use browser::{Browser, Filters};
 use search::Search;
 use thumbnails::Thumbnails;
 
-use super::library_worker::{LibraryWorker, Reply, Request};
+use super::library_worker::{LibraryWorker, ProjectReply, Reply, Request};
 use super::pane_sizes::PaneSizes;
 use super::{
     queue::QueueView,
     queue_worker::{QueueJob, QueueReply},
 };
+use super::projects::ProjectWrite;
+use super::research::SavedMemberships;
 
 pub(super) const TITLE: &str = "Saved papers";
 pub(super) const SAVED_STATUS: &str = "Saved";
@@ -42,6 +44,7 @@ pub(super) struct Dashboard {
     worker: Option<LibraryWorker>,
     saved: SavedPapers,
     pub(super) queue: QueueView,
+    project_replies: Vec<ProjectReply>,
     browser: Browser,
     field: Option<Field>,
     controls: RefCell<Vec<(Rect, KeyEvent)>>,
@@ -381,6 +384,7 @@ impl Dashboard {
             .and_then(|worker| worker.replies.try_recv().ok())
         {
             match reply {
+                Reply::Project(reply) => self.project_replies.push(reply),
                 Reply::PaneSizesSaved(result) => self.pane_save_failed = result.is_err(),
                 Reply::Loaded(result) => self.finish_load(result),
                 Reply::Queue(reply) => self.finish_queue_job(*reply),
@@ -527,6 +531,22 @@ impl Dashboard {
             }
             (false, None) => {}
         }
+    }
+
+    pub(super) fn request_projects(&self) -> bool {
+        self.worker
+            .as_ref()
+            .is_some_and(|worker| worker.requests.send(Request::LoadProjects).is_ok())
+    }
+
+    pub(super) fn write_project(&self, write: ProjectWrite) -> bool {
+        self.worker
+            .as_ref()
+            .is_some_and(|worker| worker.requests.send(Request::WriteProject(write)).is_ok())
+    }
+
+    pub(super) fn take_project_replies(&mut self) -> Vec<ProjectReply> {
+        std::mem::take(&mut self.project_replies)
     }
 
     pub(super) fn is_loading(&self) -> bool {
@@ -716,8 +736,8 @@ impl Dashboard {
         !self.loading && self.load_error.is_none()
     }
 
-    pub(super) fn remove(&mut self, id: PaperId) {
-        if self.send(Request::Remove(id.clone())) {
+    pub(super) fn remove(&mut self, id: PaperId, expected: SavedMemberships) {
+        if self.send(Request::Remove(id.clone(), expected)) {
             self.removing.insert(id);
             self.removal_error = None;
         } else {
@@ -1239,7 +1259,7 @@ mod tests {
             cited_pages: vec![1],
         };
 
-        dashboard.remove(id.clone());
+        dashboard.remove(id.clone(), SavedMemberships::default());
         dashboard.checkpoint_chat(&id, std::slice::from_ref(&turn));
         drop(dashboard);
 

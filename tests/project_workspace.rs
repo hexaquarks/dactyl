@@ -1,0 +1,355 @@
+use std::{
+    fs,
+    num::NonZeroU32,
+    thread,
+    time::{Duration, Instant},
+};
+
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use dactyl::{
+    library::{Library, ReadingPosition},
+    paper::{Paper, PaperId},
+    projects::ProjectCommand,
+    workspace::{
+        Workspace,
+        research::{QueueCommand, ResearchStore},
+    },
+};
+use ratatui::{Terminal, backend::TestBackend};
+
+const PDF: &[u8] = include_bytes!("fixtures/raster-retention.pdf");
+const NOTES: &str = "# Project paper notes\n";
+const SCREEN_WAIT: Duration = Duration::from_secs(5);
+const POLL_INTERVAL: Duration = Duration::from_millis(5);
+const WIDTH: u16 = 120;
+const HEIGHT: u16 = 30;
+
+#[test]
+fn create_add_unlink_archive_and_restore_keep_saved_paper_and_other_project() {
+    let mut app = Fixture::new();
+
+    app.wait("Saved papers");
+    app.click("Manage projects", 0);
+    app.wait("No active projects");
+    app.press(KeyCode::Char('n'));
+    app.wait("Project name");
+    assert!(app.workspace.handle_paste("Cancelled project".into()));
+    app.press(KeyCode::Esc);
+    assert!(app.store.load_projects().unwrap().records().is_empty());
+
+    app.create_project("Agent evaluations");
+    app.press(KeyCode::Char('n'));
+    assert!(app.workspace.handle_paste("  agent EVALUATIONS ".into()));
+    app.press(KeyCode::Enter);
+    app.wait("Project name already exists");
+    app.press(KeyCode::Esc);
+    app.create_project("Replication");
+
+    app.add_first_edition("Agent evaluations");
+    app.add_first_edition("Replication");
+    app.click("Agent evaluations", 25);
+    app.press(KeyCode::Enter);
+    app.wait("Agent evaluations / Papers");
+
+    app.press(KeyCode::Delete);
+    app.wait("Remove from project?");
+    app.press(KeyCode::Enter);
+    assert!(app.screen().contains("2611.34934v1"));
+    app.press(KeyCode::Delete);
+    app.press(KeyCode::Tab);
+    app.press(KeyCode::Enter);
+    app.wait("No papers in this project");
+
+    app.click("Replication", 0);
+    app.wait("Replication / Papers");
+    app.press(KeyCode::Enter);
+    app.wait("Page 9 / 9");
+    app.press(KeyCode::Esc);
+    app.wait("Replication / Papers");
+
+    app.press(KeyCode::Esc);
+    app.wait("Manage projects");
+    app.click("Replication", 25);
+    app.press(KeyCode::Char('a'));
+    app.wait("Rename");
+    app.press(KeyCode::Down);
+    app.press(KeyCode::Enter);
+    app.wait("Archive project?");
+    app.press(KeyCode::Tab);
+    app.press(KeyCode::Enter);
+    app.wait("Archived Replication");
+    app.press(KeyCode::Char('f'));
+    app.press(KeyCode::Char('a'));
+    app.wait("Restore");
+    app.press(KeyCode::Enter);
+    app.wait("Restored Replication");
+
+    let projects = app.store.load_projects().unwrap();
+    let records = projects.records();
+    assert_eq!(records.len(), 2);
+    assert!(records[0].papers().is_empty());
+    assert!(records[1].papers().contains(&app.paper));
+    assert!(!records[1].is_archived());
+    assert_eq!(
+        app.library
+            .load()
+            .unwrap()
+            .position(&app.paper)
+            .unwrap()
+            .page,
+        9
+    );
+    assert_eq!(fs::read_to_string(&app.notes_path).unwrap(), NOTES);
+}
+
+#[test]
+fn saved_actions_can_cancel_or_create_a_destination_without_leaving_saved() {
+    let mut app = Fixture::new();
+    app.wait("Budget Study");
+    app.click("Budget Study", 25);
+
+    app.actions();
+    app.wait("Add to project");
+    app.press(KeyCode::Enter);
+    app.wait("New project");
+    app.press(KeyCode::Enter);
+    app.wait("Project name");
+    assert!(app.workspace.handle_paste("Cancelled from Saved".into()));
+    app.press(KeyCode::Esc);
+    app.press(KeyCode::Esc);
+    assert!(app.store.load_projects().unwrap().records().is_empty());
+
+    app.actions();
+    app.press(KeyCode::Enter);
+    app.press(KeyCode::Enter);
+    assert!(app.workspace.handle_paste("Agent evaluations".into()));
+    app.press(KeyCode::Enter);
+    app.wait("Added to Agent evaluations");
+    assert!(app.screen().contains("Budget Study"));
+    let projects = app.store.load_projects().unwrap();
+    assert_eq!(
+        projects.records()[0].papers(),
+        std::slice::from_ref(&app.paper)
+    );
+}
+
+#[test]
+fn saved_confirmation_counts_active_archived_and_queue_refs_and_clears_them_together() {
+    let mut app = Fixture::with_projects(|store, paper| {
+        store
+            .apply_project(ProjectCommand::Create {
+                name: "Agent evaluations".into(),
+                papers: vec![paper.clone()],
+            })
+            .unwrap();
+        let archived = store
+            .apply_project(ProjectCommand::Create {
+                name: "Replication".into(),
+                papers: vec![paper.clone()],
+            })
+            .unwrap()
+            .id;
+        store
+            .apply_project(ProjectCommand::Archive(archived))
+            .unwrap();
+        store
+            .apply_queue(QueueCommand::Add {
+                id: paper.clone(),
+                queued_at: time::OffsetDateTime::UNIX_EPOCH,
+                opened_at: None,
+            })
+            .unwrap();
+    });
+
+    app.wait("Agent evaluations");
+    app.click("Budget Study", 25);
+    app.press(KeyCode::Delete);
+    app.wait("1 active, 1 archived, 1 queue");
+    app.press(KeyCode::Tab);
+    app.press(KeyCode::Enter);
+    app.wait("No saved papers");
+
+    let projects = app.store.load_projects().unwrap();
+    assert!(
+        projects
+            .records()
+            .iter()
+            .all(|project| project.papers().is_empty())
+    );
+    assert!(app.store.load_queue().unwrap().up_next().is_empty());
+    assert_eq!(fs::read_to_string(&app.notes_path).unwrap(), NOTES);
+    assert_eq!(
+        fs::read(app.notes_path.with_file_name(format!("{}.pdf", app.paper))).unwrap(),
+        PDF
+    );
+}
+
+#[test]
+fn saved_removal_rechecks_membership_counts_before_deleting() {
+    let mut app = Fixture::new();
+    app.wait("Budget Study");
+    app.click("Budget Study", 25);
+    app.press(KeyCode::Delete);
+    app.wait("0 active, 0 archived, 0 queue");
+
+    app.store
+        .apply_project(ProjectCommand::Create {
+            name: "Agent evaluations".into(),
+            papers: vec![app.paper.clone()],
+        })
+        .unwrap();
+    app.press(KeyCode::Tab);
+    app.press(KeyCode::Enter);
+    app.wait("Memberships changed");
+    assert!(app.library.load().unwrap().position(&app.paper).is_some());
+
+    app.wait("Agent evaluations");
+    app.press(KeyCode::Delete);
+    app.wait("1 active, 0 archived, 0 queue");
+}
+
+struct Fixture {
+    workspace: Workspace,
+    terminal: Terminal<TestBackend>,
+    store: ResearchStore,
+    library: Library,
+    paper: PaperId,
+    notes_path: std::path::PathBuf,
+    _profile: tempfile::TempDir,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        Self::with_projects(|_, _| {})
+    }
+
+    fn with_projects(seed: impl FnOnce(&ResearchStore, &PaperId)) -> Self {
+        let profile = tempfile::tempdir().unwrap();
+        let library_dir = profile.path().join("library");
+        let pdf_dir = profile.path().join("pdf");
+        fs::create_dir(&pdf_dir).unwrap();
+
+        let paper = PaperId::new("2611.34934", NonZeroU32::MIN);
+        let pdf_path = pdf_dir.join(format!("{paper}.pdf"));
+        let notes_path = pdf_path.with_extension("notes.md");
+        fs::write(&pdf_path, PDF).unwrap();
+        fs::write(&notes_path, NOTES).unwrap();
+
+        let library = Library::new(library_dir.clone());
+        library
+            .save(
+                Paper {
+                    id: paper.clone(),
+                    title: "Budget Study".into(),
+                    authors: vec!["Fixture Author".into()],
+                    summary: String::new(),
+                    categories: vec!["cs.AI".into()],
+                    pdf_url: "offline".into(),
+                    published_at: None,
+                },
+                ReadingPosition {
+                    page: 9,
+                    ..ReadingPosition::default()
+                },
+            )
+            .unwrap();
+
+        let store = ResearchStore::new(library_dir.clone());
+        seed(&store, &paper);
+        let workspace = Workspace::with_profile(library_dir, pdf_dir).unwrap();
+        let terminal = Terminal::new(TestBackend::new(WIDTH, HEIGHT)).unwrap();
+
+        Self {
+            workspace,
+            terminal,
+            store,
+            library,
+            paper,
+            notes_path,
+            _profile: profile,
+        }
+    }
+
+    fn press(&mut self, code: KeyCode) {
+        let _ = self.workspace.handle_key(KeyEvent::from(code));
+    }
+
+    fn actions(&mut self) {
+        let _ = self
+            .workspace
+            .handle_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL));
+        self.press(KeyCode::Char('a'));
+    }
+
+    fn screen(&mut self) -> String {
+        self.workspace.poll();
+        self.terminal
+            .draw(|frame| self.workspace.draw(frame))
+            .unwrap();
+        self.terminal.backend().to_string()
+    }
+
+    fn wait(&mut self, expected: &str) {
+        let deadline = Instant::now() + SCREEN_WAIT;
+        loop {
+            let screen = self.screen();
+            if screen.contains(expected) {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "Missing {expected} in:\n{screen}"
+            );
+            thread::sleep(POLL_INTERVAL);
+        }
+    }
+
+    fn click(&mut self, label: &str, min_column: u16) {
+        let screen = self.screen();
+        let (row, column) = click_position(&screen, label, min_column);
+        let _ = self.workspace.handle_mouse(
+            MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column,
+                row,
+                modifiers: KeyModifiers::NONE,
+            },
+            self.terminal.get_frame().area(),
+        );
+    }
+
+    fn create_project(&mut self, name: &str) {
+        self.press(KeyCode::Char('n'));
+        self.wait("Project name");
+        assert!(self.workspace.handle_paste(name.into()));
+        self.press(KeyCode::Enter);
+        self.wait(&format!("Created {name}"));
+    }
+
+    fn add_first_edition(&mut self, name: &str) {
+        self.click(name, 25);
+        self.press(KeyCode::Enter);
+        self.wait(&format!("{name} / Papers"));
+        self.press(KeyCode::Char('a'));
+        self.wait("Add selected (0)");
+        self.press(KeyCode::Char(' '));
+        self.wait("Add selected (1)");
+        self.press(KeyCode::Enter);
+        self.wait(&format!("Added to {name}"));
+        self.press(KeyCode::Esc);
+        self.wait("Show archived");
+    }
+}
+
+fn click_position(screen: &str, label: &str, min_column: u16) -> (u16, u16) {
+    for (row, line) in screen.lines().enumerate() {
+        for (index, _) in line.match_indices(label) {
+            let column = line[..index].chars().count() as u16;
+            if column >= min_column {
+                return (row as u16, column);
+            }
+        }
+    }
+
+    panic!("Missing clickable {label} in:\n{screen}");
+}

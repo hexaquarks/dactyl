@@ -28,7 +28,7 @@ impl ManagerControls {
             .map(|&(_, key)| KeyEvent::new(key, KeyModifiers::NONE))
     }
 
-    fn draw(&self, frame: &mut Frame, area: Rect, controls: &[(&str, &str, KeyCode)]) {
+    pub(super) fn draw(&self, frame: &mut Frame, area: Rect, controls: &[(&str, &str, KeyCode)]) {
         let mut hits = self.0.borrow_mut();
         hits.clear();
         if area.is_empty() {
@@ -107,7 +107,7 @@ impl ProjectUi {
         }
     }
 
-    pub(super) fn draw_dialog(&self, frame: &mut Frame, saved: &SavedPapers) {
+    pub(in crate::workspace) fn draw_dialog(&self, frame: &mut Frame, saved: &SavedPapers) {
         self.screen.set(frame.area());
         if let Some(dialog) = &self.dialog {
             let status = self

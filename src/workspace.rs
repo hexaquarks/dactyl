@@ -12,7 +12,6 @@ mod pane_sizes;
 mod paper_side;
 mod pdf_loading;
 mod pdf_loads;
-#[cfg(test)]
 mod projects;
 mod queue;
 mod queue_worker;
@@ -70,6 +69,9 @@ pub struct Workspace {
     focus: Cell<Focus>,
     last_work_pane: Focus,
     dashboard: library::Dashboard,
+    project_ui: projects::ProjectUi,
+    project_papers: projects::ProjectPapers,
+    project_queue_snapshot: research::ReadingQueue,
     discovery: discovery::Discovery,
     reader: Option<reader::Reader>,
     pdf_loads: Option<PdfLoads>,
@@ -104,6 +106,9 @@ impl Default for Workspace {
             focus: Cell::default(),
             last_work_pane: Focus::Content,
             dashboard: library::Dashboard::default(),
+            project_ui: projects::ProjectUi::default(),
+            project_papers: projects::ProjectPapers::default(),
+            project_queue_snapshot: research::ReadingQueue::default(),
             discovery: discovery::Discovery::default(),
             reader: None,
             pdf_loads: None,
@@ -135,8 +140,11 @@ impl Workspace {
         let sizes_path = PaneSizes::path(&library_dir);
         let pane_sizes = PaneSizes::load(&sizes_path);
 
+        let dashboard =
+            library::Dashboard::new(library_dir, sizes_path, pane_sizes, cache.clone())?;
+        dashboard.request_projects();
         Ok(Self {
-            dashboard: library::Dashboard::new(library_dir, sizes_path, pane_sizes, cache.clone())?,
+            dashboard,
             pane_sizes,
             pdf_loads: Some(PdfLoads::new(cache)),
             discovery,
@@ -301,6 +309,9 @@ impl Workspace {
     pub fn poll(&mut self) -> bool {
         let now = Instant::now();
         let dashboard_changed = self.poll_library();
+        if dashboard_changed {
+            self.poll_projects();
+        }
         self.finish_pending_quit();
         let browse_started = self.dashboard.take_initial_empty()
             && self.reader.is_none()
@@ -509,6 +520,7 @@ impl Workspace {
 
     fn overlay_open(&self) -> bool {
         self.actions.is_some()
+            || self.project_ui.has_dialog()
             || self.shortcuts.is_some()
             || self.confirmation.is_some()
             || self.assistant.provider_dialog_open()
@@ -643,6 +655,9 @@ impl Workspace {
         if self.on_reading_queue() {
             let action = self.dashboard.queue.key(key);
             self.apply_queue_action(action);
+            return;
+        }
+        if self.handle_project_key(KeyEvent::from(key)) {
             return;
         }
 

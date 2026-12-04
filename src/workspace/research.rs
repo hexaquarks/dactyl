@@ -9,6 +9,7 @@ use tempfile::NamedTempFile;
 
 use crate::library::{Library, SavedPaper};
 use crate::paper::PaperId;
+use crate::projects::{ProjectCommand, ProjectId, ProjectMemberships, Projects};
 
 pub use queue::{
     MoveDirection, QueueCommand, QueueOutcome, QueueUndo, QueuedPaper, ReadingQueue, StartedPaper,
@@ -28,9 +29,34 @@ pub struct QueueUpdate {
     pub outcome: QueueOutcome,
 }
 
+#[derive(Debug)]
+pub struct ProjectUpdate {
+    pub id: ProjectId,
+    pub projects: Projects,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SavedMemberships {
+    pub projects: ProjectMemberships,
+    pub queued: bool,
+}
+
+impl SavedMemberships {
+    pub(super) fn count(id: &PaperId, projects: &Projects, queue: &ReadingQueue) -> Self {
+        let queued = queue.reading().iter().any(|entry| entry.id == *id)
+            || queue.up_next().iter().any(|entry| entry.id == *id);
+        Self {
+            projects: projects.memberships(id),
+            queued,
+        }
+    }
+}
+
 #[derive(Default, Deserialize, Serialize)]
 struct ResearchState {
     queue: ReadingQueue,
+    #[serde(default)]
+    projects: Projects,
 }
 
 impl ResearchStore {
@@ -91,9 +117,64 @@ impl ResearchStore {
         })
     }
 
-    pub fn unlink_saved(&self, id: &PaperId) -> io::Result<ReadingQueue> {
+    pub fn load_projects(&self) -> io::Result<Projects> {
+        self.load_project_snapshot().map(|(projects, _)| projects)
+    }
+
+    pub(super) fn load_project_snapshot(&self) -> io::Result<(Projects, ReadingQueue)> {
+        let _lock = self.library.lock_writes()?;
+        let state = self.read_and_recover()?;
+
+        Ok((state.projects, state.queue))
+    }
+
+    pub fn apply_project(&self, command: ProjectCommand) -> io::Result<ProjectUpdate> {
         let _lock = self.library.lock_writes()?;
         let mut state = self.read_and_recover()?;
+        for id in command.saved_editions() {
+            if !self.library.is_saved(id)? {
+                return Err(io::Error::new(
+                    io::ErrorKind::NotFound,
+                    format!("{id} is no longer saved. Refresh and select an edition."),
+                ));
+            }
+        }
+
+        let id = state.projects.apply(command).map_err(io::Error::other)?;
+        self.write_state(&state)?;
+
+        Ok(ProjectUpdate {
+            id,
+            projects: state.projects,
+        })
+    }
+
+    pub fn unlink_saved(&self, id: &PaperId) -> io::Result<ReadingQueue> {
+        self.unlink_saved_with_counts(id, None)
+    }
+
+    pub fn unlink_saved_if_current(
+        &self,
+        id: &PaperId,
+        expected: SavedMemberships,
+    ) -> io::Result<ReadingQueue> {
+        self.unlink_saved_with_counts(id, Some(expected))
+    }
+
+    fn unlink_saved_with_counts(
+        &self,
+        id: &PaperId,
+        expected: Option<SavedMemberships>,
+    ) -> io::Result<ReadingQueue> {
+        let _lock = self.library.lock_writes()?;
+        let mut state = self.read_and_recover()?;
+        if let Some(expected) = expected
+            && expected != SavedMemberships::count(id, &state.projects, &state.queue)
+        {
+            return Err(io::Error::other(
+                "Memberships changed. Review removal again.",
+            ));
+        }
 
         fs::create_dir_all(&self.directory)?;
         let journal = self.directory.join(UNLINK_JOURNAL);
@@ -116,7 +197,12 @@ impl ResearchStore {
 
     // Hold the library lock through recovery, membership checks and replacement.
     fn read_and_recover(&self) -> io::Result<ResearchState> {
-        let mut state = read_optional_json(&self.directory.join(STATE_FILE))?.unwrap_or_default();
+        let mut state: ResearchState =
+            read_optional_json(&self.directory.join(STATE_FILE))?.unwrap_or_default();
+        state
+            .projects
+            .validate()
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
         let pending: Option<SavedPaper> = read_optional_json(&self.directory.join(UNLINK_JOURNAL))?;
 
         if let Some(record) = pending {
@@ -134,7 +220,9 @@ impl ResearchStore {
         id: &PaperId,
         library_record_removed: bool,
     ) -> io::Result<()> {
-        if state.queue.unlink(id, library_record_removed) {
+        let queue_changed = state.queue.unlink(id, library_record_removed);
+        let projects_changed = state.projects.remove_saved_edition(id);
+        if queue_changed || projects_changed {
             self.write_state(state)?;
         }
 

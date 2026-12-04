@@ -8,7 +8,10 @@ use ratatui::{
 
 use crate::{paper::Paper, theme};
 
-use super::{Focus, Workspace, queue_worker::QueueJob, research::MoveDirection, text::truncate};
+use super::{
+    Focus, Workspace, projects::ProjectOption, queue_worker::QueueJob, research::MoveDirection,
+    sidebar::Destination, text::truncate,
+};
 
 const MENU_WIDTH: u16 = 68;
 const MENU_MARGIN: Margin = Margin::new(2, 1);
@@ -18,6 +21,7 @@ const HEADER_ROWS: u16 = 3;
 pub(super) enum Source {
     Saved,
     ReadingQueue,
+    ProjectPapers,
     Browse,
     ReaderPdf,
     ReaderNotes,
@@ -42,6 +46,8 @@ pub(super) enum Command {
     MoveLater(bool),
     FinishReading,
     RemoveFromQueue,
+    AddToProject { saved: bool },
+    Project(ProjectOption),
 }
 
 impl Command {
@@ -58,6 +64,11 @@ impl Command {
             Self::MoveLater(_) => "Move later",
             Self::FinishReading => "Finish",
             Self::RemoveFromQueue => "Remove from queue",
+            Self::AddToProject { saved: true } => "Add to project…",
+            Self::AddToProject { saved: false } => "Save & add to project…",
+            Self::Project(ProjectOption::Rename(_)) => "Rename…",
+            Self::Project(ProjectOption::Archive(_)) => "Archive…",
+            Self::Project(ProjectOption::Restore(_)) => "Restore",
         }
     }
 
@@ -69,8 +80,13 @@ impl Command {
     }
 }
 
+enum MenuTarget {
+    Paper(Target),
+    Project(String),
+}
+
 pub(super) struct Menu {
-    target: Target,
+    target: MenuTarget,
     commands: Vec<Command>,
     selected: usize,
 }
@@ -174,10 +190,18 @@ impl Menu {
 
         let header_height = rows.y - inner.y;
         if header_height > 0 {
-            let title = truncate(&self.target.paper.title, usize::from(inner.width));
-            let id = self.target.paper.id.to_string();
+            let (title, edition) = match &self.target {
+                MenuTarget::Paper(target) => {
+                    (&target.paper.title, Some(target.paper.id.to_string()))
+                }
+                MenuTarget::Project(name) => (name, None),
+            };
+            let mut lines = vec![Line::raw(truncate(title, usize::from(inner.width)))];
+            if let Some(edition) = edition {
+                lines.push(Line::styled(edition, theme::muted()));
+            }
             frame.render_widget(
-                Paragraph::new(vec![Line::raw(title), Line::styled(id, theme::muted())]),
+                Paragraph::new(lines),
                 Rect {
                     height: header_height,
                     ..inner
@@ -257,12 +281,28 @@ impl Workspace {
                 .find(|entry| entry.paper.id == *id)
                 .map(|entry| (&entry.paper, Source::ReadingQueue));
         }
+        if self.project_screen() {
+            return self
+                .selected_project_paper()
+                .map(|paper| (paper, Source::ProjectPapers));
+        }
+
         self.dashboard
             .openable_paper()
             .map(|paper| (paper, Source::Saved))
     }
 
     pub(super) fn available_actions(&self, paper: &Paper, source: Source) -> Vec<Command> {
+        let mut commands = self.predecessor_actions(paper, source);
+        if self.project_ui.is_loaded() {
+            let saved = self.dashboard.saved().position(&paper.id).is_some();
+            commands.push(Command::AddToProject { saved });
+        }
+
+        commands
+    }
+
+    fn predecessor_actions(&self, paper: &Paper, source: Source) -> Vec<Command> {
         let queue = &self.dashboard.queue;
         if matches!(source, Source::ReadingQueue) {
             let mut commands = Vec::new();
@@ -303,6 +343,9 @@ impl Workspace {
 
     pub(super) fn execute_action(&mut self, command: Command, target: Target) {
         match (command, target.source) {
+            (Command::AddToProject { saved }, _) => {
+                self.project_ui.show_destinations(target.paper, saved)
+            }
             (Command::SaveToLibrary, Source::Saved) => {}
             (Command::SaveToLibrary | Command::RetryLibraryMembership, _) => {
                 let from_note = matches!(command, Command::RetryLibraryMembership)
@@ -364,6 +407,14 @@ impl Workspace {
     }
 
     pub(super) fn open_actions(&mut self) {
+        if self.project_screen()
+            && self.destination == Destination::ManageProjects
+            && self.focus.get() == Focus::Content
+        {
+            self.open_project_actions();
+            return;
+        }
+
         let Some((paper, source)) = self.action_target() else {
             return;
         };
@@ -377,11 +428,32 @@ impl Workspace {
             source,
         };
         self.actions = Some(Menu {
-            target,
+            target: MenuTarget::Paper(target),
             commands,
             selected,
         });
         self.graphics.get_mut().set_occluded(true);
+    }
+
+    fn open_project_actions(&mut self) {
+        let options = self.project_ui.options();
+        let Some(first) = options.first() else {
+            return;
+        };
+        let id = match first {
+            ProjectOption::Rename(id) | ProjectOption::Archive(id) | ProjectOption::Restore(id) => {
+                *id
+            }
+        };
+        let Some(project) = self.project_ui.projects().get(id) else {
+            return;
+        };
+
+        self.actions = Some(Menu {
+            target: MenuTarget::Project(project.name().to_owned()),
+            commands: options.into_iter().map(Command::Project).collect(),
+            selected: 0,
+        });
     }
 
     pub(super) fn handle_actions(&mut self, event: Event, screen: Rect) -> bool {
@@ -392,7 +464,14 @@ impl Workspace {
         if let Some(outcome) = menu.handle(event, screen) {
             let menu = self.actions.take().expect("Actions owns this event");
             if let Outcome::Run(command) = outcome {
-                self.execute_action(command, menu.target);
+                match (command, menu.target) {
+                    (Command::Project(option), MenuTarget::Project(_)) => {
+                        let action = self.project_ui.choose_option(option);
+                        self.apply_project_action(action);
+                    }
+                    (command, MenuTarget::Paper(target)) => self.execute_action(command, target),
+                    _ => {}
+                }
             }
         }
 
