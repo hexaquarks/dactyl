@@ -111,7 +111,7 @@ fn saved_actions_can_cancel_or_create_a_destination_without_leaving_saved() {
 
     app.actions();
     app.wait("Add to project");
-    app.press(KeyCode::Enter);
+    app.click("Add to project", 0);
     app.wait("New project");
     app.press(KeyCode::Enter);
     app.wait("Project name");
@@ -121,7 +121,7 @@ fn saved_actions_can_cancel_or_create_a_destination_without_leaving_saved() {
     assert!(app.store.load_projects().unwrap().records().is_empty());
 
     app.actions();
-    app.press(KeyCode::Enter);
+    app.click("Add to project", 0);
     app.press(KeyCode::Enter);
     assert!(app.workspace.handle_paste("Agent evaluations".into()));
     app.press(KeyCode::Enter);
@@ -287,6 +287,65 @@ fn browse_reopening_the_current_project_edition_preserves_its_project_origin() {
     app.wait("Page 9 / 9");
     app.press(KeyCode::Esc);
     app.wait("Agent evaluations / Papers");
+}
+
+#[test]
+fn project_reader_actions_ignore_a_suspended_saved_search() {
+    let mut app = Fixture::with_projects(|store, paper| {
+        store
+            .apply_project(ProjectCommand::Create {
+                name: "Agent evaluations".into(),
+                papers: vec![paper.clone()],
+            })
+            .unwrap();
+    });
+    app.wait("Agent evaluations");
+    app.click("Budget Study", 25);
+    app.press(KeyCode::Char('/'));
+    app.wait("Search");
+    app.click("Agent evaluations", 0);
+    app.wait("Agent evaluations / Papers");
+    app.press(KeyCode::Enter);
+    app.wait("Page 9 / 9");
+    app.actions();
+    app.wait("Add to project");
+}
+
+#[test]
+fn reading_queue_can_add_a_paper_to_a_project_and_remain_in_queue() {
+    let mut app = Fixture::with_projects(|store, paper| {
+        store
+            .apply_project(ProjectCommand::Create {
+                name: "Agent evaluations".into(),
+                papers: Vec::new(),
+            })
+            .unwrap();
+        store
+            .apply_queue(QueueCommand::Add {
+                id: paper.clone(),
+                queued_at: time::OffsetDateTime::UNIX_EPOCH,
+                opened_at: None,
+            })
+            .unwrap();
+    });
+
+    app.wait("Agent evaluations");
+    app.click("Reading queue", 0);
+    app.wait("Up next");
+    app.wait("Budget Study");
+    app.actions();
+    app.wait("Add to project");
+    app.click("Add to project", 0);
+    app.press(KeyCode::Enter);
+    app.wait("Added to Agent evaluations");
+    app.wait("Up next");
+
+    let projects = app.store.load_projects().unwrap();
+    assert_eq!(
+        projects.records()[0].papers(),
+        std::slice::from_ref(&app.paper)
+    );
+    assert_eq!(app.store.load_queue().unwrap().up_next()[0].id, app.paper);
 }
 
 struct Fixture {

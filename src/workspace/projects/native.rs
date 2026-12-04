@@ -251,7 +251,7 @@ impl Workspace {
                     self.project_papers.browser.draw(
                         frame,
                         list,
-                        self.dashboard.saved(),
+                        &self.dashboard,
                         focused,
                         previews,
                         &self.pdf_loading,
