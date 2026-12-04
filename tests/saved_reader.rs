@@ -160,6 +160,132 @@ fn saved_search_previews_and_cancels_without_losing_the_selected_edition() {
 }
 
 #[test]
+fn returning_to_a_filtered_saved_list_prefers_a_surviving_neighbor_over_an_inserted_revision() {
+    let profile = TestProfile::new();
+    let library = Library::new(profile.library_dir());
+    let screen = Rect::new(0, 0, 55, 13);
+    let mut cross_list = profile.paper("Shared architecture", 1);
+    cross_list.categories = vec!["cs.AI".into(), "cs.LG".into()];
+    let removed_id = cross_list.id.clone();
+
+    let mut neighbor = profile.paper("After the architecture", 3);
+    neighbor.categories = vec!["cs.AI".into()];
+    for paper in [cross_list, neighbor] {
+        library.save(paper, ReadingPosition::default()).unwrap();
+    }
+    library
+        .save(
+            profile.paper("Other subject", 4),
+            ReadingPosition::default(),
+        )
+        .unwrap();
+
+    let mut workspace = profile.workspace();
+    press(&mut workspace, KeyCode::Tab);
+    wait_for_screen(&mut workspace, "After the architecture");
+    press(&mut workspace, KeyCode::Char('/'));
+    assert!(workspace.handle_paste("fixture author".into()));
+    press(&mut workspace, KeyCode::Enter);
+    press(&mut workspace, KeyCode::Char('f'));
+    let subject = dashboard_label(&workspace, screen, "Artificial Intelligence");
+    click(&mut workspace, screen, subject);
+    press(&mut workspace, KeyCode::End);
+    assert_selected(&workspace, screen, "Shared architecture");
+    press(&mut workspace, KeyCode::Enter);
+    wait_for_screen(&mut workspace, PAGE_ONE);
+    assert_eq!(workspace.active_document().unwrap().0.id, removed_id);
+
+    let mut other = profile.workspace();
+    press(&mut other, KeyCode::Tab);
+    wait_for_screen(&mut other, "After the architecture");
+    press(&mut other, KeyCode::End);
+    assert_selected(&other, screen, "Shared architecture");
+    for key in [KeyCode::Delete, KeyCode::Right, KeyCode::Enter] {
+        press(&mut other, key);
+    }
+    wait_until_screen(&mut other, |screen| {
+        screen.contains("Other subject") && !screen.contains("Shared architecture")
+    });
+    assert!(library.load().unwrap().position(&removed_id).is_none());
+
+    let mut revision = profile.paper("Shared architecture", 2);
+    revision.categories = vec!["cs.AI".into()];
+    library.save(revision, ReadingPosition::default()).unwrap();
+
+    press(&mut workspace, KeyCode::Esc);
+    let back = wait_until_screen_at(&mut workspace, 160, 44, |screen| {
+        screen.contains("2501.01234v2") && screen.contains("2 of 3")
+    });
+    assert!(!back.contains("2501.01234v1"), "{back}");
+    assert!(back.contains("fixture author"), "{back}");
+    assert_selected(&workspace, screen, "2501.01234v3");
+}
+
+#[test]
+fn a_failed_initial_load_retries_before_offering_to_browse_an_empty_library() {
+    let profile = TestProfile::new();
+    let library = profile.library_dir();
+    fs::write(&library, "unreadable directory").unwrap();
+    let mut workspace = profile.workspace();
+    let compact = Rect::new(0, 0, 55, 13);
+    press(&mut workspace, KeyCode::Tab);
+    let failed = wait_until_screen_at(&mut workspace, compact.width, compact.height, |screen| {
+        screen.contains("Could not load saved papers") && screen.contains("Retry")
+    });
+    assert!(!failed.contains("No saved papers"));
+    assert!(!failed.contains("Browse arXiv"));
+    press(&mut workspace, KeyCode::Enter);
+    assert!(!render_at(&workspace, compact.width, compact.height).contains("Categories"));
+
+    fs::remove_file(&library).unwrap();
+    fs::create_dir(&library).unwrap();
+    let retry = dashboard_label(&workspace, compact, "Retry");
+    click(&mut workspace, compact, retry);
+    let empty = wait_until_screen_at(&mut workspace, compact.width, compact.height, |screen| {
+        screen.contains("No saved papers") && screen.contains("Browse arXiv")
+    });
+    assert!(!empty.contains("Retry"));
+    let browse = dashboard_label(&workspace, compact, "Browse arXiv");
+    click(&mut workspace, compact, browse);
+    assert!(render_at(&workspace, compact.width, compact.height).contains("Categories"));
+    assert!(workspace.take_discovery_update().is_none());
+}
+
+#[test]
+fn uncategorized_can_be_combined_with_search_and_cleared_from_the_empty_results() {
+    let profile = TestProfile::new();
+    let library = Library::new(profile.library_dir());
+    let mut uncategorized = profile.paper("Unclassified archive", 1);
+    uncategorized.categories.clear();
+    library
+        .save(uncategorized, ReadingPosition::default())
+        .unwrap();
+
+    let mut workspace = profile.workspace();
+    press(&mut workspace, KeyCode::Tab);
+    wait_for_screen(&mut workspace, "Unclassified archive");
+    let compact = Rect::new(0, 0, 55, 13);
+    press(&mut workspace, KeyCode::Char('f'));
+    let subject = dashboard_label(&workspace, compact, "Uncategorized");
+    click(&mut workspace, compact, subject);
+    press(&mut workspace, KeyCode::Char('/'));
+    assert!(workspace.handle_paste("other title".into()));
+    press(&mut workspace, KeyCode::Enter);
+
+    let empty = render_at(&workspace, compact.width, compact.height);
+    assert!(
+        empty.contains("Uncategorized") && empty.contains("0 of 1"),
+        "{empty}"
+    );
+    assert!(empty.contains("No matching saved papers"), "{empty}");
+    let clear = dashboard_label(&workspace, compact, "Clear filters");
+    click(&mut workspace, compact, clear);
+    let cleared = render_at(&workspace, compact.width, compact.height);
+    assert!(cleared.contains("Unclassified archive"), "{cleared}");
+    assert!(!cleared.contains("0 of 1"), "{cleared}");
+}
+
+#[test]
 fn an_empty_library_filter_does_not_close_an_unsaved_reader() {
     let profile = TestProfile::new();
     let mut workspace = profile.workspace();
