@@ -1,3 +1,4 @@
+use crate::page_graphics::PdfViewport;
 use crate::paper::{Paper, PaperId};
 
 use super::{
@@ -33,6 +34,7 @@ pub(super) struct BrowseOrigin {
 
 struct SuspendedReader {
     reader: Reader,
+    viewport: Option<PdfViewport>,
     origin: Option<ReaderOrigin>,
     notes: Notes,
 }
@@ -193,6 +195,7 @@ impl Workspace {
                 let side_mode = self.notes.visible;
                 behind = Some(SuspendedReader {
                     reader,
+                    viewport: self.graphics.get_mut().take_viewport(),
                     origin: self.reader_origin.take(),
                     notes: std::mem::take(&mut self.notes),
                 });
@@ -251,6 +254,10 @@ impl Workspace {
             && let Some(loads) = &mut self.pdf_loads
         {
             loads.request(&interrupted.reader.paper, LoadMode::Open);
+        }
+
+        if let Some(viewport) = interrupted.viewport {
+            self.graphics.get_mut().restore_viewport(viewport);
         }
 
         self.reader = Some(interrupted.reader);
