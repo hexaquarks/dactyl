@@ -25,9 +25,11 @@ ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = ROOT / "tests/fixtures/pixel-smoke.pdf"
 FEED = ROOT / "tests/fixtures/arxiv/pixel-smoke.xml"
 SURFACE_SOURCE = ROOT / "tests/support/ghostty_surface.m"
+PTY_SIZE_GUARD = ROOT / "tests/support/wait_for_pty_size.py"
 GHOSTTY_RESOURCES = Path("/Applications/Ghostty.app/Contents/Resources")
 WIDTH, HEIGHT = 1280, 720
 REPLY_TIMEOUT_SECONDS = 10
+PTY_SIZE_TIMEOUT_SECONDS = 10
 STAGE_TIMEOUT_SECONDS = 22
 POLL_INTERVAL_SECONDS = 0.18
 MIN_THUMBNAIL_INK_PIXELS = 4
@@ -364,9 +366,17 @@ def windowless_surface(surface, launch, environment, output):
     config = output / "ghostty.conf"
     config.write_text("window-vsync = false\n")
 
+    # BSD script copies the outer PTY size once. Wait for the actual PTY to
+    # receive Ghostty's asynchronous resize before launching it.
+    expected_size = output / "pty-size"
+    guard = shlex.join([
+        sys.executable, "-I", str(PTY_SIZE_GUARD), str(expected_size), str(PTY_SIZE_TIMEOUT_SECONDS),
+    ])
+    guarded_launch = f"{guard} {launch}"
+
     with (output / "ghostty.log").open("w") as stderr, selectors.DefaultSelector() as selector:
         process = subprocess.Popen(
-            [surface, launch, str(WIDTH), str(HEIGHT), config],
+            [surface, guarded_launch, str(WIDTH), str(HEIGHT), config],
             env=environment, cwd=output, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             stderr=stderr, text=True,
         )
@@ -376,7 +386,17 @@ def windowless_surface(surface, launch, environment, output):
             if terminal.read_reply() != "READY":
                 raise RuntimeError("Windowless Ghostty failed to start. See ghostty.log.")
 
-            log(f"Native Ghostty viewport {terminal.command('size', expected=None)}")
+            viewport = terminal.command("size", expected=None)
+            log(f"Native Ghostty viewport {viewport}")
+            grid = re.match(r"(\d+)x(\d+) cells, ", viewport)
+            if grid is None:
+                raise RuntimeError(f"Ghostty reported an invalid viewport: {viewport}")
+
+            columns, rows = grid.groups()
+            staged_size = expected_size.with_suffix(".tmp")
+            staged_size.write_text(f"{rows} {columns}\n")
+            staged_size.replace(expected_size)
+
             yield terminal
         finally:
             if process.poll() is None:
