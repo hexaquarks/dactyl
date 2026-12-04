@@ -34,7 +34,9 @@ pub(super) struct WorkspaceLayout {
 impl Workspace {
     pub(super) fn workspace_layout(&self, area: Rect) -> WorkspaceLayout {
         let mut layout = WorkspaceLayout::with_sizes(area, self);
-        if let Some(focus) = self.zoom {
+        if self.browse.is_none()
+            && let Some(focus) = self.zoom
+        {
             let workspace = [layout.paper, layout.chat]
                 .into_iter()
                 .filter(|pane| !pane.is_empty())
@@ -79,7 +81,7 @@ impl WorkspaceLayout {
             return layout;
         }
 
-        let paper_open = workspace.active_document().is_some();
+        let paper_open = workspace.browse.is_none() && workspace.active_document().is_some();
         // Texo keeps chat below the focused upper workspace when columns do not fit.
         if !fits_wide_panes(area) {
             if !paper_open || focus == Focus::Navigation {
@@ -187,7 +189,9 @@ pub(super) fn draw(frame: &mut Frame, workspace: &Workspace) {
     {
         let mut graphics = workspace.graphics.borrow_mut();
         graphics.begin_frame(area.as_size());
-        graphics.set_occluded(workspace.overlay_open() || layout.paper.is_empty());
+        graphics.set_occluded(
+            workspace.browse.is_some() || workspace.overlay_open() || layout.paper.is_empty(),
+        );
     }
 
     workspace.dashboard.begin_frame();
@@ -199,8 +203,19 @@ pub(super) fn draw(frame: &mut Frame, workspace: &Workspace) {
         workspace.destination,
         workspace.focus.get() == Focus::Navigation,
     );
-    draw_paper(frame, &layout, workspace);
-    draw_right_pane(frame, layout.chat, workspace);
+    if workspace.browse.is_some() {
+        workspace.dashboard.hide();
+        discovery::view::draw(
+            frame,
+            layout.paper,
+            &workspace.discovery,
+            !workspace.overlay_open(),
+            &workspace.pdf_loading,
+        );
+    } else {
+        draw_paper(frame, &layout, workspace);
+        draw_right_pane(frame, layout.chat, workspace);
+    }
     draw_status_bar(frame, &layout, workspace);
 
     if workspace.focus.get() == Focus::Assistant
@@ -213,16 +228,6 @@ pub(super) fn draw(frame: &mut Frame, workspace: &Workspace) {
     }
     workspace.assistant.draw_provider_dialog(frame);
 
-    if workspace.browse.is_some() {
-        let thumbnail_visible = workspace.shortcuts.is_none() && workspace.confirmation.is_none();
-        discovery::view::draw(
-            frame,
-            area,
-            &workspace.discovery,
-            thumbnail_visible,
-            &workspace.pdf_loading,
-        );
-    }
     if let Some(help) = &workspace.shortcuts {
         help.draw(frame);
     }
@@ -431,7 +436,8 @@ impl StatusBar {
         let mut tree = theme::shortcuts(&[(&tree, tree_action)]);
         tree.push_span("  ");
 
-        let focus_pdf = layout.paper.is_empty() && workspace.reader.is_some();
+        let focus_pdf =
+            workspace.browse.is_none() && layout.paper.is_empty() && workspace.reader.is_some();
         let pdf = format!("{prefix} p");
         let full_help = theme::shortcuts(&[(&help, "Shortcuts")]);
         let short_help = theme::shortcuts(&[(&help, "Help")]);
@@ -556,6 +562,13 @@ fn status_message(
     width_with_help: usize,
 ) -> StatusMessage {
     let mut message = StatusMessage::default();
+    if workspace.browse.is_some() {
+        if workspace.browse_can_go_back() {
+            message.add_action(KeyCode::Esc, "Esc", "Back");
+        }
+        return message;
+    }
+
     if workspace.reader.is_some() {
         message.add_action(KeyCode::Esc, "Esc", "Back");
     }

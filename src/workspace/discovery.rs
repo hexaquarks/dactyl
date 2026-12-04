@@ -349,6 +349,10 @@ impl Discovery {
                 None
             }
             _ if self.input.is_some() => None,
+            Target::TogglePane => {
+                self.pane = self.pane.other();
+                None
+            }
             Target::Findings => self.request_findings(),
             Target::Feed => {
                 self.cycle_feed();

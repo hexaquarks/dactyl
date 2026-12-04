@@ -416,8 +416,7 @@ impl Workspace {
     }
 
     fn overlay_open(&self) -> bool {
-        self.browse.is_some()
-            || self.shortcuts.is_some()
+        self.shortcuts.is_some()
             || self.confirmation.is_some()
             || self.assistant.provider_dialog_open()
     }
@@ -469,7 +468,7 @@ impl Workspace {
     fn apply_discovery_action(&mut self, action: Option<discovery::Action>) {
         self.discovery.discard_mismatched_findings();
         match action {
-            Some(discovery::Action::Dismiss) => self.dismiss_browse(),
+            Some(discovery::Action::Dismiss) => self.back_from_browse(),
             Some(discovery::Action::OpenPaper(paper)) => self.open_discovery_result(paper),
             Some(discovery::Action::RequestFindings(paper)) => self.request_findings(paper),
             None => {}

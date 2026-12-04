@@ -1044,6 +1044,36 @@ fn prefix_n_opens_discover_and_escape_restores_chat_focus() {
 }
 
 #[test]
+fn browse_replaces_the_reader_and_the_sidebar_can_open_saved_directly() {
+    for (width, height) in [(160, 44), (80, 24)] {
+        let profile = tempfile::tempdir().unwrap();
+        let mut workspace = offline_workspace(profile.path());
+        prefix(&mut workspace, 'p');
+        prefix(&mut workspace, 'c');
+        assert!(workspace.handle_paste("Unsent question".into()));
+
+        prefix(&mut workspace, 'n');
+        let browse = text(&draw(&workspace, width, height));
+        assert!(browse.contains("Browse arXiv"), "{browse}");
+        assert!(!browse.contains("Unsent question"), "{browse}");
+        assert!(!browse.contains("AI Chat | Notes"), "{browse}");
+        assert!(!browse.contains("Cancel"), "{browse}");
+
+        prefix(&mut workspace, 'r');
+        let tree = draw(&workspace, width, height);
+        click_label(&mut workspace, &tree, "Saved papers");
+
+        let saved = text(&draw(&workspace, width, height));
+        assert!(saved.contains("Saved papers"), "{saved}");
+        assert!(
+            !saved.contains("Choose a subject or search papers"),
+            "{saved}"
+        );
+        assert!(workspace.active_document().is_none());
+    }
+}
+
+#[test]
 fn sidebar_focus_moves_without_activating_another_saved_destination() {
     let mut workspace = Workspace::default();
     let initial = draw(&workspace, COLUMNS, ROWS);

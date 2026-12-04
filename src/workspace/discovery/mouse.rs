@@ -8,6 +8,7 @@ use super::{Pane, findings_view::Viewport, tree::CategoryList};
 pub(super) enum Target {
     Cancel,
     Primary,
+    TogglePane,
     Feed,
     Date,
     Global,
@@ -30,6 +31,7 @@ pub(super) struct HitAreas {
     pub(super) stars: Vec<(Rect, usize)>,
     pub(super) papers: Panel,
     pub(super) global: Rect,
+    pub(super) pane_toggle: Rect,
     pub(super) clear_query: Rect,
     pub(super) abstract_body: Rect,
     pub(super) findings: Viewport,
@@ -43,6 +45,7 @@ impl HitAreas {
         self.screen = screen;
         self.buttons = buttons;
         self.global = Rect::default();
+        self.pane_toggle = Rect::default();
         self.clear_query = Rect::default();
         self.abstract_body = Rect::default();
         self.findings.clear_geometry();
@@ -107,6 +110,9 @@ impl HitAreas {
     }
 
     fn click(&self, position: Position) -> Option<Target> {
+        if self.pane_toggle.contains(position) {
+            return Some(Target::TogglePane);
+        }
         let [cancel, primary, findings] = self.buttons;
         if cancel.contains(position) {
             return Some(Target::Cancel);

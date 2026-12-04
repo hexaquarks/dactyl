@@ -93,15 +93,42 @@ impl Workspace {
     }
 
     fn show_browse(&mut self, destination: Destination, entry: BrowseEntry) {
-        self.graphics.get_mut().set_occluded(true);
+        if entry == BrowseEntry::Shortcut && self.browse.is_some() {
+            self.focus_pane(Focus::Content);
+            return;
+        }
+        if !self.flush_notes_before_leaving() {
+            return;
+        }
+
+        let behind = self.pane_origin();
+        self.discovery.clear_findings();
+        if entry == BrowseEntry::Destination {
+            self.reader_origin = None;
+            self.notes.detach();
+            self.reset_reader();
+        }
+
         self.browse = Some(BrowseVisit {
             destination,
-            behind: self.pane_origin(),
+            behind,
             entry,
         });
-        if entry == BrowseEntry::Destination {
-            self.destination = destination;
+        self.destination = destination;
+        self.focus_pane(Focus::Content);
+        self.graphics.get_mut().set_occluded(true);
+    }
+
+    pub(super) fn back_from_browse(&mut self) {
+        if self.browse_can_go_back() {
+            self.dismiss_browse();
         }
+    }
+
+    pub(super) fn browse_can_go_back(&self) -> bool {
+        self.browse
+            .as_ref()
+            .is_some_and(|visit| visit.entry == BrowseEntry::Shortcut)
     }
 
     pub(super) fn dismiss_browse(&mut self) {
@@ -135,6 +162,8 @@ impl Workspace {
             return false;
         }
 
+        self.browse = None;
+        self.discovery.clear_findings();
         self.reader_origin = None;
         self.reset_reader();
         self.destination = Destination::Saved;
@@ -240,7 +269,9 @@ impl Workspace {
         }
 
         self.discovery.restore(origin.results);
-        self.show_browse(origin.visit.destination, origin.visit.entry);
+        self.destination = origin.visit.destination;
+        self.browse = Some(origin.visit);
+        self.focus_pane(Focus::Content);
     }
 
     fn reading_edition(&self, id: &PaperId) -> bool {

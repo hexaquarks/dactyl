@@ -34,7 +34,8 @@ pub(super) struct PaneDrag {
 
 impl Workspace {
     pub(super) fn focus_pane(&mut self, focus: Focus) {
-        if focus == Focus::Assistant && self.active_document().is_none() {
+        if focus == Focus::Assistant && (self.browse.is_some() || self.active_document().is_none())
+        {
             return;
         }
 
@@ -61,7 +62,8 @@ impl Workspace {
         };
         let mut focus = neighbor(self.focus.get());
         while (focus == Focus::Navigation && !self.wide_tree_visible)
-            || (focus == Focus::Assistant && self.active_document().is_none())
+            || (focus == Focus::Assistant
+                && (self.browse.is_some() || self.active_document().is_none()))
         {
             focus = neighbor(focus);
         }
