@@ -29,9 +29,10 @@ const GROUP_GAP: u16 = 1;
 const BRAND_ROWS: u16 = 2;
 const SUBJECT_INDENT_COLUMNS: usize = 5;
 // Leave room for the three destinations and the first child before adding group headings.
-const MIN_GROUPED_HEIGHT: u16 = GROUP_HEADING_ROWS * 2 + GROUP_GAP + 4;
-const ROOTS: [Entry; 2] = [
+const MIN_GROUPED_HEIGHT: u16 = GROUP_HEADING_ROWS * 2 + GROUP_GAP + 5;
+const ROOTS: [Entry; 3] = [
     Entry::Leaf(Destination::Saved),
+    Entry::Leaf(Destination::ReadingQueue),
     Entry::Leaf(Destination::Browse),
 ];
 
@@ -39,6 +40,7 @@ const ROOTS: [Entry; 2] = [
 pub(super) enum Destination {
     #[default]
     Saved,
+    ReadingQueue,
     Browse,
     Followed(&'static str),
 }
@@ -291,6 +293,9 @@ impl Entry {
         let disclosure = if open { "▾" } else { "▸" };
         match self {
             Self::Leaf(Destination::Saved) => vec![saved_line(width, saved_count)],
+            Self::Leaf(Destination::ReadingQueue) => {
+                vec![destination_line(width, "≡", super::queue::TITLE)]
+            }
             Self::Leaf(Destination::Browse) => {
                 let label = if width >= BROWSE_LABEL.len() {
                     BROWSE_LABEL

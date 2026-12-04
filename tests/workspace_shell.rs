@@ -37,10 +37,21 @@ fn sidebar_glyphs_keep_labels_aligned_in_normal_and_narrow_layouts() {
             .positions()
             .find(|&point| sidebar[point].symbol() == "⌕")
             .unwrap();
-        let dashboard_icon = (discover_icon.x, discover_icon.y - 4);
-        assert_eq!(sidebar[dashboard_icon].symbol(), "⌂");
+        let saved_icon = sidebar
+            .area
+            .positions()
+            .find(|&point| sidebar[point].symbol() == "⌂")
+            .unwrap();
+        let queue_icon = sidebar
+            .area
+            .positions()
+            .find(|&point| sidebar[point].symbol() == "≡")
+            .unwrap();
+        assert_eq!(saved_icon.x, discover_icon.x);
+        assert_eq!(queue_icon.x, saved_icon.x);
+        assert!(saved_icon.y < queue_icon.y && queue_icon.y < discover_icon.y);
 
-        for glyph in ["⌂", "⌕"] {
+        for glyph in ["⌂", "≡", "⌕"] {
             assert_eq!(ratatui::text::Span::raw(glyph).width(), 1);
         }
 
@@ -698,6 +709,7 @@ fn prefix_feedback_and_searchable_help_keep_the_workspace_underneath() {
     press(&mut workspace, KeyCode::Esc);
     assert_eq!(draw(&workspace, COLUMNS, ROWS), initial);
 
+    press(&mut workspace, KeyCode::Char('j'));
     press(&mut workspace, KeyCode::Char('j'));
     press(&mut workspace, KeyCode::Enter);
     let browse = text(&draw(&workspace, COLUMNS, ROWS));

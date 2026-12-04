@@ -128,6 +128,10 @@ impl Library {
         Self { directory }
     }
 
+    pub(crate) fn directory(&self) -> &Path {
+        &self.directory
+    }
+
     pub fn load(&self) -> io::Result<SavedPapers> {
         let mut saved = SavedPapers::default();
         let files = match fs::read_dir(&self.directory) {

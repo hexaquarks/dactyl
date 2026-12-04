@@ -249,8 +249,8 @@ fn open_graphics_fixture() -> (tempfile::TempDir, Workspace, PaperId) {
 }
 
 fn open_discovery_result(workspace: &mut Workspace, paper: Paper) {
-    press(workspace, KeyCode::Down);
-    press(workspace, KeyCode::Enter);
+    let browse = KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL);
+    let _ = workspace.handle_key(browse);
     press(workspace, KeyCode::Char('/'));
 
     for letter in "galaxy".chars() {

@@ -11,6 +11,7 @@ use super::{
 
 pub(super) enum ReaderOrigin {
     Saved(library::Origin),
+    ReadingQueue(PaperId),
     Browse(Box<BrowseOrigin>),
 }
 
@@ -109,6 +110,7 @@ impl Workspace {
             return;
         }
 
+        self.dashboard.queue.depart();
         let behind = self.pane_origin();
         self.discovery.close_details();
         if entry == BrowseEntry::Destination {
@@ -119,7 +121,7 @@ impl Workspace {
 
         let followed_subject = match destination {
             Destination::Followed(code) => Some(code),
-            Destination::Browse | Destination::Saved => None,
+            Destination::Browse | Destination::Saved | Destination::ReadingQueue => None,
         };
         self.discovery.open_scope(followed_subject);
         self.browse = Some(BrowseVisit {
@@ -153,6 +155,9 @@ impl Workspace {
 
     pub(super) fn apply_sidebar_action(&mut self, action: Action) {
         match action {
+            Action::Navigate(Destination::ReadingQueue) => {
+                self.show_reading_queue();
+            }
             Action::Navigate(Destination::Saved) => {
                 self.show_saved_papers();
             }
@@ -170,6 +175,7 @@ impl Workspace {
             return false;
         }
 
+        self.dashboard.queue.depart();
         self.browse = None;
         self.discovery.close_details();
         self.reader_origin = None;
@@ -260,6 +266,13 @@ impl Workspace {
                 self.dashboard.restore(origin);
                 self.restore_panes(PaneOrigin::saved_list());
                 self.dashboard.refresh();
+            }
+            Some(ReaderOrigin::ReadingQueue(id)) => {
+                self.destination = Destination::ReadingQueue;
+                self.dashboard.queue.select(id);
+                self.dashboard
+                    .queue_job(super::queue_worker::QueueJob::Refresh);
+                self.focus_pane(Focus::Content);
             }
             Some(ReaderOrigin::Browse(origin)) => self.restore_browse(*origin),
             None => self.restore_panes(PaneOrigin::saved_list()),

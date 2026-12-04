@@ -47,6 +47,7 @@ pub enum QueueCommand {
     },
 }
 
+#[derive(Clone, Copy)]
 pub enum MoveDirection {
     Earlier,
     Later,

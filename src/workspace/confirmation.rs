@@ -109,7 +109,7 @@ impl Confirmation {
         Self {
             action: ConfirmedAction::Remove(paper.id.clone()),
             message: format!(
-                "{}  {}\n\nThe PDF, notes, and chat are kept.",
+                "{}  {}\n\nAny reading queue entry or Finished status for this edition will be cleared.\n\nThe PDF, notes, and chat are kept.",
                 paper.id,
                 render_prose(&paper.title)
             ),

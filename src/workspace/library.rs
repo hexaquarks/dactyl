@@ -1,5 +1,6 @@
 mod browser;
 mod filter;
+pub(super) mod row;
 mod search;
 pub(super) mod thumbnails;
 mod view;
@@ -25,6 +26,7 @@ use thumbnails::Thumbnails;
 
 use super::library_worker::{LibraryWorker, Reply, Request};
 use super::pane_sizes::PaneSizes;
+use super::{queue::QueueView, queue_worker::QueueJob};
 
 pub(super) const TITLE: &str = "Saved papers";
 pub(super) const SAVED_STATUS: &str = "Saved";
@@ -36,6 +38,7 @@ const PDF_AVAILABILITY_INTERVAL: Duration = Duration::from_secs(2);
 pub(super) struct Dashboard {
     worker: Option<LibraryWorker>,
     saved: SavedPapers,
+    pub(super) queue: QueueView,
     browser: Browser,
     field: Option<Field>,
     controls: RefCell<Vec<(Rect, KeyEvent)>>,
@@ -137,13 +140,19 @@ impl Dashboard {
         pdfs: PdfCache,
     ) -> io::Result<Self> {
         let chats = ConversationStorage::new(&directory);
-        let worker = LibraryWorker::start(Library::new(directory), chats, sizes_path, sizes)?;
+        let worker = LibraryWorker::start(
+            Library::new(directory),
+            chats,
+            sizes_path,
+            sizes,
+            pdfs.clone(),
+        )?;
         let mut dashboard = Self {
             worker: Some(worker),
             thumbnails: RefCell::new(Thumbnails::with_cache(pdfs)),
             ..Self::default()
         };
-        dashboard.load();
+        dashboard.queue_job(QueueJob::Refresh);
 
         Ok(dashboard)
     }
@@ -370,6 +379,15 @@ impl Dashboard {
             match reply {
                 Reply::PaneSizesSaved(result) => self.pane_save_failed = result.is_err(),
                 Reply::Loaded(result) => self.finish_load(result),
+                Reply::Queue(reply) => {
+                    let conflict = reply.result.as_ref().is_ok_and(|snapshot| {
+                        matches!(snapshot.outcome, super::research::QueueOutcome::Conflict)
+                    });
+                    self.queue.finish(*reply);
+                    if conflict {
+                        self.refresh();
+                    }
+                }
                 Reply::Saved(id, result) => self.finish_save(id, result),
                 Reply::CachedPdfChecked(id, exists) => {
                     if let Some(check) = &mut self.cached_pdf
@@ -408,7 +426,31 @@ impl Dashboard {
             changed = true;
         }
 
+        if changed {
+            self.queue.reconcile(&self.saved);
+        }
         changed
+    }
+
+    pub(super) fn saved(&self) -> &SavedPapers {
+        &self.saved
+    }
+
+    pub(super) fn queue_job(&mut self, job: QueueJob) {
+        if !self.queue.begin(&job) {
+            return;
+        }
+
+        if matches!(job, QueueJob::Refresh) {
+            self.load();
+        }
+
+        if !self.send(Request::Queue(job.clone())) {
+            self.queue.finish(super::queue_worker::QueueReply {
+                job,
+                result: Err(io::Error::other(WORKER_UNAVAILABLE)),
+            });
+        }
     }
 
     pub(super) fn is_loading(&self) -> bool {
@@ -1084,8 +1126,14 @@ mod tests {
 
         let saved = library.load().unwrap();
         let sizes_path = PaneSizes::path(directory.path());
-        let worker =
-            LibraryWorker::start(library, chats, sizes_path, PaneSizes::default()).unwrap();
+        let worker = LibraryWorker::start(
+            library,
+            chats,
+            sizes_path,
+            PaneSizes::default(),
+            PdfCache::new(directory.path().join("pdf")),
+        )
+        .unwrap();
         let mut dashboard = Dashboard {
             saved,
             worker: Some(worker),

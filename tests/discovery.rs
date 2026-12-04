@@ -1294,6 +1294,7 @@ fn expanded_abstract_page_keys_scroll_wrapped_text_without_changing_papers() {
 
 fn open_from_navigation(workspace: &mut Workspace) {
     press(workspace, KeyCode::Down);
+    press(workspace, KeyCode::Down);
     press(workspace, KeyCode::Enter);
 }
 

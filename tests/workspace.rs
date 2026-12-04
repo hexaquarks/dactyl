@@ -31,6 +31,7 @@ fn navigation_enter_opens_browse_in_place_of_saved_papers() {
     let mut workspace = Workspace::default();
 
     press(&mut workspace, KeyCode::Down);
+    press(&mut workspace, KeyCode::Down);
     let navigation = render(&workspace, WIDE_COLUMNS, TALL_ROWS);
     assert!(navigation.contains("Browse arXiv"), "{navigation}");
     assert!(navigation.contains("No saved papers"), "{navigation}");
@@ -86,8 +87,9 @@ fn three_rows_allow_switching_browse_sides_and_returning_with_the_tree() {
     let mut workspace = Workspace::default();
     let navigation = render(&workspace, COMPACT_COLUMNS, SHORT_ROWS);
     assert!(navigation.contains("Saved papers"), "{navigation}");
-    assert!(navigation.contains("Browse arXiv"), "{navigation}");
+    assert!(navigation.contains("Reading queue"), "{navigation}");
 
+    press(&mut workspace, KeyCode::Down);
     press(&mut workspace, KeyCode::Down);
     press(&mut workspace, KeyCode::Enter);
     let categories = render(&workspace, COMPACT_COLUMNS, SHORT_ROWS);
@@ -122,6 +124,7 @@ fn key_release_does_not_move_focus() {
 fn resizing_browse_keeps_its_active_side() {
     let mut workspace = Workspace::default();
     press(&mut workspace, KeyCode::Down);
+    press(&mut workspace, KeyCode::Down);
     press(&mut workspace, KeyCode::Enter);
     press(&mut workspace, KeyCode::Tab);
 
@@ -149,6 +152,7 @@ fn tiny_terminal_still_shows_the_focused_pane() {
     let screen = render(&workspace, 12, 1);
 
     assert!(screen.contains("Saved"), "{screen}");
+    press(&mut workspace, KeyCode::Down);
     press(&mut workspace, KeyCode::Down);
     assert!(render(&workspace, 12, 1).contains("Browse"));
     let _ = render(&workspace, 1, 1);

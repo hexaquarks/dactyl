@@ -33,6 +33,7 @@ pub(super) struct Reader {
     pub paper: Paper,
     pub position: ReadingPosition,
     pub last_presented_request: ReadingPosition,
+    pub(super) opened_at: Option<time::OffsetDateTime>,
     state: LoadState,
     toolbar_keys: RefCell<Vec<(Rect, char)>>,
 }
@@ -56,6 +57,7 @@ impl Reader {
             state: LoadState::Loading { downloading: false },
             position: ReadingPosition::default(),
             last_presented_request: ReadingPosition::default(),
+            opened_at: None,
         }
     }
 
@@ -80,6 +82,7 @@ impl Reader {
     pub(super) fn finish_open(&mut self, result: io::Result<PdfDocument>, resume: ReadingPosition) {
         self.state = match result {
             Ok(document) => {
+                self.opened_at = Some(time::OffsetDateTime::now_utc());
                 self.position = ReadingPosition {
                     page: resume.page.clamp(1, document.page_count()),
                     ..resume

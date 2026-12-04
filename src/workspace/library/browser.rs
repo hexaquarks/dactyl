@@ -27,17 +27,18 @@ use crate::{
     },
 };
 
-use super::thumbnails::{Status, Thumbnails};
+use super::{
+    Dashboard, row,
+    thumbnails::{Status, Thumbnails},
+};
 
 const THUMBNAIL_WIDTH: u16 = 12;
 const THUMBNAIL_HEIGHT: u16 = 5;
 const MIN_TITLE_WIDTH_WITH_PREVIEW: u16 = 12;
 const ROW_PADDING: u16 = 2;
-const CARD_CONTENT_INSET: u16 = 4;
-const POINTER_INSET: u16 = 1;
 const TEXT_TOP_PADDING: u16 = 1;
 const MIN_PREVIEW_ROW_WIDTH: u16 =
-    4 * ROW_PADDING + CARD_CONTENT_INSET + THUMBNAIL_WIDTH + MIN_TITLE_WIDTH_WITH_PREVIEW;
+    4 * ROW_PADDING + row::CONTENT_INSET + THUMBNAIL_WIDTH + MIN_TITLE_WIDTH_WITH_PREVIEW;
 const ROW_GAP: u16 = 1;
 const COMPACT_HEIGHT: u16 = 3;
 const MIN_PREVIEW_BODY_HEIGHT: u16 = 2 * COMPACT_HEIGHT + 1;
@@ -213,7 +214,7 @@ impl Browser {
         &self,
         frame: &mut Frame,
         area: Rect,
-        saved: &SavedPapers,
+        dashboard: &Dashboard,
         focused: bool,
         mut thumbnails: Option<&mut Thumbnails>,
         loading: &PdfLoading,
@@ -223,6 +224,7 @@ impl Browser {
             return;
         }
 
+        let saved = dashboard.saved();
         let rows = CardRows::new(area);
         let heights = ListRows::with_trailing_gap(
             std::iter::repeat_n(usize::from(rows.height + rows.gap), self.indices.len()),
@@ -245,8 +247,11 @@ impl Browser {
                 frame,
                 row,
                 entry,
-                index == self.selected,
-                focused,
+                dashboard.queue.is_finished(&entry.paper.id),
+                row::Focus {
+                    selected: index == self.selected,
+                    focused,
+                },
                 thumbnails.as_deref_mut(),
                 loading,
             );
@@ -339,53 +344,20 @@ fn draw_row(
     frame: &mut Frame,
     area: Rect,
     entry: &SavedPaper,
-    selected: bool,
-    focused: bool,
+    finished: bool,
+    focus: row::Focus,
     thumbnails: Option<&mut Thumbnails>,
     loading: &PdfLoading,
 ) {
-    let active = selected && focused;
-    let background = if selected {
-        theme::SELECTION
-    } else {
-        theme::BACKGROUND
-    };
-    frame
-        .buffer_mut()
-        .set_style(area, Style::new().bg(background));
-
-    let padded = area.width > CARD_CONTENT_INSET + ROW_PADDING;
-    let left_padding = if padded {
-        CARD_CONTENT_INSET
-    } else {
-        u16::from(area.width > 1)
-    };
-    let right_padding = if padded { ROW_PADDING } else { 0 };
-    let content = Rect::new(
-        area.x + left_padding,
-        area.y,
-        area.width - left_padding - right_padding,
-        area.height,
-    );
-
-    if selected && left_padding > 0 {
-        let x = area.x + u16::from(padded) * POINTER_INSET;
-        let y = area.y + (area.height - 1) / 2;
-        let marker = Rect::new(x, y, 1, 1);
-        frame.render_widget(
-            Line::styled(theme::LIST_POINTER, theme::pane_title(active).bold()),
-            marker,
-        );
-    }
+    let (content, title_style) = row::prepare(frame, area, focus);
 
     let paper = &entry.paper;
     let title = render_prose(&paper.title);
-    let title_style = if active {
-        Style::new().fg(theme::ACCENT).bold()
+    let title = if finished {
+        format!("Finished   {title}")
     } else {
-        Style::new().fg(theme::TEXT).bold()
+        title.into_owned()
     };
-
     if content.height == 1 {
         let line = format!("{}  {title}", paper.id);
         frame.render_widget(Line::styled(line, title_style), content);
@@ -423,7 +395,11 @@ fn draw_row(
         height: text.height - title_height,
         ..text
     };
-    let metadata_color = if selected { theme::TEXT } else { theme::MUTED };
+    let metadata_color = if focus.selected {
+        theme::TEXT
+    } else {
+        theme::MUTED
+    };
     let labels = categories(paper)
         .map(|code| Taxonomy::bundled().subject_label(code))
         .collect::<Vec<_>>()

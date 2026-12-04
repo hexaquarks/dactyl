@@ -75,7 +75,7 @@ impl Dashboard {
         self.browser.draw(
             frame,
             body,
-            &self.saved,
+            self,
             focused,
             thumbnails.as_deref_mut(),
             loading,

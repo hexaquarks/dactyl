@@ -50,8 +50,16 @@ impl ResearchStore {
     }
 
     pub fn apply_queue(&self, command: QueueCommand) -> io::Result<QueueUpdate> {
+        self.apply_queue_with(|| command)
+    }
+
+    pub(super) fn apply_queue_with(
+        &self,
+        make_command: impl FnOnce() -> QueueCommand,
+    ) -> io::Result<QueueUpdate> {
         let _lock = self.library.lock_writes()?;
         let mut state = self.read_and_recover()?;
+        let command = make_command();
 
         if let QueueCommand::Add { id, .. } = &command {
             self.require_saved(id)?;

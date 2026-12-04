@@ -9,7 +9,7 @@ use zeroize::Zeroize;
 use crate::paper::Paper;
 
 use super::{
-    Focus, Workspace,
+    Destination, Focus, Workspace,
     confirmation::{Confirmation, ConfirmedAction, DialogAction},
     keybindings::PrefixInput,
     paper_side,
@@ -71,7 +71,8 @@ impl Workspace {
     }
 
     fn library_field_has_focus(&self) -> bool {
-        self.focus.get() == Focus::Content
+        self.destination == Destination::Saved
+            && self.focus.get() == Focus::Content
             && self.browse.is_none()
             && self.reader.is_none()
             && self.dashboard.editing_filter()
@@ -171,7 +172,14 @@ impl Workspace {
                 self.dashboard.retry_load();
             }
             _ if self.focus.get() == Focus::Assistant && self.handle_right_pane_key(key) => {}
-            (KeyCode::Delete, KeyModifiers::NONE) => self.confirm_library_removal(),
+            (KeyCode::Delete, KeyModifiers::NONE) if !self.queue_has_focus() => {
+                self.confirm_library_removal()
+            }
+            (KeyCode::Char('F'), KeyModifiers::NONE | KeyModifiers::SHIFT)
+                if self.queue_has_focus() =>
+            {
+                self.handle_content_key(KeyCode::Char('F'))
+            }
             (KeyCode::Tab, KeyModifiers::NONE) => self.cycle_pane(false),
             (KeyCode::BackTab, _) | (KeyCode::Tab, KeyModifiers::SHIFT) => self.cycle_pane(true),
             (KeyCode::Char('?'), KeyModifiers::NONE | KeyModifiers::SHIFT) => {
@@ -192,7 +200,11 @@ impl Workspace {
     }
 
     pub(super) fn can_retry_saved_library(&self) -> bool {
-        if self.browse.is_some() || self.overlay_open() || !self.dashboard.can_retry() {
+        if self.destination != Destination::Saved
+            || self.browse.is_some()
+            || self.overlay_open()
+            || !self.dashboard.can_retry()
+        {
             return false;
         }
 
@@ -205,7 +217,11 @@ impl Workspace {
 
     pub(super) fn selected_library_paper(&self) -> Option<&Paper> {
         match self.focus.get() {
-            Focus::Content if self.reader.is_none() && !self.dashboard.editing_filter() => {
+            Focus::Content
+                if self.destination == Destination::Saved
+                    && self.reader.is_none()
+                    && !self.dashboard.editing_filter() =>
+            {
                 self.dashboard.selected_paper()
             }
             _ => None,
@@ -307,6 +323,7 @@ impl Workspace {
     fn cancel_list_drags(&mut self) {
         self.sidebar.cancel_scroll_drag();
         self.dashboard.cancel_scroll_drag();
+        self.dashboard.queue.cancel_drag();
         self.discovery.cancel_drag();
         self.assistant.cancel_list_drag();
         self.notes.cancel_scroll_drag();
@@ -419,8 +436,20 @@ impl Workspace {
             self.focus_pane(Focus::Navigation);
             return true;
         }
+        let point = Position::new(mouse.column, mouse.row);
+        if self.on_reading_queue() && !layout.paper.is_empty() {
+            let wheel = matches!(
+                mouse.kind,
+                MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
+            );
+            if (!wheel || layout.paper.contains(point)) && self.dashboard.queue.scroll(mouse) {
+                self.focus_pane(Focus::Content);
+                return true;
+            }
+        }
         if self.browse.is_none()
             && self.reader.is_none()
+            && !self.on_reading_queue()
             && !layout.paper.is_empty()
             && self.dashboard.scroll_mouse(mouse)
         {
@@ -545,8 +574,13 @@ impl Workspace {
             Focus::Navigation => self.handle_sidebar_click(point),
             Focus::Content => {
                 let Some(reader) = &self.reader else {
-                    let action = self.dashboard.click(point);
-                    self.apply_library_action(action);
+                    if self.on_reading_queue() {
+                        let action = self.dashboard.queue.click(point);
+                        self.apply_queue_action(action);
+                    } else {
+                        let action = self.dashboard.click(point);
+                        self.apply_library_action(action);
+                    }
                     return;
                 };
 

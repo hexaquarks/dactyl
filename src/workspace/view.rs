@@ -337,6 +337,12 @@ fn draw_paper(frame: &mut Frame, layout: &WorkspaceLayout, workspace: &Workspace
             &mut workspace.graphics.borrow_mut(),
             &workspace.pdf_loading,
         );
+    } else if workspace.on_reading_queue() {
+        workspace.dashboard.hide();
+        workspace
+            .dashboard
+            .queue
+            .draw(frame, inner, &workspace.dashboard, focused);
     } else {
         workspace.dashboard.draw(
             frame,
@@ -679,7 +685,8 @@ fn status_message(
             .push_span(Span::styled(status, theme::pane_title(false)));
     }
 
-    let saved_list_focused = workspace.reader.is_none()
+    let saved_list_focused = workspace.destination == super::sidebar::Destination::Saved
+        && workspace.reader.is_none()
         && workspace.focus.get() == Focus::Content
         && !workspace.overlay_open()
         && !workspace.dashboard.editing_filter();

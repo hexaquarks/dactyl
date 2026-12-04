@@ -6,8 +6,11 @@ use std::thread::{self, JoinHandle};
 use crate::conversation_storage::{CompletedTurn, ConversationStorage};
 use crate::library::{Library, ReadingPosition, SaveOutcome, SavedPaper, SavedPapers};
 use crate::paper::{Paper, PaperId};
+use crate::pdf::PdfCache;
 
 use super::pane_sizes::{PaneSizeSave, PaneSizes};
+use super::queue_worker::{QueueJob, QueueReply};
+use super::research::ResearchStore;
 
 pub(super) struct LibraryWorker {
     pub(super) pane_save: PaneSizeSave,
@@ -31,6 +34,7 @@ pub(super) enum Request {
     LoadChat(PaperId, usize),
     CheckpointChat(PaperId, Vec<CompletedTurn>),
     SavePaneSizes(PaneSizes),
+    Queue(QueueJob),
     Stop,
 }
 
@@ -39,6 +43,7 @@ pub(super) enum Reply {
     PaneSizesSaved(io::Result<()>),
     Saved(PaperId, io::Result<SaveOutcome>),
     CachedPdfChecked(PaperId, bool),
+    Queue(Box<QueueReply>),
     Removed(PaperId),
     RemovalFailed(PaperId, io::Error, io::Result<SavedPapers>),
     Missing(PaperId),
@@ -54,12 +59,13 @@ impl LibraryWorker {
         chats: ConversationStorage,
         sizes_path: PathBuf,
         sizes: PaneSizes,
+        cache: PdfCache,
     ) -> io::Result<Self> {
         let (requests, work) = mpsc::channel();
         let (results, replies) = mpsc::channel();
         let thread = thread::Builder::new()
             .name("saved-paper-library".into())
-            .spawn(move || run(library, chats, sizes_path, work, results))?;
+            .spawn(move || run(library, chats, sizes_path, cache, work, results))?;
 
         Ok(Self {
             pane_save: PaneSizeSave::new(sizes),
@@ -92,9 +98,11 @@ fn run(
     library: Library,
     chats: ConversationStorage,
     sizes_path: PathBuf,
+    cache: PdfCache,
     requests: Receiver<Request>,
     replies: Sender<Reply>,
 ) {
+    let research = ResearchStore::new(library.directory().to_path_buf());
     let mut unsaved_sizes = None;
 
     for request in requests {
@@ -113,10 +121,15 @@ fn run(
                 let id = paper.id.clone();
                 Reply::Saved(id, library.ensure_saved_at(paper, initial_position))
             }
-            Request::Remove(id) => match library.remove(&id) {
-                Ok(()) => Reply::Removed(id),
-                Err(error) => Reply::RemovalFailed(id, error, library.load()),
-            },
+            Request::Remove(id) => {
+                let reply = match research.unlink_saved(&id) {
+                    Ok(_) => Reply::Removed(id),
+                    Err(error) => Reply::RemovalFailed(id, error, library.load()),
+                };
+                let _ = replies.send(reply);
+                queue_reply(QueueJob::Refresh, &research, &cache)
+            }
+            Request::Queue(job) => queue_reply(job, &research, &cache),
             Request::CheckCachedPdf(id, path) => Reply::CachedPdfChecked(id, path.is_file()),
             Request::UpdatePosition(id, position) => {
                 match library.update_position_if_saved(&id, position) {
@@ -156,6 +169,10 @@ fn run(
     if let Some(sizes) = unsaved_sizes {
         let _ = sizes.save(&sizes_path);
     }
+}
+
+fn queue_reply(job: QueueJob, research: &ResearchStore, cache: &PdfCache) -> Reply {
+    Reply::Queue(Box::new(job.run(research, cache)))
 }
 
 fn checkpoint_chat(
@@ -265,6 +282,7 @@ mod tests {
             ConversationStorage::new(path),
             PaneSizes::path(path),
             PaneSizes::default(),
+            PdfCache::new(path.join("pdf")),
         )
         .unwrap()
     }
