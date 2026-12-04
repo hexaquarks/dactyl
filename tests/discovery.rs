@@ -2257,6 +2257,39 @@ fn following_uses_live_favorites_and_preserves_global_search() {
 }
 
 #[test]
+fn actions_saves_the_selected_edition_without_opening_its_pdf() {
+    let profile = tempfile::tempdir().unwrap();
+    let library_path = profile.path().join("library");
+    let pdf_path = profile.path().join("pdf");
+    let mut workspace = Workspace::with_profile(library_path.clone(), pdf_path.clone()).unwrap();
+    let request = browse_galaxies(&mut workspace);
+    complete(&mut workspace, request, PAPERS);
+    press(&mut workspace, KeyCode::Down);
+    let paper = workspace.selected_paper().unwrap().clone();
+
+    prefix(&mut workspace, 'a');
+    let menu = render(&workspace, 80, 24);
+    assert!(menu.contains("Save to library"), "{menu}");
+    assert!(menu.contains(&paper.id.to_string()), "{menu}");
+    press(&mut workspace, KeyCode::Enter);
+
+    let library = dactyl::library::Library::new(library_path);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        workspace.poll();
+        if library.load().unwrap().position(&paper.id).is_some() {
+            break;
+        }
+        assert!(Instant::now() < deadline, "metadata save did not finish");
+        thread::sleep(Duration::from_millis(5));
+    }
+
+    assert!(workspace.active_document().is_none());
+    assert!(!pdf_path.join(format!("{}.pdf", paper.id)).exists());
+    assert_eq!(workspace.selected_paper().unwrap().id, paper.id);
+}
+
+#[test]
 fn switching_between_browse_saved_and_following_preserves_the_general_result() {
     for (width, height) in [(160, 44), (80, 24)] {
         let profile = tempfile::tempdir().unwrap();

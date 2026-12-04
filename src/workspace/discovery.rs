@@ -625,6 +625,10 @@ impl Discovery {
         }
     }
 
+    pub(super) fn actions_available(&self) -> bool {
+        self.pane == Pane::Papers && self.input.is_none()
+    }
+
     fn request_findings(&self) -> Option<Action> {
         // Legacy terminals report held keys as presses. Keep the reply open until dismissed.
         if self.pane != Pane::Papers || self.findings.is_some() {

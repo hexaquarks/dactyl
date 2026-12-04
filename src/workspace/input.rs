@@ -31,11 +31,7 @@ impl Workspace {
     }
 
     fn discovery_has_focus(&self) -> bool {
-        self.browse.is_some()
-            && self.focus.get() == Focus::Content
-            && self.confirmation.is_none()
-            && self.shortcuts.is_none()
-            && !self.assistant.provider_dialog_open()
+        self.browse.is_some() && self.focus.get() == Focus::Content && !self.overlay_open()
     }
 
     pub fn accepts_provider_paste(&self) -> bool {
@@ -111,6 +107,9 @@ impl Workspace {
             .assistant
             .handle_provider_dialog(Event::Key(key), self.screen.get())
         {
+            return ControlFlow::Continue(());
+        }
+        if self.handle_actions(Event::Key(key), self.screen.get()) {
             return ControlFlow::Continue(());
         }
 
@@ -241,6 +240,7 @@ impl Workspace {
             }
             'p' => self.focus_pane(Focus::Content),
             'n' => self.show_discovery(),
+            'a' => self.open_actions(),
             't' => self.toggle_treeview(screen),
             'r' => self.show_tree(),
             // The wide workspace has one row of work panes, so both commands use the same zoom.
@@ -330,6 +330,9 @@ impl Workspace {
             .assistant
             .handle_provider_dialog(Event::Mouse(mouse), screen)
         {
+            return true;
+        }
+        if self.handle_actions(Event::Mouse(mouse), screen) {
             return true;
         }
         if let Some(help) = self.shortcuts.as_mut() {

@@ -231,6 +231,9 @@ pub(super) fn draw(frame: &mut Frame, workspace: &Workspace) {
     if let Some(help) = &workspace.shortcuts {
         help.draw(frame);
     }
+    if let Some(menu) = &workspace.actions {
+        menu.draw(frame);
+    }
     if let Some(dialog) = &workspace.confirmation {
         dialog.draw(frame);
     }
@@ -406,13 +409,14 @@ pub(super) fn draw_empty_state(frame: &mut Frame, area: Rect, message: &str) {
     );
 }
 
+#[derive(Clone, Copy)]
 pub(super) enum StatusCommand {
     Prefix(char),
     Key(KeyCode),
 }
 
 struct StatusBar {
-    actions: Vec<(u16, u16, KeyCode)>,
+    actions: Vec<(u16, u16, StatusCommand)>,
     areas: [Rect; 3],
     tree: Line<'static>,
     controls: Line<'static>,
@@ -502,12 +506,12 @@ impl StatusBar {
         let [tree, message, controls] = self.areas;
         if message.contains(point) {
             let x = point.x - message.x;
-            if let Some(&(_, _, key)) = self
+            if let Some(&(_, _, command)) = self
                 .actions
                 .iter()
                 .find(|&&(start, end, _)| start <= x && x < end && end <= message.width)
             {
-                return Some(StatusCommand::Key(key));
+                return Some(command);
             }
         }
         if tree.contains(point) {
@@ -528,7 +532,7 @@ impl StatusBar {
 #[derive(Default)]
 struct StatusMessage {
     line: Line<'static>,
-    actions: Vec<(u16, u16, KeyCode)>,
+    actions: Vec<(u16, u16, StatusCommand)>,
     has_error: bool,
 }
 
@@ -539,13 +543,14 @@ impl StatusMessage {
         }
     }
 
-    fn add_action(&mut self, key: KeyCode, binding: &str, description: &str) {
+    fn add_action(&mut self, command: StatusCommand, binding: &str, description: &str) {
         self.separate();
         let start = self.line.width() as u16;
         self.line
             .spans
             .extend(theme::shortcuts(&[(binding, description)]).spans);
-        self.actions.push((start, self.line.width() as u16, key));
+        self.actions
+            .push((start, self.line.width() as u16, command));
     }
 
     fn show_error(&mut self, message: String) {
@@ -562,15 +567,22 @@ fn status_message(
     width_with_help: usize,
 ) -> StatusMessage {
     let mut message = StatusMessage::default();
+    if !workspace.overlay_open()
+        && let Some((paper, source)) = workspace.action_target()
+        && !workspace.available_actions(paper, source).is_empty()
+    {
+        message.add_action(StatusCommand::Prefix('a'), "Ctrl-x a", "Actions");
+    }
+
     if workspace.browse.is_some() {
         if workspace.browse_can_go_back() {
-            message.add_action(KeyCode::Esc, "Esc", "Back");
+            message.add_action(StatusCommand::Key(KeyCode::Esc), "Esc", "Back");
         }
         return message;
     }
 
     if workspace.reader.is_some() {
-        message.add_action(KeyCode::Esc, "Esc", "Back");
+        message.add_action(StatusCommand::Key(KeyCode::Esc), "Esc", "Back");
     }
 
     let saved_list_focused = workspace.reader.is_none()
@@ -579,7 +591,7 @@ fn status_message(
         && !workspace.dashboard.editing_filter();
     let show_open = saved_list_focused && workspace.dashboard.openable_paper().is_some();
     if show_open {
-        message.add_action(KeyCode::Enter, "Enter", "Open");
+        message.add_action(StatusCommand::Key(KeyCode::Enter), "Enter", "Open");
     } else if saved_list_focused && workspace.dashboard.is_refreshing() {
         message.line.push_span("Refreshing…");
     }
@@ -592,13 +604,13 @@ fn status_message(
             .is_some_and(|reader| reader.can_retry() || workspace.graphics.borrow().can_retry());
     let retry = workspace.can_retry_saved_library() || retry_reader;
     if retry {
-        message.add_action(KeyCode::Char('r'), "r", "Retry");
+        message.add_action(StatusCommand::Key(KeyCode::Char('r')), "r", "Retry");
     }
 
     if show_open && workspace.selected_library_paper().is_some() {
         let remove = theme::shortcuts(&[("Del", "Remove")]);
         if message.line.width() + 2 + remove.width() <= width_with_help {
-            message.add_action(KeyCode::Delete, "Del", "Remove");
+            message.add_action(StatusCommand::Key(KeyCode::Delete), "Del", "Remove");
         }
     }
 

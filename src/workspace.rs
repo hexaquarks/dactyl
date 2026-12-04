@@ -1,3 +1,4 @@
+mod actions;
 mod confirmation;
 mod discovery;
 mod input;
@@ -54,6 +55,7 @@ pub struct Workspace {
     zoom: Option<Focus>,
     prefix: Prefix,
     shortcuts: Option<ShortcutHelp>,
+    actions: Option<actions::Menu>,
     confirmation: Option<Confirmation>,
     quit_confirmed: bool,
     destination: Destination,
@@ -82,6 +84,7 @@ impl Default for Workspace {
             zoom: None,
             prefix: Prefix::default(),
             shortcuts: None,
+            actions: None,
             confirmation: None,
             quit_confirmed: false,
             destination: Destination::Saved,
@@ -416,7 +419,8 @@ impl Workspace {
     }
 
     fn overlay_open(&self) -> bool {
-        self.shortcuts.is_some()
+        self.actions.is_some()
+            || self.shortcuts.is_some()
             || self.confirmation.is_some()
             || self.assistant.provider_dialog_open()
     }

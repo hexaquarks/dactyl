@@ -44,7 +44,7 @@ pub(super) struct Dashboard {
     pub(super) pane_save_failed: bool,
     load_error: Option<String>,
     positions: HashMap<PaperId, LocalPosition>,
-    pending: HashSet<PaperId>,
+    pending: HashMap<PaperId, SaveKind>,
     removing: HashSet<PaperId>,
     pub(super) removal_error: Option<String>,
     write_errors: HashMap<PaperId, WriteError>,
@@ -59,6 +59,12 @@ pub(super) enum Action {
 enum Field {
     Search(Box<Search>),
     Subject(filter::Picker),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SaveKind {
+    Position,
+    Metadata,
 }
 
 enum WriteError {
@@ -432,20 +438,25 @@ impl Dashboard {
     }
 
     pub(super) fn save(&mut self, paper: Paper, position: ReadingPosition) {
+        self.submit_save(paper, Some(position), SaveKind::Position);
+    }
+
+    pub(super) fn ensure_saved(&mut self, paper: Paper) {
+        self.submit_save(paper, None, SaveKind::Metadata);
+    }
+
+    fn submit_save(&mut self, paper: Paper, position: Option<ReadingPosition>, kind: SaveKind) {
         let id = paper.id.clone();
-        if self.pending.contains(&id) {
+        if self.pending.contains_key(&id) {
             return;
         }
+        if let Some(position) = position {
+            self.positions.entry(id.clone()).or_default().latest = position;
+        }
 
-        self.positions.entry(id.clone()).or_default().latest = position;
-
-        let request = Request::Save {
-            paper,
-            position: Some(position),
-        };
-        if self.send(request) {
+        if self.send(Request::Save { paper, position }) {
             self.write_errors.remove(&id);
-            self.pending.insert(id);
+            self.pending.insert(id, kind);
         } else {
             let message = format!("Save failed: {WORKER_UNAVAILABLE}");
             self.write_errors.insert(id, WriteError::Save(message));
@@ -453,7 +464,9 @@ impl Dashboard {
     }
 
     pub(super) fn can_remove(&self, id: &PaperId) -> bool {
-        self.membership_is_current() && !self.removing.contains(id) && !self.pending.contains(id)
+        self.membership_is_current()
+            && !self.removing.contains(id)
+            && !self.pending.contains_key(id)
     }
 
     fn membership_is_current(&self) -> bool {
@@ -485,7 +498,7 @@ impl Dashboard {
                 self.positions.retain(|id, position| {
                     // A read can finish ahead of a newly queued write. Keep its local
                     // value until the worker acknowledges it and a later read sees disk.
-                    let writing = self.pending.contains(id) || position.updates_in_flight > 0;
+                    let writing = self.pending.contains_key(id) || position.updates_in_flight > 0;
                     let failed = self.write_errors.contains_key(id);
                     writing || (failed && saved.position(id).is_some())
                 });
@@ -507,7 +520,7 @@ impl Dashboard {
             .positions
             .get(id)
             .is_some_and(|position| position.updates_in_flight > 0);
-        if !self.pending.contains(id) && !updating {
+        if !self.pending.contains_key(id) && !updating {
             self.positions.remove(id);
         }
     }
@@ -616,7 +629,7 @@ impl Dashboard {
     }
 
     pub(super) fn checkpoint_chat(&mut self, id: &PaperId, turns: &[CompletedTurn]) {
-        let saved_or_saving = self.saved.position(id).is_some() || self.pending.contains(id);
+        let saved_or_saving = self.saved.position(id).is_some() || self.pending.contains_key(id);
         if !saved_or_saving || turns.len() <= self.persisted_chat_turns(id) {
             return;
         }
@@ -637,7 +650,8 @@ impl Dashboard {
     }
 
     pub(super) fn update_position(&mut self, id: &PaperId, position: ReadingPosition) {
-        if self.saved.position(id).is_none() && !self.pending.contains(id) {
+        let saving_position = self.pending.get(id) == Some(&SaveKind::Position);
+        if self.saved.position(id).is_none() && !saving_position {
             return;
         }
 
@@ -661,7 +675,7 @@ impl Dashboard {
     }
 
     pub(super) fn save_status(&self, id: &PaperId) -> Option<&'static str> {
-        if self.pending.contains(id) {
+        if self.pending.contains_key(id) {
             Some("Saving…")
         } else if self.removing.contains(id) {
             Some("Removing…")
