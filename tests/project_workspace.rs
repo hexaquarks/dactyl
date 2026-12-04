@@ -348,6 +348,98 @@ fn reading_queue_can_add_a_paper_to_a_project_and_remain_in_queue() {
     assert_eq!(app.store.load_queue().unwrap().up_next()[0].id, app.paper);
 }
 
+#[test]
+fn unsaved_browse_selection_is_saved_only_when_project_add_is_confirmed() {
+    let mut app = Fixture::new();
+    app.wait("Budget Study");
+    app.click("Browse arXiv", 0);
+    app.wait("Categories");
+    app.press(KeyCode::Char('/'));
+    assert!(app.workspace.handle_paste("replication".into()));
+    app.press(KeyCode::Enter);
+
+    let request = app.workspace.take_discovery_update().unwrap();
+    let saved = app.library.load().unwrap();
+    let initial = &saved.entries()[0].paper;
+    let edition = PaperId::new(initial.id.arxiv_id(), NonZeroU32::new(2).unwrap());
+    let result = Paper {
+        id: edition.clone(),
+        title: "Replication evidence".into(),
+        ..initial.clone()
+    };
+    app.workspace.finish_discovery(Completion {
+        generation: request.generation,
+        result: Ok(FeedResults::Papers(vec![result])),
+    });
+    app.wait("Replication evidence");
+
+    app.actions();
+    app.click("Save & add to project", 0);
+    app.press(KeyCode::Enter);
+    app.wait("Project name");
+    assert!(app.workspace.handle_paste("Cancelled".into()));
+    app.press(KeyCode::Esc);
+    app.press(KeyCode::Esc);
+    assert!(app.store.load_projects().unwrap().records().is_empty());
+    assert!(app.library.load().unwrap().position(&edition).is_none());
+
+    app.actions();
+    app.click("Save & add to project", 0);
+    app.press(KeyCode::Enter);
+    assert!(app.workspace.handle_paste("Agent evaluations".into()));
+    app.press(KeyCode::Enter);
+    app.wait("Added to Agent evaluations");
+    app.wait("Replication evidence");
+
+    let projects = app.store.load_projects().unwrap();
+    assert_eq!(
+        projects.records()[0].papers(),
+        std::slice::from_ref(&edition)
+    );
+    assert_eq!(
+        app.library.load().unwrap().position(&edition),
+        Some(ReadingPosition::default())
+    );
+    assert!(app.workspace.active_document().is_none());
+}
+
+#[test]
+fn rename_updates_project_breadcrumb_without_changing_id_or_membership() {
+    let mut app = Fixture::with_projects(|store, paper| {
+        store
+            .apply_project(ProjectCommand::Create {
+                name: "Agent evaluations".into(),
+                papers: vec![paper.clone()],
+            })
+            .unwrap();
+    });
+    let initial_id = app.store.load_projects().unwrap().records()[0].id();
+    app.wait("Agent evaluations");
+    app.click("Manage projects", 0);
+    app.press(KeyCode::Char('a'));
+    app.wait("Rename");
+    app.press(KeyCode::Enter);
+    app.wait("Project name");
+    for _ in 0.."Agent evaluations".len() {
+        app.press(KeyCode::Backspace);
+    }
+    assert!(app.workspace.handle_paste("Research synthesis".into()));
+    app.press(KeyCode::Enter);
+    app.wait("Renamed to Research synthesis");
+    app.press(KeyCode::Enter);
+    app.wait("Research synthesis / Papers");
+
+    let projects = app.store.load_projects().unwrap();
+    assert_eq!(
+        projects.get(initial_id).unwrap().name(),
+        "Research synthesis"
+    );
+    assert_eq!(
+        projects.get(initial_id).unwrap().papers(),
+        std::slice::from_ref(&app.paper)
+    );
+}
+
 struct Fixture {
     workspace: Workspace,
     terminal: Terminal<TestBackend>,
