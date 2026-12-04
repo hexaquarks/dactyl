@@ -26,6 +26,7 @@ const SIDECAR_EXTENSION: &str = "notes.md";
 const WRITE_LOCK_FILE: &str = ".notes.lock";
 const RECOVERY_FILE_PREFIX: &str = ".dactyl-notes-";
 const MAX_ERROR_ROWS: u16 = 3;
+pub(super) const MIN_FEEDBACK_ROWS: u16 = 3;
 
 #[derive(Default)]
 pub(super) struct Notes {
@@ -274,20 +275,26 @@ impl Notes {
         None
     }
 
-    pub(super) fn action_at(&self, area: Rect, point: Position) -> bool {
-        self.action(area)
+    pub(super) fn action_at(&self, area: Rect, point: Position, membership_error: bool) -> bool {
+        self.action(area, membership_error)
             .is_some_and(|(bounds, _)| bounds.contains(point))
     }
 
-    pub(super) fn draw(&self, frame: &mut Frame, area: Rect, focused: bool) {
+    pub(super) fn draw(
+        &self,
+        frame: &mut Frame,
+        area: Rect,
+        focused: bool,
+        membership_error: Option<&str>,
+    ) {
         let Some(draft) = &self.draft else {
             draw_empty_state(frame, area, "Open a paper to edit notes");
             return;
         };
 
-        let error = self.error();
+        let error = self.error().or_else(|| membership_error.map(str::to_owned));
         let mut body = area;
-        if let Some((bounds, action)) = self.action(area) {
+        if let Some((bounds, action)) = self.action(area, membership_error.is_some()) {
             frame.render_widget(action, bounds);
 
             let reserved = 1 + u16::from(error.is_some());
@@ -333,10 +340,11 @@ impl Notes {
         frame.render_widget(&*widget, body);
     }
 
-    fn action(&self, area: Rect) -> Option<(Rect, Line<'static>)> {
+    fn action(&self, area: Rect, membership_error: bool) -> Option<(Rect, Line<'static>)> {
         let draft = self.draft.as_ref()?;
-        let has_feedback = matches!(draft.save, SaveState::Failed(_) | SaveState::Recovered(_));
-        let minimum_height = if has_feedback { 3 } else { 2 };
+        let has_feedback = membership_error
+            || matches!(draft.save, SaveState::Failed(_) | SaveState::Recovered(_));
+        let minimum_height = if has_feedback { MIN_FEEDBACK_ROWS } else { 2 };
         if draft.editor.is_err() || area.is_empty() || area.height < minimum_height {
             return None;
         }

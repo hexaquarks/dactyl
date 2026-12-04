@@ -139,6 +139,11 @@ fn quitting_after_a_first_note_reports_failed_membership_before_exiting() {
     });
     assert!(!workspace.quit_confirmed());
     assert_eq!(fs::read_to_string(profile.notes_path(1)).unwrap(), note);
+    let compact = screen_at(&workspace, 55, 13);
+    assert!(
+        compact.contains("Note saved locally. Retry adding paper to library"),
+        "{compact}"
+    );
 
     let quit = KeyEvent::new(KeyCode::Char('q'), KeyModifiers::CONTROL);
     assert_eq!(workspace.handle_key(quit), ControlFlow::Break(()));

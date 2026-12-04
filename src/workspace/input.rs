@@ -560,7 +560,12 @@ impl Workspace {
                 if let Some(mode) = paper_side::mode_at(heading, point) {
                     self.select_paper_side(mode);
                 } else if self.notes.visible {
-                    if self.notes.action_at(view::notes_content(area), point) {
+                    let layout = self.workspace_layout(self.screen.get());
+                    let membership_error = view::note_error_in_side_pane(&layout, self).is_some();
+                    if self
+                        .notes
+                        .action_at(view::notes_content(area), point, membership_error)
+                    {
                         self.notes.toggle_preview();
                     }
                 } else if self.active_document().is_some() {

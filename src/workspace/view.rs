@@ -214,7 +214,7 @@ pub(super) fn draw(frame: &mut Frame, workspace: &Workspace) {
         );
     } else {
         draw_paper(frame, &layout, workspace);
-        draw_right_pane(frame, layout.chat, workspace);
+        draw_right_pane(frame, &layout, workspace);
     }
     draw_status_bar(frame, &layout, workspace);
 
@@ -304,7 +304,8 @@ fn draw_paper(frame: &mut Frame, layout: &WorkspaceLayout, workspace: &Workspace
     }
 }
 
-fn draw_right_pane(frame: &mut Frame, area: Rect, workspace: &Workspace) {
+fn draw_right_pane(frame: &mut Frame, layout: &WorkspaceLayout, workspace: &Workspace) {
+    let area = layout.chat;
     if area.is_empty() {
         return;
     }
@@ -326,9 +327,12 @@ fn draw_right_pane(frame: &mut Frame, area: Rect, workspace: &Workspace) {
     });
     let accepts_input = focused && !workspace.overlay_open();
     if workspace.notes.visible {
-        workspace
-            .notes
-            .draw(frame, notes_content(area), accepts_input);
+        workspace.notes.draw(
+            frame,
+            notes_content(area),
+            accepts_input,
+            note_error_in_side_pane(layout, workspace),
+        );
     } else {
         workspace
             .assistant
@@ -338,6 +342,21 @@ fn draw_right_pane(frame: &mut Frame, area: Rect, workspace: &Workspace) {
     if let Some(page) = current_page {
         paper_side::draw_heading(frame, paper_side_heading(workspace, area), active, page);
     }
+}
+
+pub(super) fn note_error_in_side_pane(
+    layout: &WorkspaceLayout,
+    workspace: &Workspace,
+) -> Option<&'static str> {
+    if !layout.paper.is_empty() {
+        return None;
+    }
+
+    let reader = workspace.reader.as_ref()?;
+    workspace
+        .dashboard
+        .note_membership_failed(&reader.paper.id)
+        .then_some(super::library::NOTE_MEMBERSHIP_ERROR)
 }
 
 pub(super) fn paper_side_heading(workspace: &Workspace, area: Rect) -> Rect {
@@ -642,7 +661,10 @@ fn status_message(
         .reader
         .as_ref()
         .is_some_and(|reader| workspace.dashboard.note_membership_failed(&reader.paper.id));
-    let error = if failed_note_membership {
+    let note_error_is_visible = workspace.notes.visible
+        && notes_content(layout.chat).height >= super::notes::MIN_FEEDBACK_ROWS
+        && note_error_in_side_pane(layout, workspace).is_some();
+    let error = if failed_note_membership && !note_error_is_visible {
         Some(super::library::NOTE_MEMBERSHIP_ERROR.into())
     } else if notes_need_status && let Some(error) = workspace.notes.error() {
         Some(error)
