@@ -31,6 +31,9 @@ mod graphics_tests;
 #[cfg(test)]
 mod notebook_sources;
 
+#[cfg(test)]
+mod notebook_store;
+
 use std::cell::{Cell, RefCell};
 use std::io::{self, Write};
 use std::path::PathBuf;
