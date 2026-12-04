@@ -14,7 +14,7 @@ use crossterm::{
     execute,
 };
 use dactyl::{
-    arxiv::{Client, Completion},
+    arxiv::{Client, Completion, CoverageCompletion, CoverageResult},
     workspace::Workspace,
 };
 use ratatui::DefaultTerminal;
@@ -81,7 +81,8 @@ fn run_events(
         }
 
         let discovery_changed = update_discovery(workspace, &arxiv);
-        redraw |= workspace.poll() || discovery_changed;
+        let inbox_changed = update_inbox(workspace, &arxiv);
+        redraw |= workspace.poll() || discovery_changed || inbox_changed;
         if workspace.quit_confirmed() {
             break;
         }
@@ -192,6 +193,24 @@ fn update_discovery(workspace: &mut Workspace, arxiv: &Client) -> bool {
 
     while let Some(completion) = arxiv.try_completion() {
         changed |= workspace.finish_discovery(completion);
+    }
+
+    changed
+}
+
+fn update_inbox(workspace: &mut Workspace, arxiv: &Client) -> bool {
+    let mut changed = false;
+    while let Some(request) = workspace.take_inbox_request() {
+        if let Err(error) = arxiv.submit_coverage(request.clone()) {
+            changed |= workspace.finish_inbox_coverage(CoverageCompletion {
+                request,
+                result: CoverageResult::Failed(error.to_string()),
+            });
+        }
+    }
+
+    while let Some(completion) = arxiv.try_coverage_completion() {
+        changed |= workspace.finish_inbox_coverage(completion);
     }
 
     changed

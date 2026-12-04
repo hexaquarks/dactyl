@@ -27,7 +27,7 @@ impl CoverageRequest {
         &self.subject
     }
 
-    pub(super) fn same_check(&self, other: &Self) -> bool {
+    pub(crate) fn same_check(&self, other: &Self) -> bool {
         self.subject == other.subject
             && self.follow_id == other.follow_id
             && self.checkpoint == other.checkpoint

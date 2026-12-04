@@ -3,7 +3,9 @@ use crate::paper::{Paper, PaperId};
 use crate::projects::ProjectId;
 
 use super::{
-    Focus, Workspace, discovery, library,
+    Focus, Workspace, discovery,
+    inbox::routes::InboxOpen,
+    library,
     notebook::Document as NotebookDocument,
     notes::Notes,
     pdf_loads::LoadMode,
@@ -14,6 +16,7 @@ use super::{
 pub(super) enum ReaderOrigin {
     Saved(library::Origin),
     ReadingQueue(PaperId),
+    Inbox(InboxOpen),
     Browse(Box<BrowseOrigin>),
     ProjectPapers(ProjectId),
     ProjectQuestions(ProjectId),
@@ -52,6 +55,7 @@ pub(super) struct BrowseOrigin {
 
 enum ReopenedReader {
     ReadingQueue(PaperId),
+    Inbox(InboxOpen),
     ProjectPapers(ProjectId),
     ProjectQuestions(ProjectId),
     ProjectNotebook(Box<NotebookSourceOrigin>),
@@ -74,6 +78,17 @@ struct PaneOrigin {
 }
 
 impl ReaderOrigin {
+    pub(super) fn inbox_open_mut(&mut self) -> Option<&mut InboxOpen> {
+        match self {
+            Self::Inbox(open) => Some(open),
+            Self::Browse(origin) => match &mut origin.reopened_reader {
+                Some(ReopenedReader::Inbox(open)) => Some(open),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     pub(super) fn notebook_source(&self) -> Option<&NotebookSourceOrigin> {
         match self {
             Self::ProjectNotebook(origin) => Some(origin),
@@ -140,13 +155,29 @@ impl Workspace {
         self.show_browse(Destination::Browse, BrowseEntry::Shortcut);
     }
 
+    pub(super) fn browse_inbox_subjects(&mut self) {
+        let subjects = self.discovery.favorite_subjects();
+        let destination = match subjects.as_slice() {
+            [code] => Destination::Followed(code),
+            _ => Destination::Browse,
+        };
+        self.show_browse(destination, BrowseEntry::Shortcut);
+        if self.browse.is_some() && !matches!(destination, Destination::Followed(_)) {
+            self.discovery.show_inbox_subjects(!subjects.is_empty());
+        }
+    }
+
     fn show_browse(&mut self, destination: Destination, entry: BrowseEntry) {
         if entry == BrowseEntry::Shortcut
             && let Some(visit) = &mut self.browse
         {
             if visit.destination != destination {
                 self.discovery.close_details();
-                self.discovery.open_scope(None);
+                let scope = match destination {
+                    Destination::Followed(code) => Some(code),
+                    _ => None,
+                };
+                self.discovery.open_scope(scope);
                 visit.destination = destination;
                 self.destination = destination;
             }
@@ -172,6 +203,7 @@ impl Workspace {
             Destination::Browse
             | Destination::Saved
             | Destination::ReadingQueue
+            | Destination::Inbox
             | Destination::ManageProjects
             | Destination::ProjectPapers(_)
             | Destination::ProjectQuestions(_)
@@ -223,6 +255,7 @@ impl Workspace {
         }
 
         match destination {
+            Destination::Inbox => self.show_inbox(),
             Destination::ReadingQueue => {
                 self.show_reading_queue();
             }
@@ -289,6 +322,10 @@ impl Workspace {
                 Some(ReaderOrigin::Browse(origin)) if visit.entry == BrowseEntry::Shortcut => {
                     visit.behind = origin.visit.behind;
                     (origin.behind, origin.reopened_reader)
+                }
+                Some(ReaderOrigin::Inbox(origin)) if visit.entry == BrowseEntry::Shortcut => {
+                    visit.behind.destination = Destination::Inbox;
+                    (None, Some(ReopenedReader::Inbox(origin)))
                 }
                 Some(ReaderOrigin::ReadingQueue(id)) if visit.entry == BrowseEntry::Shortcut => {
                     visit.behind.destination = Destination::ReadingQueue;
@@ -386,6 +423,7 @@ impl Workspace {
             Some(ReaderOrigin::Browse(mut origin)) => {
                 self.reader_origin = origin.reopened_reader.take().map(|reader| match reader {
                     ReopenedReader::ReadingQueue(id) => ReaderOrigin::ReadingQueue(id),
+                    ReopenedReader::Inbox(origin) => ReaderOrigin::Inbox(origin),
                     ReopenedReader::ProjectPapers(id) => ReaderOrigin::ProjectPapers(id),
                     ReopenedReader::ProjectQuestions(id) => ReaderOrigin::ProjectQuestions(id),
                     ReopenedReader::ProjectNotebook(origin) => {
@@ -394,6 +432,7 @@ impl Workspace {
                 });
                 self.restore_browse(*origin);
             }
+            Some(ReaderOrigin::Inbox(_)) => self.restore_inbox_origin(),
             Some(ReaderOrigin::ProjectQuestions(id)) => self.show_question_project(id),
             Some(ReaderOrigin::ProjectNotebook(origin)) => self.restore_notebook_source(*origin),
             Some(ReaderOrigin::ProjectPapers(id)) => {

@@ -220,3 +220,62 @@ fn fixture_papers() -> Vec<dactyl::paper::Paper> {
 fn timestamp(value: &str) -> OffsetDateTime {
     OffsetDateTime::parse(value, &Rfc3339).unwrap()
 }
+
+#[test]
+fn locked_inbox_updates_merge_coverage_with_a_read_from_another_session() {
+    let profile = tempfile::tempdir().unwrap();
+    let library = profile.path().join("library");
+    let pdf = profile.path().join("pdf");
+    fs::create_dir(&pdf).unwrap();
+
+    let first = dactyl::workspace::inbox::store::InboxStore::new(&library);
+    let second = dactyl::workspace::inbox::store::InboxStore::new(&library);
+    let followed = timestamp("2025-01-03T12:00:00Z");
+    let baseline_at = timestamp("2025-01-03T13:00:00Z");
+    let updated_at = timestamp("2025-01-03T14:00:00Z");
+
+    first
+        .update(|state| state.follow("astro-ph.GA", followed))
+        .unwrap();
+    let baseline = first
+        .load()
+        .unwrap()
+        .refresh_request("astro-ph.GA", baseline_at)
+        .unwrap();
+    first
+        .update(|state| {
+            state.apply(
+                CoverageCompletion {
+                    request: baseline,
+                    result: CoverageResult::Complete(vec![fixture_papers().remove(0)]),
+                },
+                baseline_at,
+            )
+        })
+        .unwrap();
+
+    let request = first
+        .load()
+        .unwrap()
+        .refresh_request("astro-ph.GA", updated_at)
+        .unwrap();
+    let id = dactyl::workspace::inbox::EventId::NewPaper("2501.01234".into());
+    second.update(|state| state.set_read(&id, true)).unwrap();
+    first
+        .update(|state| {
+            state.apply(
+                CoverageCompletion {
+                    request,
+                    result: CoverageResult::Complete(vec![fixture_papers().remove(0)]),
+                },
+                updated_at,
+            )
+        })
+        .unwrap();
+
+    let reopened = second.load().unwrap();
+    assert_eq!(reopened.checkpoint("astro-ph.GA"), Some(updated_at));
+    assert!(reopened.events()["2501.01234"].is_read());
+    assert!(library.join("workspace/inbox.json").is_file());
+    assert_eq!(pdf.read_dir().unwrap().count(), 0);
+}

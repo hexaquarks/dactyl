@@ -257,6 +257,7 @@ impl Workspace {
             (code, KeyModifiers::NONE) if self.focus.get() == Focus::Navigation => {
                 self.handle_tree_key(code)
             }
+            (code, KeyModifiers::NONE) if self.inbox_has_focus() => self.handle_inbox_key(code),
             (KeyCode::Char('+'), KeyModifiers::SHIFT) if self.focus.get() == Focus::Content => {
                 self.handle_content_key(KeyCode::Char('+'))
             }
@@ -403,6 +404,7 @@ impl Workspace {
         self.dashboard.cancel_scroll_drag();
         self.dashboard.queue.cancel_drag();
         self.discovery.cancel_drag();
+        self.inbox.view.cancel_drag();
         self.assistant.cancel_list_drag();
         self.notes.cancel_scroll_drag();
         self.notebook.cancel_drag();
@@ -549,6 +551,9 @@ impl Workspace {
             self.focus_pane(Focus::Navigation);
             return true;
         }
+        if self.inbox_screen() && self.handle_inbox_mouse(mouse, view::pane_content(layout.paper)) {
+            return true;
+        }
         let point = Position::new(mouse.column, mouse.row);
         if self.on_reading_queue() && !layout.paper.is_empty() {
             let wheel = matches!(
@@ -565,6 +570,7 @@ impl Workspace {
             && !self.notebook_screen()
             && self.reader.is_none()
             && !self.on_reading_queue()
+            && !self.inbox_screen()
             && !layout.paper.is_empty()
             && self.dashboard.scroll_mouse(mouse)
         {
@@ -633,7 +639,9 @@ impl Workspace {
             self.focus_pane(Focus::Content);
         }
 
+        let before_follows = self.discovery.favorite_subjects();
         let (redraw, action) = self.discovery.handle_mouse(mouse, screen);
+        self.observe_follow_changes(&before_follows);
         self.apply_discovery_action(action);
         redraw
     }
@@ -694,6 +702,7 @@ impl Workspace {
 
         match focus {
             Focus::Navigation => self.handle_sidebar_click(point),
+            Focus::Content if self.inbox_screen() => {}
             Focus::Content => {
                 let Some(reader) = &self.reader else {
                     if self.on_reading_queue() {

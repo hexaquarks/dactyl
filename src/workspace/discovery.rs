@@ -1,4 +1,4 @@
-mod favorites;
+pub(super) mod favorites;
 mod findings_view;
 mod form;
 mod mouse;
@@ -192,6 +192,15 @@ impl Discovery {
 
     pub(super) fn favorite_subjects(&self) -> Vec<&'static str> {
         self.tree.favorite_codes().collect()
+    }
+
+    pub(super) fn show_inbox_subjects(&mut self, followed: bool) {
+        let list = if followed {
+            CategoryList::Favorites
+        } else {
+            CategoryList::All
+        };
+        self.show_category_list(list);
     }
 
     pub(super) fn focus_papers(&mut self) {

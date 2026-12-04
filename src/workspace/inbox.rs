@@ -1,3 +1,8 @@
+pub(super) mod routes;
+pub(super) mod session;
+pub mod store;
+pub(super) mod view;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
@@ -13,6 +18,11 @@ use crate::{
 pub struct InboxState {
     follows: BTreeMap<String, Follow>,
     events: BTreeMap<String, InboxEvent>,
+}
+
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub enum EventId {
+    NewPaper(String),
 }
 
 #[derive(Deserialize, Serialize)]
@@ -40,6 +50,10 @@ pub enum ReadState {
 impl InboxEvent {
     pub fn is_read(&self) -> bool {
         self.read_state != ReadState::Unread
+    }
+
+    pub fn event_time(&self) -> OffsetDateTime {
+        self.paper.published_at.unwrap_or(self.observed_at)
     }
 }
 
@@ -72,6 +86,63 @@ impl InboxState {
 
     pub fn events(&self) -> &BTreeMap<String, InboxEvent> {
         &self.events
+    }
+
+    pub fn event(&self, id: &EventId) -> Option<&InboxEvent> {
+        match id {
+            EventId::NewPaper(base) => self.events.get(base),
+        }
+    }
+
+    pub fn set_read(&mut self, id: &EventId, read: bool) -> bool {
+        let EventId::NewPaper(base) = id;
+        let Some(event) = self.events.get_mut(base) else {
+            return false;
+        };
+
+        event.read_state = if read {
+            ReadState::Read
+        } else {
+            ReadState::Unread
+        };
+        true
+    }
+
+    pub(super) fn ordered_events(
+        &self,
+        unread_only: bool,
+        pinned: Option<&EventId>,
+    ) -> Vec<EventId> {
+        let mut events: Vec<_> = self
+            .events
+            .iter()
+            .filter_map(|(base, event)| {
+                let id = EventId::NewPaper(base.clone());
+                (!unread_only || !event.is_read() || pinned == Some(&id)).then_some((id, event))
+            })
+            .collect();
+
+        events.sort_by(|(left_id, left), (right_id, right)| {
+            right
+                .event_time()
+                .cmp(&left.event_time())
+                .then_with(|| left_id.cmp(right_id))
+        });
+
+        events.into_iter().map(|(id, _)| id).collect()
+    }
+
+    pub(super) fn unread_count(&self) -> usize {
+        self.events
+            .values()
+            .filter(|event| !event.is_read())
+            .count()
+    }
+
+    fn is_current(&self, request: &CoverageRequest) -> bool {
+        self.follows.get(&request.subject).is_some_and(|follow| {
+            follow.id == request.follow_id && follow.checkpoint == request.checkpoint
+        })
     }
 
     pub fn refresh_request(

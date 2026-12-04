@@ -33,10 +33,11 @@ const FIRST_SUBJECT_ROWS: u16 = 2;
 // Reserve space for Following, its first wrapped subject, and Manage projects.
 const MIN_GROUPED_HEIGHT: u16 =
     GROUP_HEADING_ROWS * 3 + GROUP_GAP * 2 + ROOTS.len() as u16 + 2 + FIRST_SUBJECT_ROWS;
-const ROOTS: [Entry; 3] = [
+const ROOTS: [Entry; 4] = [
     Entry::Leaf(Destination::Saved),
     Entry::Leaf(Destination::ReadingQueue),
     Entry::Leaf(Destination::Browse),
+    Entry::Leaf(Destination::Inbox),
 ];
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -45,6 +46,7 @@ pub(super) enum Destination {
     Saved,
     ReadingQueue,
     Browse,
+    Inbox,
     Followed(&'static str),
     ManageProjects,
     ProjectPapers(ProjectId),
@@ -74,6 +76,11 @@ pub(super) struct Sidebar {
     open_questions: Vec<(ProjectId, usize)>,
     hits: RefCell<Vec<(Entry, Rect)>>,
     scroll: RefCell<ListScroll>,
+}
+
+pub(super) struct Counts {
+    pub saved: usize,
+    pub inbox_unread: usize,
 }
 
 pub(super) enum Action {
@@ -243,7 +250,7 @@ impl Sidebar {
         frame: &mut Frame,
         area: Rect,
         favorites: &[&'static str],
-        saved_count: usize,
+        counts: Counts,
         active_destination: Destination,
         focused: bool,
     ) {
@@ -266,7 +273,7 @@ impl Sidebar {
         let render_entries = |width| {
             entries
                 .iter()
-                .map(|&entry| entry.lines(width, usize::from(content.height), saved_count, self))
+                .map(|&entry| entry.lines(width, usize::from(content.height), &counts, self))
                 .collect::<Vec<_>>()
         };
         let row_heights = |lines: &[Vec<Line<'_>>]| {
@@ -351,7 +358,12 @@ impl Sidebar {
         entries
             .iter()
             .position(|&entry| entry == self.selected)
-            .unwrap_or(ROOTS.len() - 1)
+            .unwrap_or_else(|| {
+                entries
+                    .iter()
+                    .position(|entry| *entry == Entry::Leaf(Destination::Browse))
+                    .unwrap_or_default()
+            })
     }
 }
 
@@ -360,13 +372,13 @@ impl Entry {
         self,
         width: u16,
         height: usize,
-        saved_count: usize,
+        counts: &Counts,
         sidebar: &Sidebar,
     ) -> Vec<Line<'static>> {
         let width = usize::from(width);
         let disclosure = |open| if open { "▾" } else { "▸" };
         match self {
-            Self::Leaf(Destination::Saved) => vec![saved_line(width, saved_count)],
+            Self::Leaf(Destination::Saved) => vec![saved_line(width, counts.saved)],
             Self::Leaf(Destination::ReadingQueue) => {
                 vec![destination_line(width, "≡", super::queue::TITLE)]
             }
@@ -377,6 +389,15 @@ impl Entry {
                     "Browse"
                 };
                 vec![destination_line(width, "⌕", label)]
+            }
+            Self::Leaf(Destination::Inbox) => {
+                let title = super::inbox::view::TITLE;
+                let label = if counts.inbox_unread > 0 {
+                    format!("{title} {}", counts.inbox_unread)
+                } else {
+                    title.to_owned()
+                };
+                vec![destination_line(width, "◇", &label)]
             }
             Self::Following => vec![destination_line(
                 width,

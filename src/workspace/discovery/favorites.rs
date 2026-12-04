@@ -10,6 +10,7 @@ use std::{
 use tempfile::NamedTempFile;
 
 const SAVE_ERROR: &str = "Cannot save favorites";
+pub(in crate::workspace) const FAVORITES_FILE: &str = "discover-favorites.json";
 
 #[derive(Default)]
 pub(super) struct Favorites {
@@ -33,7 +34,7 @@ enum Request {
 impl Favorites {
     pub(super) fn with_profile(library: &Path) -> Self {
         // Keep settings outside the directory scanned for saved paper records.
-        let path = library.join("workspace/discover-favorites.json");
+        let path = library.join("workspace").join(FAVORITES_FILE);
 
         match read_codes(&path) {
             Ok(codes) => Self {
@@ -145,7 +146,7 @@ fn set_membership(codes: &mut BTreeSet<String>, code: &str, starred: bool) {
     }
 }
 
-fn read_codes(path: &Path) -> io::Result<BTreeSet<String>> {
+pub(in crate::workspace) fn read_codes(path: &Path) -> io::Result<BTreeSet<String>> {
     match File::open(path) {
         Ok(file) => Ok(serde_json::from_reader(file)?),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(BTreeSet::new()),
