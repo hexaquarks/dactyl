@@ -58,6 +58,7 @@ pub struct Workspace {
     actions: Option<actions::Menu>,
     confirmation: Option<Confirmation>,
     quit_confirmed: bool,
+    quit_after_note: Option<PaperId>,
     destination: Destination,
     browse: Option<BrowseVisit>,
     reader_origin: Option<ReaderOrigin>,
@@ -66,7 +67,6 @@ pub struct Workspace {
     dashboard: library::Dashboard,
     discovery: discovery::Discovery,
     reader: Option<reader::Reader>,
-    last_presentation: Option<(PaperId, ReadingPosition)>,
     pdf_loads: Option<PdfLoads>,
     pdf_loading: pdf_loading::PdfLoading,
     graphics: RefCell<PageGraphics>,
@@ -88,6 +88,7 @@ impl Default for Workspace {
             actions: None,
             confirmation: None,
             quit_confirmed: false,
+            quit_after_note: None,
             destination: Destination::Saved,
             browse: None,
             reader_origin: None,
@@ -96,7 +97,6 @@ impl Default for Workspace {
             dashboard: library::Dashboard::default(),
             discovery: discovery::Discovery::default(),
             reader: None,
-            last_presentation: None,
             pdf_loads: None,
             pdf_loading: pdf_loading::PdfLoading::default(),
             graphics: RefCell::default(),
@@ -198,14 +198,6 @@ impl Workspace {
         reader.last_presented_request = requested;
 
         let id = &reader.paper.id;
-        if self
-            .last_presentation
-            .as_ref()
-            .is_some_and(|(previous_id, position)| previous_id == id && *position == displayed)
-        {
-            return;
-        }
-        self.last_presentation = Some((id.clone(), displayed));
         if displayed != self.dashboard.position(id) {
             self.dashboard.update_position(id, displayed);
         }
@@ -235,7 +227,6 @@ impl Workspace {
         self.zoom = None;
         self.assistant.select_paper(None);
         self.graphics.get_mut().clear();
-        self.last_presentation = None;
 
         let mut reader = reader::Reader::new(paper);
         if let Some(loads) = &mut self.pdf_loads {
@@ -271,6 +262,22 @@ impl Workspace {
         false
     }
 
+    /// Wait for a first note's library write before closing the terminal.
+    pub fn flush_notes_before_quitting(&mut self) -> bool {
+        if !self.flush_notes_before_leaving() {
+            return false;
+        }
+
+        if let Some(reader) = &self.reader
+            && self.dashboard.note_membership_pending(&reader.paper.id)
+        {
+            self.quit_after_note = Some(reader.paper.id.clone());
+            return false;
+        }
+
+        true
+    }
+
     fn prepare_paper_change(&mut self) -> bool {
         if !self.flush_notes_before_leaving() {
             return false;
@@ -289,6 +296,7 @@ impl Workspace {
     pub fn poll(&mut self) -> bool {
         let now = Instant::now();
         let dashboard_changed = self.poll_library();
+        self.finish_note_quit();
         let browse_started = self.dashboard.take_initial_empty()
             && self.reader.is_none()
             && self.browse.is_none()
@@ -328,6 +336,18 @@ impl Workspace {
             || thinking_changed
             || findings_changed
             || self.pdf_loading.needs_redraw(now)
+    }
+
+    fn finish_note_quit(&mut self) {
+        let Some(id) = &self.quit_after_note else {
+            return;
+        };
+        if self.dashboard.note_membership_pending(id) {
+            return;
+        }
+
+        self.quit_confirmed = !self.dashboard.note_membership_failed(id);
+        self.quit_after_note = None;
     }
 
     fn poll_selected_pdf_availability(&mut self, now: Instant) {
@@ -475,7 +495,6 @@ impl Workspace {
 
     fn reset_reader(&mut self) {
         self.reader = None;
-        self.last_presentation = None;
         self.last_work_pane = Focus::Content;
         self.zoom = None;
         self.graphics.get_mut().clear();
@@ -500,7 +519,21 @@ impl Workspace {
         if let Some(reader) = &self.reader
             && self.dashboard.needs_note_membership(&reader.paper.id)
         {
-            self.dashboard.ensure_saved_from_note(reader.paper.clone());
+            self.ensure_paper_membership(reader.paper.clone(), true);
+        }
+    }
+
+    fn ensure_paper_membership(&mut self, paper: Paper, from_note: bool) {
+        if let Some(reader) = &mut self.reader
+            && reader.paper.id == paper.id
+        {
+            // A frame rendered after the save must not checkpoint an older preview page.
+            reader.last_presented_request = reader.position;
+        }
+        if from_note {
+            self.dashboard.ensure_saved_from_note(paper);
+        } else {
+            self.dashboard.ensure_saved(paper);
         }
     }
 

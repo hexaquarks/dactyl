@@ -91,6 +91,78 @@ fn first_note_membership_retry_preserves_the_sidecar_and_a_competing_save() {
 }
 
 #[test]
+fn an_open_save_action_preserves_resume_when_note_membership_fails_mid_picker() {
+    let profile = Profile::new();
+    let paper = profile.paper(1);
+    let library = Library::new(profile.library_dir());
+    let mut workspace = profile.workspace();
+    open(&mut workspace, paper.clone());
+    toggle_notes(&mut workspace);
+
+    let lock = profile.library_dir().join(".lock");
+    fs::create_dir_all(&lock).unwrap();
+    assert!(workspace.handle_paste("First note while Actions is open".into()));
+    prefix(&mut workspace, 'a');
+    assert!(screen(&workspace).contains("Save to library"));
+    wait_for(&mut workspace, |workspace| {
+        screen(workspace).contains("Note saved locally")
+    });
+
+    fs::remove_dir(lock).unwrap();
+    let resume = ReadingPosition {
+        page: 2,
+        pdf_scroll_row: 3,
+        pdf_scroll_page_rows: 20,
+    };
+    library.save(paper.clone(), resume).unwrap();
+    press(&mut workspace, KeyCode::Enter);
+    drop(workspace);
+
+    assert_eq!(library.load().unwrap().position(&paper.id), Some(resume));
+}
+
+#[test]
+fn quitting_after_a_first_note_reports_failed_membership_before_exiting() {
+    let profile = Profile::new();
+    let mut workspace = profile.workspace();
+    open(&mut workspace, profile.paper(1));
+    toggle_notes(&mut workspace);
+
+    let lock = profile.library_dir().join(".lock");
+    fs::create_dir_all(&lock).unwrap();
+    let note = "A first note entered immediately before quitting";
+    assert!(workspace.handle_paste(note.into()));
+    press_control(&mut workspace, 'q');
+
+    wait_for(&mut workspace, |workspace| {
+        screen(workspace).contains("Note saved locally")
+    });
+    assert!(!workspace.quit_confirmed());
+    assert_eq!(fs::read_to_string(profile.notes_path(1)).unwrap(), note);
+
+    let quit = KeyEvent::new(KeyCode::Char('q'), KeyModifiers::CONTROL);
+    assert_eq!(workspace.handle_key(quit), ControlFlow::Break(()));
+}
+
+#[test]
+fn quitting_after_a_first_note_finishes_when_membership_is_saved() {
+    let profile = Profile::new();
+    let paper = profile.paper(1);
+    let mut workspace = profile.workspace();
+    open(&mut workspace, paper.clone());
+    toggle_notes(&mut workspace);
+
+    let note = "A first note saved before the terminal closes";
+    assert!(workspace.handle_paste(note.into()));
+    press_control(&mut workspace, 'q');
+    wait_for(&mut workspace, Workspace::quit_confirmed);
+
+    assert_eq!(fs::read_to_string(profile.notes_path(1)).unwrap(), note);
+    let library = Library::new(profile.library_dir());
+    assert!(library.load().unwrap().position(&paper.id).is_some());
+}
+
+#[test]
 fn attaching_and_saving_a_blank_note_keeps_the_edition_unsaved() {
     let profile = Profile::new();
     let mut workspace = profile.workspace();

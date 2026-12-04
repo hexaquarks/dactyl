@@ -594,6 +594,17 @@ fn status_message(
     if workspace.reader.is_some() {
         message.add_action(StatusCommand::Key(KeyCode::Esc), "Esc", "Back");
     }
+    if layout.paper.is_empty()
+        && workspace.notes.visible
+        && workspace.focus.get() == Focus::Assistant
+        && let Some(reader) = &workspace.reader
+        && let Some(status) = workspace.dashboard.save_status(&reader.paper.id)
+    {
+        message.separate();
+        message
+            .line
+            .push_span(Span::styled(status, theme::pane_title(false)));
+    }
 
     let saved_list_focused = workspace.reader.is_none()
         && workspace.focus.get() == Focus::Content

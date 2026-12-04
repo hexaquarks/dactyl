@@ -226,23 +226,12 @@ impl Workspace {
 
     pub(super) fn execute_action(&mut self, command: Command, target: Target) {
         match (command, target.source) {
-            (Command::RetryLibraryMembership, _) => {
-                self.dashboard.ensure_saved_from_note(target.paper);
+            (Command::SaveToLibrary, Source::Saved) => {}
+            (Command::SaveToLibrary | Command::RetryLibraryMembership, _) => {
+                let from_note = matches!(command, Command::RetryLibraryMembership)
+                    || self.dashboard.note_membership_failed(&target.paper.id);
+                self.ensure_paper_membership(target.paper, from_note);
             }
-            (Command::SaveToLibrary, Source::Browse) => {
-                self.dashboard.ensure_saved(target.paper);
-            }
-            (
-                Command::SaveToLibrary,
-                Source::ReaderPdf | Source::ReaderNotes | Source::ReaderChat,
-            ) if self
-                .reader
-                .as_ref()
-                .is_some_and(|reader| reader.paper.id == target.paper.id) =>
-            {
-                self.handle_content_key(KeyCode::Char('s'));
-            }
-            _ => {}
         }
     }
 

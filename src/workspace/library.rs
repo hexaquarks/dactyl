@@ -369,6 +369,15 @@ impl Dashboard {
 
                     match result {
                         Ok(record) => {
+                            let updating = self
+                                .positions
+                                .get(&id)
+                                .is_some_and(|position| position.updates_in_flight > 0);
+                            if matches!(kind, Some(SaveKind::Metadata | SaveKind::Note))
+                                && !updating
+                            {
+                                self.positions.remove(&id);
+                            }
                             self.saved.insert(record);
                             self.refresh_browser();
                             self.write_errors.remove(&id);
@@ -508,6 +517,10 @@ impl Dashboard {
         self.saved.position(id).is_none()
             && !self.removing.contains(id)
             && !self.note_membership_failed(id)
+    }
+
+    pub(super) fn note_membership_pending(&self, id: &PaperId) -> bool {
+        self.pending.get(id) == Some(&SaveKind::Note)
     }
 
     pub(super) fn can_remove(&self, id: &PaperId) -> bool {

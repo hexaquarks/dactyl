@@ -631,7 +631,7 @@ impl Workspace {
             .has_unsaved_conversations(|id| self.dashboard.persisted_chat_turns(id));
 
         if !has_unsaved_chat {
-            self.quit_confirmed = self.flush_notes_before_leaving();
+            self.quit_confirmed = self.flush_notes_before_quitting();
             return if self.quit_confirmed {
                 ControlFlow::Break(())
             } else {
@@ -656,7 +656,7 @@ impl Workspace {
                 let confirmed = self.confirmation.take().expect("confirmation is open");
                 match confirmed.into_action() {
                     ConfirmedAction::Quit => {
-                        self.quit_confirmed = self.flush_notes_before_leaving();
+                        self.quit_confirmed = self.flush_notes_before_quitting();
                     }
                     ConfirmedAction::Remove(id) => self.dashboard.remove(id),
                 }
