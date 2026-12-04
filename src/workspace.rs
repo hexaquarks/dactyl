@@ -7,6 +7,7 @@ mod library_worker;
 mod notes;
 mod pane_navigation;
 mod pane_sizes;
+mod paper_side;
 mod pdf_loading;
 mod pdf_loads;
 mod reader;

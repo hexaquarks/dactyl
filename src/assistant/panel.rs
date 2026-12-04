@@ -23,7 +23,6 @@ use super::prompt::{ExplanationLevel, Turn};
 use super::provider::has_inline_pdf_citation;
 use super::session::{Conversation, Notice};
 
-const CHAT_TITLE: &str = "AI Chat";
 const CONTINUATION: &str = "   ";
 const MIN_COMPOSER_ROWS: u16 = 1;
 const MAX_COMPOSER_ROWS: u16 = 6;
@@ -53,8 +52,7 @@ impl Assistant {
 
         frame.render_widget(Block::default().style(theme::text()), area);
         let inner = theme::paper_side_content(area);
-        let (Some(conversation), Some(page)) = (self.conversation(), current_page) else {
-            draw_heading(frame, first_row(inner), focused, None);
+        let (Some(conversation), Some(_)) = (self.conversation(), current_page) else {
             let message_area = Rect::new(
                 inner.x,
                 inner.y + 1,
@@ -71,7 +69,6 @@ impl Assistant {
         let feedback = self.feedback();
         let layout = ChatLayout::new(inner, &feedback, conversation, self.is_question_pending());
 
-        draw_heading(frame, layout.heading, focused, Some(page));
         draw_transcript(
             frame,
             layout.history,
@@ -119,6 +116,10 @@ impl Assistant {
         line_count(&self.feedback(), inner.width) <= feedback_capacity(inner)
     }
 
+    pub(crate) fn heading_fits(&self, inner: Rect) -> bool {
+        heading_fits(inner, line_count(&self.feedback(), inner.width))
+    }
+
     fn feedback(&self) -> Paragraph<'static> {
         if self.is_pending() {
             let mut label = if let Some(step) = self.thinking_step() {
@@ -149,7 +150,6 @@ impl Assistant {
 }
 
 struct ChatLayout<'a> {
-    heading: Rect,
     history: Rect,
     feedback: Rect,
     input: Rect,
@@ -170,7 +170,7 @@ impl<'a> ChatLayout<'a> {
         let remaining = inner
             .height
             .saturating_sub(feedback_height + MIN_COMPOSER_ROWS);
-        let heading_height = u16::from(remaining >= 1);
+        let heading_height = u16::from(heading_fits(inner, feedback_height));
         let status_height = u16::from(remaining >= 2);
         let spare_rows = remaining.saturating_sub(heading_height + status_height);
         let padded = inner.width >= MIN_PADDED_COMPOSER_WIDTH && spare_rows > MIN_HISTORY_ROWS;
@@ -193,7 +193,7 @@ impl<'a> ChatLayout<'a> {
             draft.height().min(usize::from(capacity)) as u16
         };
 
-        let [heading, _, history, feedback_area, input, status] = Layout::vertical([
+        let [_, _, history, feedback_area, input, status] = Layout::vertical([
             Constraint::Length(heading_height),
             Constraint::Length(header_gap),
             Constraint::Fill(1),
@@ -213,7 +213,6 @@ impl<'a> ChatLayout<'a> {
         draft.fit_viewport(content.height, &conversation.draft_top_row);
 
         Self {
-            heading,
             history,
             feedback: feedback_area,
             input,
@@ -223,10 +222,6 @@ impl<'a> ChatLayout<'a> {
             draft,
         }
     }
-}
-
-fn first_row(area: Rect) -> Rect {
-    Rect::new(area.x, area.y, area.width, area.height.min(1))
 }
 
 fn draw_chat_status(
@@ -259,21 +254,8 @@ fn feedback_capacity(area: Rect) -> u16 {
     area.height.saturating_sub(MIN_COMPOSER_ROWS)
 }
 
-fn draw_heading(frame: &mut Frame, area: Rect, focused: bool, page: Option<usize>) {
-    let Some(page) = page else {
-        frame.render_widget(Line::styled(CHAT_TITLE, theme::pane_title(focused)), area);
-        return;
-    };
-
-    let context = Span::styled(format!("PDF {page}"), theme::muted());
-    theme::draw_paper_side_heading(
-        frame,
-        area,
-        CHAT_TITLE,
-        focused,
-        Some(context),
-        theme::NOTES_LABEL,
-    );
+fn heading_fits(area: Rect, feedback_height: u16) -> bool {
+    area.height > feedback_height.saturating_add(MIN_COMPOSER_ROWS)
 }
 
 fn draw_transcript(
