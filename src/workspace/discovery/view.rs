@@ -309,17 +309,12 @@ fn draw_tree(
             .collect()
     };
 
-    let mut list = List::default();
-    if active {
-        list = list.highlight_style(Style::new().bg(theme::SELECTION));
-    }
-
     draw_choices(
         frame,
         body,
         items,
         cursor,
-        list,
+        Pane::Categories,
         &mut hits.categories,
         active,
     );
@@ -984,9 +979,6 @@ fn draw_papers(
         draw_paper_layout(frame, area, paper, preview)
     };
 
-    // Fill the list and its scrollbar column before painting the records and selection.
-    frame.render_widget(Block::default().style(theme::dialog()), list);
-
     let gap = u16::from(list.height >= MIN_SPACED_LIST_ROWS);
     let title_limit = if thumbnail.is_some() {
         LIST_TITLE_ROWS_WITH_DETAILS
@@ -1009,13 +1001,12 @@ fn draw_papers(
             .collect()
     };
 
-    let paper_list = paper_choice_list(focused);
     draw_choices(
         frame,
         list,
         items,
         Some(discovery.result_cursor),
-        paper_list,
+        Pane::Papers,
         &mut hits.papers,
         focused,
     );
@@ -1224,13 +1215,26 @@ fn draw_choices<'a>(
     area: Rect,
     choices: impl Fn(Rect) -> Vec<Choice<'a>>,
     cursor: Option<usize>,
-    list: List<'a>,
+    pane: Pane,
     panel: &mut Panel,
     focused: bool,
 ) {
     if area.is_empty() {
         return;
     }
+
+    frame.render_widget(Block::default().style(theme::dialog()), area);
+    let (list, gap_style): (List<'a>, Style) = match pane {
+        Pane::Categories => {
+            let highlight = if focused {
+                Style::new().bg(theme::SELECTION)
+            } else {
+                Style::default()
+            };
+            (List::default().highlight_style(highlight), theme::dialog())
+        }
+        Pane::Papers => (paper_choice_list(focused), theme::text()),
+    };
 
     let mut choices_at_width = choices(area);
     let mut rows = choice_rows(&choices_at_width, area.height);
@@ -1268,9 +1272,9 @@ fn draw_choices<'a>(
         });
     frame.render_stateful_widget(list.items(items), body, &mut state);
 
-    // Separators share the workspace background even next to a selected record.
+    // Clear the selection tint from gaps before drawing the scrollbar.
     for gap in gaps {
-        frame.render_widget(Block::default().style(theme::text()), gap);
+        frame.render_widget(Block::default().style(gap_style), gap);
     }
     panel.scroll.draw(frame, area, rows, visible.start, focused);
 }

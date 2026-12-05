@@ -1617,7 +1617,7 @@ fn category_groups_have_blank_separators_and_compact_children() {
 
         let gap = Position::new(cs.x, math.y - 1);
         assert_eq!(buffer[gap].symbol(), " ");
-        assert_eq!(buffer[gap].bg, theme::BACKGROUND);
+        assert_eq!(buffer[gap].bg, theme::DIALOG_BACKGROUND);
         assert!(!send_mouse(&mut workspace, buffer.area, gap, LEFT_CLICK));
         assert!(workspace.take_discovery_update().is_none());
 
@@ -1632,6 +1632,40 @@ fn category_groups_have_blank_separators_and_compact_children() {
         let cell = &terminal.backend().buffer()[first_child];
         assert_eq!(cell.fg, theme::ACCENT);
         assert_eq!(cell.bg, theme::SELECTION);
+    }
+}
+
+#[test]
+fn subjects_background_fills_the_list_through_its_last_visible_row() {
+    for (width, height, list_width) in [(132, 38, 24), (61, 28, 59)] {
+        let mut workspace = Workspace::default();
+        open_shortcut(&mut workspace);
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        let first = find_label_after_draw(&workspace, &mut terminal, "+ Computer Science");
+        let buffer = terminal.backend().buffer();
+        let last = find_label(buffer, "+ Statistics");
+        let footer = find_label(buffer, "› Choose");
+        assert!(last.y + 1 < footer.y);
+
+        for y in first.y..footer.y {
+            let expected = if y == first.y {
+                theme::SELECTION
+            } else {
+                theme::DIALOG_BACKGROUND
+            };
+
+            for x in first.x..first.x + list_width {
+                assert_eq!(
+                    buffer[(x, y)].bg,
+                    expected,
+                    "{width} by {height}, ({x}, {y})"
+                );
+            }
+        }
+
+        let empty = Position::new(first.x, footer.y - 1);
+        assert_eq!(buffer[empty].symbol(), " ");
+        assert!(!send_mouse(&mut workspace, buffer.area, empty, LEFT_CLICK));
     }
 }
 
