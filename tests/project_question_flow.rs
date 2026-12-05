@@ -335,7 +335,8 @@ fn a_conflicting_edit_shows_the_current_question_and_keeps_the_users_draft() {
 fn answering_a_rewritten_question_requires_review_before_saving_the_draft() {
     use dactyl::workspace::questions::QuestionMutation;
 
-    let revised = "Which datasets were used for training?";
+    let revised_ending = "Which datasets were used for training?";
+    let revised = format!("{}\n{revised_ending}", QUESTION.repeat(12));
     let draft = "Both studies used the same inference budget.";
 
     for resolving in [true, false] {
@@ -360,21 +361,44 @@ fn answering_a_rewritten_question_requires_review_before_saving_the_draft() {
                 project: fixture.project,
                 question: question.id(),
                 original: QUESTION.into(),
-                text: revised.into(),
+                text: revised.clone(),
             })
             .unwrap();
 
         key(&mut workspace, KeyCode::Tab);
         key(&mut workspace, KeyCode::Enter);
         let conflict = wait_for_text(&mut workspace, "Changed in another session.");
-        assert!(conflict.contains(revised), "{conflict}");
         assert!(conflict.contains(draft), "{conflict}");
+        assert!(conflict.contains("Review question"), "{conflict}");
         let submit = if resolving {
             "Resolve revised"
         } else {
             "Replace answer"
         };
-        assert!(conflict.contains(submit), "{conflict}");
+        assert!(!conflict.contains(submit), "{conflict}");
+        let projects = fixture.store.load_projects().unwrap();
+        let question = &projects.get(fixture.project).unwrap().questions()[0];
+        assert_eq!(question.state(), QuestionState::Open);
+        assert_eq!(question.answer(), None);
+
+        click(&mut workspace, "Review question");
+        let compact = Rect::new(0, 0, 55, 13);
+        let review_start = draw(&workspace, compact);
+        assert!(review_start.contains("Revised question"));
+        assert!(review_start.contains(QUESTION));
+        assert!(!review_start.contains(revised_ending));
+        key(&mut workspace, KeyCode::Esc);
+        assert!(draw(&workspace, WIDE).contains(draft));
+        click(&mut workspace, "Review question");
+        draw(&workspace, compact);
+        key(&mut workspace, KeyCode::PageDown);
+        key(&mut workspace, KeyCode::PageDown);
+        assert!(draw(&workspace, compact).contains(revised_ending));
+        assert!(!workspace.handle_paste("Do not edit the saved question".into()));
+
+        click(&mut workspace, "Use draft");
+        let form = wait_for_text(&mut workspace, submit);
+        assert!(form.contains(draft), "{form}");
         let projects = fixture.store.load_projects().unwrap();
         let question = &projects.get(fixture.project).unwrap().questions()[0];
         assert_eq!(question.state(), QuestionState::Open);

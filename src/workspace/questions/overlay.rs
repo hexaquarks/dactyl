@@ -40,6 +40,7 @@ pub(super) enum OverlayResult<K> {
     Keep,
     Close,
     Replace(Overlay<K>),
+    ReviewedQuestion(Box<ProjectQuestion>),
     Write(QuestionMutation<K>),
     ChooseEvidencePage {
         project: K,
@@ -227,9 +228,27 @@ impl<K: Copy + Eq> Overlay<K> {
                 question_text: question.text().to_owned(),
                 original: question.answer().map(str::to_owned),
                 purpose,
+                revised: None,
             },
             Some(question.answer().unwrap_or_default()),
         )
+    }
+
+    fn review_question(latest: &ProjectQuestion) -> Self {
+        Self::form(
+            "Revised question",
+            "Use draft",
+            Vec::new(),
+            FormKind::ReviewQuestion(Box::new(latest.clone())),
+            Some(latest.text()),
+        )
+    }
+
+    pub(super) fn resume_answer(&mut self, latest: &ProjectQuestion) {
+        if let Content::Form(form) = &mut self.content {
+            self.error = None;
+            form.resume_answer(latest);
+        }
     }
 
     pub(super) fn reopen(project: QuestionProject<'_, K>, question: &ProjectQuestion) -> Self {

@@ -50,7 +50,9 @@ pub(super) enum FormKind<K> {
         question_text: String,
         original: Option<String>,
         purpose: AnswerPurpose,
+        revised: Option<Box<ProjectQuestion>>,
     },
+    ReviewQuestion(Box<ProjectQuestion>),
     Confirm {
         mutation: QuestionMutation<K>,
         return_from_evidence: bool,
@@ -107,25 +109,20 @@ impl<K: Copy + Eq> Form<K> {
                 question_text,
                 original,
                 purpose,
+                revised,
                 ..
             } if *question == latest.id() => {
-                let rewritten = question_text != latest.text();
-                *question_text = latest.text().to_owned();
-                *original = latest.answer().map(str::to_owned);
-                if latest.state() == QuestionState::Resolved {
-                    *purpose = AnswerPurpose::Edit;
-                }
-
-                self.context.truncate(1);
-                self.submit_label = match purpose {
-                    AnswerPurpose::Edit => "Replace answer",
-                    AnswerPurpose::Resolve if rewritten => "Resolve revised",
-                    AnswerPurpose::Resolve => self.submit_label,
-                };
-                if rewritten {
-                    question_text.as_str()
+                if question_text != latest.text() {
+                    *revised = Some(Box::new(latest.clone()));
+                    self.submit_label = "Review question";
+                    self.context.truncate(1);
+                    latest.text()
                 } else {
-                    self.context.push(question_label(latest));
+                    *original = latest.answer().map(str::to_owned);
+                    if latest.state() == QuestionState::Resolved {
+                        *purpose = AnswerPurpose::Edit;
+                        self.submit_label = "Replace answer";
+                    }
                     original.as_deref().unwrap_or("No answer")
                 }
             }
@@ -148,6 +145,40 @@ impl<K: Copy + Eq> Form<K> {
         } else {
             Field::Cancel
         };
+    }
+
+    pub(super) fn resume_answer(&mut self, latest: &ProjectQuestion) {
+        let FormKind::Answer {
+            question,
+            question_text,
+            original,
+            purpose,
+            revised,
+            ..
+        } = &mut self.form
+        else {
+            return;
+        };
+        if *question != latest.id() {
+            return;
+        }
+
+        // The snapshot becomes the write precondition only after the user reviews it.
+        *revised = None;
+        *question_text = latest.text().to_owned();
+        *original = latest.answer().map(str::to_owned);
+        if latest.state() == QuestionState::Resolved {
+            *purpose = AnswerPurpose::Edit;
+        }
+
+        self.context.truncate(1);
+        self.context.push(question_label(latest));
+        self.current_value = None;
+        self.submit_label = match purpose {
+            AnswerPurpose::Edit => "Replace answer",
+            AnswerPurpose::Resolve => "Resolve revised",
+        };
+        self.focus_text();
     }
 
     pub(super) fn confirmation_height(&self) -> Option<u16> {
@@ -224,6 +255,9 @@ impl<K: Copy + Eq> Form<K> {
     }
 
     pub(super) fn paste(&mut self, text: &str) -> bool {
+        if matches!(self.form, FormKind::ReviewQuestion(_)) {
+            return false;
+        }
         let Some(editor) = self.editor.as_mut().filter(|_| self.focus == Field::Text) else {
             return false;
         };
@@ -257,6 +291,21 @@ impl<K: Copy + Eq> Form<K> {
                 return true;
             }
             _ if self.focus == Field::Text => {
+                if matches!(self.form, FormKind::ReviewQuestion(_))
+                    && !matches!(
+                        key.code,
+                        KeyCode::Up
+                            | KeyCode::Down
+                            | KeyCode::Left
+                            | KeyCode::Right
+                            | KeyCode::Home
+                            | KeyCode::End
+                            | KeyCode::PageUp
+                            | KeyCode::PageDown
+                    )
+                {
+                    return false;
+                }
                 if let Some(editor) = &mut self.editor {
                     editor.get_mut().input(key);
                 }
@@ -339,11 +388,21 @@ impl<K: Copy + Eq> Form<K> {
                 }
             }
             FormKind::Answer {
+                revised: Some(latest),
+                ..
+            } => {
+                return Ok(OverlayResult::Replace(Overlay::review_question(latest)));
+            }
+            FormKind::ReviewQuestion(latest) => {
+                return Ok(OverlayResult::ReviewedQuestion(latest.clone()));
+            }
+            FormKind::Answer {
                 project,
                 question,
                 question_text,
                 original,
                 purpose,
+                ..
             } => match purpose {
                 AnswerPurpose::Edit => QuestionMutation::EditAnswer {
                     project: *project,

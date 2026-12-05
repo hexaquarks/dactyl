@@ -266,6 +266,13 @@ impl<K: Copy + Eq> QuestionWorkspace<K> {
                 }
                 None
             }
+            OverlayResult::ReviewedQuestion(latest) => {
+                self.overlay = self.previous_overlays.pop();
+                if let Some(previous) = &mut self.overlay {
+                    previous.resume_answer(&latest);
+                }
+                None
+            }
             OverlayResult::Write(mutation) => Some(QuestionEffect::Write(mutation)),
             OverlayResult::ChooseEvidencePage {
                 project,
