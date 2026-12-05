@@ -2348,6 +2348,8 @@ fn failed_follow_write_keeps_membership_and_a_late_fetch_keeps_the_current_resul
     press(&mut workspace, KeyCode::Char('s'));
     wait_for_discovery_text(&mut workspace, "★  Astrophysics of");
     let settings = library.join("workspace");
+    let favorites = settings.join("discover-favorites.json");
+    let followed = std::fs::read(&favorites).unwrap();
     let lock = std::fs::File::options()
         .write(true)
         .open(settings.join("discover-favorites.lock"))
@@ -2362,9 +2364,7 @@ fn failed_follow_write_keeps_membership_and_a_late_fetch_keeps_the_current_resul
     assert!(failed.contains("Cannot save favorites"), "{failed}");
     assert!(failed.contains("Following"), "{failed}");
     assert!(screen_text(&failed).contains("s Unfollow"), "{failed}");
-    let persisted = std::fs::read(settings.join("discover-favorites.json")).unwrap();
-    let codes: Vec<String> = serde_json::from_slice(&persisted).unwrap();
-    assert_eq!(codes, ["astro-ph.GA"]);
+    assert_eq!(std::fs::read(&favorites).unwrap(), followed);
     drop(lock);
 
     press(&mut workspace, KeyCode::Enter);
@@ -2498,7 +2498,7 @@ fn switching_to_following_and_back_restores_the_active_browse_search() {
         prefix(&mut workspace, 'r');
         render(&workspace, width, height);
         press(&mut workspace, KeyCode::Home);
-        for _ in 0..3 {
+        for _ in 0..4 {
             press(&mut workspace, KeyCode::Down);
         }
         press(&mut workspace, KeyCode::Enter);
@@ -2565,7 +2565,7 @@ fn switching_between_browse_saved_and_following_preserves_the_general_result() {
         prefix(&mut workspace, 'r');
         render(&workspace, width, height);
         press(&mut workspace, KeyCode::Home);
-        for _ in 0..3 {
+        for _ in 0..4 {
             press(&mut workspace, KeyCode::Down);
         }
         press(&mut workspace, KeyCode::Enter);
@@ -2613,7 +2613,7 @@ fn switching_between_browse_saved_and_following_preserves_the_general_result() {
         prefix(&mut workspace, 'r');
         render(&workspace, width, height);
         press(&mut workspace, KeyCode::Home);
-        for _ in 0..3 {
+        for _ in 0..4 {
             press(&mut workspace, KeyCode::Down);
         }
         press(&mut workspace, KeyCode::Down);

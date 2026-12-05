@@ -9,8 +9,9 @@ use std::{
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use dactyl::{
     arxiv::{CoverageCompletion, CoverageRequest, CoverageResult, parse_feed},
+    library::Library,
     paper::{Paper, PaperId},
-    workspace::{Workspace, inbox::store::InboxStore},
+    workspace::{Workspace, inbox::store::InboxStore, research::ResearchStore},
 };
 use ratatui::{Terminal, backend::TestBackend};
 use time::{Duration as Span, OffsetDateTime};
@@ -121,6 +122,94 @@ fn only_a_ready_pdf_marks_read_and_unread_filter_removes_it_after_back() {
 }
 
 #[test]
+fn browse_current_papers_opens_the_followed_scope_and_back_restores_inbox_filter() {
+    let profile = tempfile::tempdir().unwrap();
+    let library = profile.path().join("library");
+    let pdf = profile.path().join("pdf");
+    seed(&library);
+    let mut workspace = Workspace::with_profile(library, pdf).unwrap();
+    open_inbox(&mut workspace);
+    wait(&mut workspace, |workspace| {
+        render(workspace, 100, 24).contains("NEW   Galaxies")
+    });
+    press(&mut workspace, KeyCode::Char('f'), KeyModifiers::NONE);
+
+    click_label(&mut workspace, 100, 24, "Browse current papers");
+    let browse = render(&workspace, 100, 24);
+    assert!(browse.contains("Astrophysics of Galaxies"), "{browse}");
+    assert!(workspace.take_discovery_update().is_some());
+
+    press(&mut workspace, KeyCode::Esc, KeyModifiers::NONE);
+    let returned = render(&workspace, 55, 13);
+    assert!(returned.contains("What's new  Unread"), "{returned}");
+    assert!(returned.contains("❯ NEW   Galaxies"), "{returned}");
+}
+
+#[test]
+fn inbox_actions_save_or_queue_exact_editions_without_reading_or_fetching_them() {
+    let profile = tempfile::tempdir().unwrap();
+    let library = profile.path().join("library");
+    let pdf = profile.path().join("pdf");
+    seed(&library);
+
+    let mut workspace = Workspace::with_profile(library.clone(), pdf.clone()).unwrap();
+    open_inbox(&mut workspace);
+    press(&mut workspace, KeyCode::Char('r'), KeyModifiers::NONE);
+    let request = next_request(&mut workspace);
+
+    let original = sample_paper();
+    let mut queued = original.clone();
+    queued.id = PaperId::new("2501.99999", 2.try_into().unwrap());
+    queued.title = "Nearby transient".into();
+    queued.published_at = Some(OffsetDateTime::now_utc() - Span::minutes(10));
+    let pdf_requests = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    pdf_requests.set_nonblocking(true).unwrap();
+    queued.pdf_url = format!("http://{}/pdf", pdf_requests.local_addr().unwrap());
+    assert!(workspace.finish_inbox_coverage(CoverageCompletion {
+        request,
+        result: CoverageResult::Complete(vec![queued.clone()]),
+    }));
+    wait(&mut workspace, |workspace| {
+        render(workspace, 100, 24).contains(&queued.title)
+    });
+
+    click_label(&mut workspace, 100, 24, "Galaxies");
+    click_label(&mut workspace, 100, 24, "Actions");
+    click_label(&mut workspace, 100, 24, "Save to library");
+    wait(&mut workspace, |workspace| {
+        Library::new(library.clone())
+            .load()
+            .unwrap()
+            .position(&original.id)
+            .is_some()
+            && render(workspace, 100, 24).contains("Saved")
+    });
+
+    click_label(&mut workspace, 100, 24, &queued.title);
+    press(&mut workspace, KeyCode::Char('x'), KeyModifiers::CONTROL);
+    press(&mut workspace, KeyCode::Char('a'), KeyModifiers::NONE);
+    click_label(&mut workspace, 100, 24, "Save & queue");
+    wait(&mut workspace, |workspace| {
+        render(workspace, 100, 24).contains("Added to reading queue")
+    });
+    assert_no_pdf_requests(&mut workspace, &pdf_requests);
+    assert!(!pdf.exists());
+
+    drop(workspace);
+    let saved = Library::new(library.clone()).load().unwrap();
+    assert!(saved.position(&original.id).is_some());
+    assert!(saved.position(&queued.id).is_some());
+    let queue = ResearchStore::new(library.clone()).load_queue().unwrap();
+    assert_eq!(queue.up_next().len(), 1);
+    assert_eq!(queue.up_next()[0].id, queued.id);
+    assert!(queue.reading().is_empty());
+
+    let state = InboxStore::new(&library).load().unwrap();
+    assert_eq!(state.events().len(), 2);
+    assert!(state.events().values().all(|event| !event.is_read()));
+}
+
+#[test]
 fn restart_during_offline_retry_keeps_cached_results_and_checkpoint() {
     let profile = tempfile::tempdir().unwrap();
     let library = profile.path().join("library");
@@ -129,8 +218,26 @@ fn restart_during_offline_retry_keeps_cached_results_and_checkpoint() {
     let store = InboxStore::new(&library);
     let previous = store.load().unwrap().checkpoint("astro-ph.GA");
 
+    let mut workspace = Workspace::with_profile(library.clone(), pdf.clone()).unwrap();
+    open_inbox(&mut workspace);
+    wait(&mut workspace, |workspace| {
+        render(workspace, 80, 24).contains("NEW   Galaxies")
+    });
+    press(&mut workspace, KeyCode::Char('m'), KeyModifiers::NONE);
+    wait(&mut workspace, |_| {
+        store.load().unwrap().events()["2501.01234"].is_read()
+    });
+    press(&mut workspace, KeyCode::Char('r'), KeyModifiers::NONE);
+    let held = next_request(&mut workspace);
+    assert_eq!(held.subject(), "astro-ph.GA");
+    drop(workspace);
+
     let mut workspace = Workspace::with_profile(library, pdf.clone()).unwrap();
     open_inbox(&mut workspace);
+    wait(&mut workspace, |workspace| {
+        render(workspace, 80, 24).contains("Read  Galaxies")
+    });
+    assert!(workspace.take_inbox_request().is_none());
     press(&mut workspace, KeyCode::Char('r'), KeyModifiers::NONE);
     let request = next_request(&mut workspace);
     assert!(workspace.finish_inbox_coverage(CoverageCompletion {
@@ -143,9 +250,80 @@ fn restart_during_offline_retry_keeps_cached_results_and_checkpoint() {
         offline.contains("Offline, showing cached papers"),
         "{offline}"
     );
-    assert!(offline.contains("Galaxies"), "{offline}");
+    assert!(offline.contains("Read  Galaxies"), "{offline}");
     assert!(offline.contains("Last success"), "{offline}");
     assert_eq!(store.load().unwrap().checkpoint("astro-ph.GA"), previous);
+    assert!(!pdf.exists());
+}
+
+#[test]
+fn overlapping_refreshes_show_mixed_results_and_only_commit_complete_coverage() {
+    let profile = tempfile::tempdir().unwrap();
+    let library = profile.path().join("library");
+    let pdf = profile.path().join("pdf");
+    seed(&library);
+    fs::write(
+        library.join("workspace/discover-favorites.json"),
+        r#"["astro-ph.GA","cs.AI","cs.LG"]"#,
+    )
+    .unwrap();
+    let store = InboxStore::new(&library);
+    let previous = store.load().unwrap().checkpoint("astro-ph.GA");
+
+    let mut workspace = Workspace::with_profile(library, pdf.clone()).unwrap();
+    open_inbox(&mut workspace);
+    press(&mut workspace, KeyCode::Char('r'), KeyModifiers::NONE);
+    let mut requests = [
+        next_request(&mut workspace),
+        next_request(&mut workspace),
+        next_request(&mut workspace),
+    ];
+    requests.sort_by(|left, right| left.subject().cmp(right.subject()));
+    let [complete, failed, limited] = requests;
+    assert_eq!(complete.subject(), "astro-ph.GA");
+    assert_eq!(failed.subject(), "cs.AI");
+    assert_eq!(limited.subject(), "cs.LG");
+    let checking = render(&workspace, 160, 44);
+    assert!(checking.contains("Checking 1 of 3 subjects"), "{checking}");
+    assert!(checking.contains("NEW   Galaxies"), "{checking}");
+
+    press(&mut workspace, KeyCode::Char('r'), KeyModifiers::NONE);
+    press(&mut workspace, KeyCode::Char('m'), KeyModifiers::NONE);
+    wait(&mut workspace, |workspace| {
+        render(workspace, 160, 44).contains("Read  Galaxies")
+    });
+    assert!(workspace.take_inbox_request().is_none());
+
+    assert!(workspace.finish_inbox_coverage(CoverageCompletion {
+        request: failed,
+        result: CoverageResult::Failed("HTTP 503".into()),
+    }));
+    let checking = render(&workspace, 160, 44);
+    assert!(checking.contains("Checking 2 of 3 subjects"), "{checking}");
+    assert!(workspace.finish_inbox_coverage(CoverageCompletion {
+        request: limited,
+        result: CoverageResult::Limited {
+            reason: "Daily announcements only".into(),
+        },
+    }));
+    assert!(workspace.finish_inbox_coverage(CoverageCompletion {
+        request: complete,
+        result: CoverageResult::Complete(vec![sample_paper()]),
+    }));
+    wait(&mut workspace, |workspace| {
+        let screen = render(workspace, 160, 44);
+        !screen.contains("Checking") && screen.contains("Last success")
+    });
+
+    let result = render(&workspace, 160, 44);
+    assert!(result.contains("Check failed for cs.AI"), "{result}");
+    assert!(result.contains("Limited coverage for cs.LG"), "{result}");
+    assert!(result.contains("❯ Read  Galaxies"), "{result}");
+    let persisted = store.load().unwrap();
+    assert!(persisted.checkpoint("astro-ph.GA") > previous);
+    assert_eq!(persisted.checkpoint("cs.AI"), None);
+    assert_eq!(persisted.checkpoint("cs.LG"), None);
+    assert_eq!(persisted.events().len(), 1);
     assert!(!pdf.exists());
 }
 
@@ -156,13 +334,7 @@ fn following_a_subject_queues_a_baseline_before_the_reader_visits_the_inbox() {
     let pdf = profile.path().join("pdf");
     let mut workspace = Workspace::with_profile(library.clone(), pdf.clone()).unwrap();
 
-    press(&mut workspace, KeyCode::Char('d'), KeyModifiers::CONTROL);
-    press(&mut workspace, KeyCode::Char('f'), KeyModifiers::NONE);
-    for letter in "astro-ph.GA".chars() {
-        press(&mut workspace, KeyCode::Char(letter), KeyModifiers::NONE);
-    }
-    press(&mut workspace, KeyCode::Enter, KeyModifiers::NONE);
-    press(&mut workspace, KeyCode::Char('s'), KeyModifiers::NONE);
+    follow_galaxies(&mut workspace);
 
     let request = next_request(&mut workspace);
     assert_eq!(request.subject(), "astro-ph.GA");
@@ -184,6 +356,37 @@ fn following_a_subject_queues_a_baseline_before_the_reader_visits_the_inbox() {
     );
     assert_eq!(persisted.checkpoint("astro-ph.GA"), None);
     assert!(!pdf.exists());
+}
+
+#[test]
+fn restart_recovers_a_new_follow_whose_first_check_had_not_been_queued() {
+    let profile = tempfile::tempdir().unwrap();
+    let library = profile.path().join("library");
+    let pdf = profile.path().join("pdf");
+    let mut workspace = Workspace::with_profile(library.clone(), pdf.clone()).unwrap();
+    follow_galaxies(&mut workspace);
+
+    // The Favorites writer finishes on quit, even before Workspace polls it.
+    drop(workspace);
+    let store = InboxStore::new(&library);
+    assert!(
+        store
+            .load()
+            .unwrap()
+            .refresh_request("astro-ph.GA", OffsetDateTime::now_utc())
+            .is_none()
+    );
+
+    let mut restarted = Workspace::with_profile(library, pdf).unwrap();
+    let request = next_request(&mut restarted);
+    assert_eq!(request.subject(), "astro-ph.GA");
+    assert!(restarted.finish_inbox_coverage(CoverageCompletion {
+        request,
+        result: CoverageResult::Complete(Vec::new()),
+    }));
+    wait(&mut restarted, |_| {
+        store.load().unwrap().checkpoint("astro-ph.GA").is_some()
+    });
 }
 
 #[test]
@@ -268,7 +471,18 @@ fn open_inbox(workspace: &mut Workspace) {
     press(workspace, KeyCode::Home, KeyModifiers::NONE);
     press(workspace, KeyCode::Down, KeyModifiers::NONE);
     press(workspace, KeyCode::Down, KeyModifiers::NONE);
+    press(workspace, KeyCode::Down, KeyModifiers::NONE);
     press(workspace, KeyCode::Enter, KeyModifiers::NONE);
+}
+
+fn follow_galaxies(workspace: &mut Workspace) {
+    press(workspace, KeyCode::Char('d'), KeyModifiers::CONTROL);
+    press(workspace, KeyCode::Char('f'), KeyModifiers::NONE);
+    for letter in "astro-ph.GA".chars() {
+        press(workspace, KeyCode::Char(letter), KeyModifiers::NONE);
+    }
+    press(workspace, KeyCode::Enter, KeyModifiers::NONE);
+    press(workspace, KeyCode::Char('s'), KeyModifiers::NONE);
 }
 
 fn next_request(workspace: &mut Workspace) -> CoverageRequest {

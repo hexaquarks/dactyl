@@ -759,6 +759,7 @@ impl Workspace {
                 self.focus_pane(focus);
                 self.handle_tree_key(code);
             }
+            Focus::Content if self.inbox_screen() => return false,
             Focus::Content => {
                 if mouse.modifiers.contains(KeyModifiers::CONTROL)
                     && let Some(reader) = &mut self.reader

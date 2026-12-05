@@ -192,7 +192,7 @@ impl Inbox {
             Reply::Loaded(result) => {
                 self.loading = false;
                 match result {
-                    Ok(state) => self.replace_state(state),
+                    Ok(state) => self.start_with_state(state),
                     Err(error) => self.report_storage(error),
                 }
             }
@@ -222,6 +222,22 @@ impl Inbox {
                 }
                 Err(_) => {}
             },
+        }
+    }
+
+    fn start_with_state(&mut self, state: InboxState) {
+        self.replace_state(state);
+
+        let pending: Vec<_> = self
+            .state
+            .follows
+            .iter()
+            .filter(|(_, follow)| follow.checkpoint.is_none())
+            .map(|(subject, _)| subject.clone())
+            .collect();
+        let now = OffsetDateTime::now_utc();
+        for subject in pending {
+            self.queue_subject(&subject, now);
         }
     }
 
@@ -485,7 +501,9 @@ impl Drop for Worker {
 
 fn handle_work(store: &InboxStore, work: Work) -> Reply {
     match work {
-        Work::Load => Reply::Loaded(store.load()),
+        Work::Load => Reply::Loaded(store.load_with_following(|state, membership| {
+            sync_follows(state, membership, None);
+        })),
         Work::Refresh { at, force } => {
             let data = store.update_with_following(|state, membership| {
                 sync_follows(state, membership, Some(at))

@@ -177,7 +177,7 @@ fn set_membership(membership: &mut Membership, code: &str, following: bool) {
     }
 }
 
-fn read_membership(directory: &Path) -> io::Result<Membership> {
+pub(in crate::workspace) fn read_membership(directory: &Path) -> io::Result<Membership> {
     let file = match File::open(directory.join(FAVORITES_FILE)) {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Membership::new()),

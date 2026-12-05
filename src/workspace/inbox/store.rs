@@ -6,7 +6,7 @@ use std::{
 
 use tempfile::NamedTempFile;
 
-use crate::workspace::discovery::favorites::{Membership, with_membership};
+use crate::workspace::discovery::favorites::{Membership, read_membership, with_membership};
 
 use super::InboxState;
 
@@ -27,6 +27,21 @@ impl InboxStore {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(InboxState::default()),
             Err(error) => Err(error),
         }
+    }
+
+    pub(super) fn load_with_following(
+        &self,
+        sync: impl FnOnce(&mut InboxState, &Membership),
+    ) -> io::Result<InboxState> {
+        let mut state = self.load()?;
+
+        // The Favorites writer can finish after the last inbox poll on quit. Reconcile
+        // its snapshot with the cached inbox, and validate it again under lock on commit.
+        if let Ok(membership) = read_membership(&self.workspace) {
+            sync(&mut state, &membership);
+        }
+
+        Ok(state)
     }
 
     pub(super) fn update_with_following<T>(
