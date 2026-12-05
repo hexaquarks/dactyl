@@ -13,7 +13,8 @@ use dactyl::assistant::{
 use dactyl::conversation_storage::{CompletedTurn, ConversationStorage};
 use dactyl::library::{Library, ReadingPosition};
 use dactyl::paper::{Paper, PaperId};
-use dactyl::workspace::Workspace;
+use dactyl::projects::ProjectCommand;
+use dactyl::workspace::{Workspace, research::ResearchStore};
 use ratatui::{Terminal, backend::TestBackend};
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -61,6 +62,32 @@ fn saving_after_an_answer_restores_markdown_and_references_offline_after_restart
         restarted.handle_key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::CONTROL)),
         ControlFlow::Break(())
     );
+}
+
+#[test]
+fn ordinary_paper_chat_does_not_create_a_project_question() {
+    let profile = TestProfile::new();
+    let paper = profile.paper(1);
+    profile.save_record(&paper);
+    let store = ResearchStore::new(profile.library_dir());
+    let project = store
+        .apply_project(ProjectCommand::Create {
+            name: "Ordinary chat fixture".into(),
+            papers: vec![paper.id.clone()],
+        })
+        .unwrap()
+        .id;
+    let (mut workspace, requests) = profile.workspace();
+
+    open(&mut workspace, &paper);
+    ask(&mut workspace, QUESTION);
+    answer(&requests, ANSWER, 1);
+    wait_for_screen(&mut workspace, "measured signal");
+    drop(workspace);
+
+    assert_eq!(profile.storage().load(&paper.id).unwrap().len(), 1);
+    let records = store.load_projects().unwrap();
+    assert!(records.get(project).unwrap().questions().is_empty());
 }
 
 #[test]

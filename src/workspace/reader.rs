@@ -3,6 +3,8 @@
 use std::{cell::RefCell, io};
 
 use crossterm::event::KeyCode;
+use uuid::Uuid;
+
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Margin, Position, Rect},
@@ -17,6 +19,7 @@ use crate::page_graphics::{GraphicsStatus, PageGraphics};
 use crate::paper::Paper;
 use crate::paper_source::PaperSource;
 use crate::pdf::PdfDocument;
+use crate::projects::ProjectId;
 use crate::theme;
 
 use super::library::{Dashboard, SAVED_STATUS};
@@ -36,8 +39,20 @@ pub(super) struct Reader {
     pub last_presented_request: ReadingPosition,
     pub(super) opened_at: Option<time::OffsetDateTime>,
     state: LoadState,
-    source: Option<PaperSource>,
+    purpose: ReaderPurpose,
     toolbar_keys: RefCell<Vec<(Rect, KeyCode)>>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct EvidenceTarget {
+    pub(super) project: ProjectId,
+    pub(super) question: Uuid,
+}
+
+enum ReaderPurpose {
+    Reading,
+    Pinned(PaperSource),
+    Evidence(EvidenceTarget),
 }
 
 enum LoadState {
@@ -57,7 +72,7 @@ impl Reader {
             paper,
             toolbar_keys: RefCell::default(),
             state: LoadState::Loading { downloading: false },
-            source: None,
+            purpose: ReaderPurpose::Reading,
             position: ReadingPosition::default(),
             last_presented_request: ReadingPosition::default(),
             opened_at: None,
@@ -66,12 +81,26 @@ impl Reader {
 
     pub(super) fn for_source(source: PaperSource) -> Self {
         let mut reader = Self::new(source.opening_paper());
-        reader.source = Some(source);
+        reader.purpose = ReaderPurpose::Pinned(source);
         reader
     }
 
-    pub(super) fn has_pinned_source(&self) -> bool {
-        self.source.is_some()
+    pub(super) fn for_evidence(paper: Paper, target: EvidenceTarget) -> Self {
+        let mut reader = Self::new(paper);
+        reader.purpose = ReaderPurpose::Evidence(target);
+        reader
+    }
+
+    pub(super) fn tracks_reading_position(&self) -> bool {
+        matches!(self.purpose, ReaderPurpose::Reading)
+    }
+
+    pub(super) fn evidence_target(&self) -> Option<EvidenceTarget> {
+        if let ReaderPurpose::Evidence(target) = self.purpose {
+            Some(target)
+        } else {
+            None
+        }
     }
 
     pub(super) fn is_loading(&self) -> bool {
@@ -93,8 +122,8 @@ impl Reader {
     }
 
     pub(super) fn finish_open(&mut self, result: io::Result<PdfDocument>, resume: ReadingPosition) {
-        let result = match &self.source {
-            Some(source) => result
+        let result = match &self.purpose {
+            ReaderPurpose::Pinned(source) => result
                 .map_err(|error| io::Error::new(error.kind(), format!("{source}: {error}")))
                 .and_then(|document| {
                     let page = source.page_in(&document)?;
@@ -104,7 +133,7 @@ impl Reader {
                     };
                     Ok((document, position))
                 }),
-            None => result.map(|document| (document, resume)),
+            _ => result.map(|document| (document, resume)),
         };
 
         self.state = match result {
@@ -281,7 +310,7 @@ impl Reader {
             LoadState::Failed(error) => {
                 graphics.clear();
                 if body.height == 1
-                    && let Some(source) = &self.source
+                    && let ReaderPurpose::Pinned(source) = &self.purpose
                 {
                     let location = format!("{} / page {}", source.paper().id, source.page());
                     draw_empty_state(frame, body, &location);
@@ -330,8 +359,7 @@ impl Reader {
         };
         let retry = (self.can_retry() || graphics.can_retry())
             .then_some(("Retry", Some(KeyCode::Char('r'))));
-        let back = self
-            .has_pinned_source()
+        let back = matches!(self.purpose, ReaderPurpose::Pinned(_))
             .then_some(("Back", Some(KeyCode::Esc)));
         let controls = [retry, back, save];
 
@@ -354,7 +382,11 @@ impl Reader {
             .sum::<u16>();
         let show_shortcuts = minimum_width + shortcut_columns <= area.width;
         let controls_start = area.left().saturating_add(label_width + CONTROL_GAP);
-        let with_version = format!("{label}  {}", self.paper.id);
+        let with_version = if matches!(self.purpose, ReaderPurpose::Evidence(_)) {
+            format!("{label}  Choose evidence page")
+        } else {
+            format!("{label}  {}", self.paper.id)
+        };
         let version_width = Line::raw(&with_version).width();
         let mut right = area.right();
 

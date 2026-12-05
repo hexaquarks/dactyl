@@ -17,10 +17,19 @@ pub(super) struct Form<K> {
     form: FormKind<K>,
     editor: Option<RefCell<TextArea<'static>>>,
     focus: Field,
+    current_value: Option<String>,
+}
+
+pub(super) struct CaptureDraft {
+    editor: Option<RefCell<TextArea<'static>>>,
+    prepared: Option<ProjectQuestion>,
 }
 
 pub(super) enum FormKind<K> {
-    ProjectName(PaperSource),
+    ProjectName {
+        source: PaperSource,
+        draft: Option<Box<CaptureDraft>>,
+    },
     Create {
         project: QuestionTarget<K>,
         origin: Option<PaperSource>,
@@ -68,6 +77,7 @@ impl<K: Copy + Eq> Form<K> {
             title,
             submit_label,
             context,
+            current_value: None,
             form,
             editor: initial.map(create_editor),
             focus: if initial.is_some() {
@@ -76,6 +86,59 @@ impl<K: Copy + Eq> Form<K> {
                 Field::Submit
             },
         }
+    }
+
+    pub(super) fn review_conflict(&mut self, latest: &ProjectQuestion) {
+        let current = match &mut self.form {
+            FormKind::EditQuestion {
+                question, original, ..
+            } if *question == latest.id() => {
+                *original = latest.text().to_owned();
+                self.submit_label = "Replace question";
+                original.as_str()
+            }
+            FormKind::Answer {
+                question,
+                original,
+                purpose,
+                ..
+            } if *question == latest.id() => {
+                *original = latest.answer().map(str::to_owned);
+                if latest.state() == crate::project_questions::QuestionState::Resolved {
+                    *purpose = AnswerPurpose::Edit;
+                    self.submit_label = "Replace answer";
+                }
+                original.as_deref().unwrap_or("No answer")
+            }
+            FormKind::Confirm {
+                mutation:
+                    QuestionMutation::Reopen {
+                        question, original, ..
+                    },
+                ..
+            } if *question == latest.id() => {
+                *original = latest.answer().map(str::to_owned);
+                original.as_deref().unwrap_or("No answer")
+            }
+            _ => return,
+        };
+        let excerpt = current.split_whitespace().collect::<Vec<_>>().join(" ");
+        self.current_value = Some(format!("Current: {excerpt}"));
+        self.focus = if self.editor.is_some() {
+            Field::Text
+        } else {
+            Field::Cancel
+        };
+    }
+
+    pub(super) fn confirmation_height(&self) -> Option<u16> {
+        const BORDER_AND_CONTROLS: u16 = 6;
+        if self.editor.is_some() {
+            return None;
+        }
+
+        let context = u16::try_from(self.context.len()).unwrap_or(u16::MAX);
+        Some(context.saturating_add(BORDER_AND_CONTROLS))
     }
 
     pub(super) fn cancel_focused(&self) -> bool {
@@ -113,13 +176,41 @@ impl<K: Copy + Eq> Form<K> {
         )
     }
 
+    pub(super) fn remember_capture(&mut self, closed: Self) {
+        let FormKind::ProjectName { draft, .. } = &mut self.form else {
+            return;
+        };
+        let FormKind::Create {
+            project: QuestionTarget::New(_),
+            prepared,
+            ..
+        } = closed.form
+        else {
+            return;
+        };
+
+        // A staged name may conflict at Save. Changing it keeps the original draft and write ID.
+        *draft = Some(Box::new(CaptureDraft {
+            editor: closed.editor,
+            prepared,
+        }));
+        self.focus_text();
+    }
+
+    pub(super) fn restore_capture(&mut self, draft: CaptureDraft) {
+        if let FormKind::Create { prepared, .. } = &mut self.form {
+            self.editor = draft.editor;
+            *prepared = draft.prepared;
+        }
+    }
+
     pub(super) fn paste(&mut self, text: &str) -> bool {
         let Some(editor) = self.editor.as_mut().filter(|_| self.focus == Field::Text) else {
             return false;
         };
 
         let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
-        let multiline = !matches!(&self.form, FormKind::ProjectName(_));
+        let multiline = !matches!(&self.form, FormKind::ProjectName { .. });
         let input: String = normalized
             .chars()
             .filter(|character| {
@@ -129,6 +220,7 @@ impl<K: Copy + Eq> Form<K> {
 
         editor.get_mut().insert_str(input)
     }
+
     pub(super) fn key(&mut self, key: KeyEvent) -> bool {
         match key.code {
             KeyCode::Tab | KeyCode::BackTab => {
@@ -137,7 +229,8 @@ impl<K: Copy + Eq> Form<K> {
                 self.advance_focus(backwards);
             }
             KeyCode::Enter
-                if self.focus != Field::Text || matches!(self.form, FormKind::ProjectName(_)) =>
+                if self.focus != Field::Text
+                    || matches!(self.form, FormKind::ProjectName { .. }) =>
             {
                 if self.focus == Field::Text {
                     self.focus = Field::Submit;
@@ -171,18 +264,21 @@ impl<K: Copy + Eq> Form<K> {
             .as_mut()
             .map_or_else(String::new, |editor| editor.get_mut().lines().join("\n"));
         let mutation = match &mut self.form {
-            FormKind::ProjectName(source) => {
+            FormKind::ProjectName { source, draft } => {
                 let name = text.trim();
                 if name.is_empty() {
                     return Err("Enter a project name.");
                 }
 
                 let target = QuestionTarget::New(name.to_owned());
-                return Ok(OverlayResult::Replace(Overlay::capture_form(
-                    target,
-                    name,
-                    Some(source.clone()),
-                )));
+                let mut capture = Overlay::capture_form(target, name, Some(source.clone()));
+                if let (Some(draft), super::Content::Form(form)) =
+                    (draft.take(), &mut capture.content)
+                {
+                    form.restore_capture(*draft);
+                }
+
+                return Ok(OverlayResult::Replace(capture));
             }
             FormKind::Create {
                 project,
@@ -267,8 +363,18 @@ impl<K: Copy + Eq> Form<K> {
         } else {
             body.height.saturating_sub(u16::from(error.is_some()))
         };
-        for label in self.context.iter().take(usize::from(context_limit)) {
+        for label in self.context.iter().take(
+            usize::from(context_limit).saturating_sub(usize::from(self.current_value.is_some())),
+        ) {
             line(frame, take_row(&mut body), label.as_str(), theme::dialog());
+        }
+        if let Some(current) = self.current_value.as_ref().filter(|_| context_limit > 0) {
+            line(
+                frame,
+                take_row(&mut body),
+                current.as_str(),
+                theme::dialog(),
+            );
         }
         if body.height >= 3 {
             take_row(&mut body);
@@ -296,7 +402,7 @@ impl<K: Copy + Eq> Form<K> {
 
         let submit_label = if writing {
             "Saving…"
-        } else if error.is_some() && self.focus == Field::Submit {
+        } else if error.is_some() && self.focus == Field::Submit && self.current_value.is_none() {
             "Retry"
         } else {
             self.submit_label

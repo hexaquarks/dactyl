@@ -378,6 +378,69 @@ def test_resume_tracks_the_presented_page_during_a_pending_turn(binary, profile)
         terminal.quit()
 
 
+def test_question_capture_keeps_the_presented_page_during_a_pending_turn(binary, profile):
+    shown_page = 2
+    requested_page = 3
+    create_profile(profile, page=shown_page, source="continuous-pages.pdf")
+    shim = profile / "shim"
+    shim.mkdir()
+    pending = shim / "page-started"
+    release = shim / "release-page"
+    finished = shim / "page-finished"
+    poppler = shlex.quote(shutil.which("pdftoppm"))
+    wrapper = shim / "pdftoppm"
+    wrapper.write_text(
+        "#!/bin/sh\n"
+        f'if [ "$2" != {requested_page} ]; then exec {poppler} "$@"; fi\n'
+        f"touch {shlex.quote(str(pending))}\n"
+        f"while [ ! -e {shlex.quote(str(release))} ]; do sleep 0.01; done\n"
+        f'{poppler} "$@" || exit $?\n'
+        f"touch {shlex.quote(str(finished))}\n"
+    )
+    wrapper.chmod(0o755)
+
+    def wait_for_file(file):
+        deadline = time.monotonic() + TIMEOUT
+        while not file.exists():
+            assert time.monotonic() < deadline, f"Expected {file.name}"
+            time.sleep(0.01)
+
+    state = profile / "library" / "workspace" / "research.json"
+    question = "Did the evidence survive a pending page turn?"
+    with launch(binary, profile, shim=shim) as terminal:
+        try:
+            terminal.image()
+            terminal.send(RIGHT)
+            wait_for_file(pending)
+
+            terminal.send(b"\x18a")
+            terminal.wait(b"Capture project question")
+            terminal.send(DOWN + DOWN + b"\r")
+            terminal.wait(b"Choose project")
+            terminal.send(b"\r")
+            terminal.wait(b"Continue")
+            terminal.send(b"Held-raster project\r")
+            form = terminal.wait(lambda data: PAPER_ID.encode() in data and b"p." in data)
+            assert f"p.{shown_page}".encode() in form, form
+        finally:
+            release.touch()
+
+        wait_for_file(finished)
+        terminal.send(b"\x1b[200~" + question.encode() + b"\x1b[201~")
+        terminal.wait(question.encode())
+        terminal.send(b"\t")
+        terminal.wait(lambda data: FRAME_END in data)
+        terminal.send(b"\r")
+        wait_for_file(state)
+        terminal.quit()
+
+    projects = json.loads(state.read_text())["projects"]
+    assert len(projects) == 1
+    saved, = projects[0]["questions"]
+    assert saved["text"] == question
+    assert saved["origin"]["page"] == shown_page
+
+
 def test_native_seam_contains_both_image_only_pages(binary, profile):
     # A 108-column compact paper pane fits page 1 into 83 rows at this font size.
     create_profile(profile, source="continuous-pages.pdf", scroll_row=SEAM_ROW)
@@ -965,6 +1028,7 @@ if __name__ == "__main__":
             test_resume,
             test_zoom_pan_and_resume_use_the_same_physical_page,
             test_resume_tracks_the_presented_page_during_a_pending_turn,
+            test_question_capture_keeps_the_presented_page_during_a_pending_turn,
             test_native_seam_contains_both_image_only_pages,
             test_wheel_advances_and_reverses_the_original_page,
             test_help_does_not_retire_or_reupload_displayed_pages,

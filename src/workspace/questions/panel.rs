@@ -68,11 +68,18 @@ struct Hits {
 enum Click {
     Filter(QuestionState),
     Question(Uuid),
-    Source { question: Uuid, index: usize },
+    Source {
+        question: Uuid,
+        index: usize,
+    },
     Back,
-    Details,
-    Action(QuestionAction),
-    Actions,
+    Details(Uuid),
+    New,
+    QuestionAction {
+        question: Uuid,
+        action: QuestionAction,
+    },
+    Actions(Option<Uuid>),
 }
 
 pub(super) enum ClickResult {
@@ -360,6 +367,7 @@ impl<K: Copy + Eq> Panel<K> {
     }
 
     fn click(&mut self, hit: Click, selected: Option<&ProjectQuestion>) -> Option<ClickResult> {
+        let selected_id = selected.map(ProjectQuestion::id);
         match hit {
             Click::Question(id) => {
                 let already_selected = selected.is_some_and(|question| question.id() == id);
@@ -375,13 +383,19 @@ impl<K: Copy + Eq> Panel<K> {
                 return Some(ClickResult::Source(source));
             }
             Click::Filter(filter) => self.set_filter(filter),
-            Click::Details => {
-                self.select(selected?.id());
+            Click::Back => self.leave_detail(),
+            Click::New => return Some(ClickResult::Action(QuestionAction::New)),
+            Click::Details(question) if selected_id == Some(question) => {
+                self.select(question);
                 self.detail = true;
             }
-            Click::Back => self.leave_detail(),
-            Click::Actions => return Some(ClickResult::OpenActions),
-            Click::Action(action) => return Some(ClickResult::Action(action)),
+            Click::QuestionAction { question, action } if selected_id == Some(question) => {
+                return Some(ClickResult::Action(action));
+            }
+            Click::Actions(question) if selected_id == question => {
+                return Some(ClickResult::OpenActions);
+            }
+            Click::Details(_) | Click::QuestionAction { .. } | Click::Actions(_) => {}
         }
 
         None
@@ -606,14 +620,14 @@ impl<K: Copy + Eq> Panel<K> {
         if self.detail {
             controls.push(("Esc Back", Click::Back));
         } else {
-            controls.push(("n New", Click::Action(QuestionAction::New)));
-            if selected.is_some() {
+            controls.push(("n New", Click::New));
+            if let Some(question) = selected {
                 let details_label = if area.width < SHORT_FOOTER_WIDTH {
                     "Details"
                 } else {
                     "Enter Details"
                 };
-                controls.push((details_label, Click::Details));
+                controls.push((details_label, Click::Details(question.id())));
             }
         }
 
@@ -625,9 +639,15 @@ impl<K: Copy + Eq> Panel<K> {
             } else {
                 ("r Reopen", QuestionAction::Reopen)
             };
-            controls.push((label, Click::Action(action)));
+            controls.push((
+                label,
+                Click::QuestionAction {
+                    question: question.id(),
+                    action,
+                },
+            ));
         }
-        controls.push(("Actions", Click::Actions));
+        controls.push(("Actions", Click::Actions(selected.map(ProjectQuestion::id))));
 
         draw_controls(frame, area, &controls, hits, |_| false);
     }

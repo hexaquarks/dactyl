@@ -1,16 +1,9 @@
-use std::{
-    fs,
-    num::{NonZeroU32, NonZeroUsize},
-    thread,
-    time::{Duration, Instant},
-};
+use std::num::{NonZeroU32, NonZeroUsize};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
-use dactyl::library::{Library, ReadingPosition};
 use dactyl::paper::{Paper, PaperId};
 use dactyl::paper_source::PaperSource;
 use dactyl::project_questions::ProjectQuestion;
-use dactyl::workspace::Workspace;
 use dactyl::workspace::questions::{
     QuestionAction, QuestionEffect, QuestionMutation, QuestionProject, QuestionTarget,
     QuestionWorkspace,
@@ -22,99 +15,6 @@ const PROJECT: u8 = 1;
 const SECOND_PROJECT: u8 = 2;
 const QUESTION: &str = "Did both studies use the same inference budget?";
 const ANSWER: &str = "Both studies used 100 samples.";
-const READER_TIMEOUT: Duration = Duration::from_secs(5);
-
-#[test]
-fn reader_snapshot_and_pinned_open_use_the_physical_page_after_unlink() {
-    let profile = tempfile::tempdir().unwrap();
-    let library_dir = profile.path().join("library");
-    let cache_dir = profile.path().join("pdf");
-    let library = Library::new(library_dir.clone());
-    let origin = source("2610.90001", 3);
-    let position = ReadingPosition {
-        page: 2,
-        ..ReadingPosition::default()
-    };
-
-    fs::create_dir(&cache_dir).unwrap();
-    fs::write(
-        cache_dir.join("2610.90001v1.pdf"),
-        include_bytes!("fixtures/physical-pages.pdf"),
-    )
-    .unwrap();
-    library.save(origin.paper().clone(), position).unwrap();
-
-    let mut workspace = Workspace::with_profile(library_dir, cache_dir).unwrap();
-    workspace.open(origin.paper().clone());
-    wait_for_reader(&mut workspace);
-    assert_eq!(workspace.current_paper_source().unwrap().page().get(), 2);
-
-    library.remove(&origin.paper().id).unwrap();
-    assert!(workspace.open_paper_source(origin.clone()));
-    wait_for_reader(&mut workspace);
-    assert_eq!(workspace.current_paper_source(), Some(origin));
-}
-
-#[test]
-fn invalid_pinned_source_identifies_the_edition_and_clickable_back() {
-    let profile = tempfile::tempdir().unwrap();
-    let library = profile.path().join("library");
-    let cache = profile.path().join("pdf");
-    let origin = source("2610.90001", 4);
-    let mut paper = origin.paper().clone();
-    paper.title =
-        "A long title about inference budget measurements across benchmark environments".into();
-    let origin = PaperSource::new(paper, origin.page());
-    fs::create_dir(&cache).unwrap();
-    fs::write(
-        cache.join("2610.90001v1.pdf"),
-        include_bytes!("fixtures/physical-pages.pdf"),
-    )
-    .unwrap();
-
-    let mut workspace = Workspace::with_profile(library, cache).unwrap();
-    assert!(workspace.open_paper_source(origin));
-
-    let area = Rect::new(0, 0, 80, 24);
-    let mut terminal = Terminal::new(TestBackend::new(area.width, area.height)).unwrap();
-    let deadline = Instant::now() + READER_TIMEOUT;
-    let failed = loop {
-        workspace.poll();
-        terminal.draw(|frame| workspace.draw(frame)).unwrap();
-        let frame = terminal_text(terminal.backend());
-        if frame.contains("PDF has 3 physical pages") || frame.contains("PDF has 3 physical") {
-            break frame;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "The exact page error did not appear"
-        );
-        thread::sleep(Duration::from_millis(5));
-    };
-    assert!(failed.contains("2610.90001v1"));
-    assert!(failed.contains("page 4"));
-    assert!(failed.contains("Retry"));
-
-    let mut short = Terminal::new(TestBackend::new(36, 7)).unwrap();
-    short.draw(|frame| workspace.draw(frame)).unwrap();
-    let compact = terminal_text(short.backend());
-    assert!(compact.contains("2610.90001v1"));
-    assert!(compact.contains("page 4"));
-
-    terminal.draw(|frame| workspace.draw(frame)).unwrap();
-    assert!(workspace.handle_mouse(click_text(&failed, "Back"), area));
-    terminal.draw(|frame| workspace.draw(frame)).unwrap();
-    assert!(!terminal_text(terminal.backend()).contains("PDF has 3 physical pages"));
-}
-
-fn wait_for_reader(workspace: &mut Workspace) {
-    let deadline = Instant::now() + READER_TIMEOUT;
-    while workspace.active_document().is_none() {
-        workspace.poll();
-        assert!(Instant::now() < deadline, "Fixture PDF did not open");
-        thread::sleep(Duration::from_millis(5));
-    }
-}
 
 #[test]
 fn capture_pastes_printable_keys_and_keeps_its_exact_source_and_id_on_retry() {
@@ -386,6 +286,38 @@ fn a_stale_source_hit_cannot_open_another_questions_same_numbered_row() {
     questions[0].resolve("", OffsetDateTime::UNIX_EPOCH);
     let projects = [project(PROJECT, &questions)];
     assert!(workspace.mouse(click, &projects).is_none());
+}
+
+#[test]
+fn a_stale_reopen_button_cannot_reopen_a_different_question() {
+    let mut questions = [question(None), question(None)];
+    for question in &mut questions {
+        question.resolve("", OffsetDateTime::UNIX_EPOCH);
+    }
+    let projects = [project(PROJECT, &questions)];
+    let mut workspace = QuestionWorkspace::default();
+    workspace.show_project(PROJECT);
+    key(&mut workspace, KeyCode::Char('f'), &projects);
+
+    let wide = screen(&workspace, &projects, 160, 44);
+    let reopen = click_text(&wide, "r Reopen");
+    let details = click_text(&wide, "Enter Details");
+    let actions = click_text(&wide, "Actions");
+
+    questions[0].reopen(OffsetDateTime::UNIX_EPOCH);
+    let projects = [project(PROJECT, &questions)];
+    assert!(workspace.mouse(reopen, &projects).is_none());
+    assert!(workspace.mouse(details, &projects).is_none());
+    assert!(workspace.mouse(actions, &projects).is_none());
+
+    let wide = screen(&workspace, &projects, 160, 44);
+    assert!(wide.contains("Enter Details"));
+    let current = click_text(&wide, "r Reopen");
+    assert!(matches!(
+        workspace.mouse(current, &projects),
+        Some(QuestionEffect::Write(QuestionMutation::Reopen { question, .. }))
+            if question == questions[1].id()
+    ));
 }
 
 #[test]

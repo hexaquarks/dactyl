@@ -208,6 +208,12 @@ impl<K: Copy + Eq> QuestionWorkspace<K> {
         }
     }
 
+    pub fn write_conflicted(&mut self, latest: &ProjectQuestion) {
+        if let Some(overlay) = &mut self.overlay {
+            overlay.write_conflicted(latest);
+        }
+    }
+
     pub fn write_succeeded(&mut self) -> Option<QuestionEffect<K>> {
         let overlay = self.overlay.take()?;
         self.previous_overlays.clear();
@@ -246,10 +252,13 @@ impl<K: Copy + Eq> QuestionWorkspace<K> {
             OverlayResult::Keep => None,
             OverlayResult::Close => {
                 let overlay = self.overlay.take()?;
+                let returns_from_evidence = overlay.returns_from_evidence();
                 self.overlay = self.previous_overlays.pop();
-                overlay
-                    .returns_from_evidence()
-                    .then_some(QuestionEffect::BackFromEvidence)
+                if let Some(previous) = &mut self.overlay {
+                    previous.remember_capture(overlay);
+                }
+
+                returns_from_evidence.then_some(QuestionEffect::BackFromEvidence)
             }
             OverlayResult::Replace(overlay) => {
                 if let Some(previous) = self.overlay.replace(overlay) {

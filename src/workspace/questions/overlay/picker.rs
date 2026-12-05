@@ -65,6 +65,13 @@ impl<K: Copy + Eq> Picker<K> {
         }
     }
 
+    pub(super) fn preferred_height(&self) -> u16 {
+        const CHROME_ROWS: u16 = 5;
+        let entries = u16::try_from(self.entries.len().max(1)).unwrap_or(u16::MAX);
+
+        entries.saturating_add(CHROME_ROWS)
+    }
+
     pub(super) fn title(&self) -> &'static str {
         match self.purpose {
             PickerPurpose::Capture(_) => "Choose project",

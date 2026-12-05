@@ -372,6 +372,7 @@ pub(super) fn draw(frame: &mut Frame, workspace: &Workspace) {
     if let Some(menu) = &workspace.actions {
         menu.draw(frame);
     }
+    workspace.questions.draw_overlay(frame, area);
     workspace
         .project_ui
         .draw_dialog(frame, workspace.dashboard.saved());
@@ -422,6 +423,12 @@ fn draw_paper(frame: &mut Frame, layout: &WorkspaceLayout, workspace: &Workspace
     }
 
     let focused = workspace.focus.get() == Focus::Content;
+    if workspace.question_screen() {
+        workspace.dashboard.hide();
+        workspace.draw_question_screen(frame, area, focused);
+        return;
+    }
+
     let inner = draw_pane_border(frame, area, focused);
     if let Some(reader) = &workspace.reader {
         workspace.dashboard.hide();
@@ -588,6 +595,7 @@ pub(super) fn draw_empty_state(frame: &mut Frame, area: Rect, message: &str) {
 #[derive(Clone, Copy)]
 pub(super) enum StatusCommand {
     Prefix(char),
+    AttachEvidence,
     Key(KeyCode),
     RetryNoteMembership,
     OpenQueue,
@@ -769,6 +777,26 @@ fn status_message(
     width_with_help: usize,
 ) -> StatusMessage {
     let mut message = StatusMessage::default();
+    if workspace.evidence_target().is_some() && !workspace.overlay_open() {
+        const ATTACH: &str = "Attach this page";
+        const CANCEL: &str = "Cancel";
+        let ready = workspace.active_document().is_some();
+        let cancel = StatusCommand::Key(KeyCode::Esc);
+        let with_shortcuts = theme::shortcuts(&[("a", ATTACH), ("Esc", CANCEL)]);
+
+        if ready && with_shortcuts.width() > width_with_help {
+            message.add_link(StatusCommand::AttachEvidence, ATTACH);
+            message.add_link(cancel, CANCEL);
+        } else {
+            if ready {
+                message.add_action(StatusCommand::AttachEvidence, "a", ATTACH);
+            }
+            message.add_action(cancel, "Esc", CANCEL);
+        }
+
+        return message;
+    }
+
     if workspace.browse.is_some() {
         if layout.browse_note_status.is_empty()
             && let Some(paper) = workspace.discovery.selected_paper()

@@ -247,9 +247,20 @@ impl<K: Copy + Eq> Overlay<K> {
             "New project",
             "Continue",
             vec![source_label(&source)],
-            FormKind::ProjectName(source),
+            FormKind::ProjectName {
+                source,
+                draft: None,
+            },
             Some(""),
         )
+    }
+
+    pub(super) fn remember_capture(&mut self, closed: Self) {
+        if let (Content::Form(previous), Content::Form(closed)) =
+            (&mut self.content, closed.content)
+        {
+            previous.remember_capture(*closed);
+        }
     }
 
     fn picker(purpose: PickerPurpose<K>, entries: Vec<Choice<K>>) -> Self {
@@ -312,6 +323,13 @@ impl<K: Copy + Eq> Overlay<K> {
     pub(super) fn write_failed(&mut self, error: String) {
         self.writing = false;
         self.error = Some(error);
+    }
+
+    pub(super) fn write_conflicted(&mut self, latest: &ProjectQuestion) {
+        self.write_failed("Changed in another session.".to_owned());
+        if let Content::Form(form) = &mut self.content {
+            form.review_conflict(latest);
+        }
     }
 
     pub(super) fn paste(&mut self, text: &str) -> bool {
@@ -412,7 +430,11 @@ impl<K: Copy + Eq> Overlay<K> {
         }
 
         let width = screen.width.min(DIALOG_WIDTH);
-        let height = screen.height.min(DIALOG_HEIGHT);
+        let preferred_height = match &self.content {
+            Content::Picker(picker) => picker.preferred_height().min(DIALOG_HEIGHT),
+            Content::Form(form) => form.confirmation_height().unwrap_or(DIALOG_HEIGHT),
+        };
+        let height = screen.height.min(preferred_height);
         let dock = Rect::new(
             screen.x + (screen.width - width) / 2,
             screen.y + (screen.height - height) / 2,

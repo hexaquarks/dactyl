@@ -6,7 +6,9 @@ use ratatui::{
     widgets::{Block, BorderType, Clear, Paragraph},
 };
 
+use super::questions::QuestionAction;
 use crate::{paper::Paper, theme};
+use uuid::Uuid;
 
 use super::{
     Focus, Workspace, projects::ProjectOption, queue_worker::QueueJob, research::MoveDirection,
@@ -48,11 +50,17 @@ pub(super) enum Command {
     RemoveFromQueue,
     AddToProject { saved: bool },
     Project(ProjectOption),
+    Question(QuestionAction),
+    CaptureProjectQuestion,
+    AttachQuestionEvidence,
 }
 
 impl Command {
     pub(super) fn label(self) -> &'static str {
         match self {
+            Self::Question(action) => action.label(),
+            Self::CaptureProjectQuestion => "Capture project question…",
+            Self::AttachQuestionEvidence => "Add this page to a question…",
             Self::SaveToLibrary => "Save to library",
             Self::RetryLibraryMembership => "Retry adding paper to library",
             Self::SaveAndQueue => "Save & queue",
@@ -83,6 +91,10 @@ impl Command {
 enum MenuTarget {
     Paper(Target),
     Project(String),
+    Question {
+        project: String,
+        selected: Option<Uuid>,
+    },
 }
 
 pub(super) struct Menu {
@@ -194,7 +206,9 @@ impl Menu {
                 MenuTarget::Paper(target) => {
                     (&target.paper.title, Some(target.paper.id.to_string()))
                 }
-                MenuTarget::Project(name) => (name, None),
+                MenuTarget::Project(name) | MenuTarget::Question { project: name, .. } => {
+                    (name, None)
+                }
             };
             let mut lines = vec![Line::raw(truncate(title, usize::from(inner.width)))];
             if let Some(edition) = edition {
@@ -267,6 +281,9 @@ impl Workspace {
             return Some((&reader.paper, source));
         }
 
+        if self.question_screen() {
+            return None;
+        }
         if self.on_reading_queue() {
             let id = self.dashboard.queue.selected_id()?;
             return self
@@ -296,6 +313,18 @@ impl Workspace {
         if self.project_ui.can_add_to_project() {
             let saved = self.dashboard.saved().position(&paper.id).is_some();
             commands.push(Command::AddToProject { saved });
+        }
+
+        if self.project_ui.can_add_to_project()
+            && matches!(
+                source,
+                Source::ReaderPdf | Source::ReaderNotes | Source::ReaderChat
+            )
+        {
+            commands.extend([
+                Command::CaptureProjectQuestion,
+                Command::AttachQuestionEvidence,
+            ]);
         }
 
         commands
@@ -342,6 +371,12 @@ impl Workspace {
 
     pub(super) fn execute_action(&mut self, command: Command, target: Target) {
         match (command, target.source) {
+            (Command::CaptureProjectQuestion, _) => {
+                self.open_question_capture(&target.paper.id, false)
+            }
+            (Command::AttachQuestionEvidence, _) => {
+                self.open_question_capture(&target.paper.id, true)
+            }
             (Command::AddToProject { saved }, _) => {
                 let reader_position = self.reader.as_ref().and_then(|reader| {
                     if reader.paper.id != target.paper.id || reader.document().is_none() {
@@ -424,6 +459,24 @@ impl Workspace {
     }
 
     pub(super) fn open_actions(&mut self) {
+        if self.question_screen()
+            && self.focus.get() == Focus::Content
+            && let Destination::ProjectQuestions(id) = self.destination
+            && let Some(project) = self.project_ui.projects().get(id)
+            && !project.is_archived()
+        {
+            let name = project.name().to_owned();
+            let (selected, actions) = self.question_actions();
+            self.actions = Some(Menu {
+                target: MenuTarget::Question {
+                    project: name,
+                    selected,
+                },
+                commands: actions.into_iter().map(Command::Question).collect(),
+                selected: 0,
+            });
+            return;
+        }
         if self.project_screen()
             && self.destination == Destination::ManageProjects
             && self.focus.get() == Focus::Content
@@ -485,6 +538,9 @@ impl Workspace {
                     (Command::Project(option), MenuTarget::Project(_)) => {
                         let action = self.project_ui.choose_option(option);
                         self.apply_project_action(action);
+                    }
+                    (Command::Question(action), MenuTarget::Question { selected, .. }) => {
+                        self.run_question_action(action, selected);
                     }
                     (command, MenuTarget::Paper(target)) => self.execute_action(command, target),
                     _ => {}

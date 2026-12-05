@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tempfile::NamedTempFile;
 
+use super::questions::QuestionMutation;
 use crate::library::{Library, ReadingPosition, SaveOutcome, SavedPaper};
 use crate::paper::{Paper, PaperId};
 use crate::projects::{ProjectCommand, ProjectId, ProjectMemberships, Projects};
@@ -176,6 +177,24 @@ impl ResearchStore {
             on_saved(self.library.ensure_saved_locked(paper, position)?);
         }
         self.write_state(&state)?;
+
+        Ok(ProjectUpdate {
+            id,
+            projects: state.projects,
+        })
+    }
+
+    pub fn apply_question(
+        &self,
+        mutation: QuestionMutation<ProjectId>,
+    ) -> io::Result<ProjectUpdate> {
+        let _lock = self.library.lock_writes()?;
+        let mut state = self.read_and_recover()?;
+        let (id, changed) = state.projects.apply_question(&mutation)?;
+
+        if changed {
+            self.write_state(&state)?;
+        }
 
         Ok(ProjectUpdate {
             id,
