@@ -12,13 +12,15 @@ use ratatui::{
 use crate::{
     project_questions::QuestionState,
     projects::{ProjectId, Projects},
-    scrollbar::{ListRows, ListScroll, Scroll, clamp_selection},
+    scrollbar::{ListPosition, ListRows, ListScroll, Scroll, clamp_selection},
     taxonomy::Taxonomy,
     theme,
 };
 
 use super::{
-    input::move_list_selection, library::TITLE as SAVED_LABEL, text::truncate_with_suffix,
+    input::{is_list_navigation, move_list_selection},
+    library::TITLE as SAVED_LABEL,
+    text::truncate_with_suffix,
     view::below_header,
 };
 
@@ -124,7 +126,7 @@ pub(super) enum Action {
 pub(super) struct Origin {
     selected: Entry,
     following_open: bool,
-    top: usize,
+    top: ListPosition,
 }
 
 impl Sidebar {
@@ -155,7 +157,7 @@ impl Sidebar {
         Origin {
             selected: self.selected,
             following_open: self.following_open,
-            top: self.scroll.borrow().start(),
+            top: self.scroll.borrow().position(),
         }
     }
 
@@ -181,6 +183,14 @@ impl Sidebar {
         let entries = self.entries(favorites);
         let index = self.selection_index(&entries);
         self.selected = entries[index];
+        if is_list_navigation(key)
+            || matches!(
+                key,
+                KeyCode::Enter | KeyCode::Left | KeyCode::Right | KeyCode::Char('h' | 'l')
+            )
+        {
+            self.scroll.get_mut().reveal_selection();
+        }
 
         match key {
             KeyCode::Enter => return self.activate(self.selected, favorites),
@@ -232,6 +242,7 @@ impl Sidebar {
             .iter()
             .find(|hit| hit.bounds.contains(point))?;
 
+        self.scroll.get_mut().reveal_selection();
         if let Entry::Project(id) = entry
             && disclosure == Some(point)
         {
@@ -276,6 +287,9 @@ impl Sidebar {
     }
 
     pub(super) fn scroll_mouse(&mut self, mouse: MouseEvent, favorites: &[&'static str]) -> bool {
+        if self.scroll.get_mut().wheel(mouse) {
+            return true;
+        }
         match self.scroll.get_mut().mouse(mouse) {
             Some(Scroll::To(window)) => {
                 let entries = self.entries(favorites);
@@ -325,21 +339,41 @@ impl Sidebar {
                 .iter()
                 .map(|&entry| usize::from(row_height + heading(entry).map_or(0, |(_, rows)| rows))),
             content.height,
-        );
+        )
+        .with_clipped_records();
         let body = rows.body(content);
 
         let window = scroll.visible(&rows, Some(selected));
-        let mut y = body.y;
         for index in window.clone() {
             let entry = entries[index];
-            if let Some((label, rows)) = heading(entry) {
-                let top_gap = rows - GROUP_HEADING_ROWS;
-                let title = Rect::new(body.x, y + top_gap, body.width, 1);
-                frame.render_widget(Line::styled(label, theme::muted().bold()), title);
-                y += rows;
+            let (record_area, visible) = scroll.clip_record(&rows, body, window.start, index);
+            let section = heading(entry);
+            let heading_rows = section.map_or(0, |(_, rows)| usize::from(rows));
+            if let Some((label, rows)) = section {
+                let title_line = usize::from(rows - GROUP_HEADING_ROWS);
+                if visible.contains(&title_line) {
+                    let title = Rect::new(
+                        body.x,
+                        record_area.y + (title_line - visible.start) as u16,
+                        body.width,
+                        1,
+                    );
+                    frame.render_widget(Line::styled(label, theme::muted().bold()), title);
+                }
             }
 
-            let bounds = Rect::new(body.x, y, body.width, row_height);
+            if visible.end <= heading_rows {
+                continue;
+            }
+
+            let first_visible_line = visible.start.max(heading_rows);
+            let bounds = Rect::new(
+                body.x,
+                record_area.y + (first_visible_line - visible.start) as u16,
+                body.width,
+                (visible.end - first_visible_line) as u16,
+            );
+            let first_entry_line = first_visible_line - heading_rows;
             let active = match entry {
                 Entry::Project(id) => {
                     matches!(
@@ -355,34 +389,41 @@ impl Sidebar {
             let selected = index == selected && presentation.focused;
             let hovered = presentation.allow_hover
                 && self.pointer.is_some_and(|point| bounds.contains(point));
-            let mut lines = entry.lines(
+            let lines = entry.lines(
                 usize::from(bounds.width),
                 &presentation.counts,
                 self,
                 favorites,
                 secondary_style(selected),
             );
-            let disclosure = entry
-                .project_disclosure(self, usize::from(bounds.width))
-                .map(|glyph| (Position::new(bounds.right() - 1, bounds.y), glyph));
+            let disclosure = if first_entry_line == 0 {
+                entry
+                    .project_disclosure(self, usize::from(bounds.width))
+                    .map(|glyph| (Position::new(bounds.right() - 1, bounds.y), glyph))
+            } else {
+                None
+            };
             hits.push(Hit {
                 entry,
                 bounds,
                 disclosure: disclosure.map(|(point, _)| point),
             });
 
+            let mut visible_lines = lines
+                .into_iter()
+                .skip(first_entry_line)
+                .take(usize::from(bounds.height))
+                .collect::<Vec<_>>();
             if active {
-                draw_active_markers(frame, &mut lines[..usize::from(row_height)], bounds, area.x);
+                draw_active_markers(frame, &mut visible_lines, bounds, area.x);
             }
 
             let style = entry_style(selected, active, hovered);
-            frame.render_widget(Paragraph::new(Vec::from(lines)).style(style), bounds);
+            frame.render_widget(Paragraph::new(visible_lines).style(style), bounds);
             if let Some((point, glyph)) = disclosure {
                 let control = Rect::new(point.x, point.y, 1, 1);
                 frame.render_widget(Line::styled(glyph, style), control);
             }
-
-            y = bounds.bottom();
         }
 
         // Herdr keeps the navigation thumb thin, even while the sidebar has focus.
@@ -773,6 +814,60 @@ mod tests {
             }
             previous_columns = Some(columns);
         }
+    }
+
+    #[test]
+    fn wheel_clipped_project_subtitle_opens_papers_without_toggling_disclosure() {
+        use crossterm::event::{KeyModifiers, MouseEventKind};
+
+        let mut projects = Projects::default();
+        let project = projects.create("Observational data").unwrap();
+        projects.create("Zeta").unwrap();
+        let entry = Entry::Project(project);
+        let mut sidebar = Sidebar {
+            expanded_projects: HashSet::from([project]),
+            ..Sidebar::default()
+        };
+        sidebar.update_projects(&projects);
+
+        let width = 24;
+        let height = 7;
+        draw(&sidebar, width, height, &[]);
+        let first_row = bounds(&sidebar, Entry::Leaf(Destination::Saved));
+        let project_index = sidebar
+            .entries(&[])
+            .iter()
+            .position(|&candidate| candidate == entry)
+            .unwrap();
+        let steps = project_index * usize::from(DESTINATION_ROWS) + 1;
+        let wheel = MouseEvent {
+            kind: MouseEventKind::ScrollDown,
+            column: first_row.x,
+            row: first_row.y,
+            modifiers: KeyModifiers::NONE,
+        };
+        for _ in 0..steps {
+            assert!(sidebar.scroll_mouse(wheel, &[]));
+            draw(&sidebar, width, height, &[]);
+        }
+
+        assert!(sidebar.saved_selected());
+        let hit = *sidebar
+            .hits
+            .get_mut()
+            .iter()
+            .find(|hit| hit.entry == entry)
+            .unwrap();
+        assert_eq!(hit.bounds.y, first_row.y);
+        assert_eq!(hit.bounds.height, 1);
+        assert!(hit.disclosure.is_none());
+
+        let subtitle = Position::new(hit.bounds.right() - 1, hit.bounds.y);
+        assert!(matches!(
+            sidebar.click(subtitle, &[]),
+            Some(Action::Navigate(Destination::ProjectPapers(id))) if id == project
+        ));
+        assert!(sidebar.expanded_projects.contains(&project));
     }
 
     #[test]

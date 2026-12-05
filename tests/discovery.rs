@@ -1931,6 +1931,11 @@ fn browse_mouse_activates_subjects_and_navigates_to_saved_in_one_click() {
             "Ana Example",
             MouseEventKind::ScrollDown,
         ));
+        assert_eq!(
+            workspace.selected_paper().unwrap().id.to_string(),
+            "2501.01234v3"
+        );
+        press(&mut workspace, KeyCode::Down);
         let selected = workspace.selected_paper().unwrap().id.clone();
         assert_eq!(selected.to_string(), "astro-ph/9901234v2");
 
@@ -1964,7 +1969,7 @@ fn browse_mouse_activates_subjects_and_navigates_to_saved_in_one_click() {
 }
 
 #[test]
-fn blank_rows_after_scrolling_mixed_height_records_ignore_pointer_input() {
+fn separators_scroll_the_viewport_but_do_not_select_a_paper() {
     let mut workspace = Workspace::default();
     let request = browse_galaxies(&mut workspace);
     complete_numbered_results(&mut workspace, request, 8, 3);
@@ -1988,7 +1993,7 @@ fn blank_rows_after_scrolling_mixed_height_records_ignore_pointer_input() {
     let blank = Position::new(authors.x, authors.y + 1);
     assert_eq!(buffer[blank].symbol(), " ");
     assert!(!send_mouse(&mut workspace, buffer.area, blank, LEFT_CLICK));
-    assert!(!send_mouse(
+    assert!(send_mouse(
         &mut workspace,
         buffer.area,
         blank,
@@ -2051,20 +2056,23 @@ fn compact_picker_selects_a_scrolled_paper_before_enter_opens_it() {
     let request = browse_galaxies(&mut workspace);
     complete_numbered_results(&mut workspace, request, COUNT, COUNT);
 
-    press(&mut workspace, KeyCode::End);
     let mut terminal = Terminal::new(TestBackend::new(55, 15)).unwrap();
-    mouse_at(
-        &mut workspace,
-        &mut terminal,
-        "Author 18",
-        MouseEventKind::ScrollUp,
-    );
+    let first = find_label_after_draw(&workspace, &mut terminal, "Author 1");
+    let area = terminal.backend().buffer().area;
+    for _ in 0..100 {
+        assert!(send_mouse(
+            &mut workspace,
+            area,
+            first,
+            MouseEventKind::ScrollDown
+        ));
+    }
     assert!(
         workspace
             .selected_paper()
             .unwrap()
             .title
-            .starts_with("Paper 17")
+            .starts_with("Paper 1 ")
     );
 
     mouse_at(&mut workspace, &mut terminal, "Author 18", LEFT_CLICK);
@@ -3079,8 +3087,15 @@ fn discover_star_click_and_wheel_keep_wrapped_subject_hit_targets_separate() {
         MouseEventKind::ScrollDown
     ));
     assert!(workspace.take_discovery_update().is_none());
-    let selected = find_label_after_draw(&workspace, &mut terminal, "Artificial");
-    assert_eq!(terminal.backend().buffer()[selected].bg, theme::SELECTION);
+    terminal.draw(|frame| workspace.draw(frame)).unwrap();
+    assert!(send_mouse(
+        &mut workspace,
+        terminal.backend().buffer().area,
+        outline,
+        MouseEventKind::ScrollUp
+    ));
+    let unselected = find_label_after_draw(&workspace, &mut terminal, "Artificial");
+    assert_ne!(terminal.backend().buffer()[unselected].bg, theme::SELECTION);
 
     assert!(send_mouse(
         &mut workspace,
@@ -3419,6 +3434,101 @@ fn discover_papers_show_a_track_only_when_the_rendered_rows_overflow() {
 }
 
 #[test]
+fn wheel_scrolls_wrapped_results_without_changing_the_selected_paper() {
+    let mut workspace = Workspace::default();
+    let request = browse_galaxies(&mut workspace);
+    complete_numbered_results(&mut workspace, request, 26, 22);
+    let selected = workspace.selected_paper().unwrap().id.clone();
+    let mut terminal = Terminal::new(TestBackend::new(54, 18)).unwrap();
+    let (top, _) = scrollbar_endpoints(&workspace, &mut terminal);
+    let area = terminal.backend().buffer().area;
+    let first = terminal.backend().to_string();
+
+    assert!(send_mouse(
+        &mut workspace,
+        area,
+        top,
+        MouseEventKind::ScrollDown
+    ));
+    terminal.draw(|frame| workspace.draw(frame)).unwrap();
+    assert_ne!(terminal.backend().to_string(), first);
+    assert_eq!(workspace.selected_paper().unwrap().id, selected);
+
+    for _ in 0..20 {
+        assert!(send_mouse(
+            &mut workspace,
+            area,
+            top,
+            MouseEventKind::ScrollDown
+        ));
+        terminal.draw(|frame| workspace.draw(frame)).unwrap();
+    }
+    let scrolled = terminal.backend().to_string();
+    assert!(!scrolled.contains("❯ Paper 1 "), "{scrolled}");
+    assert_eq!(workspace.selected_paper().unwrap().id, selected);
+    assert!(workspace.take_discovery_update().is_none());
+    assert!(workspace.active_document().is_none());
+
+    terminal.draw(|frame| workspace.draw(frame)).unwrap();
+    assert_eq!(terminal.backend().to_string(), scrolled);
+
+    press(&mut workspace, KeyCode::Char('j'));
+    terminal.draw(|frame| workspace.draw(frame)).unwrap();
+    let revealed = terminal.backend().to_string();
+    assert!(revealed.contains("❯ Paper 2 "), "{revealed}");
+    assert_ne!(workspace.selected_paper().unwrap().id, selected);
+}
+
+#[test]
+fn wheeling_the_subjects_leaves_keyboard_focus_on_the_papers() {
+    let mut workspace = Workspace::default();
+    let request = browse_galaxies(&mut workspace);
+    complete_numbered_results(&mut workspace, request, 25, 12);
+
+    press(&mut workspace, KeyCode::Tab);
+    press(&mut workspace, KeyCode::Char('f'));
+    type_text(&mut workspace, "Science");
+    press(&mut workspace, KeyCode::Enter);
+    press(&mut workspace, KeyCode::Tab);
+
+    let mut terminal = Terminal::new(TestBackend::new(132, 24)).unwrap();
+    terminal.draw(|frame| workspace.draw(frame)).unwrap();
+    let buffer = terminal.backend().buffer();
+    let subjects = find_label(buffer, "Subjects");
+    let papers = find_label(buffer, "Papers");
+    let track = buffer
+        .area
+        .positions()
+        .find(|&point| point.x > subjects.x && point.x < papers.x && buffer[point].symbol() == "▕")
+        .unwrap();
+    let area = buffer.area;
+    let selected = workspace.selected_paper().unwrap().id.clone();
+    let before = terminal.backend().to_string();
+
+    for _ in 0..12 {
+        assert!(send_mouse(
+            &mut workspace,
+            area,
+            track,
+            MouseEventKind::ScrollDown
+        ));
+    }
+    terminal.draw(|frame| workspace.draw(frame)).unwrap();
+    assert_ne!(terminal.backend().to_string(), before);
+    assert_eq!(workspace.selected_paper().unwrap().id, selected);
+    assert!(workspace.take_discovery_update().is_none());
+
+    press(&mut workspace, KeyCode::Char('j'));
+    assert!(
+        workspace
+            .selected_paper()
+            .unwrap()
+            .title
+            .starts_with("Paper 2 ")
+    );
+}
+
+#[test]
 fn wrapped_paper_scrollbar_clicks_drags_and_scrolls_without_opening_a_pdf() {
     let mut workspace = Workspace::default();
     let request = browse_galaxies(&mut workspace);
@@ -3467,10 +3577,7 @@ fn wrapped_paper_scrollbar_clicks_drags_and_scrolls_without_opening_a_pdf() {
         MouseEventKind::ScrollDown
     ));
     let next = workspace.selected_paper().unwrap().id.to_string();
-    assert!(
-        next > previous,
-        "Expected to advance from {previous} to {next}"
-    );
+    assert_eq!(next, previous);
     press(&mut workspace, KeyCode::End);
     let (_, bottom) = scrollbar_endpoints(&workspace, &mut terminal);
     assert_eq!(terminal.backend().buffer()[bottom].symbol(), "▐");

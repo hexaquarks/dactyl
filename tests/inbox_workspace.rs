@@ -17,6 +17,91 @@ use ratatui::{Terminal, backend::TestBackend};
 use time::{Duration as Span, OffsetDateTime};
 
 #[test]
+fn inbox_wheel_keeps_an_offscreen_selection_and_clicks_the_visible_paper() {
+    let profile = tempfile::tempdir().unwrap();
+    let library = profile.path().join("library");
+    let pdf = profile.path().join("pdf");
+    let store = InboxStore::new(&library);
+    let now = OffsetDateTime::now_utc();
+    let papers = (1..=16)
+        .map(|index| {
+            let mut paper = sample_paper();
+            paper.id = PaperId::new(format!("2501.{index:05}"), 1.try_into().unwrap());
+            paper.title = format!("Inbox fixture {index:02}");
+            paper.published_at = Some(now - Span::minutes(index));
+            paper
+        })
+        .collect();
+    write_followed_subjects(&library);
+    store
+        .update(|state| {
+            state.follow("astro-ph.GA", now - Span::days(1));
+            let request = state.refresh_request("astro-ph.GA", now).unwrap();
+            state.apply(
+                CoverageCompletion {
+                    request,
+                    result: CoverageResult::Complete(papers),
+                },
+                now,
+            )
+        })
+        .unwrap();
+
+    let mut workspace = Workspace::with_profile(library, pdf.clone()).unwrap();
+    open_inbox(&mut workspace);
+    let (width, height) = (62, 13);
+    wait(&mut workspace, |workspace| {
+        render(workspace, width, height).contains("❯ NEW   Inbox fixture 01")
+    });
+
+    let point = mouse_at_label(
+        &mut workspace,
+        width,
+        height,
+        "Inbox fixture 01",
+        MouseEventKind::ScrollDown,
+    );
+    let moved = render(&workspace, width, height);
+    assert!(!moved.contains("❯ NEW   Inbox fixture 02"), "{moved}");
+
+    press(&mut workspace, KeyCode::End, KeyModifiers::NONE);
+    let end = render(&workspace, width, height);
+    assert!(end.contains("❯ NEW   Inbox fixture 16"), "{end}");
+    let screen = ratatui::layout::Rect::new(0, 0, width, height);
+    let scroll = |workspace: &mut Workspace, kind| {
+        for _ in 0..60 {
+            assert!(workspace.handle_mouse(
+                MouseEvent {
+                    kind,
+                    column: point.x,
+                    row: point.y,
+                    modifiers: KeyModifiers::NONE,
+                },
+                screen,
+            ));
+        }
+    };
+    scroll(&mut workspace, MouseEventKind::ScrollUp);
+    let top = render(&workspace, width, height);
+    assert!(top.contains("Inbox fixture 01"), "{top}");
+    assert!(!top.contains("Inbox fixture 16"), "{top}");
+
+    press(&mut workspace, KeyCode::Char('m'), KeyModifiers::NONE);
+    wait(&mut workspace, |_| {
+        store.load().unwrap().events()["2501.00016"].is_read()
+    });
+    press(&mut workspace, KeyCode::Char('k'), KeyModifiers::NONE);
+    let revealed = render(&workspace, width, height);
+    assert!(revealed.contains("❯ NEW   Inbox fixture 15"), "{revealed}");
+
+    scroll(&mut workspace, MouseEventKind::ScrollDown);
+    click_label(&mut workspace, width, height, "Inbox fixture 16");
+    let clicked = render(&workspace, width, height);
+    assert!(clicked.contains("❯ Read  Inbox fixture 16"), "{clicked}");
+    assert!(!pdf.exists());
+}
+
+#[test]
 fn inbox_keeps_a_selected_paper_through_refresh_and_toggles_read_independently() {
     let profile = tempfile::tempdir().unwrap();
     let library = profile.path().join("library");
@@ -897,6 +982,22 @@ fn next_request(workspace: &mut Workspace) -> CoverageRequest {
 }
 
 fn click_label(workspace: &mut Workspace, width: u16, height: u16, label: &str) {
+    mouse_at_label(
+        workspace,
+        width,
+        height,
+        label,
+        MouseEventKind::Down(MouseButton::Left),
+    );
+}
+
+fn mouse_at_label(
+    workspace: &mut Workspace,
+    width: u16,
+    height: u16,
+    label: &str,
+    kind: MouseEventKind,
+) -> ratatui::layout::Position {
     let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
     terminal.draw(|frame| workspace.draw(frame)).unwrap();
     let buffer = terminal.backend().buffer();
@@ -917,13 +1018,14 @@ fn click_label(workspace: &mut Workspace, width: u16, height: u16, label: &str) 
 
     assert!(workspace.handle_mouse(
         MouseEvent {
-            kind: MouseEventKind::Down(MouseButton::Left),
+            kind,
             column: point.x,
             row: point.y,
             modifiers: KeyModifiers::NONE,
         },
         buffer.area
     ));
+    point
 }
 
 fn sample_paper() -> Paper {

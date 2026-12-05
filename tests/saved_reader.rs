@@ -173,9 +173,11 @@ fn search_preview_scrolls_with_the_mouse_and_cancel_restores_the_old_viewport() 
 
     press(&mut workspace, KeyCode::Char('/'));
     assert!(workspace.handle_paste("fixture".into()));
-    render_at(&workspace, screen.width, screen.height);
-    mouse(&mut workspace, screen, initial, MouseEventKind::ScrollDown);
-    assert_selected(&workspace, screen, "Fixture paper 02");
+    let before = dashboard_label(&workspace, screen, "Fixture paper 01");
+    mouse(&mut workspace, screen, before, MouseEventKind::ScrollDown);
+    let shifted = dashboard_label(&workspace, screen, "Fixture paper 01");
+    assert_eq!(shifted.y + 1, before.y);
+    assert_selected(&workspace, screen, "Fixture paper 01");
     assert!(workspace.accepts_paste());
 
     let track = label_in(&workspace, screen, screen, "▕");
@@ -1299,7 +1301,7 @@ fn resized_dashboard_click_uses_the_scrolled_paper_rows() {
 }
 
 #[test]
-fn dashboard_scrollbar_drag_moves_the_viewport_and_wheel_keeps_selection_visible() {
+fn dashboard_scrollbar_drag_and_wheel_use_the_drawn_viewport() {
     let profile = TestProfile::new();
     let titles = [
         "Atlas",
@@ -1335,6 +1337,8 @@ fn dashboard_scrollbar_drag_moves_the_viewport_and_wheel_keeps_selection_visible
     );
     let paper = dashboard_label(&workspace, wide, "Distant stars");
     mouse(&mut workspace, wide, paper, MouseEventKind::ScrollUp);
+    assert_selected(&workspace, wide, "Distant stars");
+    press(&mut workspace, KeyCode::Char('k'));
     assert_selected(&workspace, wide, "Comet");
 }
 
@@ -1383,7 +1387,7 @@ fn following_scrollbar_accepts_track_click_drag_wheel_and_resize() {
     );
     let artificial = label_in(&workspace, taller, sidebar, "Artificial");
 
-    for _ in 0..3 {
+    for _ in 0..16 {
         mouse(
             &mut workspace,
             taller,
@@ -1391,7 +1395,15 @@ fn following_scrollbar_accepts_track_click_drag_wheel_and_resize() {
             MouseEventKind::ScrollDown,
         );
     }
-    click(&mut workspace, taller, artificial);
+    let scrolled = render_at(&workspace, taller.width, taller.height);
+    assert!(!scrolled.contains("Artificial"), "{scrolled}");
+    assert!(workspace.take_discovery_update().is_none());
+
+    for _ in 0..16 {
+        mouse(&mut workspace, taller, artificial, MouseEventKind::ScrollUp);
+    }
+    let visible = label_in(&workspace, taller, sidebar, "Artificial");
+    click(&mut workspace, taller, visible);
     let query = workspace.take_discovery_update().unwrap().query.unwrap();
     assert_eq!(
         query.parameters()[0],

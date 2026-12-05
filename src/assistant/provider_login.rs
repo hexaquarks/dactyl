@@ -210,6 +210,9 @@ impl ProviderDialog {
         settings: &ProviderSettings,
         runtime: &Runtime,
     ) -> bool {
+        if self.scroll.get_mut().wheel(mouse) {
+            return false;
+        }
         if let Some(update) = self.scroll.get_mut().mouse(mouse) {
             if let Scroll::To(window) = update {
                 self.selected = clamp_selection(self.selected, &window);
@@ -217,31 +220,29 @@ impl ProviderDialog {
             return false;
         }
 
-        match mouse.kind {
-            MouseEventKind::ScrollUp => self.advance(false),
-            MouseEventKind::ScrollDown => self.advance(true),
-            MouseEventKind::Down(MouseButton::Left) => {
-                let (_, body) = self.layout(screen);
-                let position = Position::new(mouse.column, mouse.row);
-                if self.step == Step::Message {
-                    return self.close_button(body).contains(position);
-                }
-
-                let area = self.choice_area(body);
-                if !area.contains(position) {
-                    return false;
-                }
-
-                let window = self.choice_window(area, self.choices().len());
-                let selection = window.start + usize::from(mouse.row - area.y);
-                if window.contains(&selection) {
-                    self.selected = selection;
-                    return self.activate(settings, runtime);
-                }
-            }
-            _ => {}
+        if mouse.kind != MouseEventKind::Down(MouseButton::Left) {
+            return false;
         }
-        false
+
+        let (_, body) = self.layout(screen);
+        let position = Position::new(mouse.column, mouse.row);
+        if self.step == Step::Message {
+            return self.close_button(body).contains(position);
+        }
+
+        let area = self.choice_area(body);
+        if !area.contains(position) {
+            return false;
+        }
+
+        let window = self.choice_window(area, self.choices().len());
+        let selection = window.start + usize::from(mouse.row - area.y);
+        if !window.contains(&selection) {
+            return false;
+        }
+
+        self.selected = selection;
+        self.activate(settings, runtime)
     }
 
     fn handle_key(
@@ -353,6 +354,7 @@ impl ProviderDialog {
     }
 
     fn advance(&mut self, down: bool) {
+        self.scroll.get_mut().reveal_selection();
         self.selected = if down {
             (self.selected + 1).min(self.choices().len().saturating_sub(1))
         } else {

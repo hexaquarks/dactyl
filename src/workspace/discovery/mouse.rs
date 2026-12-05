@@ -17,7 +17,6 @@ pub(super) enum Target {
     CategoryList(CategoryList),
     Star(usize),
     Choice(Pane, usize),
-    Scroll(Pane),
     Abstract,
     ShowAbstract,
     Findings,
@@ -68,9 +67,18 @@ impl HitAreas {
         let position = Position::new(mouse.column, mouse.row);
         match mouse.kind {
             MouseEventKind::Down(MouseButton::Left) => self.click(position),
-            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => self.scroll(position),
+            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
+                if self.abstract_body.contains(position) =>
+            {
+                Some(Target::Abstract)
+            }
             _ => None,
         }
+    }
+
+    pub(super) fn wheel(&mut self, mouse: MouseEvent, screen: Rect) -> bool {
+        self.screen == screen
+            && (self.categories.scroll.wheel(mouse) || self.papers.scroll.wheel(mouse))
     }
 
     pub(super) fn scrollbar(&mut self, mouse: MouseEvent, screen: Rect) -> Option<(Pane, Scroll)> {
@@ -162,18 +170,6 @@ impl HitAreas {
         None
     }
 
-    fn scroll(&self, position: Position) -> Option<Target> {
-        if self.abstract_body.contains(position) {
-            return Some(Target::Abstract);
-        }
-        self.panels()
-            .into_iter()
-            .find(|(_, panel)| {
-                panel.scroll.on_track(position) || panel.choice_at(position).is_some()
-            })
-            .map(|(pane, _)| Target::Scroll(pane))
-    }
-
     fn panels(&self) -> [(Pane, &Panel); 2] {
         [
             (Pane::Categories, &self.categories),
@@ -188,7 +184,7 @@ pub(super) struct Panel {
     pub(super) feed: Rect,
     pub(super) date: Rect,
     pub(super) scroll: ListScroll,
-    pub(super) choices: Vec<(Rect, usize)>,
+    pub(super) choices: Vec<ChoiceHit>,
     pub(super) items: Vec<usize>,
 }
 
@@ -203,8 +199,18 @@ impl Panel {
     }
 
     fn choice_at(&self, position: Position) -> Option<usize> {
-        choice_at(&self.choices, position)
+        self.choices
+            .iter()
+            .find(|hit| hit.area.contains(position))
+            .map(|hit| hit.index)
     }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct ChoiceHit {
+    pub(super) area: Rect,
+    pub(super) index: usize,
+    pub(super) first_line_visible: bool,
 }
 
 fn choice_at(choices: &[(Rect, usize)], position: Position) -> Option<usize> {

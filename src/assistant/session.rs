@@ -148,8 +148,8 @@ impl Assistant {
             (KeyCode::Right, KeyModifiers::NONE) => {
                 self.edit(|conversation| conversation.edit_or_cycle_level(true))
             }
-            (KeyCode::Up, KeyModifiers::NONE) => self.scroll(false),
-            (KeyCode::Down, KeyModifiers::NONE) => self.scroll(true),
+            (KeyCode::Up, KeyModifiers::NONE) => self.scroll_chat(false),
+            (KeyCode::Down, KeyModifiers::NONE) => self.scroll_chat(true),
             (KeyCode::Backspace, KeyModifiers::NONE) => self.edit(|conversation| {
                 conversation.delete_grapheme(false);
             }),
@@ -227,14 +227,13 @@ impl Assistant {
         }
     }
 
-    pub(crate) fn handle_command_mouse(&mut self, mouse: MouseEvent, chat: Rect) -> bool {
+    pub(crate) fn handle_command_mouse(&mut self, mouse: MouseEvent) -> bool {
         if self.is_pending() || !self.suggestions.open(self.command_draft()) {
             return false;
         }
 
         let draft = self.command_draft().to_owned();
-        self.suggestions
-            .mouse(mouse, chat, &draft, self.active_paper.is_none())
+        self.suggestions.mouse(mouse, &draft)
     }
 
     pub(crate) fn cancel_list_drag(&mut self) {
@@ -504,7 +503,7 @@ impl Assistant {
         self.suggestions = Suggestions::default();
     }
 
-    fn scroll(&mut self, down: bool) {
+    pub(crate) fn scroll_chat(&mut self, down: bool) {
         if let Some(pending) = &mut self.pending {
             pending.scrolled = true;
         }

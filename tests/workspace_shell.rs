@@ -1031,10 +1031,15 @@ fn mouse_focus_divider_and_browse_routing_follow_the_rendered_workspace() {
     assert_eq!(restored[(CHAT_LEFT + 6, 0)].symbol(), "┌");
 
     let (column, row) = label_location(&restored, "Saved papers");
-    // Wheel past Reading queue to Browse.
+    // This list fits in the sidebar, and the reader still owns focus.
     for _ in 0..2 {
         assert!(workspace.handle_mouse(click(MouseEventKind::ScrollDown, column, row), screen));
     }
+    assert_eq!(draw(&workspace, COLUMNS, ROWS), restored);
+
+    prefix(&mut workspace, 'r');
+    press(&mut workspace, KeyCode::Char('j'));
+    press(&mut workspace, KeyCode::Char('j'));
     press(&mut workspace, KeyCode::Enter);
     let destination = text(&draw(&workspace, COLUMNS, ROWS));
     assert!(destination.contains("Subjects"), "{destination}");

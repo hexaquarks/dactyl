@@ -227,7 +227,7 @@ fn manager_keeps_the_retry_control_and_wheel_moves_the_drawn_list() {
     ));
 
     let mut projects = Projects::default();
-    projects.create("Agent evaluations").unwrap();
+    let first = projects.create("Agent evaluations").unwrap();
     let second = projects.create("Replication").unwrap();
     ui.replace(projects);
     assert!(ui.can_add_to_project());
@@ -242,6 +242,8 @@ fn manager_keeps_the_retry_control_and_wheel_moves_the_drawn_list() {
         ..click(&screen, "Agent evaluations")
     };
     ui.mouse(wheel, &saved);
+    assert_eq!(ui.options()[0], ProjectOption::Rename(first));
+    ui.key(key(KeyCode::Char('j')), &saved);
     assert_eq!(ui.options()[0], ProjectOption::Rename(second));
 
     ui.choose_option(ProjectOption::Archive(second));

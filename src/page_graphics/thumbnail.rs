@@ -2,6 +2,7 @@ use std::{
     fs::{self, File},
     io::{self, BufReader},
     num::{NonZeroU32, NonZeroUsize},
+    ops::Range,
     path::Path,
     sync::atomic::AtomicBool,
     time::SystemTime,
@@ -222,10 +223,22 @@ impl Thumbnail {
     }
 
     pub(crate) fn draw(&mut self, frame: &mut Frame, bounds: Rect) {
+        self.draw_rows(frame, bounds, 0..bounds.height);
+    }
+
+    pub(crate) fn draw_rows(&mut self, frame: &mut Frame, bounds: Rect, rows: Range<u16>) {
+        // Center against the full thumbnail, then slice the prepared image at the list edge.
+        let image_top = (bounds.height - self.size.height) / 2;
+        let top = image_top.max(rows.start);
+        let bottom = (image_top + self.size.height).min(rows.end);
+        if top >= bottom {
+            return;
+        }
+
         let x = bounds.x + (bounds.width - self.size.width) / 2;
-        let y = bounds.y + (bounds.height - self.size.height) / 2;
-        let area = Rect::new(x, y, self.size.width, self.size.height);
-        self.page.draw(frame, area, 0, 0);
+        let y = bounds.y + top - rows.start;
+        let area = Rect::new(x, y, self.size.width, bottom - top);
+        self.page.draw(frame, area, top - image_top, 0);
     }
 
     pub(crate) fn uploaded_id(&self) -> Option<NonZeroU32> {

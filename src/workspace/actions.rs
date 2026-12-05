@@ -1,3 +1,5 @@
+use std::cell::RefCell;
+
 use crossterm::event::{Event, KeyCode, KeyEventKind, MouseButton, MouseEventKind};
 use ratatui::{
     Frame,
@@ -7,7 +9,11 @@ use ratatui::{
 };
 
 use super::{notebook::ReaderAction, questions::QuestionAction};
-use crate::{paper::Paper, theme};
+use crate::{
+    paper::Paper,
+    scrollbar::{ListRows, ListScroll, Scroll},
+    theme,
+};
 use uuid::Uuid;
 
 use super::{
@@ -104,6 +110,7 @@ pub(super) struct Menu {
     target: MenuTarget,
     commands: Vec<Command>,
     selected: usize,
+    scroll: RefCell<ListScroll>,
 }
 
 enum Outcome {
@@ -132,15 +139,13 @@ impl Menu {
         (area, inner)
     }
 
-    fn rows(&self, inner: Rect) -> (Rect, usize) {
+    fn list_area(&self, inner: Rect) -> Rect {
         let header = HEADER_ROWS.min(inner.height.saturating_sub(1));
-        let rows = Rect {
+        Rect {
             y: inner.y + header,
             height: inner.height - header,
             ..inner
-        };
-        let first = (self.selected + 1).saturating_sub(usize::from(rows.height));
-        (rows, first)
+        }
     }
 
     fn handle(&mut self, event: Event, screen: Rect) -> Option<Outcome> {
@@ -149,6 +154,7 @@ impl Menu {
                 KeyCode::Esc => return Some(Outcome::Cancel),
                 KeyCode::Enter => return Some(Outcome::Run(self.commands[self.selected])),
                 KeyCode::Up | KeyCode::Char('k') => {
+                    self.scroll.get_mut().reveal_selection();
                     if let Some(previous) = self.commands[..self.selected]
                         .iter()
                         .rposition(|command| command.enabled())
@@ -157,6 +163,7 @@ impl Menu {
                     }
                 }
                 KeyCode::Down | KeyCode::Char('j') => {
+                    self.scroll.get_mut().reveal_selection();
                     let next = self.selected + 1;
                     if let Some(offset) = self.commands[next..]
                         .iter()
@@ -167,12 +174,26 @@ impl Menu {
                 }
                 _ => {}
             },
-            Event::Mouse(mouse) if mouse.kind == MouseEventKind::Down(MouseButton::Left) => {
+            Event::Mouse(mouse) => {
                 let (_, inner) = self.layout(screen);
-                let (rows, first) = self.rows(inner);
-                if rows.contains(Position::new(mouse.column, mouse.row))
-                    && let Some(&command) =
-                        self.commands.get(first + usize::from(mouse.row - rows.y))
+                let area = self.list_area(inner);
+                let scroll = self.scroll.get_mut();
+                if scroll.wheel(mouse) {
+                    return None;
+                }
+                if let Some(update) = scroll.mouse(mouse) {
+                    if let Scroll::To(_) = update {
+                        scroll.keep_viewport();
+                    }
+                    return None;
+                }
+                let geometry = ListRows::single_lines(self.commands.len(), area.height);
+                let body = geometry.body(area);
+                if mouse.kind == MouseEventKind::Down(MouseButton::Left)
+                    && body.contains(Position::new(mouse.column, mouse.row))
+                    && let Some(&command) = self
+                        .commands
+                        .get(scroll.start() + usize::from(mouse.row - body.y))
                     && command.enabled()
                 {
                     return Some(Outcome::Run(command));
@@ -186,7 +207,11 @@ impl Menu {
 
     pub(super) fn draw(&self, frame: &mut Frame) {
         let (area, inner) = self.layout(frame.area());
-        let (rows, first) = self.rows(inner);
+        let list = self.list_area(inner);
+        let geometry = ListRows::single_lines(self.commands.len(), list.height);
+        let rows = geometry.body(list);
+        let mut scroll = self.scroll.borrow_mut();
+        let visible = scroll.visible(&geometry, Some(self.selected));
         frame.render_widget(Clear, area);
 
         let surface = Block::default().style(theme::dialog());
@@ -226,13 +251,8 @@ impl Menu {
             );
         }
 
-        for (row, command) in self
-            .commands
-            .iter()
-            .enumerate()
-            .skip(first)
-            .take(usize::from(rows.height))
-        {
+        for row in visible.clone() {
+            let command = self.commands[row];
             let selected = row == self.selected;
             let style = if selected {
                 theme::dialog().fg(theme::BACKGROUND).bg(theme::ACCENT)
@@ -249,12 +269,13 @@ impl Menu {
             frame.render_widget(
                 Paragraph::new(line).style(style),
                 Rect {
-                    y: rows.y + (row - first) as u16,
+                    y: rows.y + (row - visible.start) as u16,
                     height: 1,
                     ..rows
                 },
             );
         }
+        scroll.draw(frame, list, geometry, visible.start, true);
     }
 }
 
@@ -500,6 +521,7 @@ impl Workspace {
                 },
                 commands: actions.into_iter().map(Command::Question).collect(),
                 selected: 0,
+                scroll: RefCell::default(),
             });
             return;
         }
@@ -527,6 +549,7 @@ impl Workspace {
             target: MenuTarget::Paper(target),
             commands,
             selected,
+            scroll: RefCell::default(),
         });
         self.graphics.get_mut().set_occluded(true);
     }
@@ -549,6 +572,7 @@ impl Workspace {
             target: MenuTarget::Project(project.name().to_owned()),
             commands: options.into_iter().map(Command::Project).collect(),
             selected: 0,
+            scroll: RefCell::default(),
         });
     }
 

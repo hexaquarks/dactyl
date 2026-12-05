@@ -213,7 +213,9 @@ impl Workspace {
             return false;
         }
 
-        self.focus_pane(Focus::Content);
+        if !crate::scrollbar::is_wheel(mouse) {
+            self.focus_pane(Focus::Content);
+        }
         if self.destination == Destination::ManageProjects {
             let action = self.project_ui.mouse(mouse, self.dashboard.saved());
             self.apply_project_action(action);
@@ -229,8 +231,6 @@ impl Workspace {
         }
         match mouse.kind {
             MouseEventKind::Down(MouseButton::Left) => self.project_papers.browser.select_at(point),
-            MouseEventKind::ScrollUp => self.project_papers.browser.handle_key(KeyCode::Up),
-            MouseEventKind::ScrollDown => self.project_papers.browser.handle_key(KeyCode::Down),
             _ => return false,
         }
         true

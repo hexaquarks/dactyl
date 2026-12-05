@@ -4,6 +4,7 @@ use ratatui::layout::Rect;
 use crate::{
     arxiv::{CoverageCompletion, CoverageRequest},
     paper::Paper,
+    scrollbar::is_wheel,
     workspace::{Focus, Workspace, navigation::ReaderOrigin, sidebar::Destination},
 };
 
@@ -55,7 +56,7 @@ impl Workspace {
         content: Rect,
     ) -> bool {
         let (handled, command) = self.inbox.view.mouse(mouse, content);
-        if handled {
+        if handled && !is_wheel(mouse) {
             self.focus_pane(Focus::Content);
         }
         if let Some(command) = command {
