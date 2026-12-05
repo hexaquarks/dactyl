@@ -254,6 +254,9 @@ impl Capture {
                 let page = matches!(key.code, KeyCode::PageUp | KeyCode::PageDown);
                 self.move_body(forward, page);
             }
+            KeyCode::Char('j' | 'k') if key.modifiers.is_empty() => {
+                self.move_body(key.code == KeyCode::Char('j'), false);
+            }
             KeyCode::Char(' ') if key.kind == KeyEventKind::Press && self.button.is_none() => {
                 self.toggle_source();
             }

@@ -75,7 +75,7 @@ fn notebook_copies_the_chosen_answer_and_opens_its_exact_physical_pages() {
     wait_for_screen(&mut workspace, "How does it generalize?");
 
     start_notebook_capture(&mut workspace);
-    press(&mut workspace, KeyCode::Up, KeyModifiers::NONE);
+    press(&mut workspace, KeyCode::Char('k'), KeyModifiers::NONE);
     append_answer(&mut workspace);
     wait_for_screen(&mut workspace, "Open notebook");
     assert_eq!(workspace.active_document().unwrap().2.page, 12);

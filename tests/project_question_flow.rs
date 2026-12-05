@@ -168,6 +168,30 @@ fn same_edition_browse_detour_keeps_the_notebook_source_picker() {
 }
 
 #[test]
+fn following_a_link_from_edit_preview_cannot_restore_stale_editable_text() {
+    let fixture = Fixture::new();
+    fixture.write_notebook("[Budget result](dactyl://arxiv/2610.90001/v1?p=2)");
+    let mut workspace = fixture.workspace();
+    open_notebook(&mut workspace);
+    wait_for_text(&mut workspace, "Budget result");
+    key(&mut workspace, KeyCode::Char('e'));
+    prefix(&mut workspace, 'v');
+    click(&mut workspace, "Budget result");
+    wait_for_page(&mut workspace, 2);
+
+    let external = "A newer finding was added while the source was open.";
+    fixture.write_notebook(external);
+    key(&mut workspace, KeyCode::Esc);
+    wait_for_text(&mut workspace, external);
+    key(&mut workspace, KeyCode::Esc);
+    wait_for_text(&mut workspace, "Agent evaluations / Papers");
+    assert_eq!(
+        fs::read_to_string(fixture.notebook_path()).unwrap(),
+        external
+    );
+}
+
+#[test]
 fn another_project_notebook_does_not_replace_the_sources_return_document() {
     let fixture = Fixture::new();
     fixture.write_notebook("[Budget result](dactyl://arxiv/2610.90001/v1?p=2)");
@@ -203,6 +227,51 @@ fn another_project_notebook_does_not_replace_the_sources_return_document() {
         "{notebook}"
     );
     assert!(!notebook.contains("Notes on a replication."), "{notebook}");
+}
+
+#[test]
+fn opening_the_same_notebook_after_appending_returns_to_its_existing_view() {
+    let fixture = Fixture::new();
+    let mut workspace = append_from_notebook_source(&fixture);
+    prefix(&mut workspace, 'o');
+    wait_for_text(&mut workspace, "2610.90001v1  p. 2");
+
+    key(&mut workspace, KeyCode::Esc);
+    wait_for_text(&mut workspace, "Notes on a replication.");
+    key(&mut workspace, KeyCode::Esc);
+    wait_for_text(&mut workspace, "Agent evaluations / Papers");
+    assert!(workspace.active_document().is_none());
+}
+
+#[test]
+fn opening_the_appended_source_notebook_closes_the_shortcut_browse_visit() {
+    let fixture = Fixture::new();
+    let mut workspace = append_from_notebook_source(&fixture);
+    prefix(&mut workspace, 'n');
+    wait_for_text(&mut workspace, "Subjects");
+
+    prefix(&mut workspace, 'o');
+    wait_for_text(&mut workspace, "2610.90001v1  p. 2");
+    key(&mut workspace, KeyCode::Esc);
+    wait_for_text(&mut workspace, "Notes on a replication.");
+}
+
+fn append_from_notebook_source(fixture: &Fixture) -> Workspace {
+    fixture.write_notebook("[Budget result](dactyl://arxiv/2610.90001/v1?p=2)");
+    let mut workspace = fixture.workspace();
+    open_notebook(&mut workspace);
+    wait_for_text(&mut workspace, "Budget result");
+    key(&mut workspace, KeyCode::Char('g'));
+    wait_for_text(&mut workspace, "2610.90001v1  p. 2");
+    key(&mut workspace, KeyCode::Enter);
+    wait_for_page(&mut workspace, 2);
+
+    start_notebook_excerpt(&mut workspace);
+    key(&mut workspace, KeyCode::Enter);
+    wait_for_text(&mut workspace, "To Agent evaluations");
+    click(&mut workspace, "Append");
+    wait_for_text(&mut workspace, "Open notebook");
+    workspace
 }
 
 #[test]

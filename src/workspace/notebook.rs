@@ -179,7 +179,8 @@ impl Notebook {
     }
 
     pub(super) fn suspend(&mut self) -> Document {
-        self.visible = false;
+        // Returning reloads the saved text. Close a clean editor so it cannot retain old bytes.
+        self.close();
         self.document
             .take()
             .expect("the notebook opened the source")

@@ -219,7 +219,8 @@ impl Workspace {
             || self
                 .reader_origin
                 .as_ref()
-                .is_some_and(ReaderOrigin::is_notebook_source)
+                .and_then(ReaderOrigin::notebook_source)
+                .is_some()
         {
             return;
         }

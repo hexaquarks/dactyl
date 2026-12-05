@@ -52,8 +52,12 @@ impl Workspace {
     }
 
     pub(super) fn open_appended_notebook(&mut self) {
-        if let Some(target) = &self.notebook.appended {
-            self.show_project_notebook(target.id, true);
+        let Some(project) = self.notebook.appended.as_ref().map(|target| target.id) else {
+            return;
+        };
+
+        if !self.return_to_citing_notebook(project) {
+            self.show_project_notebook(project, true);
         }
     }
 
@@ -170,7 +174,7 @@ impl Workspace {
             });
         } else if self.prepare_paper_change() {
             let origin = self.leave_notebook_for_source(project);
-            self.start_reader(paper, origin);
+            self.start_reader(paper.with_exact_pdf_url(), origin);
         }
     }
 
@@ -219,10 +223,51 @@ mod tests {
     use tempfile::TempDir;
     use time::OffsetDateTime;
 
+    use crate::library::{Library, ReadingPosition};
     use crate::projects::ProjectCommand;
     use crate::workspace::research::ResearchStore;
 
     use super::*;
+
+    #[test]
+    fn paper_only_link_opens_the_exact_edition_when_saved_metadata_names_a_revision() {
+        let profile = TempDir::new().unwrap();
+        let library = profile.path().join("library");
+        let cache = profile.path().join("pdf");
+        let project = ResearchStore::new(library.clone())
+            .apply_project(ProjectCommand::Create {
+                name: "Edition fixture".into(),
+                papers: Vec::new(),
+            })
+            .unwrap()
+            .id;
+        let source = SourceLink::parse_destination("dactyl://arxiv/2610.90002/v1").unwrap();
+        let mut paper = arxiv_paper(source.paper_id());
+        paper.pdf_url = "https://example.org/pdf/2610.90002v2".into();
+        Library::new(library.clone())
+            .save(paper, ReadingPosition::default())
+            .unwrap();
+
+        fs::create_dir(&cache).unwrap();
+        fs::write(
+            cache.join("2610.90002v1.pdf"),
+            include_bytes!("../../tests/fixtures/physical-pages.pdf"),
+        )
+        .unwrap();
+        let mut workspace = Workspace::with_profile(library, cache).unwrap();
+        poll_until(&mut workspace, |workspace| {
+            workspace.notebook_target(project).is_some()
+                && workspace.notebook_paper(source.paper_id()).is_some()
+        });
+        workspace.show_project_notebook(project, false);
+        poll_until(&mut workspace, |workspace| {
+            workspace.notebook.ready_to_leave()
+        });
+
+        workspace.open_notebook_source(source);
+        let paper = &workspace.reader.as_ref().unwrap().paper;
+        assert_eq!(paper.pdf_url, "https://arxiv.org/pdf/2610.90002v1");
+    }
 
     #[test]
     fn escape_can_leave_a_notebook_before_its_initial_load_completes() {

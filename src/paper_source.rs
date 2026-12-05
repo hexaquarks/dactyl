@@ -1,6 +1,5 @@
 use std::{fmt, io, num::NonZeroUsize};
 
-use reqwest::Url;
 use serde::{Deserialize, Serialize};
 
 use crate::paper::{Paper, PaperId};
@@ -28,19 +27,7 @@ impl PaperSource {
 
     /// Use this snapshot when scheduling a load through the reader's PDF worker.
     pub fn opening_paper(&self) -> Paper {
-        let mut paper = self.paper.clone();
-        let exact_path = paper.id.pdf_path();
-        let pinned = Url::parse(&paper.pdf_url)
-            .ok()
-            .map(|url| paper.id.pin_arxiv_pdf_url(url))
-            .filter(|url| paper.id.matches_pdf_url(url));
-
-        // Old metadata may carry a stale or unusable URL. The edition still supplies an exact URL.
-        paper.pdf_url = pinned
-            .map(String::from)
-            .unwrap_or_else(|| format!("https://arxiv.org{exact_path}"));
-
-        paper
+        self.paper.clone().with_exact_pdf_url()
     }
 
     /// Open with the shared cache on a worker thread. Library membership is irrelevant to the load.

@@ -74,16 +74,25 @@ struct PaneOrigin {
 }
 
 impl ReaderOrigin {
-    pub(super) fn is_notebook_source(&self) -> bool {
+    pub(super) fn notebook_source(&self) -> Option<&NotebookSourceOrigin> {
         match self {
-            Self::ProjectNotebook(_) => true,
-            Self::Browse(origin) => {
-                matches!(
-                    origin.reopened_reader,
-                    Some(ReopenedReader::ProjectNotebook(_))
-                )
-            }
-            _ => false,
+            Self::ProjectNotebook(origin) => Some(origin),
+            Self::Browse(origin) => match &origin.reopened_reader {
+                Some(ReopenedReader::ProjectNotebook(origin)) => Some(origin),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    fn into_notebook_source(self) -> Option<Box<NotebookSourceOrigin>> {
+        match self {
+            Self::ProjectNotebook(origin) => Some(origin),
+            Self::Browse(origin) => match origin.reopened_reader {
+                Some(ReopenedReader::ProjectNotebook(origin)) => Some(origin),
+                _ => None,
+            },
+            _ => None,
         }
     }
 
@@ -386,12 +395,7 @@ impl Workspace {
                 self.restore_browse(*origin);
             }
             Some(ReaderOrigin::ProjectQuestions(id)) => self.show_question_project(id),
-            Some(ReaderOrigin::ProjectNotebook(origin)) => {
-                self.destination = Destination::ProjectNotebook(origin.project);
-                self.notebook_origin = origin.behind;
-                self.notebook.resume(origin.document);
-                self.focus_pane(Focus::Content);
-            }
+            Some(ReaderOrigin::ProjectNotebook(origin)) => self.restore_notebook_source(*origin),
             Some(ReaderOrigin::ProjectPapers(id)) => {
                 self.destination = Destination::ProjectPapers(id);
                 self.focus_pane(Focus::Content);
@@ -450,6 +454,38 @@ impl Workspace {
             document,
             behind: self.notebook_origin.take(),
         }))
+    }
+
+    pub(super) fn return_to_citing_notebook(&mut self, project: ProjectId) -> bool {
+        let source = self
+            .reader_origin
+            .as_ref()
+            .and_then(ReaderOrigin::notebook_source);
+        if !source.is_some_and(|source| source.project == project) {
+            return false;
+        }
+        if !self.prepare_paper_change() {
+            return true;
+        }
+
+        self.dismiss_browse();
+        // The notebook is already behind this reader. Reuse it when the reader appends to it.
+        let origin = self
+            .reader_origin
+            .take()
+            .and_then(ReaderOrigin::into_notebook_source)
+            .expect("the cited notebook matches the capture destination");
+        self.reset_reader();
+        self.restore_notebook_source(*origin);
+        true
+    }
+
+    fn restore_notebook_source(&mut self, origin: NotebookSourceOrigin) {
+        self.destination = Destination::ProjectNotebook(origin.project);
+        self.notebook_origin = origin.behind;
+        self.notebook.appended = None;
+        self.notebook.resume(origin.document);
+        self.focus_pane(Focus::Content);
     }
 
     fn restore_browse(&mut self, origin: BrowseOrigin) {
