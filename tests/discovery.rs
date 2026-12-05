@@ -53,7 +53,7 @@ fn findings_are_explicit_and_preserve_the_selected_paper() {
     let finding = "The sample revealed a second galaxy population.";
     request.finish(Ok(finding_answer(finding, vec![]))).unwrap();
 
-    let screen = wait_for_finding(&mut workspace, finding);
+    let screen = wait_for_discovery_text(&mut workspace, finding);
     assert!(screen.contains("Abstract only"), "{screen}");
     assert!(!screen.contains("[PDF p."), "{screen}");
     assert_eq!(workspace.selected_paper().unwrap().id, paper_id);
@@ -77,13 +77,13 @@ fn a_late_stop_click_cannot_restart_findings() {
     press(&mut workspace, KeyCode::Char('i'));
     let request = requests.recv_timeout(PDF_FIXTURE_TIMEOUT).unwrap();
     let mut terminal = Terminal::new(TestBackend::new(120, 32)).unwrap();
-    let stop = find_label_after_draw(&workspace, &mut terminal, "Stop [Esc]");
+    let stop = find_label_after_draw(&workspace, &mut terminal, "Stop");
     let screen = terminal.backend().buffer().area;
 
     request
         .finish(Ok(finding_answer("Answer completed.", vec![])))
         .unwrap();
-    wait_for_finding(&mut workspace, "Answer completed.");
+    wait_for_discovery_text(&mut workspace, "Answer completed.");
     assert!(send_mouse(&mut workspace, screen, stop, LEFT_CLICK));
     assert!(requests.recv_timeout(UNEXPECTED_REQUEST_WAIT).is_err());
     assert_eq!(
@@ -102,7 +102,7 @@ fn findings_click_uses_cached_physical_pages_without_touching_reader_chat() {
     let (mut workspace, requests) = findings_workspace(workspace);
     let paper_id = workspace.selected_paper().unwrap().id.clone();
     press(&mut workspace, KeyCode::Enter);
-    wait_for_finding(&mut workspace, "Page 1 / 3");
+    wait_for_discovery_text(&mut workspace, "Page 1 / 3");
     assert_eq!(
         workspace.handle_key(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::CONTROL)),
         ControlFlow::Continue(())
@@ -129,7 +129,7 @@ fn findings_click_uses_cached_physical_pages_without_touching_reader_chat() {
     request
         .finish(Ok(finding_answer(finding, vec![3])))
         .unwrap();
-    let screen = wait_for_finding(&mut workspace, "[PDF p. 3]");
+    let screen = wait_for_discovery_text(&mut workspace, "[PDF p. 3]");
     assert!(screen.contains("Full paper (PDF excerpts)"), "{screen}");
     assert!(screen.contains(finding), "{screen}");
 
@@ -153,7 +153,7 @@ fn switching_papers_and_stopping_findings_drop_in_flight_replies() {
     press(&mut workspace, KeyCode::Char('i'));
     let first = requests.recv_timeout(PDF_FIXTURE_TIMEOUT).unwrap();
     first.push(r#"{"passages":[{"text":"Old findings body"#);
-    wait_for_finding(&mut workspace, "Old findings body");
+    wait_for_discovery_text(&mut workspace, "Old findings body");
 
     press(&mut workspace, KeyCode::Down);
     let screen = render(&workspace, 120, 32);
@@ -166,14 +166,9 @@ fn switching_papers_and_stopping_findings_drop_in_flight_replies() {
     let second = requests.recv_timeout(PDF_FIXTURE_TIMEOUT).unwrap();
     assert_eq!(second.input["paper_version"], "astro-ph/9901234v2");
     let mut terminal = Terminal::new(TestBackend::new(55, 18)).unwrap();
-    assert!(mouse_at(
-        &mut workspace,
-        &mut terminal,
-        "Stop [Esc]",
-        LEFT_CLICK,
-    ));
+    assert!(mouse_at(&mut workspace, &mut terminal, "Stop", LEFT_CLICK,));
     let _ = second.finish(Ok(finding_answer("Cancelled findings body", vec![])));
-    let screen = wait_for_finding(&mut workspace, "Request cancelled.");
+    let screen = wait_for_discovery_text(&mut workspace, "Request cancelled.");
     assert!(screen.contains("2 of 2"), "{screen}");
     assert!(!screen.contains("Late findings"), "{screen}");
     assert!(!screen.contains("Cancelled findings body"), "{screen}");
@@ -201,7 +196,7 @@ fn offline_and_provider_errors_allow_an_explicit_retry() {
         let request = requests.recv_timeout(PDF_FIXTURE_TIMEOUT).unwrap();
         request.finish(outcome).unwrap();
 
-        let screen = wait_for_finding(&mut workspace, message);
+        let screen = wait_for_discovery_text(&mut workspace, message);
         assert!(screen.contains("1 of 2"), "{screen}");
         assert!(!screen.contains("Streaming"), "{screen}");
         assert!(requests.try_recv().is_err());
@@ -222,7 +217,7 @@ fn findings_without_evidence_never_reach_the_provider() {
     });
 
     press(&mut workspace, KeyCode::Char('i'));
-    wait_for_finding(
+    wait_for_discovery_text(
         &mut workspace,
         "No abstract or readable PDF text is available.",
     );
@@ -243,7 +238,7 @@ fn compact_findings_scroll_by_track_drag_and_page_key() {
     request
         .finish(Ok(finding_answer(&response.join("\n\n"), vec![])))
         .unwrap();
-    wait_for_finding(&mut workspace, "Start of findings.");
+    wait_for_discovery_text(&mut workspace, "Start of findings.");
 
     let mut terminal = Terminal::new(TestBackend::new(55, 18)).unwrap();
     let heading = find_label_after_draw(&workspace, &mut terminal, "Abstract only");
@@ -298,7 +293,7 @@ fn compact_findings_scroll_by_track_drag_and_page_key() {
     assert!(requests.try_recv().is_err());
 }
 
-fn wait_for_finding(workspace: &mut Workspace, expected: &str) -> String {
+fn wait_for_discovery_text(workspace: &mut Workspace, expected: &str) -> String {
     let deadline = Instant::now() + PDF_FIXTURE_TIMEOUT;
     loop {
         workspace.poll();
@@ -380,6 +375,36 @@ impl AssistantTransport for FindingsFixture {
 }
 
 #[test]
+fn fresh_profile_starts_in_idle_browse_without_fetching() {
+    for (width, height) in [(160, 44), (55, 13)] {
+        let profile = tempfile::tempdir().unwrap();
+        let mut workspace =
+            Workspace::with_profile(profile.path().join("library"), profile.path().join("pdf"))
+                .unwrap();
+
+        let deadline = Instant::now() + PDF_FIXTURE_TIMEOUT;
+        loop {
+            workspace.poll();
+            let screen = render(&workspace, width, height);
+            if screen.contains("Choose a subject or search papers") {
+                break;
+            }
+
+            assert!(Instant::now() < deadline, "{screen}");
+            thread::sleep(WORKER_POLL_INTERVAL);
+        }
+
+        press(&mut workspace, KeyCode::Esc);
+        let screen = render(&workspace, width, height);
+        assert!(
+            screen.contains("Choose a subject or search papers"),
+            "{screen}"
+        );
+        assert!(workspace.take_discovery_update().is_none());
+    }
+}
+
+#[test]
 fn fresh_papers_offers_subject_selection_or_search_without_requesting_a_feed() {
     for (width, height) in [(132, 42), (55, 15)] {
         let mut workspace = Workspace::default();
@@ -389,14 +414,14 @@ fn fresh_papers_offers_subject_selection_or_search_without_requesting_a_feed() {
         press(&mut workspace, KeyCode::Enter);
 
         let screen = render(&workspace, width, height);
-        let labels = screen.split_whitespace().collect::<Vec<_>>().join(" ");
+        let labels = screen_text(&screen);
+        assert!(labels.contains("Browse arXiv"), "{screen}");
         assert!(
             labels.contains("Choose a subject or search papers"),
             "{screen}"
         );
-        assert!(labels.contains("Tab Categories"), "{screen}");
+        assert!(labels.contains("Tab Subjects"), "{screen}");
         assert!(labels.contains("/ Search"), "{screen}");
-        assert!(!screen.contains("Browse"), "{screen}");
         assert!(!screen.contains("All arXiv"), "{screen}");
         assert!(workspace.take_discovery_update().is_none());
 
@@ -436,7 +461,7 @@ fn s1_navigating_the_tree_loads_recent_galaxy_papers() {
     complete(&mut workspace, request, PAPERS);
     let results = render(&workspace, 120, 26);
     assert!(results.contains("Recent"));
-    assert!(results.contains("Categories"));
+    assert!(results.contains("Subjects"));
     assert!(results.contains("Papers"));
     assert!(!results.contains("Assistant"));
     assert!(results.contains("Galaxies & their neighbors"));
@@ -506,6 +531,7 @@ fn enter_downloads_the_versioned_pdf_from_atom_and_escape_restores_selection() {
     assert_eq!(opened.pdf_url, pdf_url);
     assert_eq!(position.page, 1);
     assert!(document.pages()[0].contains("An original fixture for the Dactyl PDF reader."));
+    let opened_id = opened.id.clone();
     let request_line = download.join().unwrap();
     assert_eq!(request_line.split_whitespace().nth(1), Some(versioned_path));
 
@@ -517,14 +543,17 @@ fn enter_downloads_the_versioned_pdf_from_atom_and_escape_restores_selection() {
     );
     let results = render(&workspace, 120, 26);
     assert!(results.contains("Historical survey of galaxies"));
-    assert!(results.contains("Categories"));
+    assert!(results.contains("Subjects"));
 
+    // This visit started at Browse's sidebar entry, so Esc leaves it in place.
     press(&mut workspace, KeyCode::Esc);
-    assert!(render(&workspace, 120, 26).contains("No saved papers"));
-    open_shortcut(&mut workspace);
-    assert_eq!(
-        workspace.selected_paper().unwrap().id.to_string(),
-        "astro-ph/9901234v2"
+    assert!(render(&workspace, 120, 26).contains("Historical survey of galaxies"));
+    assert!(
+        Library::new(profile.path().join("library"))
+            .load()
+            .unwrap()
+            .position(&opened_id)
+            .is_none()
     );
 }
 
@@ -708,14 +737,14 @@ fn a_browse_detour_restores_the_sidebar_leaf_when_the_tree_had_focus() {
     let _ = workspace.handle_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL));
     press(&mut workspace, KeyCode::Char('t'));
     press(&mut workspace, KeyCode::Esc);
-    assert!(render(&workspace, 100, 24).contains("Categories"));
+    assert!(render(&workspace, 100, 24).contains("Subjects"));
 
     press(&mut workspace, KeyCode::Esc);
     assert_eq!(workspace.active_document().unwrap().0.id, papers[0].id);
-    assert!(render(&workspace, 100, 24).contains("Following"));
+    assert!(render(&workspace, 100, 24).contains("Saved papers"));
     press(&mut workspace, KeyCode::Enter);
     assert!(workspace.active_document().is_none());
-    assert!(!render(&workspace, 100, 24).contains("Categories"));
+    assert!(!render(&workspace, 100, 24).contains("Subjects"));
 }
 
 fn wait_for_document(workspace: &mut Workspace, id: &PaperId) {
@@ -856,7 +885,7 @@ fn s6_atom_errors_can_be_retried_after_changing_panes_in_a_small_terminal() {
     assert!(error.contains("Retry"));
 
     press(&mut workspace, KeyCode::Tab);
-    assert!(render(&workspace, 55, 15).contains("Categories"));
+    assert!(render(&workspace, 55, 15).contains("Subjects"));
     press(&mut workspace, KeyCode::Char('r'));
 
     let retry = workspace.take_discovery_update().unwrap();
@@ -943,7 +972,7 @@ fn clearing_subject_scope_without_text_cancels_pending_discovery() {
 }
 
 #[test]
-fn compact_picker_owns_tab_and_escape_cancels_only_the_draft() {
+fn compact_browse_switches_panes_and_escape_keeps_its_root_result() {
     let mut workspace = Workspace::default();
     let request = browse_galaxies(&mut workspace);
     complete(&mut workspace, request, PAPERS);
@@ -951,10 +980,7 @@ fn compact_picker_owns_tab_and_escape_cancels_only_the_draft() {
 
     let papers = render(&workspace, 55, 15);
     assert!(papers.contains("Historical survey of galaxies"), "{papers}");
-    assert!(
-        papers.contains("Tab") && papers.contains("Categories"),
-        "{papers}"
-    );
+    assert!(papers.contains("Subjects"), "{papers}");
 
     press(&mut workspace, KeyCode::Char('f'));
     type_text(&mut workspace, "nonexistent subject");
@@ -978,16 +1004,11 @@ fn compact_picker_owns_tab_and_escape_cancels_only_the_draft() {
     );
 
     press(&mut workspace, KeyCode::Tab);
-    press(&mut workspace, KeyCode::Char('q'));
-    press(&mut workspace, KeyCode::Esc);
-    assert!(render(&workspace, 55, 15).contains("dactyl"));
-
     open_shortcut(&mut workspace);
-    let reopened = render(&workspace, 55, 15);
-    assert!(
-        reopened.contains("Historical survey of galaxies"),
-        "{reopened}"
-    );
+    press(&mut workspace, KeyCode::Esc);
+    let root = render(&workspace, 55, 15);
+    assert!(root.contains("Historical survey of galaxies"), "{root}");
+    assert!(workspace.take_discovery_update().is_none());
     assert_eq!(
         workspace.selected_paper().unwrap().id.to_string(),
         "astro-ph/9901234v2"
@@ -1008,14 +1029,15 @@ fn papers_show_the_current_position_and_keep_two_records_visible_at_55_columns()
     assert!(first.contains("Papers  1 of 2"), "{first}");
     assert!(first.contains("Measuring the ages"), "{first}");
     assert!(first.contains("Historical survey of galaxies"), "{first}");
-    assert!(first.contains("Enter Open"), "{first}");
+    assert!(screen_text(&first).contains("Enter Open"), "{first}");
 
     press(&mut workspace, KeyCode::Down);
     let second = render(&workspace, 100, 28);
     assert!(second.contains("Papers  2 of 2"), "{second}");
-    assert!(
-        second.contains("❯ Historical survey of galaxies"),
-        "{second}"
+    assert!(second.contains("❯ Historical survey of"), "{second}");
+    assert_eq!(
+        workspace.selected_paper().unwrap().id.to_string(),
+        "astro-ph/9901234v2"
     );
     assert!(
         second.contains("An earlier study of galaxy populations."),
@@ -1110,7 +1132,7 @@ fn compact_search_distinguishes_favorites_with_the_same_subject_name() {
         type_text(&mut workspace, "a long query with a visible tail");
         let editing = render(&workspace, 28, 18);
         assert!(editing.contains("Machine Learning"), "{editing}");
-        assert!(editing.contains(group), "{editing}");
+        assert!(screen_text(&editing).contains(group), "{editing}");
         assert!(editing.contains("visible tail"), "{editing}");
         assert!(!editing.contains(code), "{editing}");
     }
@@ -1135,21 +1157,23 @@ fn assert_short_paper_hints(width: u16, height: u16) {
     let mut workspace = Workspace::default();
     let request = browse_galaxies(&mut workspace);
     complete(&mut workspace, request, PAPERS);
+    let paper_id = workspace.selected_paper().unwrap().id.clone();
 
     let screen = render(&workspace, width, height);
-    assert!(screen.contains("Galaxies & their neighbors"), "{screen}");
+    let labels = screen_text(&screen);
+    assert!(screen.contains("❯ Galaxies & their neighbors"), "{screen}");
+    assert!(labels.contains("a Abstract"), "{screen}");
+    assert!(labels.contains("Enter Open"), "{screen}");
+    assert!(labels.contains("Subjects"), "{screen}");
 
-    let footer = screen
-        .lines()
-        .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "))
-        .find(|line| line.contains("a Abstract"))
-        .unwrap_or_else(|| {
-            panic!("The abstract shortcut is missing at {width}×{height}\n{screen}")
-        });
+    press(&mut workspace, KeyCode::Char('a'));
+    let abstract_view = render(&workspace, width, height);
+    assert!(abstract_view.contains("Abstract"), "{abstract_view}");
+    assert!(abstract_view.contains("Esc"), "{abstract_view}");
 
-    assert!(footer.contains("Enter Open"), "{screen}");
-    assert!(footer.contains("Esc"), "{screen}");
-    assert!(footer.contains("Tab"), "{screen}");
+    press(&mut workspace, KeyCode::Esc);
+    assert_eq!(workspace.selected_paper().unwrap().id, paper_id);
+    assert!(render(&workspace, width, height).contains("❯ Galaxies & their neighbors"));
 }
 
 #[test]
@@ -1165,7 +1189,7 @@ fn compact_abstract_scrolls_and_returns_to_the_same_result() {
     let selected = workspace.selected_paper().unwrap().id.clone();
 
     let papers = render(&workspace, 55, 15);
-    assert!(papers.contains("a Abstract"), "{papers}");
+    assert!(screen_text(&papers).contains("a Abstract"), "{papers}");
     assert!(
         papers.contains("❯ Historical survey of galaxies"),
         "{papers}"
@@ -1331,12 +1355,27 @@ fn press(workspace: &mut Workspace, key: KeyCode) {
     assert_eq!(flow, ControlFlow::Continue(()));
 }
 
+fn prefix(workspace: &mut Workspace, action: char) {
+    let key = KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL);
+    assert_eq!(workspace.handle_key(key), ControlFlow::Continue(()));
+    press(workspace, KeyCode::Char(action));
+}
+
 fn retry_is_first_in_footer(screen: &str) -> bool {
     screen.lines().any(|line| {
         line.trim_matches('"')
-            .split('│')
-            .any(|section| section.split_whitespace().take(2).eq(["r", "Retry"]))
+            .split_whitespace()
+            .take(2)
+            .eq(["r", "Retry"])
     })
+}
+
+fn screen_text(screen: &str) -> String {
+    screen
+        .lines()
+        .flat_map(|line| line.trim_matches('"').split_whitespace())
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn render(workspace: &Workspace, width: u16, height: u16) -> String {
@@ -1347,66 +1386,86 @@ fn render(workspace: &Workspace, width: u16, height: u16) -> String {
 }
 
 #[test]
-fn wide_picker_keeps_texo_form_style_and_workspace_cells_outside() {
-    let mut workspace = Workspace::default();
-    let mut terminal = Terminal::new(TestBackend::new(132, 42)).unwrap();
+fn wide_browse_fills_the_content_area_beside_the_sidebar() {
+    let profile = tempfile::tempdir().unwrap();
+    let cache = profile.path().join("pdf");
+    std::fs::create_dir(&cache).unwrap();
+    std::fs::write(cache.join("2501.01234v3.pdf"), PDF).unwrap();
+
+    let mut workspace = Workspace::with_profile(profile.path().join("library"), cache).unwrap();
+    let request = browse_galaxies(&mut workspace);
+    complete(&mut workspace, request, PAPERS);
+    wait_for_thumbnail(&mut workspace, 160, 44);
+
+    let mut terminal = Terminal::new(TestBackend::new(160, 44)).unwrap();
     terminal.draw(|frame| workspace.draw(frame)).unwrap();
-    let background = terminal.backend().buffer().clone();
 
-    open_shortcut(&mut workspace);
-    terminal.draw(|frame| workspace.draw(frame)).unwrap();
-    let picker = terminal.backend().buffer();
+    let buffer = terminal.backend().buffer();
+    let sidebar = find_label(buffer, "Saved papers");
+    let browse = find_label(buffer, "Browse arXiv");
+    let subjects = find_label(buffer, "Subjects");
+    let papers = find_label(buffer, "Papers  1 of 2");
+    let preview = find_label(buffer, "Preview");
+    let pdf_page = find_label(buffer, "PDF page 1");
 
-    let bounds = Rect::new(10, 4, 112, 34);
-    let corner = &picker[(bounds.x, bounds.y)];
-    assert_eq!(corner.symbol(), "╭");
-    assert_eq!(corner.bg, ratatui::style::Color::Rgb(24, 24, 37));
-    assert_eq!(corner.fg, ratatui::style::Color::Rgb(137, 180, 250));
-    assert_eq!(
-        picker[(bounds.right() - 1, bounds.bottom() - 1)].symbol(),
-        "╯"
-    );
-    assert_eq!(picker[(12, 8)].bg, ratatui::style::Color::Rgb(30, 30, 46));
-    assert_eq!(picker[(12, 35)].symbol(), "─");
-    assert_eq!(picker[(12, 36)].bg, ratatui::style::Color::Rgb(40, 42, 48));
-
-    for position in background.area.positions() {
-        if !bounds.contains(position) {
-            assert_eq!(picker[position], background[position], "{position:?}");
-        }
-    }
+    assert!(sidebar.x < subjects.x);
+    assert_eq!(browse.x, subjects.x);
+    assert_eq!(browse.y, buffer.area.y);
+    assert_eq!(subjects.y, papers.y);
+    assert!(subjects.x < papers.x && papers.x < preview.x);
+    assert!(preview.x > buffer.area.width / 2);
+    assert_eq!(preview.x, pdf_page.x);
+    assert_eq!(buffer[preview].bg, theme::BACKGROUND);
+    assert_eq!(buffer[(preview.x, preview.y + 1)].symbol(), " ");
+    assert_eq!(buffer[subjects].bg, theme::BACKGROUND);
+    assert_eq!(buffer[papers].bg, theme::BACKGROUND);
 }
 
 #[test]
-fn picker_uses_available_width_without_changing_the_compact_breakpoint() {
+fn browse_split_uses_content_width_and_height_after_sidebar_and_status() {
     let mut workspace = Workspace::default();
-    open_shortcut(&mut workspace);
+    let request = browse_galaxies(&mut workspace);
+    complete(&mut workspace, request, PAPERS);
 
-    for (columns, expected_width, split) in [
-        (55, 55, false),
-        (71, 71, false),
-        (72, 72, true),
-        (80, 76, true),
-        (96, 88, true),
-        (180, 112, true),
+    for (width, height, has_sidebar, has_split) in [
+        (55, 24, false, false),
+        (80, 24, false, true),
+        (96, 8, false, false),
+        (100, 24, true, true),
+        (180, 24, true, true),
     ] {
-        let mut terminal = Terminal::new(TestBackend::new(columns, 24)).unwrap();
-        terminal.draw(|frame| workspace.draw(frame)).unwrap();
-
-        let buffer = terminal.backend().buffer();
-        let left = (columns - expected_width) / 2;
-        let right = left + expected_width - 1;
-        assert_eq!(buffer[(left, 0)].symbol(), "╭", "{columns} columns");
-        assert_eq!(buffer[(right, 0)].symbol(), "╮", "{columns} columns");
-
-        let screen = terminal.backend().to_string();
-        let mut headings = screen.lines().skip(1).take(2);
-        assert_eq!(
-            headings.any(|line| line.contains("Papers")),
-            split,
-            "{screen}"
-        );
+        let screen = render(&workspace, width, height);
+        assert_eq!(screen.contains("Saved papers"), has_sidebar, "{screen}");
+        let shows_both_panes = screen
+            .lines()
+            .any(|line| line.contains("Subjects") && line.contains("Papers"));
+        assert_eq!(shows_both_panes, has_split, "{screen}");
+        assert!(screen.contains("Galaxies & their neighbors"), "{screen}");
     }
+
+    let mut terminal = Terminal::new(TestBackend::new(55, 15)).unwrap();
+    assert!(mouse_at(
+        &mut workspace,
+        &mut terminal,
+        "Subjects",
+        LEFT_CLICK
+    ));
+
+    let subjects = render(&workspace, 55, 15);
+    assert!(subjects.contains("Astrophysics of Galaxies"), "{subjects}");
+    assert!(
+        !subjects.contains("Galaxies & their neighbors"),
+        "{subjects}"
+    );
+
+    assert!(mouse_at(
+        &mut workspace,
+        &mut terminal,
+        "Papers",
+        LEFT_CLICK
+    ));
+    let papers = render(&workspace, 55, 15);
+    assert!(papers.contains("❯ Galaxies & their neighbors"), "{papers}");
 }
 
 #[test]
@@ -1514,7 +1573,7 @@ fn discover_leaves_a_blank_row_after_standalone_headings() {
     let mut wide = Terminal::new(TestBackend::new(110, 24)).unwrap();
     wide.draw(|frame| workspace.draw(frame)).unwrap();
     let buffer = wide.backend().buffer();
-    let categories = find_label(buffer, "Categories");
+    let categories = find_label(buffer, "Subjects");
     let favorites = find_label(buffer, "Favorites");
     let papers = find_label(buffer, "Papers");
     let feed = find_label(buffer, "Recent");
@@ -1527,7 +1586,7 @@ fn discover_leaves_a_blank_row_after_standalone_headings() {
     assert_eq!(feed.y, papers.y + 2);
 
     press(&mut workspace, KeyCode::Tab);
-    let categories = find_label_after_draw(&workspace, &mut compact, "Categories");
+    let categories = find_label_after_draw(&workspace, &mut compact, "Subjects");
     let all = find_label_after_draw(&workspace, &mut compact, "All");
     assert_eq!(all.y, categories.y + 2);
 }
@@ -1544,7 +1603,7 @@ fn discover_control_gaps_keep_the_first_records_and_preview_aligned() {
     complete(&mut workspace, request, PAPERS);
     wait_for_thumbnail(&mut workspace, 132, 42);
 
-    for (width, height, has_preview) in [(132, 42, true), (80, 24, true), (55, 18, false)] {
+    for (width, height) in [(132, 42), (80, 28), (55, 19)] {
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
         terminal.draw(|frame| workspace.draw(frame)).unwrap();
 
@@ -1552,12 +1611,17 @@ fn discover_control_gaps_keep_the_first_records_and_preview_aligned() {
         let feed = find_label(buffer, "Recent");
         let scope = find_label(buffer, "Astrophysics of Galaxies");
         let first = find_label(buffer, "Galaxies & their neighbors");
-        assert_eq!(scope.y, feed.y + 2);
+        assert_eq!(scope.y, feed.y + 2, "{width} by {height}");
         assert_eq!(first.y, scope.y + 1);
-        if has_preview {
+        if width == 132 {
+            let preview = find_label(buffer, "Preview");
+            assert_eq!(preview.y, first.y);
+            assert_eq!(buffer[(preview.x, feed.y + 1)].bg, theme::BACKGROUND);
+        }
+        if width == 80 {
             let caption = find_label(buffer, "PDF page 1");
-            assert_ne!(buffer[(caption.x, first.y)].bg, theme::DIALOG_BACKGROUND);
-            assert_eq!(buffer[(caption.x, feed.y + 1)].bg, theme::DIALOG_BACKGROUND);
+            assert_eq!(buffer[(caption.x, first.y)].bg, theme::SELECTION);
+            assert_eq!(buffer[(caption.x, feed.y + 1)].bg, theme::BACKGROUND);
         }
 
         let gap = Position::new(first.x, feed.y + 1);
@@ -1611,7 +1675,8 @@ fn short_discover_keeps_the_first_category_and_paper_clickable() {
         "Computer Science",
         LEFT_CLICK
     ));
-    assert!(render(&workspace, 55, 7).contains("Artificial Intelligence"));
+    let expanded = render(&workspace, 55, 7);
+    assert!(expanded.contains("Artificial Intelligence"), "{expanded}");
 
     let mut workspace = Workspace::default();
     let request = browse_galaxies(&mut workspace);
@@ -1642,49 +1707,78 @@ fn narrow_category_markers_and_wrapped_subjects_keep_their_mouse_targets() {
 }
 
 #[test]
-fn picker_mouse_activates_categories_and_ignores_clicks_through_the_modal() {
-    let mut workspace = Workspace::default();
-    let mut terminal = Terminal::new(TestBackend::new(132, 42)).unwrap();
-    terminal.draw(|frame| workspace.draw(frame)).unwrap();
-    let dashboard = find_label(terminal.backend().buffer(), "Saved papers");
+fn browse_mouse_activates_subjects_and_navigates_to_saved_in_one_click() {
+    for (width, height) in [(160, 44), (80, 24)] {
+        let profile = tempfile::tempdir().unwrap();
+        let mut workspace =
+            Workspace::with_profile(profile.path().join("library"), profile.path().join("pdf"))
+                .unwrap();
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        open_from_navigation(&mut workspace);
 
-    open_shortcut(&mut workspace);
+        assert!(mouse_at(
+            &mut workspace,
+            &mut terminal,
+            "Physics",
+            LEFT_CLICK
+        ));
+        assert!(mouse_at(
+            &mut workspace,
+            &mut terminal,
+            "Astrophysics",
+            LEFT_CLICK
+        ));
+        if width < 100 {
+            press(&mut workspace, KeyCode::Char('f'));
+            type_text(&mut workspace, "astro-ph.GA");
+            press(&mut workspace, KeyCode::Enter);
+        }
+        assert!(mouse_at(
+            &mut workspace,
+            &mut terminal,
+            "Galaxies",
+            LEFT_CLICK
+        ));
+        let request = workspace.take_discovery_update().unwrap();
+        assert_eq!(parameter(&request, "search_query"), "cat:astro-ph.GA");
+        complete(&mut workspace, request, PAPERS);
 
-    mouse_at(&mut workspace, &mut terminal, "Physics", LEFT_CLICK);
-    mouse_at(&mut workspace, &mut terminal, "Astrophysics", LEFT_CLICK);
-    mouse_at(&mut workspace, &mut terminal, "Galaxies", LEFT_CLICK);
-    let request = workspace.take_discovery_update().unwrap();
-    assert_eq!(parameter(&request, "search_query"), "cat:astro-ph.GA");
-    complete(&mut workspace, request, PAPERS);
+        assert!(mouse_at(
+            &mut workspace,
+            &mut terminal,
+            "Ana Example",
+            MouseEventKind::ScrollDown,
+        ));
+        let selected = workspace.selected_paper().unwrap().id.clone();
+        assert_eq!(selected.to_string(), "astro-ph/9901234v2");
 
-    terminal.draw(|frame| workspace.draw(frame)).unwrap();
-    let buffer = terminal.backend().buffer();
-    assert_eq!(buffer[dashboard].symbol(), "S");
-    assert!(!send_mouse(
-        &mut workspace,
-        buffer.area,
-        dashboard,
-        LEFT_CLICK
-    ));
+        if width < 100 {
+            prefix(&mut workspace, 'r');
+        }
+        assert!(mouse_at(
+            &mut workspace,
+            &mut terminal,
+            "Saved papers",
+            LEFT_CLICK
+        ));
+        let saved = render(&workspace, width, height);
+        assert!(!saved.contains("Papers  2 of 2"), "{saved}");
+        assert!(saved.contains("Saved papers"), "{saved}");
 
-    mouse_at(
-        &mut workspace,
-        &mut terminal,
-        "Ana Example",
-        MouseEventKind::ScrollDown,
-    );
-    assert_eq!(
-        workspace.selected_paper().unwrap().id.to_string(),
-        "astro-ph/9901234v2"
-    );
-
-    mouse_at(&mut workspace, &mut terminal, "Cancel", LEFT_CLICK);
-    let dashboard = render(&workspace, 132, 42);
-    assert!(!dashboard.contains("Papers  2 of 2"), "{dashboard}");
-
-    open_shortcut(&mut workspace);
-    let picker = render(&workspace, 132, 42);
-    assert!(picker.contains("Papers  2 of 2"), "{picker}");
+        if width < 100 {
+            prefix(&mut workspace, 'r');
+        }
+        assert!(mouse_at(
+            &mut workspace,
+            &mut terminal,
+            "Browse arXiv",
+            LEFT_CLICK
+        ));
+        let browse = render(&workspace, width, height);
+        assert!(browse.contains("Papers  2 of 2"), "{browse}");
+        assert_eq!(workspace.selected_paper().unwrap().id, selected);
+        assert!(workspace.take_discovery_update().is_none());
+    }
 }
 
 #[test]
@@ -2158,96 +2252,367 @@ fn favorites_tab_marker_and_label_share_a_hit_target_at_each_width() {
 
         assert!(send_mouse(&mut workspace, buffer.area, marker, LEFT_CLICK));
         let favorites = render(&workspace, width, 15);
-        assert!(favorites.contains("No favorites"), "{favorites}");
+        assert!(
+            screen_text(&favorites).contains("No favorites"),
+            "{favorites}"
+        );
     }
 }
 
 #[test]
-fn following_uses_live_favorites_and_preserves_global_search() {
+fn following_uses_live_favorites_and_opens_unfiltered_papers_after_restart() {
+    for (width, height) in [(160, 44), (80, 24)] {
+        let profile = tempfile::tempdir().unwrap();
+        let library = profile.path().join("library");
+        let cache = profile.path().join("pdf");
+        let mut workspace = Workspace::with_profile(library.clone(), cache.clone()).unwrap();
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+
+        focus_galaxies(&mut workspace);
+        press(&mut workspace, KeyCode::Char('s'));
+        wait_for_discovery_text(&mut workspace, "★  Astrophysics of");
+        assert!(workspace.take_discovery_update().is_none());
+
+        prefix(&mut workspace, 'r');
+        assert!(mouse_at(
+            &mut workspace,
+            &mut terminal,
+            "Following",
+            LEFT_CLICK
+        ));
+        assert!(mouse_at(
+            &mut workspace,
+            &mut terminal,
+            "Galaxies",
+            LEFT_CLICK,
+        ));
+
+        let followed = workspace.take_discovery_update().unwrap();
+        assert_eq!(parameter(&followed, "search_query"), "cat:astro-ph.GA");
+        complete(&mut workspace, followed, PAPERS);
+
+        press(&mut workspace, KeyCode::Down);
+        assert_eq!(
+            workspace.selected_paper().unwrap().id.to_string(),
+            "astro-ph/9901234v2"
+        );
+
+        press(&mut workspace, KeyCode::Char('/'));
+        type_text(&mut workspace, "galaxies");
+        press(&mut workspace, KeyCode::Enter);
+        let scoped = workspace.take_discovery_update().unwrap();
+        assert!(parameter(&scoped, "search_query").starts_with("cat:astro-ph.GA AND"));
+        complete(&mut workspace, scoped, PAPERS);
+
+        drop(workspace);
+        let mut restarted = Workspace::with_profile(library, cache).unwrap();
+        prefix(&mut restarted, 'r');
+        assert!(mouse_at(
+            &mut restarted,
+            &mut terminal,
+            "Following",
+            LEFT_CLICK
+        ));
+        assert!(mouse_at(
+            &mut restarted,
+            &mut terminal,
+            "Galaxies",
+            LEFT_CLICK,
+        ));
+        let restored = restarted.take_discovery_update().unwrap();
+        assert_eq!(parameter(&restored, "search_query"), "cat:astro-ph.GA");
+        assert_eq!(parameter(&restored, "sortBy"), "submittedDate");
+
+        press(&mut restarted, KeyCode::Tab);
+        press(&mut restarted, KeyCode::Char('v'));
+        press(&mut restarted, KeyCode::Char('s'));
+        wait_for_discovery_text(&mut restarted, "No favorites yet");
+        let empty = render(&restarted, width, height);
+        assert!(empty.contains("No favorites yet"), "{empty}");
+
+        prefix(&mut restarted, 'r');
+        let sidebar = render(&restarted, width, height);
+        assert!(!sidebar.contains("Following"), "{sidebar}");
+    }
+}
+
+#[test]
+fn failed_follow_write_keeps_membership_and_a_late_fetch_keeps_the_current_result() {
     let profile = tempfile::tempdir().unwrap();
     let library = profile.path().join("library");
-    let pdf = profile.path().join("pdf");
-    let mut workspace = Workspace::with_profile(library.clone(), pdf.clone()).unwrap();
+    let cache = profile.path().join("pdf");
+    let mut workspace = Workspace::with_profile(library.clone(), cache).unwrap();
 
-    press(&mut workspace, KeyCode::End);
-    press(&mut workspace, KeyCode::Right);
-    press(&mut workspace, KeyCode::Down);
-    assert!(render(&workspace, 55, 18).contains("Star subjects"));
-    press(&mut workspace, KeyCode::Enter);
-
-    press(&mut workspace, KeyCode::Char('f'));
-    type_text(&mut workspace, "astro-ph.GA");
-    press(&mut workspace, KeyCode::Enter);
+    focus_galaxies(&mut workspace);
     press(&mut workspace, KeyCode::Char('s'));
+    wait_for_discovery_text(&mut workspace, "★  Astrophysics of");
+    let settings = library.join("workspace");
+    let lock = std::fs::File::options()
+        .write(true)
+        .open(settings.join("discover-favorites.lock"))
+        .unwrap();
+    lock.try_lock().unwrap();
+
+    press(&mut workspace, KeyCode::Char('s'));
+    let waiting = render(&workspace, 160, 44);
+    assert!(!waiting.contains("Cannot save favorites"), "{waiting}");
+    wait_for_discovery_text(&mut workspace, "Cannot save favorites");
+    let failed = render(&workspace, 160, 44);
+    assert!(failed.contains("Cannot save favorites"), "{failed}");
+    assert!(failed.contains("Following"), "{failed}");
+    assert!(screen_text(&failed).contains("s Unfollow"), "{failed}");
+    let persisted = std::fs::read(settings.join("discover-favorites.json")).unwrap();
+    let codes: Vec<String> = serde_json::from_slice(&persisted).unwrap();
+    assert_eq!(codes, ["astro-ph.GA"]);
+    drop(lock);
+
+    press(&mut workspace, KeyCode::Enter);
+    let stale = workspace.take_discovery_update().unwrap();
+    press(&mut workspace, KeyCode::Char('/'));
+    type_text(&mut workspace, "galaxy mergers");
+    press(&mut workspace, KeyCode::Enter);
+    let current = workspace.take_discovery_update().unwrap();
+    complete(&mut workspace, current, PAPERS);
+    press(&mut workspace, KeyCode::Down);
+
+    assert!(!workspace.finish_discovery(Completion {
+        generation: stale.generation,
+        result: Ok(FeedResults::Papers(Vec::new())),
+    }));
+    assert_eq!(
+        workspace.selected_paper().unwrap().id.to_string(),
+        "astro-ph/9901234v2"
+    );
+    let screen = render(&workspace, 160, 44);
+    assert!(screen.contains("galaxy mergers"), "{screen}");
+    assert!(screen.contains("Following"), "{screen}");
+}
+
+#[test]
+fn actions_saves_metadata_and_the_pdf_downloads_when_the_reader_opens() {
+    let profile = tempfile::tempdir().unwrap();
+    let library_path = profile.path().join("library");
+    let pdf_path = profile.path().join("pdf");
+    let cached_pdf = pdf_path.join("astro-ph_9901234v2.pdf");
+    let mut workspace = Workspace::with_profile(library_path.clone(), pdf_path).unwrap();
+
+    let versioned_path = "/pdf/astro-ph/9901234v2";
+    let (pdf_url, download) = serve_pdf(versioned_path);
+    let feed = PAPERS.replace("https://arxiv.org/pdf/astro-ph/9901234v2", &pdf_url);
+    let request = browse_galaxies(&mut workspace);
+    complete(&mut workspace, request, &feed);
+    press(&mut workspace, KeyCode::Down);
+    let paper_id = workspace.selected_paper().unwrap().id.clone();
+
+    prefix(&mut workspace, 'a');
+    let menu = render(&workspace, 55, 13);
+    assert!(menu.contains("Save to library"), "{menu}");
+    assert!(menu.contains(&paper_id.to_string()), "{menu}");
     press(&mut workspace, KeyCode::Esc);
 
-    let following = render(&workspace, 55, 18);
-    assert!(
-        following.contains("Astrophysics of Galaxies"),
-        "{following}"
-    );
-    assert!(!following.contains("Star subjects"), "{following}");
-    press(&mut workspace, KeyCode::Down);
-    press(&mut workspace, KeyCode::Enter);
-    let request = workspace.take_discovery_update().unwrap();
-    assert_eq!(parameter(&request, "search_query"), "cat:astro-ph.GA");
-    workspace.finish_discovery(Completion {
-        generation: request.generation,
-        result: Ok(FeedResults::Announcements(Vec::new())),
-    });
-    let tiny = render(&workspace, 24, 5);
-    assert!(tiny.contains("Discover / Papers"), "{tiny}");
-    let announcements = render(&workspace, 34, 3);
-    assert!(
-        announcements.contains("arXiv daily announcements"),
-        "{announcements}"
-    );
-
-    press(&mut workspace, KeyCode::Char('/'));
-    type_text(&mut workspace, "galaxies");
-    press(&mut workspace, KeyCode::Enter);
-    let scoped = workspace.take_discovery_update().unwrap();
-    assert!(parameter(&scoped, "search_query").starts_with("cat:astro-ph.GA AND"));
-    complete(&mut workspace, scoped, PAPERS);
-
-    let mut compact = Terminal::new(TestBackend::new(55, 18)).unwrap();
+    let mut terminal = Terminal::new(TestBackend::new(55, 13)).unwrap();
     assert!(mouse_at(
         &mut workspace,
-        &mut compact,
-        "All arXiv",
+        &mut terminal,
+        "Actions",
         LEFT_CLICK
     ));
-    let global = workspace.take_discovery_update().unwrap();
-    assert!(!parameter(&global, "search_query").contains("cat:"));
-    assert!(parameter(&global, "search_query").contains("galaxies"));
-    complete(&mut workspace, global, PAPERS);
+    press(&mut workspace, KeyCode::Enter);
 
-    assert!(mouse_at(&mut workspace, &mut compact, "Clear", LEFT_CLICK));
-    assert!(workspace.take_discovery_update().unwrap().query.is_none());
+    let deadline = Instant::now() + PDF_FIXTURE_TIMEOUT;
+    loop {
+        workspace.poll();
+        let screen = render(&workspace, 55, 13);
+        if screen.contains("PDF downloads on open") {
+            break;
+        }
 
-    drop(workspace);
-    let mut restarted = Workspace::with_profile(library, pdf).unwrap();
-    press(&mut restarted, KeyCode::End);
-    press(&mut restarted, KeyCode::Enter);
-    assert!(mouse_at(
-        &mut restarted,
-        &mut compact,
-        "Astrophysics of Galaxies",
-        LEFT_CLICK
-    ));
-    let restored = restarted.take_discovery_update().unwrap();
-    assert_eq!(parameter(&restored, "search_query"), "cat:astro-ph.GA");
+        assert!(Instant::now() < deadline, "{screen}");
+        thread::sleep(WORKER_POLL_INTERVAL);
+    }
 
-    press(&mut restarted, KeyCode::Char('g'));
-    assert!(restarted.take_discovery_update().unwrap().query.is_none());
+    let library = Library::new(library_path);
+    assert_eq!(
+        library.load().unwrap().position(&paper_id),
+        Some(ReadingPosition::default())
+    );
+    assert!(workspace.active_document().is_none());
+    assert!(!cached_pdf.exists());
+    assert_eq!(workspace.selected_paper().unwrap().id, paper_id);
+    assert!(!download.is_finished());
 
-    press(&mut restarted, KeyCode::Tab);
-    press(&mut restarted, KeyCode::Char('v'));
-    press(&mut restarted, KeyCode::Char('s'));
-    press(&mut restarted, KeyCode::Esc);
-    let empty = render(&restarted, 55, 18);
-    assert!(empty.contains("Star subjects"), "{empty}");
-    assert!(!empty.contains("Astrophysics of Galaxies"), "{empty}");
+    press(&mut workspace, KeyCode::Enter);
+    wait_for_document(&mut workspace, &paper_id);
+    let request_line = download.join().unwrap();
+    assert_eq!(request_line.split_whitespace().nth(1), Some(versioned_path));
+    assert!(cached_pdf.exists());
+
+    press(&mut workspace, KeyCode::Esc);
+    let deadline = Instant::now() + PDF_FIXTURE_TIMEOUT;
+    loop {
+        workspace.poll();
+        let screen = render(&workspace, 55, 13);
+        let status = screen.lines().last().unwrap();
+        if status.contains("Saved") && !status.contains("PDF downloads on open") {
+            break;
+        }
+
+        assert!(Instant::now() < deadline, "{screen}");
+        thread::sleep(WORKER_POLL_INTERVAL);
+    }
+}
+
+#[test]
+fn switching_to_following_and_back_restores_the_active_browse_search() {
+    for (width, height) in [(160, 44), (55, 13)] {
+        let profile = tempfile::tempdir().unwrap();
+        let library = profile.path().join("library");
+        let cache = profile.path().join("pdf");
+        let settings = library.join("workspace");
+        std::fs::create_dir_all(&settings).unwrap();
+        std::fs::write(
+            settings.join("discover-favorites.json"),
+            r#"["astro-ph.GA"]"#,
+        )
+        .unwrap();
+
+        std::fs::create_dir(&cache).unwrap();
+        for paper in parse_feed(PAPERS).unwrap() {
+            let filename = format!("{}.pdf", paper.id.to_string().replace('/', "_"));
+            std::fs::write(cache.join(filename), PDF).unwrap();
+        }
+
+        let mut workspace = Workspace::with_profile(library, cache).unwrap();
+        open_from_navigation(&mut workspace);
+        press(&mut workspace, KeyCode::Char('/'));
+        type_text(&mut workspace, "galaxy");
+        press(&mut workspace, KeyCode::Enter);
+        let submitted = workspace.take_discovery_update().unwrap();
+        complete(&mut workspace, submitted, PAPERS);
+        press(&mut workspace, KeyCode::Down);
+        let selected = workspace.selected_paper().unwrap().id.clone();
+
+        press(&mut workspace, KeyCode::Char('/'));
+        type_text(&mut workspace, " draft");
+        prefix(&mut workspace, 'r');
+        render(&workspace, width, height);
+        press(&mut workspace, KeyCode::End);
+        press(&mut workspace, KeyCode::Enter);
+        press(&mut workspace, KeyCode::Down);
+        press(&mut workspace, KeyCode::Enter);
+
+        let followed = workspace.take_discovery_update().unwrap();
+        assert_eq!(parameter(&followed, "search_query"), "cat:astro-ph.GA");
+        complete(&mut workspace, followed, PAPERS);
+        let following = render(&workspace, width, height);
+        assert!(!following.contains("draft"), "{following}");
+        assert!(!workspace.handle_paste("wrong scope".to_owned()));
+
+        prefix(&mut workspace, 'r');
+        render(&workspace, width, height);
+        press(&mut workspace, KeyCode::Home);
+        press(&mut workspace, KeyCode::Down);
+        press(&mut workspace, KeyCode::Enter);
+
+        let browse = render(&workspace, width, height);
+        assert!(browse.contains("Query [All arXiv]"), "{browse}");
+        assert!(browse.contains("galaxy draft"), "{browse}");
+        press(&mut workspace, KeyCode::Backspace);
+        type_text(&mut workspace, "ts");
+        let edited = render(&workspace, width, height);
+        assert!(edited.contains("galaxy drafts"), "{edited}");
+        assert_eq!(workspace.selected_paper().unwrap().id, selected);
+        assert!(workspace.take_discovery_update().is_none());
+
+        press(&mut workspace, KeyCode::Esc);
+        let cancelled = render(&workspace, width, height);
+        assert!(
+            screen_text(&cancelled).contains("Query galaxy"),
+            "{cancelled}"
+        );
+        assert!(!cancelled.contains("drafts"), "{cancelled}");
+        assert_eq!(workspace.selected_paper().unwrap().id, selected);
+        assert!(workspace.take_discovery_update().is_none());
+    }
+}
+
+#[test]
+fn switching_between_browse_saved_and_following_preserves_the_general_result() {
+    for (width, height) in [(160, 44), (80, 24)] {
+        let profile = tempfile::tempdir().unwrap();
+        let mut workspace =
+            Workspace::with_profile(profile.path().join("library"), profile.path().join("pdf"))
+                .unwrap();
+        focus_galaxies(&mut workspace);
+        press(&mut workspace, KeyCode::Char('s'));
+        wait_for_discovery_text(&mut workspace, "★  Astrophysics of");
+        press(&mut workspace, KeyCode::Char('/'));
+        type_text(&mut workspace, "graph search");
+        press(&mut workspace, KeyCode::Enter);
+        press(&mut workspace, KeyCode::Char('s'));
+        press(&mut workspace, KeyCode::Char('d'));
+        let global = workspace.take_discovery_update().unwrap();
+        assert!(parameter(&global, "search_query").contains("submittedDate:"));
+        complete(&mut workspace, global, PAPERS);
+        press(&mut workspace, KeyCode::Down);
+        let selected = workspace.selected_paper().unwrap().id.clone();
+
+        prefix(&mut workspace, 'r');
+        render(&workspace, width, height);
+        press(&mut workspace, KeyCode::End);
+        press(&mut workspace, KeyCode::Enter);
+        press(&mut workspace, KeyCode::Down);
+        press(&mut workspace, KeyCode::Enter);
+        let followed = workspace.take_discovery_update().unwrap();
+        assert_eq!(parameter(&followed, "search_query"), "cat:astro-ph.GA");
+
+        press(&mut workspace, KeyCode::Char('/'));
+        type_text(&mut workspace, "followed search");
+        press(&mut workspace, KeyCode::Enter);
+        let scoped = workspace.take_discovery_update().unwrap();
+        let scoped_query = parameter(&scoped, "search_query");
+        assert!(scoped_query.starts_with("cat:astro-ph.GA AND"));
+        assert!(scoped_query.contains("followed"));
+        assert!(scoped_query.contains("search"));
+        complete(&mut workspace, scoped, PAPERS);
+
+        prefix(&mut workspace, 'r');
+        render(&workspace, width, height);
+        press(&mut workspace, KeyCode::Home);
+        press(&mut workspace, KeyCode::Enter);
+        assert!(!workspace.finish_discovery(Completion {
+            generation: followed.generation,
+            result: Ok(FeedResults::Papers(Vec::new())),
+        }));
+        let saved = render(&workspace, width, height);
+        assert!(saved.contains("Saved papers"), "{saved}");
+        assert!(!saved.contains("graph search"), "{saved}");
+
+        prefix(&mut workspace, 'r');
+        render(&workspace, width, height);
+        press(&mut workspace, KeyCode::Home);
+        press(&mut workspace, KeyCode::Down);
+        press(&mut workspace, KeyCode::Enter);
+        let browse = render(&workspace, width, height);
+        assert!(browse.contains("graph search"), "{browse}");
+        assert!(browse.contains("Popular"), "{browse}");
+        assert!(browse.contains("7 days"), "{browse}");
+        assert!(!browse.contains("followed search"), "{browse}");
+        assert_eq!(workspace.selected_paper().unwrap().id, selected);
+        assert!(workspace.take_discovery_update().is_none());
+
+        prefix(&mut workspace, 'r');
+        render(&workspace, width, height);
+        press(&mut workspace, KeyCode::End);
+        press(&mut workspace, KeyCode::Enter);
+        let reopened = workspace.take_discovery_update().unwrap();
+        assert_eq!(parameter(&reopened, "search_query"), "cat:astro-ph.GA");
+        assert_eq!(parameter(&reopened, "sortBy"), "submittedDate");
+        complete(&mut workspace, reopened, PAPERS);
+
+        press(&mut workspace, KeyCode::Down);
+        assert_eq!(workspace.selected_paper().unwrap().id, selected);
+    }
 }
 
 #[test]
@@ -2258,13 +2623,19 @@ fn discover_favorites_survive_restart_and_open_the_saved_subject() {
     };
     let mut workspace = reopen();
     focus_galaxies(&mut workspace);
-    assert!(render(&workspace, 100, 28).contains("Star"));
+    let before = render(&workspace, 100, 28);
+    assert!(screen_text(&before).contains("s Follow"), "{before}");
 
     press(&mut workspace, KeyCode::Char('s'));
+    wait_for_discovery_text(&mut workspace, "★  Astrophysics of");
     let starred = render(&workspace, 100, 28);
     assert!(starred.contains("★  Astrophysics of"), "{starred}");
-    assert!(starred.contains("Unstar"), "{starred}");
+    assert!(screen_text(&starred).contains("s Unfollow"), "{starred}");
     assert!(workspace.take_discovery_update().is_none());
+
+    press(&mut workspace, KeyCode::Char('s'));
+    press(&mut workspace, KeyCode::Char('s'));
+    drop(workspace);
 
     let mut workspace = reopen();
     open_shortcut(&mut workspace);
@@ -2281,8 +2652,7 @@ fn discover_favorites_survive_restart_and_open_the_saved_subject() {
 
     press(&mut workspace, KeyCode::Tab);
     press(&mut workspace, KeyCode::Char('s'));
-    let empty = render(&workspace, 36, 15);
-    assert!(empty.contains("No favorites yet"), "{empty}");
+    drop(workspace);
 
     let mut workspace = reopen();
     open_shortcut(&mut workspace);
@@ -2387,6 +2757,7 @@ fn a_star_from_an_older_workspace_still_adds_the_subject() {
     for workspace in [&mut first, &mut second] {
         focus_galaxies(workspace);
         press(workspace, KeyCode::Char('s'));
+        wait_for_discovery_text(workspace, "★  Astrophysics of");
     }
 
     let mut restarted = reopen();
@@ -2407,7 +2778,11 @@ fn favorites_tabs_are_visible_and_clickable_at_sixteen_columns() {
         "Favorites",
         LEFT_CLICK
     ));
-    assert!(render(&workspace, 16, 15).contains("No favorites yet"));
+    let favorites = render(&workspace, 16, 15);
+    assert!(
+        screen_text(&favorites).contains("No favorites yet"),
+        "{favorites}"
+    );
     assert!(mouse_at(&mut workspace, &mut terminal, "All", LEFT_CLICK));
 }
 

@@ -93,20 +93,60 @@ impl Workspace {
     }
 
     fn show_browse(&mut self, destination: Destination, entry: BrowseEntry) {
-        self.graphics.get_mut().set_occluded(true);
+        if entry == BrowseEntry::Shortcut
+            && let Some(visit) = &mut self.browse
+        {
+            if visit.destination != destination {
+                self.discovery.close_details();
+                self.discovery.open_scope(None);
+                visit.destination = destination;
+                self.destination = destination;
+            }
+            self.focus_pane(Focus::Content);
+            return;
+        }
+        if !self.flush_notes_before_leaving() {
+            return;
+        }
+
+        let behind = self.pane_origin();
+        self.discovery.close_details();
+        if entry == BrowseEntry::Destination {
+            self.reader_origin = None;
+            self.notes.detach();
+            self.reset_reader();
+        }
+
+        let followed_subject = match destination {
+            Destination::Followed(code) => Some(code),
+            Destination::Browse | Destination::Saved => None,
+        };
+        self.discovery.open_scope(followed_subject);
         self.browse = Some(BrowseVisit {
             destination,
-            behind: self.pane_origin(),
+            behind,
             entry,
         });
-        if entry == BrowseEntry::Destination {
-            self.destination = destination;
+        self.destination = destination;
+        self.focus_pane(Focus::Content);
+        self.graphics.get_mut().set_occluded(true);
+    }
+
+    pub(super) fn back_from_browse(&mut self) {
+        if self.browse_can_go_back() {
+            self.dismiss_browse();
         }
+    }
+
+    pub(super) fn browse_can_go_back(&self) -> bool {
+        self.browse
+            .as_ref()
+            .is_some_and(|visit| visit.entry == BrowseEntry::Shortcut)
     }
 
     pub(super) fn dismiss_browse(&mut self) {
         if let Some(visit) = self.browse.take() {
-            self.discovery.clear_findings();
+            self.discovery.close_details();
             self.restore_panes(visit.behind);
         }
     }
@@ -119,13 +159,8 @@ impl Workspace {
             Action::Navigate(Destination::Browse) => {
                 self.show_browse(Destination::Browse, BrowseEntry::Destination);
             }
-            Action::Navigate(destination @ Destination::Followed(code)) => {
-                self.discovery.browse_subject(code);
+            Action::Navigate(destination @ Destination::Followed(_)) => {
                 self.show_browse(destination, BrowseEntry::Destination);
-            }
-            Action::StarSubjects => {
-                self.discovery.show_subjects_to_star();
-                self.show_browse(Destination::Browse, BrowseEntry::Destination);
             }
         }
     }
@@ -135,6 +170,8 @@ impl Workspace {
             return false;
         }
 
+        self.browse = None;
+        self.discovery.close_details();
         self.reader_origin = None;
         self.reset_reader();
         self.destination = Destination::Saved;
@@ -148,9 +185,7 @@ impl Workspace {
             return;
         }
 
-        let Some(results) = self.discovery.origin() else {
-            return;
-        };
+        let results = self.discovery.origin();
         let mut visit = self.browse.take().expect("Browse produced the paper");
         self.discovery.clear_findings();
         self.discovery.preview.get_mut().hide();
@@ -240,7 +275,9 @@ impl Workspace {
         }
 
         self.discovery.restore(origin.results);
-        self.show_browse(origin.visit.destination, origin.visit.entry);
+        self.destination = origin.visit.destination;
+        self.browse = Some(origin.visit);
+        self.focus_pane(Focus::Content);
     }
 
     fn reading_edition(&self, id: &PaperId) -> bool {

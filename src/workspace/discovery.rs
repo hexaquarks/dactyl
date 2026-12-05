@@ -8,6 +8,7 @@ pub(super) mod view;
 
 use std::{
     cell::{Cell, RefCell},
+    collections::HashMap,
     path::Path,
     sync::Arc,
     time::Instant,
@@ -32,6 +33,8 @@ use self::{
 
 #[derive(Default)]
 pub(super) struct Discovery {
+    scope: Option<&'static str>,
+    hidden_scopes: HashMap<Option<&'static str>, Origin>,
     tree: SubjectTree,
     pane: Pane,
     subject: Option<usize>,
@@ -57,16 +60,17 @@ pub(super) enum Action {
 }
 
 pub(super) struct Origin {
+    scope: Option<&'static str>,
     tree: tree::Origin,
     pane: Pane,
     subject: Option<usize>,
     text: String,
+    input: Option<Input>,
     feed: Feed,
     publication_window: PublicationWindow,
     query: Option<Query>,
-    papers: Arc<[Paper]>,
-    announcements: bool,
-    selected: PaperId,
+    results: Results,
+    selected: Option<PaperId>,
     categories_top: usize,
     papers_top: usize,
 }
@@ -88,18 +92,19 @@ impl Pane {
 
     fn label(self) -> &'static str {
         match self {
-            Self::Categories => "Categories",
+            Self::Categories => "Subjects",
             Self::Papers => "Papers",
         }
     }
 }
 
+#[derive(Clone)]
 enum Input {
     Filter(String),
     Search(String),
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 enum Results {
     #[default]
     Idle,
@@ -114,61 +119,68 @@ enum Results {
 }
 
 impl Discovery {
-    pub(super) fn origin(&self) -> Option<Origin> {
-        let Results::Loaded {
-            papers,
-            announcements,
-        } = &self.results
-        else {
-            return None;
-        };
+    pub(super) fn origin(&self) -> Origin {
         let hits = self.hits.borrow();
 
-        Some(Origin {
+        Origin {
+            scope: self.scope,
             tree: self.tree.origin(),
             pane: self.pane,
             subject: self.subject,
             text: self.text.clone(),
+            input: self.input.clone(),
             feed: self.feed,
             publication_window: self.publication_window,
             query: self.active_query.clone(),
-            papers: papers.clone(),
-            announcements: *announcements,
-            selected: self.selected_paper()?.id.clone(),
+            results: self.results.clone(),
+            selected: self.selected_paper().map(|paper| paper.id.clone()),
             categories_top: hits.categories.scroll.start(),
             papers_top: hits.papers.scroll.start(),
-        })
+        }
     }
 
     pub(super) fn restore(&mut self, origin: Origin) {
+        if self.scope != origin.scope {
+            self.hidden_scopes.insert(self.scope, self.origin());
+            self.hidden_scopes.remove(&origin.scope);
+        }
+        self.restore_scope(origin);
+    }
+
+    fn restore_scope(&mut self, origin: Origin) {
+        self.scope = origin.scope;
         self.tree.restore(origin.tree);
         self.pane = origin.pane;
         self.subject = origin.subject;
         self.text = origin.text;
+        self.input = origin.input;
         self.feed = origin.feed;
         self.publication_window = origin.publication_window;
         self.active_query = origin.query;
-        self.input = None;
         self.abstract_scroll.set(None);
         self.clear_findings();
 
         // Ignore any response from a query sent during the detour.
         self.generation += 1;
         self.update = None;
-        self.result_cursor = origin
-            .papers
-            .iter()
-            .position(|paper| paper.id == origin.selected)
-            .unwrap_or_default();
-        self.results = Results::Loaded {
-            papers: origin.papers,
-            announcements: origin.announcements,
+        self.result_cursor = match (&origin.results, origin.selected) {
+            (Results::Loaded { papers, .. }, Some(selected)) => papers
+                .iter()
+                .position(|paper| paper.id == selected)
+                .unwrap_or_default(),
+            _ => 0,
         };
+        self.results = origin.results;
 
         let mut hits = mouse::HitAreas::default();
         hits.categories.scroll = ListScroll::at(origin.categories_top);
         hits.papers.scroll = ListScroll::at(origin.papers_top);
         *self.hits.get_mut() = hits;
+
+        if matches!(self.results, Results::Loading) {
+            // The shared arXiv client only serves the newest request.
+            self.queue_query(true);
+        }
     }
 
     pub(super) fn with_profile(library: &Path) -> Self {
@@ -182,18 +194,57 @@ impl Discovery {
         self.tree.favorite_codes().collect()
     }
 
-    pub(super) fn show_subjects_to_star(&mut self) {
-        self.show_category_list(CategoryList::All);
+    pub(super) fn focus_papers(&mut self) {
+        self.pane = Pane::Papers;
     }
 
-    pub(super) fn browse_subject(&mut self, code: &str) {
+    pub(super) fn close_details(&mut self) {
+        self.abstract_scroll.set(None);
+        self.clear_findings();
+    }
+
+    pub(super) fn open_scope(&mut self, scope: Option<&'static str>) {
+        self.select_scope(scope);
+        let Some(code) = scope else {
+            return;
+        };
+
+        self.pane = Pane::Papers;
+        self.input = None;
+        let is_recent_subject = self.subject_code() == Some(code)
+            && self.text.is_empty()
+            && self.feed == Feed::default()
+            && self.publication_window == PublicationWindow::default();
+        if is_recent_subject {
+            return;
+        }
+
         if let Some(index) = Taxonomy::bundled()
             .nodes()
             .iter()
             .position(|node| node.kind == Kind::Subject && node.code == code)
         {
+            self.text.clear();
+            self.feed = Feed::default();
+            self.publication_window = PublicationWindow::default();
             self.choose_subject(index);
         }
+    }
+
+    fn select_scope(&mut self, scope: Option<&'static str>) {
+        if self.scope == scope {
+            return;
+        }
+
+        self.hidden_scopes.insert(self.scope, self.origin());
+        if let Some(origin) = self.hidden_scopes.remove(&scope) {
+            self.restore_scope(origin);
+            return;
+        }
+
+        let mut initial = Self::default().origin();
+        initial.scope = scope;
+        self.restore_scope(initial);
     }
 
     fn draft_mut(&mut self) -> Option<&mut String> {
@@ -349,7 +400,12 @@ impl Discovery {
                 None
             }
             _ if self.input.is_some() => None,
+            Target::TogglePane => {
+                self.pane = self.pane.other();
+                None
+            }
             Target::Findings => self.request_findings(),
+            Target::ShowAbstract => self.handle_results_key(KeyCode::Char('a')),
             Target::Feed => {
                 self.cycle_feed();
                 None
@@ -597,6 +653,10 @@ impl Discovery {
         }
     }
 
+    pub(super) fn actions_available(&self) -> bool {
+        self.pane == Pane::Papers && self.input.is_none()
+    }
+
     fn request_findings(&self) -> Option<Action> {
         // Legacy terminals report held keys as presses. Keep the reply open until dismissed.
         if self.pane != Pane::Papers || self.findings.is_some() {
@@ -642,6 +702,10 @@ impl Discovery {
         self.findings
             .as_mut()
             .is_some_and(|findings| findings.poll(now))
+    }
+
+    pub(super) fn poll_favorites(&mut self) -> bool {
+        self.tree.poll_favorites()
     }
 
     fn can_retry(&self) -> bool {

@@ -218,7 +218,7 @@ fn prefixed_arrows_change_chat_level_without_moving_the_draft_caret() {
 }
 
 #[test]
-fn dismissing_discover_returns_to_the_existing_assistant_draft() {
+fn returning_from_browse_restores_the_existing_assistant_draft() {
     let profile = tempfile::tempdir().unwrap();
     let (mut workspace, requests) = workspace(&profile);
 
@@ -232,9 +232,9 @@ fn dismissing_discover_returns_to_the_existing_assistant_draft() {
 
     let discover = KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL);
     assert_eq!(workspace.handle_key(discover), ControlFlow::Continue(()));
-    let modal = render(&workspace, 55);
-    assert!(modal.contains("Categories"), "{modal}");
-    assert!(!modal.contains("Existing question"), "{modal}");
+    let browse = render(&workspace, 55);
+    assert!(browse.contains("Subjects"), "{browse}");
+    assert!(!browse.contains("Existing question"), "{browse}");
 
     press(&mut workspace, KeyCode::Backspace);
     explain(&mut workspace);

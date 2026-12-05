@@ -24,17 +24,15 @@ impl Workspace {
 
     pub fn accepts_paste(&self) -> bool {
         // Bracket pastes on Discover lists too, so clipboard text cannot trigger picker shortcuts.
-        self.accepts_provider_paste()
+        self.actions.is_some()
+            || self.accepts_provider_paste()
             || self.discovery_has_focus()
             || self.library_field_has_focus()
             || self.paper_side_has_focus()
     }
 
     fn discovery_has_focus(&self) -> bool {
-        self.browse.is_some()
-            && self.confirmation.is_none()
-            && self.shortcuts.is_none()
-            && !self.assistant.provider_dialog_open()
+        self.browse.is_some() && self.focus.get() == Focus::Content && !self.overlay_open()
     }
 
     pub fn accepts_provider_paste(&self) -> bool {
@@ -74,6 +72,7 @@ impl Workspace {
 
     fn library_field_has_focus(&self) -> bool {
         self.focus.get() == Focus::Content
+            && self.browse.is_none()
             && self.reader.is_none()
             && self.dashboard.editing_filter()
             && !self.overlay_open()
@@ -81,6 +80,7 @@ impl Workspace {
 
     fn paper_side_has_focus(&self) -> bool {
         self.focus.get() == Focus::Assistant
+            && self.browse.is_none()
             && !self.overlay_open()
             && self.active_document().is_some()
     }
@@ -110,6 +110,9 @@ impl Workspace {
         {
             return ControlFlow::Continue(());
         }
+        if self.handle_actions(Event::Key(key), self.screen.get()) {
+            return ControlFlow::Continue(());
+        }
 
         if let Some(help) = self.shortcuts.as_mut() {
             if help.handle(Event::Key(key), self.screen.get()) {
@@ -117,11 +120,6 @@ impl Workspace {
             }
             return ControlFlow::Continue(());
         }
-        if self.browse.is_some() {
-            self.handle_discovery_key(key);
-            return ControlFlow::Continue(());
-        }
-
         match self.prefix.handle(key) {
             PrefixInput::Pending => return ControlFlow::Continue(()),
             PrefixInput::Action(KeyCode::Char('q')) => return self.request_quit(),
@@ -141,12 +139,26 @@ impl Workspace {
 
         if (key.code, key.modifiers) == (KeyCode::Char('d'), KeyModifiers::CONTROL) {
             self.show_discovery();
+        } else if self.browse.is_some() {
+            self.handle_browse_key(key);
         } else if self.library_field_has_focus() {
             self.dashboard.handle_key(key);
         } else {
             self.handle_pane_key(key);
         }
         ControlFlow::Continue(())
+    }
+
+    fn handle_browse_key(&mut self, key: KeyEvent) {
+        match (key.code, key.modifiers) {
+            (KeyCode::Char('t'), KeyModifiers::CONTROL) => self.toggle_treeview(self.screen.get()),
+            (KeyCode::Esc, KeyModifiers::NONE) => self.handle_discovery_key(key),
+            (code, KeyModifiers::NONE) if self.focus.get() == Focus::Navigation => {
+                self.handle_tree_key(code);
+            }
+            _ if self.focus.get() == Focus::Content => self.handle_discovery_key(key),
+            _ => {}
+        }
     }
 
     fn handle_pane_key(&mut self, key: KeyEvent) {
@@ -180,7 +192,7 @@ impl Workspace {
     }
 
     pub(super) fn can_retry_saved_library(&self) -> bool {
-        if self.overlay_open() || !self.dashboard.can_retry() {
+        if self.browse.is_some() || self.overlay_open() || !self.dashboard.can_retry() {
             return false;
         }
 
@@ -210,7 +222,9 @@ impl Workspace {
 
     fn handle_right_pane_key(&mut self, key: KeyEvent) -> bool {
         if self.notes.visible {
-            self.notes.handle_key(key)
+            let handled = self.notes.handle_key(key);
+            self.ensure_noted_paper();
+            handled
         } else {
             self.handle_assistant_key(key)
         }
@@ -229,6 +243,7 @@ impl Workspace {
             }
             'p' => self.focus_pane(Focus::Content),
             'n' => self.show_discovery(),
+            'a' => self.open_actions(),
             't' => self.toggle_treeview(screen),
             'r' => self.show_tree(),
             // The wide workspace has one row of work panes, so both commands use the same zoom.
@@ -239,7 +254,7 @@ impl Workspace {
     }
 
     fn select_paper_side(&mut self, mode: paper_side::PaperSideMode) {
-        if self.active_document().is_none() {
+        if self.browse.is_some() || self.active_document().is_none() {
             return;
         }
 
@@ -320,14 +335,14 @@ impl Workspace {
         {
             return true;
         }
+        if self.handle_actions(Event::Mouse(mouse), screen) {
+            return true;
+        }
         if let Some(help) = self.shortcuts.as_mut() {
             if help.handle(Event::Mouse(mouse), screen) {
                 self.shortcuts = None;
             }
             return true;
-        }
-        if self.browse.is_some() {
-            return self.handle_discover_mouse(mouse, screen);
         }
         let filter_focused = self.library_field_has_focus();
         if !filter_focused && self.handle_list_mouse(mouse, screen) {
@@ -336,6 +351,9 @@ impl Workspace {
         if self.handle_pane_drag(mouse, screen) {
             self.graphics.get_mut().end_drag();
             return true;
+        }
+        if self.browse.is_some() {
+            return self.handle_browse_mouse(mouse, screen) || prefix_was_armed;
         }
         if filter_focused {
             return self.handle_library_field_mouse(mouse, screen);
@@ -401,7 +419,11 @@ impl Workspace {
             self.focus_pane(Focus::Navigation);
             return true;
         }
-        if self.reader.is_none() && !layout.paper.is_empty() && self.dashboard.scroll_mouse(mouse) {
+        if self.browse.is_none()
+            && self.reader.is_none()
+            && !layout.paper.is_empty()
+            && self.dashboard.scroll_mouse(mouse)
+        {
             self.focus_pane(Focus::Content);
             return true;
         }
@@ -448,7 +470,25 @@ impl Workspace {
         false
     }
 
-    fn handle_discover_mouse(&mut self, mouse: MouseEvent, screen: Rect) -> bool {
+    fn handle_browse_mouse(&mut self, mouse: MouseEvent, screen: Rect) -> bool {
+        if self.screen.get() != screen {
+            return false;
+        }
+
+        let point = Position::new(mouse.column, mouse.row);
+        let layout = self.workspace_layout(screen);
+        if layout.tree.contains(point) {
+            return self.handle_workspace_mouse(mouse, screen);
+        }
+        if mouse.kind == MouseEventKind::Down(MouseButton::Left)
+            && self.handle_status_click(&layout, point, screen)
+        {
+            return true;
+        }
+        if layout.paper.contains(point) {
+            self.focus_pane(Focus::Content);
+        }
+
         let (redraw, action) = self.discovery.handle_mouse(mouse, screen);
         self.apply_discovery_action(action);
         redraw
@@ -484,8 +524,12 @@ impl Workspace {
         screen: Rect,
     ) -> bool {
         match view::status_command(layout, self, point) {
+            Some(view::StatusCommand::RetryNoteMembership) => self.retry_browse_note_membership(),
             Some(view::StatusCommand::Prefix(command)) => {
                 self.handle_prefix_action(command, screen)
+            }
+            Some(view::StatusCommand::Key(key)) if self.browse.is_some() => {
+                self.handle_browse_key(KeyEvent::from(key));
             }
             Some(view::StatusCommand::Key(key)) => self.handle_pane_key(KeyEvent::from(key)),
             None => return false,
@@ -517,7 +561,10 @@ impl Workspace {
                 if let Some(mode) = paper_side::mode_at(heading, point) {
                     self.select_paper_side(mode);
                 } else if self.notes.visible {
-                    if self.notes.action_at(view::notes_content(area), point) {
+                    let layout = self.workspace_layout(self.screen.get());
+                    let notice = view::note_error_in_side_pane(&layout, self);
+                    let notes_area = view::notes_content(area, notice);
+                    if self.notes.action_at(notes_area, point, notice) {
                         self.notes.toggle_preview();
                     }
                 } else if self.active_document().is_some() {
@@ -570,6 +617,7 @@ impl Workspace {
             return true;
         }
         if self.overlay_open()
+            || self.browse.is_some()
             || self.library_field_has_focus()
             || self.focus.get() == Focus::Assistant
         {
@@ -587,7 +635,7 @@ impl Workspace {
             .has_unsaved_conversations(|id| self.dashboard.persisted_chat_turns(id));
 
         if !has_unsaved_chat {
-            self.quit_confirmed = self.flush_notes_before_leaving();
+            self.quit_confirmed = self.flush_notes_before_quitting();
             return if self.quit_confirmed {
                 ControlFlow::Break(())
             } else {
@@ -612,7 +660,7 @@ impl Workspace {
                 let confirmed = self.confirmation.take().expect("confirmation is open");
                 match confirmed.into_action() {
                     ConfirmedAction::Quit => {
-                        self.quit_confirmed = self.flush_notes_before_leaving();
+                        self.quit_confirmed = self.flush_notes_before_quitting();
                     }
                     ConfirmedAction::Remove(id) => self.dashboard.remove(id),
                 }

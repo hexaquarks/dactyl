@@ -5,11 +5,13 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use dactyl::arxiv::{Completion, FeedResults};
 use dactyl::assistant::{Answer, AnswerFuture, AssistantPrompt, AssistantTransport, Passage};
+use dactyl::library::{Library, ReadingPosition};
 use dactyl::paper::{Paper, PaperId};
 use dactyl::workspace::Workspace;
-use ratatui::{Terminal, backend::TestBackend};
+use ratatui::{Terminal, backend::TestBackend, layout::Rect};
 use tempfile::TempDir;
 use time::OffsetDateTime;
 use tokio::sync::oneshot;
@@ -35,6 +37,281 @@ fn notes_open_for_the_loaded_paper_and_accept_a_multiline_draft() {
     assert_eq!(fs::read_to_string(profile.notes_path(1)).unwrap(), markdown);
     toggle_notes(&mut workspace);
     assert!(!screen(&workspace).contains("Control"));
+}
+
+#[test]
+fn reader_actions_saves_the_current_page_for_a_new_library_record() {
+    let profile = Profile::new();
+    let paper = profile.paper(1);
+    let mut workspace = profile.workspace();
+    open(&mut workspace, paper.clone());
+    press(&mut workspace, KeyCode::Right);
+    assert_eq!(workspace.active_document().unwrap().2.page, 2);
+
+    prefix(&mut workspace, 'a');
+    assert!(screen(&workspace).contains("Save to library"));
+    press(&mut workspace, KeyCode::Enter);
+    drop(workspace);
+
+    let library = Library::new(profile.library_dir());
+    assert_eq!(library.load().unwrap().position(&paper.id).unwrap().page, 2);
+}
+
+#[test]
+fn first_note_membership_retry_preserves_the_sidecar_and_a_competing_save() {
+    let profile = Profile::new();
+    let paper = profile.paper(1);
+    let library = Library::new(profile.library_dir());
+    let mut workspace = profile.workspace();
+    open(&mut workspace, paper.clone());
+    toggle_notes(&mut workspace);
+
+    let lock = profile.library_dir().join(".lock");
+    fs::create_dir_all(&lock).unwrap();
+    let note = "# First observation";
+    assert!(workspace.handle_paste(note.into()));
+    prefix(&mut workspace, 'a');
+    assert!(screen(&workspace).contains("Save to library"));
+    assert!(workspace.accepts_paste());
+    assert!(!workspace.handle_paste("Do not add this to the note".into()));
+    press(&mut workspace, KeyCode::Char('x'));
+    press(&mut workspace, KeyCode::Esc);
+    press_control(&mut workspace, 's');
+    assert_eq!(fs::read_to_string(profile.notes_path(1)).unwrap(), note);
+    wait_for(&mut workspace, |workspace| {
+        screen(workspace).contains("Note saved locally")
+    });
+    assert!(library.load().unwrap().entries().is_empty());
+
+    fs::remove_dir(lock).unwrap();
+    let updated_note = "# First observation\n\nAn edit in another session.";
+    fs::write(profile.notes_path(1), updated_note).unwrap();
+    let resume = ReadingPosition {
+        page: 2,
+        pdf_scroll_row: 4,
+        pdf_scroll_page_rows: 24,
+    };
+    library.save(paper.clone(), resume).unwrap();
+    prefix(&mut workspace, 'a');
+    assert!(screen(&workspace).contains("Retry adding paper to library"));
+    press(&mut workspace, KeyCode::Enter);
+    wait_for(&mut workspace, |workspace| {
+        let view = screen(workspace);
+        view.lines()
+            .any(|line| line.contains("astro-ph/0601001v1") && line.contains("Saved"))
+            && !view.contains("Note saved locally")
+    });
+
+    assert_eq!(library.load().unwrap().position(&paper.id), Some(resume));
+    assert_eq!(
+        fs::read_to_string(profile.notes_path(1)).unwrap(),
+        updated_note
+    );
+}
+
+#[test]
+fn retry_from_browse_saves_the_last_displayed_position_for_the_exact_edition() {
+    let (profile, mut workspace, paper) = fail_note_membership_after_browse_back();
+    prefix(&mut workspace, 'a');
+    assert!(screen(&workspace).contains("Retry adding paper to library"));
+    press(&mut workspace, KeyCode::Enter);
+
+    wait_for(&mut workspace, |workspace| {
+        let view = screen(workspace);
+        view.contains("Saved") && !view.contains("Note saved locally") && !view.contains("Saving")
+    });
+    let library = Library::new(profile.library_dir());
+    assert_eq!(library.load().unwrap().position(&paper.id).unwrap().page, 2);
+    assert_eq!(
+        fs::read_to_string(profile.notes_path(1)).unwrap(),
+        "A note before returning to Browse"
+    );
+    assert!(
+        library
+            .load()
+            .unwrap()
+            .position(&profile.paper(2).id)
+            .is_none()
+    );
+
+    press(&mut workspace, KeyCode::Enter);
+    wait_for_document(&mut workspace, &paper.id);
+    assert_eq!(workspace.active_document().unwrap().2.page, 2);
+}
+
+#[test]
+fn compact_browse_shows_the_full_note_warning_and_a_clickable_retry() {
+    let (profile, mut workspace, paper) = fail_note_membership_after_browse_back();
+    let wrapped = screen_at(&workspace, 36, 7);
+    assert!(wrapped.contains("Note saved locally."), "{wrapped}");
+    assert!(wrapped.contains("paper to library"), "{wrapped}");
+
+    let screen_size = Rect::new(0, 0, 55, 13);
+    let view = screen_at(&workspace, screen_size.width, screen_size.height);
+    assert!(view.contains("Note saved locally."), "{view}");
+    let retry = "Retry adding paper to library";
+    let (row, column) = view
+        .lines()
+        .enumerate()
+        .find_map(|(row, line)| line.find(retry).map(|column| (row, column)))
+        .expect(&view);
+    assert!(view.contains(&paper.title), "{view}");
+
+    let click = MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: column as u16,
+        row: row as u16,
+        modifiers: KeyModifiers::NONE,
+    };
+    assert!(workspace.handle_mouse(click, screen_size));
+    wait_for(&mut workspace, |workspace| {
+        let view = screen_at(workspace, screen_size.width, screen_size.height);
+        view.contains("Saved") && !view.contains("Note saved locally") && !view.contains("Saving")
+    });
+    let saved = Library::new(profile.library_dir()).load().unwrap();
+    assert!(saved.position(&paper.id).is_some());
+}
+
+fn fail_note_membership_after_browse_back() -> (Profile, Workspace, Paper) {
+    let profile = Profile::new();
+    let paper = profile.paper(1);
+    let mut workspace = profile.workspace();
+    wait_for(&mut workspace, |workspace| {
+        screen(workspace).contains("Choose a subject or search papers")
+    });
+
+    press(&mut workspace, KeyCode::Char('/'));
+    assert!(workspace.handle_paste("cached".into()));
+    press(&mut workspace, KeyCode::Enter);
+    let query = workspace.take_discovery_update().unwrap();
+    assert!(workspace.finish_discovery(Completion {
+        generation: query.generation,
+        result: Ok(FeedResults::Papers(vec![paper.clone()])),
+    }));
+    press(&mut workspace, KeyCode::Enter);
+    wait_for_document(&mut workspace, &paper.id);
+
+    toggle_notes(&mut workspace);
+    fs::create_dir_all(profile.library_dir()).unwrap();
+    let lock = fs::File::create(profile.library_dir().join(".lock")).unwrap();
+    lock.lock().unwrap();
+    assert!(workspace.handle_paste("A note before returning to Browse".into()));
+    press_control(&mut workspace, 's');
+    prefix(&mut workspace, 'p');
+    press(&mut workspace, KeyCode::Right);
+    wait_for(&mut workspace, |workspace| {
+        let view = screen(workspace);
+        view.contains("Page 2 / 3") && !workspace.pdf_graphics_pending()
+    });
+    workspace.record_pdf_presentation();
+
+    let record = profile.library_dir().join("astro-ph_0601001v1.json");
+    fs::write(&record, "{").unwrap();
+    press(&mut workspace, KeyCode::Esc);
+    drop(lock);
+    wait_for(&mut workspace, |workspace| {
+        screen(workspace).contains("Note saved locally")
+    });
+    assert_eq!(fs::read_to_string(&record).unwrap(), "{");
+    fs::remove_file(record).unwrap();
+
+    (profile, workspace, paper)
+}
+
+#[test]
+fn an_open_save_action_preserves_resume_when_note_membership_fails_mid_picker() {
+    let profile = Profile::new();
+    let paper = profile.paper(1);
+    let library = Library::new(profile.library_dir());
+    let mut workspace = profile.workspace();
+    open(&mut workspace, paper.clone());
+    toggle_notes(&mut workspace);
+
+    let lock = profile.library_dir().join(".lock");
+    fs::create_dir_all(&lock).unwrap();
+    assert!(workspace.handle_paste("First note while Actions is open".into()));
+    prefix(&mut workspace, 'a');
+    assert!(screen(&workspace).contains("Save to library"));
+    wait_for(&mut workspace, |workspace| {
+        screen(workspace).contains("Note saved locally")
+    });
+
+    fs::remove_dir(lock).unwrap();
+    let resume = ReadingPosition {
+        page: 2,
+        pdf_scroll_row: 3,
+        pdf_scroll_page_rows: 20,
+    };
+    library.save(paper.clone(), resume).unwrap();
+    press(&mut workspace, KeyCode::Enter);
+    drop(workspace);
+
+    assert_eq!(library.load().unwrap().position(&paper.id), Some(resume));
+}
+
+#[test]
+fn quitting_after_a_first_note_reports_failed_membership_before_exiting() {
+    let profile = Profile::new();
+    let mut workspace = profile.workspace();
+    open(&mut workspace, profile.paper(1));
+    toggle_notes(&mut workspace);
+
+    let lock = profile.library_dir().join(".lock");
+    fs::create_dir_all(&lock).unwrap();
+    let note = "A first note entered immediately before quitting";
+    assert!(workspace.handle_paste(note.into()));
+    press_control(&mut workspace, 'q');
+
+    wait_for(&mut workspace, |workspace| {
+        screen(workspace).contains("Note saved locally")
+    });
+    assert!(!workspace.quit_confirmed());
+    assert_eq!(fs::read_to_string(profile.notes_path(1)).unwrap(), note);
+    let compact = screen_at(&workspace, 55, 13);
+    assert!(
+        compact.contains("Note saved locally. Retry adding paper to library"),
+        "{compact}"
+    );
+    for height in [7, 9, 10] {
+        let tiny = screen_at(&workspace, 36, height);
+        assert!(tiny.contains("Note saved locally."), "{tiny}");
+        assert!(tiny.contains("paper to library"), "{tiny}");
+    }
+
+    let quit = KeyEvent::new(KeyCode::Char('q'), KeyModifiers::CONTROL);
+    assert_eq!(workspace.handle_key(quit), ControlFlow::Break(()));
+}
+
+#[test]
+fn quitting_after_a_first_note_finishes_when_membership_is_saved() {
+    let profile = Profile::new();
+    let paper = profile.paper(1);
+    let mut workspace = profile.workspace();
+    open(&mut workspace, paper.clone());
+    toggle_notes(&mut workspace);
+
+    let note = "A first note saved before the terminal closes";
+    assert!(workspace.handle_paste(note.into()));
+    press_control(&mut workspace, 'q');
+    wait_for(&mut workspace, Workspace::quit_confirmed);
+
+    assert_eq!(fs::read_to_string(profile.notes_path(1)).unwrap(), note);
+    let library = Library::new(profile.library_dir());
+    assert!(library.load().unwrap().position(&paper.id).is_some());
+}
+
+#[test]
+fn attaching_and_saving_a_blank_note_keeps_the_edition_unsaved() {
+    let profile = Profile::new();
+    let mut workspace = profile.workspace();
+    open(&mut workspace, profile.paper(1));
+    toggle_notes(&mut workspace);
+    assert!(workspace.handle_paste("  \n".into()));
+    press_control(&mut workspace, 's');
+    drop(workspace);
+
+    let library = Library::new(profile.library_dir());
+    assert!(library.load().unwrap().entries().is_empty());
 }
 
 #[test]

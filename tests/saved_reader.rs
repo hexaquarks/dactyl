@@ -691,17 +691,22 @@ fn browse_controls_suspend_saved_search_and_restore_its_draft() {
         let mut workspace = saved_dashboard(&profile, &["Atlas", "Binary stars"]);
         press(&mut workspace, KeyCode::Char('/'));
         assert!(workspace.handle_paste("Atla".into()));
-        let browse = label_in(&workspace, wide, sidebar, "Browse arXiv");
 
         if use_mouse {
+            let browse = label_in(&workspace, wide, sidebar, "Browse arXiv");
             click(&mut workspace, wide, browse);
         } else {
             let _ = workspace.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL));
         }
-        let picker = render_at(&workspace, wide.width, wide.height);
-        assert!(picker.contains("Categories"), "{picker}");
+        let browsing = render_at(&workspace, wide.width, wide.height);
+        assert!(browsing.contains("Subjects"), "{browsing}");
 
         press(&mut workspace, KeyCode::Esc);
+        if use_mouse {
+            assert_eq!(render_at(&workspace, wide.width, wide.height), browsing);
+            let saved = label_in(&workspace, wide, sidebar, "Saved papers");
+            click(&mut workspace, wide, saved);
+        }
         press(&mut workspace, KeyCode::Char('s'));
         let resumed = render_at(&workspace, wide.width, wide.height);
         assert!(workspace.accepts_paste());
@@ -714,7 +719,25 @@ fn browse_controls_suspend_saved_search_and_restore_its_draft() {
 }
 
 #[test]
-fn a_failed_initial_load_retries_before_offering_to_browse_an_empty_library() {
+fn an_empty_library_starts_browse_without_fetching_or_leaving_on_escape() {
+    for (width, height) in [(128, 28), (58, 18), (36, 7)] {
+        let profile = TestProfile::new();
+        let mut workspace = profile.workspace();
+
+        let idle = wait_until_screen_at(&mut workspace, width, height, |screen| {
+            screen.contains("Subjects") && screen.contains("Choose a subject or search papers")
+        });
+        assert!(idle.contains("Browse arXiv"), "{idle}");
+        assert!(workspace.take_discovery_update().is_none());
+
+        press(&mut workspace, KeyCode::Esc);
+        assert_eq!(render_at(&workspace, width, height), idle);
+        assert!(workspace.take_discovery_update().is_none());
+    }
+}
+
+#[test]
+fn a_failed_initial_load_stays_on_saved_papers_until_retry_succeeds() {
     let profile = TestProfile::new();
     let library = profile.library_dir();
     fs::write(&library, "unreadable directory").unwrap();
@@ -724,22 +747,22 @@ fn a_failed_initial_load_retries_before_offering_to_browse_an_empty_library() {
     let failed = wait_until_screen_at(&mut workspace, compact.width, compact.height, |screen| {
         screen.contains("Could not load saved papers") && screen.contains("Retry")
     });
-    assert!(!failed.contains("No saved papers"));
-    assert!(!failed.contains("Browse arXiv"));
+    assert!(failed.contains("Saved papers"), "{failed}");
+    assert!(!failed.contains("No saved papers"), "{failed}");
+    assert!(!failed.contains("Browse arXiv"), "{failed}");
+    assert!(workspace.take_discovery_update().is_none());
+
     press(&mut workspace, KeyCode::Enter);
-    assert!(!render_at(&workspace, compact.width, compact.height).contains("Categories"));
+    assert_eq!(render_at(&workspace, compact.width, compact.height), failed);
 
     fs::remove_file(&library).unwrap();
     fs::create_dir(&library).unwrap();
     let retry = dashboard_label(&workspace, compact, "Retry");
     click(&mut workspace, compact, retry);
-    let empty = wait_until_screen_at(&mut workspace, compact.width, compact.height, |screen| {
-        screen.contains("No saved papers") && screen.contains("Browse arXiv")
+    let browsing = wait_until_screen_at(&mut workspace, compact.width, compact.height, |screen| {
+        screen.contains("Browse arXiv") && screen.contains("Choose a subject or search papers")
     });
-    assert!(!empty.contains("Retry"));
-    let browse = dashboard_label(&workspace, compact, "Browse arXiv");
-    click(&mut workspace, compact, browse);
-    assert!(render_at(&workspace, compact.width, compact.height).contains("Categories"));
+    assert!(!browsing.contains("Retry"), "{browsing}");
     assert!(workspace.take_discovery_update().is_none());
 }
 
@@ -796,7 +819,7 @@ fn removing_the_only_saved_edition_offers_browse_even_with_an_active_query() {
     assert!(empty.contains("No saved papers"), "{empty}");
     assert!(!empty.contains("Clear filters"), "{empty}");
     press(&mut workspace, KeyCode::Enter);
-    assert!(render_at(&workspace, screen.width, screen.height).contains("Categories"));
+    assert!(render_at(&workspace, screen.width, screen.height).contains("Subjects"));
 }
 
 #[test]
@@ -1481,6 +1504,7 @@ fn dashboard_keeps_the_first_paper_actionable_in_short_terminals() {
 #[test]
 fn library_navigation_uses_equal_icon_space_for_sidebar_labels() {
     let profile = TestProfile::new();
+    profile.star_subjects(&["astro-ph.GA"]);
     let workspace = saved_dashboard(&profile, &["Atlas"]);
     let screen = Rect::new(0, 0, 112, 24);
     let sidebar = Rect::new(0, 0, 24, 23);
@@ -1566,29 +1590,23 @@ fn sidebar_group_headings_and_gaps_do_not_activate_destinations() {
         let saved = label_in(&workspace, screen, sidebar, "Saved papers");
         let discover = label_in(&workspace, screen, sidebar, "DISCOVER");
         let browse = label_in(&workspace, screen, sidebar, "Browse arXiv");
-        let following = label_in(&workspace, screen, sidebar, "Following");
 
         assert_eq!(saved.y, library.y + 2);
         assert_eq!(browse.y, discover.y + 2);
-        assert_eq!(following.y, browse.y + 1);
         assert!(discover.y > saved.y + 1);
+        let menu = render_at(&workspace, width, height);
+        assert!(!menu.contains("Following"), "{menu}");
 
-        click(&mut workspace, screen, discover);
-        click(
-            &mut workspace,
-            screen,
+        for point in [
+            discover,
             Position::new(browse.x, browse.y - 1),
-        );
-        assert!(!render_at(&workspace, width, height).contains("Categories"));
+            Position::new(browse.x, browse.y + 1),
+        ] {
+            click(&mut workspace, screen, point);
+            assert_eq!(render_at(&workspace, width, height), menu);
+        }
 
         click(&mut workspace, screen, browse);
-        assert!(render_at(&workspace, width, height).contains("Computer Science"));
-        press(&mut workspace, KeyCode::Esc);
-
-        let following = label_in(&workspace, screen, sidebar, "Following");
-        click(&mut workspace, screen, following);
-        let empty = label_in(&workspace, screen, sidebar, "Star subjects");
-        click(&mut workspace, screen, empty);
         assert!(render_at(&workspace, width, height).contains("Computer Science"));
     }
 }
@@ -1632,7 +1650,9 @@ fn short_library_keeps_all_destinations_reachable_with_single_line_entries() {
     press(&mut workspace, KeyCode::Down);
     press(&mut workspace, KeyCode::Enter);
     assert!(render_at(&workspace, screen.width, screen.height).contains("Computer Science"));
-    press(&mut workspace, KeyCode::Esc);
+
+    let _ = workspace.handle_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL));
+    press(&mut workspace, KeyCode::Char('r'));
     press(&mut workspace, KeyCode::Down);
     press(&mut workspace, KeyCode::Right);
     press(&mut workspace, KeyCode::Down);

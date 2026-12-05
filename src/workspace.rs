@@ -1,3 +1,4 @@
+mod actions;
 mod confirmation;
 mod discovery;
 mod input;
@@ -54,8 +55,10 @@ pub struct Workspace {
     zoom: Option<Focus>,
     prefix: Prefix,
     shortcuts: Option<ShortcutHelp>,
+    actions: Option<actions::Menu>,
     confirmation: Option<Confirmation>,
     quit_confirmed: bool,
+    pending_quit: Option<PendingQuit>,
     destination: Destination,
     browse: Option<BrowseVisit>,
     reader_origin: Option<ReaderOrigin>,
@@ -71,6 +74,10 @@ pub struct Workspace {
     notes: Notes,
 }
 
+struct PendingQuit {
+    notes: Vec<PaperId>,
+}
+
 impl Default for Workspace {
     fn default() -> Self {
         Self {
@@ -82,8 +89,10 @@ impl Default for Workspace {
             zoom: None,
             prefix: Prefix::default(),
             shortcuts: None,
+            actions: None,
             confirmation: None,
             quit_confirmed: false,
+            pending_quit: None,
             destination: Destination::Saved,
             browse: None,
             reader_origin: None,
@@ -172,6 +181,10 @@ impl Workspace {
 
     /// Record the reading position after the terminal publishes the frame.
     pub fn record_pdf_presentation(&mut self) {
+        if self.browse.is_some() || self.overlay_open() {
+            return;
+        }
+
         let Some(reader) = &mut self.reader else {
             return;
         };
@@ -188,10 +201,7 @@ impl Workspace {
         };
         reader.last_presented_request = requested;
 
-        let id = &reader.paper.id;
-        if displayed != self.dashboard.position(id) {
-            self.dashboard.update_position(id, displayed);
-        }
+        self.dashboard.update_position(&reader.paper.id, displayed);
     }
 
     pub fn stop_pdf_graphics(&mut self, writer: &mut impl Write) -> io::Result<()> {
@@ -233,12 +243,15 @@ impl Workspace {
 
     /// Persist edits before leaving the terminal.
     pub fn finish_notes(&mut self) -> io::Result<()> {
-        self.notes.finish()
+        self.notes.finish()?;
+        self.ensure_noted_paper();
+        Ok(())
     }
 
     /// Keep the current paper and surface its draft if a write fails.
     pub fn flush_notes_before_leaving(&mut self) -> bool {
         if self.notes.flush().is_ok() {
+            self.ensure_noted_paper();
             return true;
         }
 
@@ -248,6 +261,21 @@ impl Workspace {
         self.notes.edit();
         self.focus_pane(Focus::Assistant);
         false
+    }
+
+    /// Wait for membership before closing if it carries a note or reading progress.
+    pub fn flush_notes_before_quitting(&mut self) -> bool {
+        if !self.flush_notes_before_leaving() {
+            return false;
+        }
+
+        let notes = self.dashboard.notes_waiting_for_membership();
+        if !notes.is_empty() || self.dashboard.has_positions_waiting_for_membership() {
+            self.pending_quit = Some(PendingQuit { notes });
+            return false;
+        }
+
+        true
     }
 
     fn prepare_paper_change(&mut self) -> bool {
@@ -268,6 +296,17 @@ impl Workspace {
     pub fn poll(&mut self) -> bool {
         let now = Instant::now();
         let dashboard_changed = self.poll_library();
+        self.finish_pending_quit();
+        let browse_started = self.dashboard.take_initial_empty()
+            && self.reader.is_none()
+            && self.browse.is_none()
+            && self.destination == Destination::Saved;
+        if browse_started {
+            self.apply_sidebar_action(sidebar::Action::Navigate(Destination::Browse));
+            self.discovery.focus_papers();
+        }
+        self.poll_selected_pdf_availability(now);
+
         let preview = self.discovery.preview.get_mut();
         if self.browse.is_none() {
             preview.hide();
@@ -282,10 +321,13 @@ impl Workspace {
         }
         let assistant_changed = self.poll_assistant();
         let notes_changed = self.notes.poll(now);
+        self.ensure_noted_paper();
         let thinking_changed = self.assistant.advance_thinking(now) && self.chat_feedback_visible();
         let findings_changed = self.discovery.poll_findings(now);
+        let favorites_changed = self.discovery.poll_favorites();
 
-        dashboard_changed
+        browse_started
+            || dashboard_changed
             || preview_changed
             || thumbnails_changed
             || reader_changed
@@ -294,7 +336,46 @@ impl Workspace {
             || notes_changed
             || thinking_changed
             || findings_changed
+            || favorites_changed
             || self.pdf_loading.needs_redraw(now)
+    }
+
+    fn finish_pending_quit(&mut self) {
+        let Some(pending) = &self.pending_quit else {
+            return;
+        };
+
+        let note_pending = pending
+            .notes
+            .iter()
+            .any(|id| self.dashboard.note_membership_pending(id));
+        if note_pending || self.dashboard.has_positions_waiting_for_membership() {
+            return;
+        }
+
+        self.quit_confirmed = !pending
+            .notes
+            .iter()
+            .any(|id| self.dashboard.note_membership_failed(id));
+        self.pending_quit = None;
+    }
+
+    fn poll_selected_pdf_availability(&mut self, now: Instant) {
+        if self.browse.is_none() {
+            return;
+        }
+        let Some(paper) = self.discovery.selected_paper() else {
+            return;
+        };
+        if self.dashboard.save_status(&paper.id) != Some(library::SAVED_STATUS) {
+            return;
+        }
+
+        if let Some(loads) = &self.pdf_loads
+            && let Ok(path) = loads.cache().cached_path(&paper.id)
+        {
+            self.dashboard.observe_cached_pdf(&paper.id, path, now);
+        }
     }
 
     fn chat_feedback_visible(&self) -> bool {
@@ -416,7 +497,7 @@ impl Workspace {
     }
 
     fn overlay_open(&self) -> bool {
-        self.browse.is_some()
+        self.actions.is_some()
             || self.shortcuts.is_some()
             || self.confirmation.is_some()
             || self.assistant.provider_dialog_open()
@@ -437,6 +518,38 @@ impl Workspace {
     fn attach_notes(&mut self) {
         if let Some(document) = self.reader.as_ref().and_then(reader::Reader::document) {
             self.notes.attach(document.path());
+        }
+    }
+
+    fn ensure_noted_paper(&mut self) {
+        if !self.notes.take_nonempty_write() {
+            return;
+        }
+
+        if let Some(reader) = &self.reader
+            && self.dashboard.needs_note_membership(&reader.paper.id)
+        {
+            self.ensure_paper_membership(reader.paper.clone(), true);
+        }
+    }
+
+    fn ensure_paper_membership(&mut self, paper: Paper, from_note: bool) {
+        let initial_position = self
+            .reader
+            .as_ref()
+            .filter(|reader| self.browse.is_none() && reader.paper.id == paper.id)
+            .map(|reader| {
+                self.graphics
+                    .get_mut()
+                    .displayed_position()
+                    .unwrap_or(reader.position)
+            });
+
+        if from_note {
+            self.dashboard
+                .ensure_saved_from_note(paper, initial_position);
+        } else {
+            self.dashboard.ensure_saved(paper, initial_position);
         }
     }
 
@@ -469,7 +582,7 @@ impl Workspace {
     fn apply_discovery_action(&mut self, action: Option<discovery::Action>) {
         self.discovery.discard_mismatched_findings();
         match action {
-            Some(discovery::Action::Dismiss) => self.dismiss_browse(),
+            Some(discovery::Action::Dismiss) => self.back_from_browse(),
             Some(discovery::Action::OpenPaper(paper)) => self.open_discovery_result(paper),
             Some(discovery::Action::RequestFindings(paper)) => self.request_findings(paper),
             None => {}

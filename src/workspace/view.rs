@@ -10,7 +10,9 @@ use ratatui::{
 use crate::theme::{self, ACCENT, MUTED};
 
 use super::{
-    Focus, PaneSizes, Workspace, discovery,
+    Focus, PaneSizes, Workspace,
+    actions::Command,
+    discovery,
     keybindings::Prefix,
     pane_navigation::{MIN_CHAT_HEIGHT, MIN_CHAT_WIDTH, MIN_PANE_WIDTH, clamp_split_size},
     paper_side,
@@ -28,13 +30,27 @@ pub(super) struct WorkspaceLayout {
     pub(super) tree: Rect,
     pub(super) paper: Rect,
     pub(super) chat: Rect,
+    browse_note_status: Rect,
+    browse_note_retry: Rect,
     status: Rect,
 }
 
 impl Workspace {
     pub(super) fn workspace_layout(&self, area: Rect) -> WorkspaceLayout {
         let mut layout = WorkspaceLayout::with_sizes(area, self);
-        if let Some(focus) = self.zoom {
+        if self.browse.is_some()
+            && self.discovery.actions_available()
+            && self
+                .discovery
+                .selected_paper()
+                .is_some_and(|paper| self.dashboard.note_membership_failed(&paper.id))
+        {
+            layout.reserve_browse_note_recovery();
+        }
+
+        if self.browse.is_none()
+            && let Some(focus) = self.zoom
+        {
             let workspace = [layout.paper, layout.chat]
                 .into_iter()
                 .filter(|pane| !pane.is_empty())
@@ -79,7 +95,7 @@ impl WorkspaceLayout {
             return layout;
         }
 
-        let paper_open = workspace.active_document().is_some();
+        let paper_open = workspace.browse.is_none() && workspace.active_document().is_some();
         // Texo keeps chat below the focused upper workspace when columns do not fit.
         if !fits_wide_panes(area) {
             if !paper_open || focus == Focus::Navigation {
@@ -148,6 +164,35 @@ impl WorkspaceLayout {
         ]
     }
 
+    fn reserve_browse_note_recovery(&mut self) {
+        let width = self.paper.width.saturating_sub(2);
+        if width == 0 {
+            return;
+        }
+
+        let [status, retry] = browse_note_recovery_labels();
+        let status_width = Line::from(status).width() as u16;
+        let retry_width = Line::from(retry).width() as u16;
+        let stacked = status_width + retry_width > width;
+        let status_rows = super::notes::feedback_rows(status, width);
+        let retry_rows = super::notes::feedback_rows(retry, width);
+        let height = if stacked { status_rows + retry_rows } else { 1 };
+        if self.paper.height <= height {
+            return;
+        }
+
+        self.paper.height -= height;
+        let x = self.paper.x + 1;
+        let y = self.paper.bottom();
+        self.browse_note_status = Rect::new(x, y, status_width.min(width), status_rows);
+        let (retry_x, retry_y) = if stacked {
+            (x, y + status_rows)
+        } else {
+            (x + status_width, y)
+        };
+        self.browse_note_retry = Rect::new(retry_x, retry_y, retry_width.min(width), retry_rows);
+    }
+
     pub(super) fn pane(&self, focus: Focus) -> Rect {
         match focus {
             Focus::Navigation => self.tree,
@@ -187,7 +232,9 @@ pub(super) fn draw(frame: &mut Frame, workspace: &Workspace) {
     {
         let mut graphics = workspace.graphics.borrow_mut();
         graphics.begin_frame(area.as_size());
-        graphics.set_occluded(workspace.overlay_open() || layout.paper.is_empty());
+        graphics.set_occluded(
+            workspace.browse.is_some() || workspace.overlay_open() || layout.paper.is_empty(),
+        );
     }
 
     workspace.dashboard.begin_frame();
@@ -199,8 +246,20 @@ pub(super) fn draw(frame: &mut Frame, workspace: &Workspace) {
         workspace.destination,
         workspace.focus.get() == Focus::Navigation,
     );
-    draw_paper(frame, &layout, workspace);
-    draw_right_pane(frame, layout.chat, workspace);
+    if workspace.browse.is_some() {
+        workspace.dashboard.hide();
+        discovery::view::draw(
+            frame,
+            layout.paper,
+            &workspace.discovery,
+            !workspace.overlay_open(),
+            &workspace.pdf_loading,
+        );
+        draw_browse_note_recovery(frame, &layout);
+    } else {
+        draw_paper(frame, &layout, workspace);
+        draw_right_pane(frame, &layout, workspace);
+    }
     draw_status_bar(frame, &layout, workspace);
 
     if workspace.focus.get() == Focus::Assistant
@@ -213,18 +272,11 @@ pub(super) fn draw(frame: &mut Frame, workspace: &Workspace) {
     }
     workspace.assistant.draw_provider_dialog(frame);
 
-    if workspace.browse.is_some() {
-        let thumbnail_visible = workspace.shortcuts.is_none() && workspace.confirmation.is_none();
-        discovery::view::draw(
-            frame,
-            area,
-            &workspace.discovery,
-            thumbnail_visible,
-            &workspace.pdf_loading,
-        );
-    }
     if let Some(help) = &workspace.shortcuts {
         help.draw(frame);
+    }
+    if let Some(menu) = &workspace.actions {
+        menu.draw(frame);
     }
     if let Some(dialog) = &workspace.confirmation {
         dialog.draw(frame);
@@ -296,7 +348,8 @@ fn draw_paper(frame: &mut Frame, layout: &WorkspaceLayout, workspace: &Workspace
     }
 }
 
-fn draw_right_pane(frame: &mut Frame, area: Rect, workspace: &Workspace) {
+fn draw_right_pane(frame: &mut Frame, layout: &WorkspaceLayout, workspace: &Workspace) {
+    let area = layout.chat;
     if area.is_empty() {
         return;
     }
@@ -318,9 +371,10 @@ fn draw_right_pane(frame: &mut Frame, area: Rect, workspace: &Workspace) {
     });
     let accepts_input = focused && !workspace.overlay_open();
     if workspace.notes.visible {
+        let notice = note_error_in_side_pane(layout, workspace);
         workspace
             .notes
-            .draw(frame, notes_content(area), accepts_input);
+            .draw(frame, notes_content(area, notice), accepts_input, notice);
     } else {
         workspace
             .assistant
@@ -330,6 +384,21 @@ fn draw_right_pane(frame: &mut Frame, area: Rect, workspace: &Workspace) {
     if let Some(page) = current_page {
         paper_side::draw_heading(frame, paper_side_heading(workspace, area), active, page);
     }
+}
+
+pub(super) fn note_error_in_side_pane(
+    layout: &WorkspaceLayout,
+    workspace: &Workspace,
+) -> Option<&'static str> {
+    if !layout.paper.is_empty() {
+        return None;
+    }
+
+    let reader = workspace.reader.as_ref()?;
+    workspace
+        .dashboard
+        .note_membership_failed(&reader.paper.id)
+        .then_some(super::library::NOTE_MEMBERSHIP_ERROR)
 }
 
 pub(super) fn paper_side_heading(workspace: &Workspace, area: Rect) -> Rect {
@@ -367,13 +436,22 @@ fn right_pane_inner(workspace: &Workspace, area: Rect) -> Rect {
     }
 }
 
-pub(super) fn notes_content(area: Rect) -> Rect {
+pub(super) fn notes_content(area: Rect, notice: Option<&str>) -> Rect {
     let inner = theme::paper_side_content(paper_side_inner(area));
-    let header_rows = match inner.height {
+    let mut header_rows = match inner.height {
         0 | 1 => 0,
         2 | 3 => 1,
         _ => 2,
     };
+    if header_rows > 1
+        && let Some(notice) = notice
+    {
+        let rows_with_editor = super::notes::feedback_rows(notice, inner.width) + 1;
+        if inner.height.saturating_sub(header_rows) < rows_with_editor {
+            // Use the gap below the mode switch when the warning needs another line.
+            header_rows -= 1;
+        }
+    }
 
     below_header(inner, header_rows)
 }
@@ -401,13 +479,15 @@ pub(super) fn draw_empty_state(frame: &mut Frame, area: Rect, message: &str) {
     );
 }
 
+#[derive(Clone, Copy)]
 pub(super) enum StatusCommand {
     Prefix(char),
     Key(KeyCode),
+    RetryNoteMembership,
 }
 
 struct StatusBar {
-    actions: Vec<(u16, u16, KeyCode)>,
+    actions: Vec<(u16, u16, StatusCommand)>,
     areas: [Rect; 3],
     tree: Line<'static>,
     controls: Line<'static>,
@@ -431,7 +511,8 @@ impl StatusBar {
         let mut tree = theme::shortcuts(&[(&tree, tree_action)]);
         tree.push_span("  ");
 
-        let focus_pdf = layout.paper.is_empty() && workspace.reader.is_some();
+        let focus_pdf =
+            workspace.browse.is_none() && layout.paper.is_empty() && workspace.reader.is_some();
         let pdf = format!("{prefix} p");
         let full_help = theme::shortcuts(&[(&help, "Shortcuts")]);
         let short_help = theme::shortcuts(&[(&help, "Help")]);
@@ -496,12 +577,12 @@ impl StatusBar {
         let [tree, message, controls] = self.areas;
         if message.contains(point) {
             let x = point.x - message.x;
-            if let Some(&(_, _, key)) = self
+            if let Some(&(_, _, command)) = self
                 .actions
                 .iter()
                 .find(|&&(start, end, _)| start <= x && x < end && end <= message.width)
             {
-                return Some(StatusCommand::Key(key));
+                return Some(command);
             }
         }
         if tree.contains(point) {
@@ -522,7 +603,7 @@ impl StatusBar {
 #[derive(Default)]
 struct StatusMessage {
     line: Line<'static>,
-    actions: Vec<(u16, u16, KeyCode)>,
+    actions: Vec<(u16, u16, StatusCommand)>,
     has_error: bool,
 }
 
@@ -533,13 +614,14 @@ impl StatusMessage {
         }
     }
 
-    fn add_action(&mut self, key: KeyCode, binding: &str, description: &str) {
+    fn add_action(&mut self, command: StatusCommand, binding: &str, description: &str) {
         self.separate();
         let start = self.line.width() as u16;
         self.line
             .spans
             .extend(theme::shortcuts(&[(binding, description)]).spans);
-        self.actions.push((start, self.line.width() as u16, key));
+        self.actions
+            .push((start, self.line.width() as u16, command));
     }
 
     fn show_error(&mut self, message: String) {
@@ -556,8 +638,45 @@ fn status_message(
     width_with_help: usize,
 ) -> StatusMessage {
     let mut message = StatusMessage::default();
+    if !workspace.overlay_open()
+        && let Some((paper, source)) = workspace.action_target()
+        && !workspace.available_actions(paper, source).is_empty()
+    {
+        message.add_action(StatusCommand::Prefix('a'), "Ctrl-x a", "Actions");
+    }
+
+    if workspace.browse.is_some() {
+        if layout.browse_note_status.is_empty()
+            && let Some(paper) = workspace.discovery.selected_paper()
+        {
+            if let Some(error) = workspace.dashboard.membership_error(&paper.id) {
+                message.show_error(error.to_owned());
+            } else if let Some(status) = workspace.dashboard.browse_save_status(&paper.id) {
+                message.separate();
+                message
+                    .line
+                    .push_span(Span::styled(status, theme::pane_title(false)));
+            }
+        }
+        if workspace.browse_can_go_back() {
+            message.add_action(StatusCommand::Key(KeyCode::Esc), "Esc", "Back");
+        }
+        return message;
+    }
+
     if workspace.reader.is_some() {
-        message.add_action(KeyCode::Esc, "Esc", "Back");
+        message.add_action(StatusCommand::Key(KeyCode::Esc), "Esc", "Back");
+    }
+    if layout.paper.is_empty()
+        && workspace.notes.visible
+        && workspace.focus.get() == Focus::Assistant
+        && let Some(reader) = &workspace.reader
+        && let Some(status) = workspace.dashboard.save_status(&reader.paper.id)
+    {
+        message.separate();
+        message
+            .line
+            .push_span(Span::styled(status, theme::pane_title(false)));
     }
 
     let saved_list_focused = workspace.reader.is_none()
@@ -566,7 +685,7 @@ fn status_message(
         && !workspace.dashboard.editing_filter();
     let show_open = saved_list_focused && workspace.dashboard.openable_paper().is_some();
     if show_open {
-        message.add_action(KeyCode::Enter, "Enter", "Open");
+        message.add_action(StatusCommand::Key(KeyCode::Enter), "Enter", "Open");
     } else if saved_list_focused && workspace.dashboard.is_refreshing() {
         message.line.push_span("Refreshing…");
     }
@@ -579,20 +698,31 @@ fn status_message(
             .is_some_and(|reader| reader.can_retry() || workspace.graphics.borrow().can_retry());
     let retry = workspace.can_retry_saved_library() || retry_reader;
     if retry {
-        message.add_action(KeyCode::Char('r'), "r", "Retry");
+        message.add_action(StatusCommand::Key(KeyCode::Char('r')), "r", "Retry");
     }
 
     if show_open && workspace.selected_library_paper().is_some() {
         let remove = theme::shortcuts(&[("Del", "Remove")]);
         if message.line.width() + 2 + remove.width() <= width_with_help {
-            message.add_action(KeyCode::Delete, "Del", "Remove");
+            message.add_action(StatusCommand::Key(KeyCode::Delete), "Del", "Remove");
         }
     }
 
     let in_library = workspace.focus.get() == Focus::Navigation
         || (workspace.focus.get() == Focus::Content && workspace.reader.is_none());
-    let notes_need_status = !workspace.notes.visible || notes_content(layout.chat).height <= 1;
-    let error = if notes_need_status && let Some(error) = workspace.notes.error() {
+    let side_notice = note_error_in_side_pane(layout, workspace);
+    let note_area = notes_content(layout.chat, side_notice);
+    let notes_need_status = !workspace.notes.visible || note_area.height <= 1;
+    let failed_note_membership = workspace
+        .reader
+        .as_ref()
+        .is_some_and(|reader| workspace.dashboard.note_membership_failed(&reader.paper.id));
+    let note_error_is_visible = workspace.notes.visible
+        && note_area.height >= super::notes::MIN_FEEDBACK_ROWS
+        && side_notice.is_some();
+    let error = if failed_note_membership && !note_error_is_visible {
+        Some(super::library::NOTE_MEMBERSHIP_ERROR.into())
+    } else if notes_need_status && let Some(error) = workspace.notes.error() {
         Some(error)
     } else if in_library {
         workspace.dashboard.removal_error.clone().or_else(|| {
@@ -619,7 +749,39 @@ pub(super) fn status_command(
     workspace: &Workspace,
     point: Position,
 ) -> Option<StatusCommand> {
+    if layout.browse_note_retry.contains(point) {
+        return Some(StatusCommand::RetryNoteMembership);
+    }
+
     StatusBar::new(layout, workspace).command_at(point)
+}
+
+fn browse_note_recovery_labels() -> [&'static str; 2] {
+    let retry = Command::RetryLibraryMembership.label();
+    let status = super::library::NOTE_MEMBERSHIP_ERROR
+        .strip_suffix(retry)
+        .expect("The note recovery message ends with the retry label");
+    [status, retry]
+}
+
+fn draw_browse_note_recovery(frame: &mut Frame, layout: &WorkspaceLayout) {
+    if layout.browse_note_status.is_empty() {
+        return;
+    }
+
+    let [status, retry] = browse_note_recovery_labels();
+    frame.render_widget(
+        Paragraph::new(status)
+            .style(theme::text().fg(theme::ERROR))
+            .wrap(Wrap { trim: true }),
+        layout.browse_note_status,
+    );
+    frame.render_widget(
+        Paragraph::new(retry)
+            .style(theme::text().fg(theme::BACKGROUND).bg(theme::ACCENT))
+            .wrap(Wrap { trim: true }),
+        layout.browse_note_retry,
+    );
 }
 
 fn draw_status_bar(frame: &mut Frame, layout: &WorkspaceLayout, workspace: &Workspace) {

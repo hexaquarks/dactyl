@@ -26,6 +26,7 @@ const SIDECAR_EXTENSION: &str = "notes.md";
 const WRITE_LOCK_FILE: &str = ".notes.lock";
 const RECOVERY_FILE_PREFIX: &str = ".dactyl-notes-";
 const MAX_ERROR_ROWS: u16 = 3;
+pub(super) const MIN_FEEDBACK_ROWS: u16 = 3;
 
 #[derive(Default)]
 pub(super) struct Notes {
@@ -49,6 +50,7 @@ struct Draft {
     path: PathBuf,
     editor: io::Result<Editor>,
     save: SaveState,
+    nonempty_write: bool,
 }
 
 struct Editor {
@@ -75,6 +77,7 @@ impl Notes {
             path,
             editor,
             save: SaveState::Clean,
+            nonempty_write: false,
         });
     }
 
@@ -209,6 +212,12 @@ impl Notes {
         Ok(())
     }
 
+    pub(super) fn take_nonempty_write(&mut self) -> bool {
+        self.draft
+            .as_mut()
+            .is_some_and(|draft| std::mem::take(&mut draft.nonempty_write))
+    }
+
     pub(super) fn recover_failed_draft(&mut self) {
         let Some(draft) = &mut self.draft else {
             return;
@@ -266,23 +275,37 @@ impl Notes {
         None
     }
 
-    pub(super) fn action_at(&self, area: Rect, point: Position) -> bool {
-        self.action(area)
+    pub(super) fn action_at(
+        &self,
+        area: Rect,
+        point: Position,
+        membership_error: Option<&str>,
+    ) -> bool {
+        self.action(area, membership_error)
             .is_some_and(|(bounds, _)| bounds.contains(point))
     }
 
-    pub(super) fn draw(&self, frame: &mut Frame, area: Rect, focused: bool) {
+    pub(super) fn draw(
+        &self,
+        frame: &mut Frame,
+        area: Rect,
+        focused: bool,
+        membership_error: Option<&str>,
+    ) {
         let Some(draft) = &self.draft else {
             draw_empty_state(frame, area, "Open a paper to edit notes");
             return;
         };
 
-        let error = self.error();
+        let error = self.error().or_else(|| membership_error.map(str::to_owned));
         let mut body = area;
-        if let Some((bounds, action)) = self.action(area) {
+        if let Some((bounds, action)) = self.action(area, membership_error) {
             frame.render_widget(action, bounds);
 
-            let reserved = 1 + u16::from(error.is_some());
+            let warning_rows = error
+                .as_deref()
+                .map_or(0, |message| feedback_rows(message, area.width));
+            let reserved = 1 + warning_rows;
             let gap = u16::from(area.height > bounds.height + reserved);
             body = below_header(area, bounds.height + gap);
         }
@@ -325,10 +348,16 @@ impl Notes {
         frame.render_widget(&*widget, body);
     }
 
-    fn action(&self, area: Rect) -> Option<(Rect, Line<'static>)> {
+    fn action(&self, area: Rect, membership_error: Option<&str>) -> Option<(Rect, Line<'static>)> {
         let draft = self.draft.as_ref()?;
         let has_feedback = matches!(draft.save, SaveState::Failed(_) | SaveState::Recovered(_));
-        let minimum_height = if has_feedback { 3 } else { 2 };
+        let minimum_height = if let Some(message) = membership_error {
+            feedback_rows(message, area.width) + 2
+        } else if has_feedback {
+            MIN_FEEDBACK_ROWS
+        } else {
+            2
+        };
         if draft.editor.is_err() || area.is_empty() || area.height < minimum_height {
             return None;
         }
@@ -352,6 +381,13 @@ impl Notes {
         };
         Some((bounds, line))
     }
+}
+
+pub(super) fn feedback_rows(message: &str, width: u16) -> u16 {
+    Paragraph::new(message)
+        .wrap(Wrap { trim: true })
+        .line_count(width)
+        .min(usize::from(MAX_ERROR_ROWS)) as u16
 }
 
 fn error_message(error: String, area: Rect, reserved: u16) -> (Paragraph<'static>, u16) {
@@ -458,6 +494,7 @@ impl Draft {
             return Err(result);
         }
 
+        self.nonempty_write = !text.trim().is_empty();
         editor.saved_text = Some(text);
         self.save = SaveState::Clean;
         Ok(())

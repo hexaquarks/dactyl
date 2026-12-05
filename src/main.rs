@@ -73,7 +73,7 @@ fn run_events(
 
     loop {
         if shutdown_requested.swap(false, Ordering::Relaxed) {
-            if workspace.flush_notes_before_leaving() {
+            if workspace.flush_notes_before_quitting() {
                 break;
             }
 
@@ -82,6 +82,9 @@ fn run_events(
 
         let discovery_changed = update_discovery(workspace, &arxiv);
         redraw |= workspace.poll() || discovery_changed;
+        if workspace.quit_confirmed() {
+            break;
+        }
         let accepts_provider_paste = workspace.accepts_provider_paste();
         let provider_paste_ended = provider_paste_active && !accepts_provider_paste;
         provider_paste_active = accepts_provider_paste;

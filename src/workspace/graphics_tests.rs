@@ -46,9 +46,10 @@ fn discovery_opens_pdf_graphics_and_restores_the_selected_result() {
     let _ = workspace.handle_key(shortcut);
     let picker = render(&workspace);
     assert!(
-        picker.contains("Discover") && picker.contains("Categories"),
+        picker.contains("Browse arXiv") && picker.contains("Subjects"),
         "{picker}"
     );
+    assert!(!picker.contains("Page 2 / 2"));
     let mut terminal_commands = Vec::new();
     workspace
         .flush_pdf_graphics(&mut terminal_commands)
@@ -60,7 +61,7 @@ fn discovery_opens_pdf_graphics_and_restores_the_selected_result() {
     press(&mut workspace, KeyCode::Left);
     press(&mut workspace, KeyCode::Char('v'));
     let isolated = render(&workspace);
-    assert!(isolated.contains("Discover"));
+    assert!(isolated.contains("Browse arXiv"));
     assert_eq!(workspace.active_document().unwrap().2.page, 2);
 
     press(&mut workspace, KeyCode::Esc);

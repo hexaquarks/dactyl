@@ -8,6 +8,7 @@ use super::{Pane, findings_view::Viewport, tree::CategoryList};
 pub(super) enum Target {
     Cancel,
     Primary,
+    TogglePane,
     Feed,
     Date,
     Global,
@@ -18,31 +19,34 @@ pub(super) enum Target {
     Choice(Pane, usize),
     Scroll(Pane),
     Abstract,
+    ShowAbstract,
     Findings,
 }
 
 #[derive(Default)]
 pub(super) struct HitAreas {
     screen: Rect,
-    buttons: [Rect; 3],
+    buttons: [Rect; 4],
     pub(super) categories: Panel,
     pub(super) category_tabs: [(Rect, CategoryList); 2],
     pub(super) stars: Vec<(Rect, usize)>,
     pub(super) papers: Panel,
     pub(super) global: Rect,
+    pub(super) pane_toggle: Rect,
     pub(super) clear_query: Rect,
     pub(super) abstract_body: Rect,
     pub(super) findings: Viewport,
 }
 
 impl HitAreas {
-    pub(super) fn reset(&mut self, screen: Rect, buttons: [Rect; 3]) {
+    pub(super) fn reset(&mut self, screen: Rect, buttons: [Rect; 4]) {
         if self.screen != screen {
             self.findings.end_drag();
         }
         self.screen = screen;
         self.buttons = buttons;
         self.global = Rect::default();
+        self.pane_toggle = Rect::default();
         self.clear_query = Rect::default();
         self.abstract_body = Rect::default();
         self.findings.clear_geometry();
@@ -107,7 +111,10 @@ impl HitAreas {
     }
 
     fn click(&self, position: Position) -> Option<Target> {
-        let [cancel, primary, findings] = self.buttons;
+        if self.pane_toggle.contains(position) {
+            return Some(Target::TogglePane);
+        }
+        let [cancel, primary, findings, abstract_button] = self.buttons;
         if cancel.contains(position) {
             return Some(Target::Cancel);
         }
@@ -116,6 +123,9 @@ impl HitAreas {
         }
         if findings.contains(position) {
             return Some(Target::Findings);
+        }
+        if abstract_button.contains(position) {
+            return Some(Target::ShowAbstract);
         }
 
         if self.global.contains(position) {

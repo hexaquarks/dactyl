@@ -84,24 +84,25 @@ const MIN_COMPACT_FINDINGS_ROWS_WITH_FILTERS: u16 = 15;
 
 pub(in crate::workspace) fn draw(
     frame: &mut Frame,
-    screen: Rect,
+    area: Rect,
     discovery: &Discovery,
     thumbnail_visible: bool,
     loading: &PdfLoading,
 ) {
-    let layout = FormLayout::new(screen);
     let pane = discovery.visible_pane();
+    let layout = FormLayout::new(area, pane);
     let [categories, papers] = layout.content_areas(pane);
     let split = !categories.is_empty() && !papers.is_empty();
-    let (cancel, action) = button_labels(discovery);
+    let (back, action) = button_labels(discovery);
     let has_findings_action = can_show_findings(discovery);
     let mut findings =
         (has_findings_action && discovery.findings.is_none()).then_some("Findings [i]");
-    let mut buttons = layout.button_areas(action, has_findings_action);
-    if findings.is_some() && buttons[2].is_empty() {
+    let show_abstract = has_findings_action && discovery.findings.is_none();
+    let mut buttons = layout.button_areas(back, action, has_findings_action, show_abstract);
+    if findings.is_some() && buttons[2].is_empty() && area.height > 3 {
         let width = if papers.width >= MIN_INLINE_FINDINGS_COLUMNS {
             INLINE_FINDINGS_WIDTH
-        } else if papers.width >= MIN_SHORT_FINDINGS_COLUMNS && !layout.compact_title() {
+        } else if papers.width >= MIN_SHORT_FINDINGS_COLUMNS {
             findings = Some("Findings");
             SHORT_FINDINGS_WIDTH
         } else {
@@ -114,10 +115,12 @@ pub(in crate::workspace) fn draw(
         buttons[2] = Rect::default();
     }
     let help = help_line(discovery, layout.help_width(), split);
-    layout.draw(frame, pane, help);
+    let toggle = layout.toggle_area(!split && discovery.input.is_none() && back.is_none());
+    layout.draw(frame, toggle, pane, help);
 
     let mut hits = discovery.hits.borrow_mut();
-    hits.reset(screen, buttons);
+    hits.reset(frame.area(), buttons);
+    hits.pane_toggle = toggle;
     let mut preview = discovery.preview.borrow_mut();
     if let Some(scroll) = discovery.abstract_scroll.get()
         && let Some(paper) = discovery.selected_paper()
@@ -125,15 +128,14 @@ pub(in crate::workspace) fn draw(
         let (scroll, body) = draw_abstract(frame, layout.body, paper, scroll);
         hits.abstract_body = body;
         discovery.abstract_scroll.set(Some(scroll));
-        FormLayout::draw_buttons(frame, buttons, cancel, action, findings);
+        FormLayout::draw_buttons(frame, buttons, back, action, findings);
         preview.hide();
         return;
     }
 
-    let show_heading = !layout.compact_title();
-    draw_tree(frame, categories, discovery, show_heading, &mut hits);
-    let thumbnail = draw_results(frame, papers, discovery, show_heading, &mut hits);
-    FormLayout::draw_buttons(frame, buttons, cancel, action, findings);
+    draw_tree(frame, categories, discovery, true, &mut hits);
+    let thumbnail = draw_results(frame, papers, discovery, true, &mut hits);
+    FormLayout::draw_buttons(frame, buttons, back, action, findings);
     if thumbnail_visible
         && let Some([image, caption]) = thumbnail
         && let Some(paper) = discovery.selected_paper()
@@ -166,19 +168,19 @@ fn can_show_findings(discovery: &Discovery) -> bool {
         && discovery.selected_paper().is_some()
 }
 
-fn button_labels(discovery: &Discovery) -> (&'static str, Option<&'static str>) {
+fn button_labels(discovery: &Discovery) -> (Option<&'static str>, Option<&'static str>) {
     if discovery.abstract_scroll.get().is_some() {
-        return ("Back", None);
+        return (Some("Back"), None);
     }
     if discovery.input.is_some() {
-        return ("Cancel", Some("Apply"));
+        return (Some("Back"), Some("Apply"));
     }
     let dismiss = if discovery.findings_pending() {
-        "Stop [Esc]"
+        Some("Stop [Esc]")
     } else if discovery.findings.is_some() {
-        "Back [Esc]"
+        Some("Back")
     } else {
-        "Cancel"
+        None
     };
     if discovery.pane == Pane::Categories && discovery.tree.cursor.is_some() {
         return (dismiss, Some("Choose"));
@@ -456,10 +458,7 @@ fn draw_results(
     } else {
         show_heading.then(|| papers_heading(discovery, area.width))
     };
-    let mut heading_width = heading.as_ref().map_or(0, Line::width);
-    if !show_heading {
-        heading_width = heading_width.max(FormLayout::compact_heading(Pane::Papers).width());
-    }
+    let heading_width = heading.as_ref().map_or(0, Line::width);
     let (prompt, wrapped_scope) = if editing {
         search_prompt(discovery, area)
     } else {
@@ -1048,7 +1047,9 @@ fn draw_paper_details(frame: &mut Frame, area: Rect, paper: &Paper) -> [Rect; 2]
         MAX_DETAILS_TITLE_ROWS,
     );
     let image_rows = (area.height / 2).min(MAX_THUMBNAIL_ROWS);
-    let [image, caption, _, title_area, abstract_area] = Layout::vertical([
+    let [heading, _, image, caption, _, title_area, abstract_area] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Length(1),
         Constraint::Length(image_rows),
         Constraint::Length(THUMBNAIL_CAPTION_ROWS),
         Constraint::Length(1),
@@ -1056,6 +1057,10 @@ fn draw_paper_details(frame: &mut Frame, area: Rect, paper: &Paper) -> [Rect; 2]
         Constraint::Min(0),
     ])
     .areas(area);
+    frame.render_widget(
+        Line::styled("Preview", theme::muted().add_modifier(Modifier::BOLD)),
+        heading,
+    );
 
     let title = title.into_iter().map(Line::raw).collect::<Vec<_>>();
     frame.render_widget(
@@ -1282,9 +1287,9 @@ type Binding = (&'static str, &'static str);
 
 const ABSTRACT_HINT: Binding = ("a", "Abstract");
 const OPEN_HINT: Binding = ("Enter", "Open");
-const CLOSE_HINT: Binding = ("Esc", "Close");
 const BROWSE_HINT: Binding = ("j/k", "Browse");
 const CATEGORY_LIST_HINT: Binding = ("v", "Lists");
+const COMPACT_HELP_WIDTH: usize = 56;
 
 fn help_line(discovery: &Discovery, width: usize, split: bool) -> Line<'static> {
     if discovery.abstract_scroll.get().is_some() {
@@ -1292,7 +1297,7 @@ fn help_line(discovery: &Discovery, width: usize, split: bool) -> Line<'static> 
     }
     if discovery.input.is_some() {
         return fit_shortcuts(
-            &[("Enter", "Apply"), ("Esc", "Cancel")],
+            &[("Enter", "Apply"), ("Esc", "Back")],
             &[("Ctrl+U", "Clear")],
             width,
         );
@@ -1301,11 +1306,11 @@ fn help_line(discovery: &Discovery, width: usize, split: bool) -> Line<'static> 
     let pane = discovery.pane;
     let has_selected_paper = discovery.selected_paper().is_some();
     let dismiss = if discovery.findings_pending() {
-        ("Esc", "Stop")
+        Some(("Esc", "Stop"))
     } else if discovery.findings.is_some() {
-        ("Esc", "Back")
+        Some(("Esc", "Back"))
     } else {
-        CLOSE_HINT
+        None
     };
 
     // Both panes are labeled in the split view. Keep room for actions on a selected paper.
@@ -1331,22 +1336,18 @@ fn help_line(discovery: &Discovery, width: usize, split: bool) -> Line<'static> 
                 && discovery.tree.node(index).kind == Kind::Subject
             {
                 let action = if discovery.tree.is_favorite(index) {
-                    "Unstar"
+                    "Unfollow"
                 } else {
-                    "Star"
+                    "Follow"
                 };
                 secondary.push(("s", action));
             }
 
-            primary.push(dismiss);
+            primary.extend(dismiss);
             secondary.push(CATEGORY_LIST_HINT);
             let full_actions: Vec<_> = primary.iter().chain(&secondary).copied().collect();
             if compact_shortcuts(&full_actions, true).width() > width {
-                return fit_shortcuts(
-                    &secondary,
-                    &[("Tab", ""), ("Enter", ""), ("Esc", "")],
-                    width,
-                );
+                return fit_shortcuts(&secondary, &[("Tab", ""), ("Enter", "")], width);
             }
 
             secondary.extend([("f", "Filter"), BROWSE_HINT, ("/", "Search")]);
@@ -1358,7 +1359,8 @@ fn help_line(discovery: &Discovery, width: usize, split: bool) -> Line<'static> 
                 secondary.push(BROWSE_HINT);
             }
 
-            primary.extend([tab, dismiss]);
+            primary.push(tab);
+            primary.extend(dismiss);
             if discovery.subject.is_some() {
                 secondary.push(("g", "All arXiv"));
             }
@@ -1368,13 +1370,15 @@ fn help_line(discovery: &Discovery, width: usize, split: bool) -> Line<'static> 
         }
     }
 
+    if width <= COMPACT_HELP_WIDTH {
+        if pane == Pane::Papers && has_selected_paper {
+            primary.retain(|binding| *binding != tab);
+        }
+        secondary.truncate(2usize.saturating_sub(primary.len()));
+    }
     let line = fit_shortcuts(&primary, &secondary, width);
     if line.width() > width && primary.contains(&ABSTRACT_HINT) {
-        return fit_shortcuts(
-            &[OPEN_HINT, ABSTRACT_HINT, ("Esc", ""), ("Tab", "")],
-            &[],
-            width,
-        );
+        return fit_shortcuts(&[OPEN_HINT, ABSTRACT_HINT, ("Tab", "")], &[], width);
     }
 
     line
