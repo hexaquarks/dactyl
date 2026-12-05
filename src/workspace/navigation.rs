@@ -31,6 +31,7 @@ pub(super) struct BrowseOrigin {
     visit: BrowseVisit,
     results: discovery::Origin,
     behind: Option<SuspendedReader>,
+    reopened_queue_paper: Option<PaperId>,
 }
 
 struct SuspendedReader {
@@ -211,20 +212,25 @@ impl Workspace {
 
         if self.reading_edition(&paper.id) {
             // Reselecting the current edition updates its route without nesting another reader.
-            let behind = match self.reader_origin.take() {
+            let (behind, reopened_queue_paper) = match self.reader_origin.take() {
                 Some(ReaderOrigin::Browse(origin)) if visit.entry == BrowseEntry::Shortcut => {
                     visit.behind = origin.visit.behind;
-                    origin.behind
+                    (origin.behind, origin.reopened_queue_paper)
+                }
+                Some(ReaderOrigin::ReadingQueue(id)) if visit.entry == BrowseEntry::Shortcut => {
+                    visit.behind.destination = Destination::ReadingQueue;
+                    (None, Some(id))
                 }
                 _ => {
                     visit.behind = PaneOrigin::saved_list();
-                    None
+                    (None, None)
                 }
             };
             self.reader_origin = Some(ReaderOrigin::Browse(Box::new(BrowseOrigin {
                 visit,
                 results,
                 behind,
+                reopened_queue_paper,
             })));
             self.focus_pane(Focus::Content);
             return;
@@ -251,16 +257,30 @@ impl Workspace {
             visit,
             results,
             behind,
+            reopened_queue_paper: None,
         }));
         self.start_reader(paper, origin);
     }
 
     pub(super) fn return_from_paper(&mut self) {
-        if !self.prepare_paper_change() {
+        // A Browse shortcut that reselected the same queue paper shares the live reader.
+        let keep_reader = matches!(
+            self.reader_origin.as_ref(),
+            Some(ReaderOrigin::Browse(origin)) if origin.reopened_queue_paper.is_some()
+        );
+        let can_return = if keep_reader {
+            self.flush_notes_before_leaving()
+        } else {
+            self.prepare_paper_change()
+        };
+        if !can_return {
             return;
         }
 
-        self.reset_reader();
+        if !keep_reader {
+            self.reset_reader();
+        }
+
         match self.reader_origin.take() {
             Some(ReaderOrigin::Saved(origin)) => {
                 self.dashboard.restore(origin);
@@ -274,7 +294,13 @@ impl Workspace {
                     .queue_job(super::queue_worker::QueueJob::Refresh);
                 self.focus_pane(Focus::Content);
             }
-            Some(ReaderOrigin::Browse(origin)) => self.restore_browse(*origin),
+            Some(ReaderOrigin::Browse(mut origin)) => {
+                self.reader_origin = origin
+                    .reopened_queue_paper
+                    .take()
+                    .map(ReaderOrigin::ReadingQueue);
+                self.restore_browse(*origin);
+            }
             None => self.restore_panes(PaneOrigin::saved_list()),
         }
     }

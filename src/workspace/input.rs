@@ -553,6 +553,9 @@ impl Workspace {
         screen: Rect,
     ) -> bool {
         match view::status_command(layout, self, point) {
+            Some(view::StatusCommand::OpenQueue) => {
+                self.execute_current_action(super::actions::Command::OpenQueue);
+            }
             Some(view::StatusCommand::RetryNoteMembership) => self.retry_browse_note_membership(),
             Some(view::StatusCommand::Prefix(command)) => {
                 self.handle_prefix_action(command, screen)

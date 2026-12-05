@@ -185,8 +185,11 @@ fn moving_up_next_keeps_the_selected_edition_and_undo_is_clickable_after_resize(
     let mut workspace = profile.workspace();
     enter_queue(&mut workspace);
 
-    let queue = wait(&mut workspace, "Move later");
-    click(&mut workspace, &queue, "Move later", WIDTH, HEIGHT);
+    wait(&mut workspace, "First reading");
+    let _ = workspace.handle_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL));
+    key(&mut workspace, KeyCode::Char('a'));
+    let menu = wait(&mut workspace, "Move later");
+    click(&mut workspace, &menu, "Move later", WIDTH, HEIGHT);
     wait_for_order(&mut workspace, "Second reading", "First reading");
 
     key(&mut workspace, KeyCode::Delete);

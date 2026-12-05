@@ -42,11 +42,13 @@ pub(super) struct QueueView {
     paper_ids: Vec<PaperId>,
     selected: usize,
     undo: Option<(QueueUndo, PaperId)>,
-    undo_target: Option<PaperId>,
+    restore_selection: Option<PaperId>,
     offer_undo: bool,
     retry: Option<QueueJob>,
     open_retries: HashMap<PaperId, OffsetDateTime>,
     notice: Option<String>,
+    add_notice: Option<(PaperId, String)>,
+    add_retry: Option<QueueJob>,
     working: bool,
     loading: bool,
     geometry: RefCell<Geometry>,
@@ -74,8 +76,17 @@ impl QueueView {
         if let Some(index) = self.paper_ids.iter().position(|entry| *entry == id) {
             self.selected = index;
         } else {
-            self.undo_target = Some(id);
+            self.restore_selection = Some(id);
         }
+    }
+
+    pub(super) fn contains(&self, id: &PaperId) -> bool {
+        self.queue.reading().iter().any(|entry| entry.id == *id)
+            || self.queue.up_next().iter().any(|entry| entry.id == *id)
+    }
+
+    pub(super) fn is_up_next(&self, id: &PaperId) -> bool {
+        self.queue.up_next().iter().any(|entry| entry.id == *id)
     }
 
     pub(super) fn is_finished(&self, id: &PaperId) -> bool {
@@ -85,13 +96,13 @@ impl QueueView {
     pub(super) fn depart(&mut self) {
         self.offer_undo = false;
         self.undo = None;
-        self.undo_target = None;
+        self.restore_selection = None;
         self.geometry.get_mut().clear();
     }
 
     pub(super) fn reconcile(&mut self, saved: &SavedPapers) {
         let previous = self
-            .undo_target
+            .restore_selection
             .take()
             .or_else(|| self.selected_id().cloned());
         self.paper_ids = self
@@ -130,7 +141,16 @@ impl QueueView {
         }
     }
 
-    pub(super) fn finish(&mut self, reply: QueueReply) {
+    pub(super) fn finish(&mut self, reply: QueueReply) -> Option<SavedPaper> {
+        if let Some(id) = reply.job.add_target().cloned() {
+            self.working = false;
+            self.add_retry = None;
+            self.add_notice = Some((id, self.finish_add(&reply).into()));
+            if reply.result.is_err() {
+                self.add_retry = Some(reply.job.clone());
+            }
+        }
+        let add = reply.job.add_target().is_some();
         let is_open = if let QueueJob::Opened(id, at) = &reply.job {
             if reply.result.is_err() {
                 let pending = self.open_retries.entry(id.clone()).or_insert(*at);
@@ -149,7 +169,7 @@ impl QueueView {
         let is_refresh = matches!(reply.job, QueueJob::Refresh);
         if is_refresh {
             self.loading = false;
-        } else if !is_open {
+        } else if !is_open && !add {
             self.working = false;
             self.retry = None;
             self.notice = None;
@@ -158,14 +178,14 @@ impl QueueView {
         let snapshot = match reply.result {
             Ok(snapshot) => snapshot,
             Err(error) => {
-                if !is_open {
+                if !is_open && !add {
                     self.notice = Some(match reply.job {
                         QueueJob::Refresh => format!("Could not load reading queue: {error}"),
                         _ => format!("Could not update reading queue: {error}"),
                     });
                     self.retry = Some(reply.job);
                 }
-                return;
+                return reply.saved;
             }
         };
 
@@ -190,13 +210,56 @@ impl QueueView {
             }
             QueueOutcome::Changed => {
                 if matches!(reply.job, QueueJob::Undo(_)) {
-                    self.undo_target = self.undo.take().map(|(_, id)| id);
+                    self.restore_selection = self.undo.take().map(|(_, id)| id);
                 } else {
                     self.undo = None;
                 }
             }
             QueueOutcome::Unchanged => {}
         }
+
+        reply.saved
+    }
+
+    fn finish_add(&self, reply: &QueueReply) -> &'static str {
+        match &reply.result {
+            Ok(snapshot) if matches!(snapshot.outcome, QueueOutcome::Unchanged) => {
+                "In reading queue"
+            }
+            Ok(_) => "Added to reading queue",
+            Err(_) if reply.saved.is_some() => "Paper saved. Couldn’t add to queue. Retry.",
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                "Paper removed from Library. Retry."
+            }
+            Err(_) => "Could not save paper to Library. Retry.",
+        }
+    }
+
+    pub(super) fn add_notice(&self, id: &PaperId) -> Option<&str> {
+        let in_queue = self.contains(id);
+        let can_retry = self
+            .add_retry
+            .as_ref()
+            .is_some_and(|job| job.add_target() == Some(id));
+
+        self.add_notice
+            .as_ref()
+            .filter(|(target, _)| target == id && (in_queue || can_retry))
+            .map(|(_, notice)| notice.as_str())
+            .or_else(|| in_queue.then_some("In reading queue"))
+    }
+
+    pub(super) fn retry_opened(&self, id: &PaperId) -> Option<QueueJob> {
+        self.open_retries
+            .get(id)
+            .map(|at| QueueJob::Opened(id.clone(), *at))
+    }
+
+    pub(super) fn retry_add(&self, id: &PaperId) -> Option<QueueJob> {
+        self.add_retry
+            .as_ref()
+            .filter(|job| job.add_target() == Some(id))
+            .cloned()
     }
 
     pub(super) fn retry(&self) -> Option<QueueJob> {
@@ -211,7 +274,6 @@ impl QueueView {
         {
             return Some(retry.clone());
         }
-
         let pending_open = self
             .selected_id()
             .and_then(|id| self.open_retries.get_key_value(id))
@@ -262,12 +324,6 @@ impl QueueView {
             KeyCode::Enter => return Some(Action::Open(id.clone())),
             KeyCode::Char('F') => QueueJob::Finish(id.clone()),
             KeyCode::Delete => QueueJob::Remove(id.clone()),
-            KeyCode::Left if self.move_available(id, MoveDirection::Earlier) => {
-                QueueJob::Move(id.clone(), MoveDirection::Earlier)
-            }
-            KeyCode::Right if self.move_available(id, MoveDirection::Later) => {
-                QueueJob::Move(id.clone(), MoveDirection::Later)
-            }
             _ => {
                 let visible = self.geometry.get_mut().hits.len();
                 self.selected =
@@ -367,15 +423,6 @@ impl QueueView {
                 (KeyCode::Char('F'), "F", "Finish"),
                 (KeyCode::Delete, "Del", "Remove"),
             ]);
-        }
-
-        if let Some(id) = self.selected_id() {
-            if self.move_available(id, MoveDirection::Earlier) {
-                controls.push((KeyCode::Left, "←", "Move earlier"));
-            }
-            if self.move_available(id, MoveDirection::Later) {
-                controls.push((KeyCode::Right, "→", "Move later"));
-            }
         }
 
         let mut x = footer.x;
@@ -553,6 +600,28 @@ fn draw_row(
 }
 
 impl Workspace {
+    pub(super) fn save_and_queue(
+        &mut self,
+        paper: crate::paper::Paper,
+        opened_at: Option<time::OffsetDateTime>,
+    ) {
+        let initial_position = self
+            .reader
+            .as_ref()
+            .filter(|reader| opened_at.is_some() && reader.paper.id == paper.id)
+            .map(|reader| {
+                self.graphics
+                    .borrow()
+                    .displayed_position()
+                    .unwrap_or(reader.position)
+            });
+        self.dashboard.queue_job(QueueJob::SaveAndAdd {
+            paper: Box::new(paper),
+            opened_at,
+            initial_position,
+        });
+    }
+
     pub(super) fn on_reading_queue(&self) -> bool {
         self.destination == super::sidebar::Destination::ReadingQueue
             && self.reader.is_none()

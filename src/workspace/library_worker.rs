@@ -127,9 +127,9 @@ fn run(
                     Err(error) => Reply::RemovalFailed(id, error, library.load()),
                 };
                 let _ = replies.send(reply);
-                queue_reply(QueueJob::Refresh, &research, &cache)
+                queue_reply(QueueJob::Refresh, &library, &research, &cache)
             }
-            Request::Queue(job) => queue_reply(job, &research, &cache),
+            Request::Queue(job) => queue_reply(job, &library, &research, &cache),
             Request::CheckCachedPdf(id, path) => Reply::CachedPdfChecked(id, path.is_file()),
             Request::UpdatePosition(id, position) => {
                 match library.update_position_if_saved(&id, position) {
@@ -171,8 +171,13 @@ fn run(
     }
 }
 
-fn queue_reply(job: QueueJob, research: &ResearchStore, cache: &PdfCache) -> Reply {
-    Reply::Queue(Box::new(job.run(research, cache)))
+fn queue_reply(
+    job: QueueJob,
+    library: &Library,
+    research: &ResearchStore,
+    cache: &PdfCache,
+) -> Reply {
+    Reply::Queue(Box::new(job.run(library, research, cache)))
 }
 
 fn checkpoint_chat(

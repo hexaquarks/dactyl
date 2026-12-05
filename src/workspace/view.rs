@@ -490,6 +490,7 @@ pub(super) enum StatusCommand {
     Prefix(char),
     Key(KeyCode),
     RetryNoteMembership,
+    OpenQueue,
 }
 
 struct StatusBar {
@@ -630,6 +631,15 @@ impl StatusMessage {
             .push((start, self.line.width() as u16, command));
     }
 
+    fn add_link(&mut self, command: StatusCommand, label: &'static str) {
+        self.separate();
+        let start = self.line.width() as u16;
+        self.line
+            .push_span(Span::styled(label, theme::pane_title(true)));
+        self.actions
+            .push((start, self.line.width() as u16, command));
+    }
+
     fn show_error(&mut self, message: String) {
         self.separate();
         self.line
@@ -644,14 +654,8 @@ fn status_message(
     width_with_help: usize,
 ) -> StatusMessage {
     let mut message = StatusMessage::default();
-    if !workspace.overlay_open()
-        && let Some((paper, source)) = workspace.action_target()
-        && !workspace.available_actions(paper, source).is_empty()
-    {
-        message.add_action(StatusCommand::Prefix('a'), "Ctrl-x a", "Actions");
-    }
-
     if workspace.browse.is_some() {
+        append_paper_actions(workspace, width_with_help, &mut message);
         if layout.browse_note_status.is_empty()
             && let Some(paper) = workspace.discovery.selected_paper()
         {
@@ -715,6 +719,8 @@ fn status_message(
         }
     }
 
+    append_paper_actions(workspace, width_with_help, &mut message);
+
     let in_library = workspace.focus.get() == Focus::Navigation
         || (workspace.focus.get() == Focus::Content && workspace.reader.is_none());
     let side_notice = note_error_in_side_pane(layout, workspace);
@@ -749,6 +755,39 @@ fn status_message(
     }
 
     message
+}
+
+fn append_paper_actions(
+    workspace: &Workspace,
+    width_with_help: usize,
+    message: &mut StatusMessage,
+) {
+    if !workspace.overlay_open()
+        && let Some((paper, source)) = workspace.action_target()
+        && !workspace.available_actions(paper, source).is_empty()
+    {
+        let control = theme::shortcuts(&[("Ctrl-x a", "Actions")]);
+        if message.line.width() > 0 && message.line.width() + control.width() + 2 > width_with_help
+        {
+            return;
+        }
+        message.add_action(StatusCommand::Prefix('a'), "Ctrl-x a", "Actions");
+        if workspace.dashboard.queue.retry_opened(&paper.id).is_some() {
+            message.separate();
+            message.line.push_span("Could not record successful open");
+        }
+        if !workspace.on_reading_queue()
+            && let Some(feedback) = workspace.dashboard.queue.add_notice(&paper.id)
+        {
+            message.separate();
+            message.line.push_span(feedback.to_owned());
+            if workspace.dashboard.queue.contains(&paper.id)
+                && message.line.width() + "  Open queue".len() <= width_with_help
+            {
+                message.add_link(StatusCommand::OpenQueue, "Open queue");
+            }
+        }
+    }
 }
 
 pub(super) fn status_command(

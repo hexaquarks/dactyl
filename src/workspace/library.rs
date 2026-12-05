@@ -383,8 +383,16 @@ impl Dashboard {
                     let conflict = reply.result.as_ref().is_ok_and(|snapshot| {
                         matches!(snapshot.outcome, super::research::QueueOutcome::Conflict)
                     });
-                    self.queue.finish(*reply);
-                    if conflict {
+                    let membership_changed = reply.job.add_target().is_some()
+                        && reply
+                            .result
+                            .as_ref()
+                            .is_err_and(|error| error.kind() == io::ErrorKind::NotFound);
+                    if let Some(record) = self.queue.finish(*reply) {
+                        self.saved.insert(record);
+                        self.refresh_browser();
+                    }
+                    if conflict || membership_changed {
                         self.refresh();
                     }
                 }
@@ -448,6 +456,7 @@ impl Dashboard {
         if !self.send(Request::Queue(job.clone())) {
             self.queue.finish(super::queue_worker::QueueReply {
                 job,
+                saved: None,
                 result: Err(io::Error::other(WORKER_UNAVAILABLE)),
             });
         }

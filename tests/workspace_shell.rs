@@ -1016,7 +1016,10 @@ fn mouse_focus_divider_and_browse_routing_follow_the_rendered_workspace() {
     assert_eq!(restored[(CHAT_LEFT + 6, 0)].symbol(), "┌");
 
     let (column, row) = label_location(&restored, "Saved papers");
-    assert!(workspace.handle_mouse(click(MouseEventKind::ScrollDown, column, row), screen));
+    // Wheel past Reading queue to Browse.
+    for _ in 0..2 {
+        assert!(workspace.handle_mouse(click(MouseEventKind::ScrollDown, column, row), screen));
+    }
     press(&mut workspace, KeyCode::Enter);
     let destination = text(&draw(&workspace, COLUMNS, ROWS));
     assert!(destination.contains("Subjects"), "{destination}");
@@ -1110,13 +1113,13 @@ fn sidebar_focus_moves_without_activating_another_saved_destination() {
 
     press(&mut workspace, KeyCode::Down);
     let moved = draw(&workspace, COLUMNS, ROWS);
-    let browse = moved
+    let queue = moved
         .area
         .positions()
-        .find(|&point| moved[point].symbol() == "⌕")
+        .find(|&point| moved[point].symbol() == "≡")
         .unwrap();
     assert_eq!(moved[active].symbol(), "▏");
-    assert_eq!(moved[browse].bg, dactyl::theme::ACCENT);
-    assert_ne!(moved[active].bg, moved[browse].bg);
+    assert_eq!(moved[queue].bg, dactyl::theme::ACCENT);
+    assert_ne!(moved[active].bg, moved[queue].bg);
     assert!(text(&moved).contains("No saved papers"));
 }

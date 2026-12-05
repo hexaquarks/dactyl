@@ -2,7 +2,11 @@ use std::{collections::HashMap, io};
 
 use time::OffsetDateTime;
 
-use crate::{paper::PaperId, pdf::PdfCache};
+use crate::{
+    library::{Library, ReadingPosition, SavedPaper},
+    paper::{Paper, PaperId},
+    pdf::PdfCache,
+};
 
 use super::{
     notes,
@@ -12,6 +16,11 @@ use super::{
 #[derive(Clone)]
 pub(super) enum QueueJob {
     Refresh,
+    SaveAndAdd {
+        paper: Box<Paper>,
+        opened_at: Option<OffsetDateTime>,
+        initial_position: Option<ReadingPosition>,
+    },
     Opened(PaperId, OffsetDateTime),
     Finish(PaperId),
     Remove(PaperId),
@@ -21,6 +30,7 @@ pub(super) enum QueueJob {
 
 pub(super) struct QueueReply {
     pub(super) job: QueueJob,
+    pub(super) saved: Option<SavedPaper>,
     pub(super) result: io::Result<QueueSnapshot>,
 }
 
@@ -36,7 +46,39 @@ pub(super) struct QueueDetails {
 }
 
 impl QueueJob {
-    pub(super) fn run(self, store: &ResearchStore, cache: &PdfCache) -> QueueReply {
+    pub(super) fn run(
+        self,
+        library: &Library,
+        store: &ResearchStore,
+        cache: &PdfCache,
+    ) -> QueueReply {
+        let saved = match &self {
+            Self::SaveAndAdd {
+                paper,
+                initial_position,
+                ..
+            } => {
+                let paper = (**paper).clone();
+                let result = if let Some(position) = initial_position {
+                    library
+                        .ensure_saved_at(paper, *position)
+                        .map(|outcome| outcome.record)
+                } else {
+                    library.ensure_saved(paper)
+                };
+                match result {
+                    Ok(record) => Some(record),
+                    Err(error) => {
+                        return QueueReply {
+                            job: self,
+                            saved: None,
+                            result: Err(error),
+                        };
+                    }
+                }
+            }
+            _ => None,
+        };
         let result = self.apply(store).map(|(queue, outcome)| {
             let details = paper_details(&queue, cache);
             QueueSnapshot {
@@ -45,7 +87,27 @@ impl QueueJob {
                 details,
             }
         });
-        QueueReply { job: self, result }
+        // A competing unlink can win after ensure_saved releases the library lock.
+        let saved = if result
+            .as_ref()
+            .is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+        {
+            None
+        } else {
+            saved
+        };
+        QueueReply {
+            job: self,
+            saved,
+            result,
+        }
+    }
+
+    pub(super) fn add_target(&self) -> Option<&PaperId> {
+        match self {
+            Self::SaveAndAdd { paper, .. } => Some(&paper.id),
+            _ => None,
+        }
     }
 
     fn apply(&self, store: &ResearchStore) -> io::Result<(ReadingQueue, QueueOutcome)> {
@@ -55,7 +117,7 @@ impl QueueJob {
                 .map(|queue| (queue, QueueOutcome::Unchanged));
         }
 
-        // Timestamp Undo after acquiring the library lock.
+        // Assign Add and Undo activation time after acquiring the library lock.
         let update = store.apply_queue_with(|| self.command())?;
         Ok((update.queue, update.outcome))
     }
@@ -63,6 +125,13 @@ impl QueueJob {
     fn command(&self) -> QueueCommand {
         match self {
             Self::Refresh => unreachable!("Refresh reads the queue without a command"),
+            Self::SaveAndAdd {
+                paper, opened_at, ..
+            } => QueueCommand::Add {
+                id: paper.id.clone(),
+                queued_at: OffsetDateTime::now_utc(),
+                opened_at: *opened_at,
+            },
             Self::Opened(id, at) => QueueCommand::Opened {
                 id: id.clone(),
                 at: *at,
