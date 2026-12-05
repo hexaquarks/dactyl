@@ -42,7 +42,7 @@ impl Workspace {
             || self.paper_side_has_focus()
     }
 
-    fn discovery_has_focus(&self) -> bool {
+    pub(super) fn discovery_has_focus(&self) -> bool {
         self.browse.is_some() && self.focus.get() == Focus::Content && !self.overlay_open()
     }
 
@@ -642,13 +642,21 @@ impl Workspace {
         {
             return true;
         }
-        if layout.paper.contains(point) {
+        let clicked_pane =
+            layout.paper.contains(point) && mouse.kind == MouseEventKind::Down(MouseButton::Left);
+        let focus_changed = clicked_pane && self.focus.get() != Focus::Content;
+        if clicked_pane {
             self.focus_pane(Focus::Content);
+            if view::browse_has_frame(layout.paper)
+                && !view::pane_content(layout.paper).contains(point)
+            {
+                return true;
+            }
         }
 
         let (redraw, action) = self.discovery.handle_mouse(mouse, screen);
         self.apply_discovery_action(action);
-        redraw
+        redraw || focus_changed
     }
 
     fn handle_workspace_mouse(&mut self, mouse: MouseEvent, screen: Rect) -> bool {

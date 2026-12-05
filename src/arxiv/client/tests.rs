@@ -87,7 +87,15 @@ fn recent_audio_recovers_from_the_live_forbidden_response() {
     assert_eq!(request, RECENT_AUDIO_REQUEST);
 
     let screen = render_compact_picker(&workspace);
-    assert!(screen.contains("arXiv daily announcements"), "{screen}");
+    let compact_text = screen
+        .lines()
+        .flat_map(|line| line.trim_matches('"').split_whitespace())
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(
+        compact_text.contains("arXiv daily announcements"),
+        "{screen}"
+    );
     assert!(screen.contains("A replacement announcement"), "{screen}");
 
     let short = render_picker(&workspace, 55, 3);

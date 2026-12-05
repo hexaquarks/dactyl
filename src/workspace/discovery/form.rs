@@ -11,6 +11,7 @@ use crate::theme;
 use super::Pane;
 
 const LIST_WIDTH: u16 = 24;
+pub(super) const SUBJECT_SCROLLBAR_COLUMNS: u16 = 1;
 const SPLIT_GAP: u16 = 3;
 const MIN_SPLIT_WIDTH: u16 = 68;
 const MIN_SPLIT_HEIGHT: u16 = 8;
@@ -34,8 +35,9 @@ pub(super) struct FormLayout {
 }
 
 impl FormLayout {
-    pub(super) fn new(area: Rect, pane: Pane) -> Self {
-        let inner = area.inner(Margin::new(u16::from(area.width >= MIN_PADDED_WIDTH), 0));
+    pub(super) fn new(area: Rect, pane: Pane, framed: bool) -> Self {
+        let padding = u16::from(!framed && area.width >= MIN_PADDED_WIDTH);
+        let inner = area.inner(Margin::new(padding, 0));
         let min_help_height = match pane {
             Pane::Categories => MIN_SUBJECT_HELP_HEIGHT,
             Pane::Papers => MIN_HELP_HEIGHT,
@@ -60,8 +62,8 @@ impl FormLayout {
     pub(super) fn content_areas(&self, pane: Pane) -> [Rect; 2] {
         if self.body.width >= MIN_SPLIT_WIDTH && self.body.height >= MIN_SPLIT_HEIGHT {
             let [subjects, _, papers] = Layout::horizontal([
-                Constraint::Length(LIST_WIDTH),
-                Constraint::Length(SPLIT_GAP),
+                Constraint::Length(LIST_WIDTH + SUBJECT_SCROLLBAR_COLUMNS),
+                Constraint::Length(SPLIT_GAP - SUBJECT_SCROLLBAR_COLUMNS),
                 Constraint::Fill(1),
             ])
             .areas(self.body);
