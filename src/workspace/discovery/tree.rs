@@ -137,6 +137,10 @@ impl SubjectTree {
         self.favorites.error
     }
 
+    pub(super) fn take_follow_change(&mut self) -> Option<String> {
+        self.favorites.changes.pop_front()
+    }
+
     pub(super) fn show_list(&mut self, list: CategoryList) {
         if list == self.list {
             return;

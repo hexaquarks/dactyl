@@ -1,27 +1,55 @@
 use std::{
-    collections::BTreeSet,
-    fs::{self, File},
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    fs::File,
     io,
     path::{Path, PathBuf},
     sync::mpsc::{self, Receiver, Sender, TryRecvError},
     thread::{self, JoinHandle},
 };
 
+use serde::{Deserialize, Serialize};
 use tempfile::NamedTempFile;
+use time::OffsetDateTime;
+use uuid::Uuid;
 
+use crate::workspace::inbox::store::with_inbox_write_lock;
+
+const FAVORITES_FILE: &str = "discover-favorites.json";
 const SAVE_ERROR: &str = "Cannot save favorites";
+const FAVORITES_LOCK: &str = "discover-favorites.lock";
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
+pub(in crate::workspace) struct FollowStamp {
+    pub id: Uuid,
+    pub at: OffsetDateTime,
+}
+
+pub(in crate::workspace) type Membership = BTreeMap<String, Option<FollowStamp>>;
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum SavedMembership {
+    Stamped(Membership),
+    Legacy(BTreeSet<String>),
+}
 
 #[derive(Default)]
 pub(super) struct Favorites {
-    codes: BTreeSet<String>,
-    path: Option<PathBuf>,
-    writer: Option<Writer>,
+    membership: Membership,
+    directory: Option<PathBuf>,
     pub(super) error: Option<&'static str>,
+    writer: Option<Writer>,
+    pub(super) changes: VecDeque<String>,
+}
+
+pub(super) struct SavedFollow {
+    subject: &'static str,
+    membership: Membership,
 }
 
 struct Writer {
     requests: Sender<Request>,
-    results: Receiver<io::Result<BTreeSet<String>>>,
+    results: Receiver<io::Result<SavedFollow>>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -32,17 +60,15 @@ enum Request {
 
 impl Favorites {
     pub(super) fn with_profile(library: &Path) -> Self {
-        // Keep settings outside the directory scanned for saved paper records.
-        let path = library.join("workspace/discover-favorites.json");
-
-        match read_codes(&path) {
-            Ok(codes) => Self {
-                codes,
-                path: Some(path),
+        let directory = library.join("workspace");
+        match read_membership(&directory) {
+            Ok(membership) => Self {
+                membership,
+                directory: Some(directory),
                 ..Self::default()
             },
             Err(_) => Self {
-                path: Some(path),
+                directory: Some(directory),
                 error: Some("Cannot load favorites"),
                 ..Self::default()
             },
@@ -50,24 +76,24 @@ impl Favorites {
     }
 
     pub(super) fn contains(&self, code: &str) -> bool {
-        self.codes.contains(code)
+        self.membership.contains_key(code)
     }
 
     pub(super) fn toggle(&mut self, code: &'static str) {
-        let Some(path) = &self.path else {
-            let followed = !self.contains(code);
-            set_membership(&mut self.codes, code, followed);
+        let Some(directory) = &self.directory else {
+            let following = !self.contains(code);
+            set_membership(&mut self.membership, code, following);
+            self.changes.push_back(code.to_owned());
             return;
         };
 
         let writer = match &self.writer {
             Some(writer) => writer,
             None => {
-                let Ok(writer) = Writer::start(path.clone(), self.codes.clone()) else {
+                let Ok(writer) = Writer::start(directory.clone(), self.membership.clone()) else {
                     self.error = Some(SAVE_ERROR);
                     return;
                 };
-
                 self.writer.insert(writer)
             }
         };
@@ -78,7 +104,7 @@ impl Favorites {
         }
     }
 
-    pub(super) fn take_result(&mut self) -> Option<io::Result<BTreeSet<String>>> {
+    pub(super) fn take_result(&mut self) -> Option<io::Result<SavedFollow>> {
         match self.writer.as_ref()?.results.try_recv() {
             Ok(result) => Some(result),
             Err(TryRecvError::Empty) => None,
@@ -89,10 +115,11 @@ impl Favorites {
         }
     }
 
-    pub(super) fn apply_result(&mut self, result: io::Result<BTreeSet<String>>) {
+    pub(super) fn apply_result(&mut self, result: io::Result<SavedFollow>) {
         match result {
-            Ok(codes) => {
-                self.codes = codes;
+            Ok(saved) => {
+                self.membership = saved.membership;
+                self.changes.push_back(saved.subject.to_owned());
                 self.error = None;
             }
             Err(_) => self.error = Some(SAVE_ERROR),
@@ -101,20 +128,22 @@ impl Favorites {
 }
 
 impl Writer {
-    fn start(path: PathBuf, mut codes: BTreeSet<String>) -> io::Result<Self> {
+    fn start(directory: PathBuf, mut membership: Membership) -> io::Result<Self> {
         let (requests, work) = mpsc::channel();
         let (completed, results) = mpsc::channel();
         let thread = thread::Builder::new()
             .name("followed-subjects".into())
             .spawn(move || {
                 while let Ok(Request::Toggle(code)) = work.recv() {
-                    // A failed write leaves membership unchanged for the next queued press.
-                    let followed = !codes.contains(code);
-                    let result = save_membership(&path, code, followed);
-                    if let Ok(saved) = &result {
-                        codes.clone_from(saved);
-                    }
-
+                    // Each press acts on the last successful membership seen by this window.
+                    let followed = !membership.contains_key(code);
+                    let result = save_membership(&directory, code, followed).map(|saved| {
+                        membership.clone_from(&saved);
+                        SavedFollow {
+                            subject: code,
+                            membership: saved,
+                        }
+                    });
                     let _ = completed.send(result);
                 }
             })?;
@@ -137,41 +166,57 @@ impl Drop for Writer {
     }
 }
 
-fn set_membership(codes: &mut BTreeSet<String>, code: &str, starred: bool) {
-    if starred {
-        codes.insert(code.to_owned());
+fn set_membership(membership: &mut Membership, code: &str, following: bool) {
+    if following {
+        membership.entry(code.to_owned()).or_insert_with(|| {
+            Some(FollowStamp {
+                id: Uuid::new_v4(),
+                at: OffsetDateTime::now_utc(),
+            })
+        });
     } else {
-        codes.remove(code);
+        membership.remove(code);
     }
 }
 
-fn read_codes(path: &Path) -> io::Result<BTreeSet<String>> {
-    match File::open(path) {
-        Ok(file) => Ok(serde_json::from_reader(file)?),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(BTreeSet::new()),
-        Err(error) => Err(error),
-    }
+pub(in crate::workspace) fn read_membership(directory: &Path) -> io::Result<Membership> {
+    let file = match File::open(directory.join(FAVORITES_FILE)) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Membership::new()),
+        Err(error) => return Err(error),
+    };
+
+    let membership = match serde_json::from_reader(file)? {
+        SavedMembership::Stamped(membership) => membership,
+        SavedMembership::Legacy(codes) => codes.into_iter().map(|code| (code, None)).collect(),
+    };
+    Ok(membership)
 }
 
-fn save_membership(path: &Path, code: &str, starred: bool) -> io::Result<BTreeSet<String>> {
-    let directory = path.parent().expect("favorites have a profile directory");
-    fs::create_dir_all(directory)?;
+fn save_membership(directory: &Path, code: &str, following: bool) -> io::Result<Membership> {
+    with_inbox_write_lock(directory, || {
+        let lock = File::options()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(directory.join(FAVORITES_LOCK))?;
+        lock.try_lock()?;
 
-    // Serialize the read and edit across workspaces so toggles on other subjects survive.
-    let lock = File::options()
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(directory.join("discover-favorites.lock"))?;
-    lock.try_lock()?;
+        let result = write_membership(directory, code, following);
+        // A child can briefly hold the descriptor after this operation finishes.
+        let _ = lock.unlock();
+        result
+    })
+}
 
-    let mut codes = read_codes(path)?;
-    set_membership(&mut codes, code, starred);
+fn write_membership(directory: &Path, code: &str, following: bool) -> io::Result<Membership> {
+    let mut membership = read_membership(directory)?;
+    set_membership(&mut membership, code, following);
 
     let mut staged = NamedTempFile::new_in(directory)?;
-    serde_json::to_writer(staged.as_file_mut(), &codes)?;
+    serde_json::to_writer(staged.as_file_mut(), &membership)?;
     staged.as_file().sync_all()?;
-    staged.persist(path)?;
+    staged.persist(directory.join(FAVORITES_FILE))?;
 
-    Ok(codes)
+    Ok(membership)
 }

@@ -25,6 +25,7 @@ pub(super) enum Source {
     ReadingQueue,
     ProjectPapers,
     Browse,
+    Inbox,
     ReaderPdf,
     ReaderNotes,
     ReaderChat,
@@ -283,6 +284,11 @@ impl Workspace {
             return Some((&reader.paper, source));
         }
 
+        if self.inbox_screen() {
+            return self
+                .selected_inbox_paper()
+                .map(|paper| (paper, Source::Inbox));
+        }
         if self.question_screen() || self.notebook_screen() {
             return None;
         }
@@ -312,6 +318,9 @@ impl Workspace {
 
     pub(super) fn available_actions(&self, paper: &Paper, source: Source) -> Vec<Command> {
         let mut commands = self.library_and_queue_actions(paper, source);
+        if matches!(source, Source::Inbox) {
+            return commands;
+        }
         if self.project_ui.can_add_to_project() {
             let saved = self.dashboard.saved().position(&paper.id).is_some();
             commands.push(Command::AddToProject { saved });
@@ -374,7 +383,7 @@ impl Workspace {
             Command::RetryQueue
         } else if queue.contains(&paper.id) {
             Command::OpenQueue
-        } else if !saved && matches!(source, Source::Browse) {
+        } else if !saved && matches!(source, Source::Browse | Source::Inbox) {
             Command::SaveAndQueue
         } else {
             Command::AddToQueue

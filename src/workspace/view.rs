@@ -333,7 +333,10 @@ pub(super) fn draw(frame: &mut Frame, workspace: &Workspace) {
         frame,
         layout.tree,
         &workspace.discovery.favorite_subjects(),
-        workspace.dashboard.saved_count(),
+        super::sidebar::Counts {
+            saved: workspace.dashboard.saved_count(),
+            inbox_unread: workspace.inbox.state.unread_count(),
+        },
         workspace.destination,
         workspace.focus.get() == Focus::Navigation,
     );
@@ -458,6 +461,22 @@ fn draw_paper(frame: &mut Frame, layout: &WorkspaceLayout, workspace: &Workspace
             .dashboard
             .queue
             .draw(frame, inner, &workspace.dashboard, focused);
+    } else if workspace.inbox_screen() {
+        workspace.dashboard.hide();
+        let actions_available = workspace
+            .action_target()
+            .is_some_and(|(paper, source)| !workspace.available_actions(paper, source).is_empty());
+        workspace.inbox.view.draw(
+            frame,
+            inner,
+            &workspace.inbox.state,
+            &workspace.inbox.status(),
+            super::inbox::view::Controls {
+                focused,
+                actions_available,
+            },
+            &mut workspace.dashboard.thumbnails.borrow_mut(),
+        );
     } else if workspace.project_screen() {
         workspace.dashboard.hide();
         workspace.draw_project_screen(frame, inner);
@@ -846,6 +865,20 @@ fn status_message(
             message.add_action(StatusCommand::Key(KeyCode::Esc), "Esc", "Back");
         }
         append_project_feedback(workspace, width_with_help, &mut message);
+        return message;
+    }
+
+    if workspace.inbox_screen() {
+        if let Some(paper) = workspace.selected_inbox_paper() {
+            if let Some(error) = workspace.dashboard.membership_error(&paper.id) {
+                message.show_error(error.to_owned());
+            } else if let Some(feedback) = workspace.dashboard.queue.add_notice(&paper.id) {
+                let can_open = workspace.dashboard.queue.contains(&paper.id);
+                message.show_queue_feedback(feedback, can_open, width_with_help);
+            } else if let Some(status) = workspace.dashboard.browse_save_status(&paper.id) {
+                message.line.push_span(Span::styled(status, theme::muted()));
+            }
+        }
         return message;
     }
 

@@ -108,6 +108,24 @@ impl ThumbnailRenderer {
         self.prepare(&raster, bounds)
     }
 
+    pub(crate) fn render_existing(
+        &self,
+        pdf: &Path,
+        cached_image: &Path,
+        revision: PdfRevision,
+        bounds: Size,
+        cancelled: &AtomicBool,
+    ) -> io::Result<Thumbnail> {
+        raster::check_cancelled(cancelled)?;
+        revision.check(pdf)?;
+        let raster = read_cached_image(cached_image, revision)
+            .ok_or_else(|| io::Error::other("Cached thumbnail is unavailable"))?;
+
+        raster::check_cancelled(cancelled)?;
+        revision.check(pdf)?;
+        self.prepare(&raster, bounds)
+    }
+
     fn prepare(&self, raster: &DynamicImage, bounds: Size) -> io::Result<Thumbnail> {
         let cell = self.0.cell();
         let rows_per_column = f64::from(raster.height()) * f64::from(cell.width)

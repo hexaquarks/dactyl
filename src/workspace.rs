@@ -1,6 +1,7 @@
 mod actions;
 mod confirmation;
 mod discovery;
+pub mod inbox;
 mod input;
 mod keybindings;
 mod library;
@@ -80,6 +81,7 @@ pub struct Workspace {
     project_ui: projects::ProjectUi,
     project_papers: projects::ProjectPapers,
     discovery: discovery::Discovery,
+    inbox: inbox::session::Inbox,
     reader: Option<reader::Reader>,
     pdf_loads: Option<PdfLoads>,
     pdf_loading: pdf_loading::PdfLoading,
@@ -119,6 +121,7 @@ impl Default for Workspace {
             project_ui: projects::ProjectUi::default(),
             project_papers: projects::ProjectPapers::default(),
             discovery: discovery::Discovery::default(),
+            inbox: inbox::session::Inbox::default(),
             reader: None,
             pdf_loads: None,
             pdf_loading: pdf_loading::PdfLoading::default(),
@@ -152,11 +155,13 @@ impl Workspace {
         let pane_sizes = PaneSizes::load(&sizes_path);
 
         let notebook = notebook::Notebook::in_profile(library_dir.clone());
+        let inbox = inbox::session::Inbox::with_profile(&library_dir)?;
         let dashboard =
             library::Dashboard::new(library_dir, sizes_path, pane_sizes, cache.clone())?;
         dashboard.request_projects();
         Ok(Self {
             notebook,
+            inbox,
             dashboard,
             pane_sizes,
             pdf_loads: Some(PdfLoads::new(cache)),
@@ -375,6 +380,8 @@ impl Workspace {
         let thinking_changed = self.assistant.advance_thinking(now) && self.chat_feedback_visible();
         let findings_changed = self.discovery.poll_findings(now);
         let favorites_changed = self.discovery.poll_favorites();
+        self.observe_follow_changes();
+        let inbox_changed = self.inbox.poll();
 
         browse_started
             || dashboard_changed
@@ -388,6 +395,7 @@ impl Workspace {
             || thinking_changed
             || findings_changed
             || favorites_changed
+            || inbox_changed
             || self.pdf_loading.needs_redraw(now)
     }
 
@@ -517,7 +525,11 @@ impl Workspace {
                     ready_at,
                 ));
             }
+            let opened = reader.opened_at.is_some();
             self.attach_notes();
+            if opened {
+                self.inbox_reader_ready();
+            }
             return true;
         }
 

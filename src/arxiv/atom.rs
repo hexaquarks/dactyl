@@ -8,11 +8,13 @@ use crate::paper::{Paper, PaperId};
 
 pub(super) const ATOM: &str = "http://www.w3.org/2005/Atom";
 const ARXIV: &str = "http://arxiv.org/schemas/atom";
+const OPEN_SEARCH: &str = "http://a9.com/-/spec/opensearch/1.1/";
 
 #[derive(Debug)]
 pub enum FeedError {
     Invalid(String),
     Rejected(String),
+    Incomplete(String),
 }
 
 impl fmt::Display for FeedError {
@@ -20,6 +22,7 @@ impl fmt::Display for FeedError {
         match self {
             Self::Invalid(reason) => write!(formatter, "Invalid arXiv feed: {reason}"),
             Self::Rejected(reason) => write!(formatter, "arXiv rejected the query: {reason}"),
+            Self::Incomplete(reason) => write!(formatter, "Incomplete arXiv search page: {reason}"),
         }
     }
 }
@@ -28,16 +31,65 @@ pub fn parse_feed(xml: &str) -> Result<Vec<Paper>, FeedError> {
     parse_entries(xml, parse_entry)
 }
 
+#[derive(Debug)]
+pub struct SearchPage {
+    pub start: usize,
+    pub total: usize,
+    pub papers: Vec<Paper>,
+}
+
+pub fn parse_search_page(xml: &str) -> Result<SearchPage, FeedError> {
+    let document = read_feed(xml)?;
+    let root = document.root_element();
+    let papers = read_entries(root, parse_entry)?;
+    let start = paging_count(root, "startIndex")?;
+    let total = paging_count(root, "totalResults")?;
+
+    Ok(SearchPage {
+        start,
+        total,
+        papers,
+    })
+}
+
+fn paging_count(root: Node<'_, '_>, name: &str) -> Result<usize, FeedError> {
+    let mut fields = root
+        .children()
+        .filter(|node| node.has_tag_name((OPEN_SEARCH, name)));
+    let value = fields
+        .next()
+        .and_then(|node| node.text())
+        .and_then(|text| text.trim().parse().ok());
+
+    match (value, fields.next()) {
+        (Some(count), None) => Ok(count),
+        _ => Err(FeedError::Incomplete(format!(
+            "expected one numeric {name}"
+        ))),
+    }
+}
+
 pub(super) fn parse_entries(
     xml: &str,
     parse: impl FnMut(Node<'_, '_>) -> Result<Paper, FeedError>,
 ) -> Result<Vec<Paper>, FeedError> {
+    let document = read_feed(xml)?;
+    read_entries(document.root_element(), parse)
+}
+
+fn read_feed(xml: &str) -> Result<Document<'_>, FeedError> {
     let document = Document::parse(xml).map_err(|error| FeedError::Invalid(error.to_string()))?;
-    let root = document.root_element();
-    if !root.has_tag_name((ATOM, "feed")) {
+    if !document.root_element().has_tag_name((ATOM, "feed")) {
         return Err(FeedError::Invalid("expected an Atom feed".into()));
     }
 
+    Ok(document)
+}
+
+fn read_entries(
+    root: Node<'_, '_>,
+    parse: impl FnMut(Node<'_, '_>) -> Result<Paper, FeedError>,
+) -> Result<Vec<Paper>, FeedError> {
     root.children()
         .filter(|node| node.has_tag_name((ATOM, "entry")))
         .map(parse)
