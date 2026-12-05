@@ -1,7 +1,9 @@
 use std::{
-    fs::{self, File},
+    fs::{self, File, TryLockError},
     io,
     path::{Path, PathBuf},
+    thread,
+    time::{Duration, Instant},
 };
 
 use tempfile::NamedTempFile;
@@ -9,6 +11,9 @@ use tempfile::NamedTempFile;
 use crate::workspace::discovery::favorites::{Membership, read_membership};
 
 use super::InboxState;
+
+const INBOX_LOCK_WAIT: Duration = Duration::from_millis(250);
+const INBOX_LOCK_RETRY_INTERVAL: Duration = Duration::from_millis(10);
 
 pub struct InboxStore {
     workspace: PathBuf,
@@ -91,10 +96,32 @@ pub(in crate::workspace) fn with_inbox_write_lock<T>(
         .create(true)
         .truncate(false)
         .open(workspace.join("inbox.lock"))?;
-    lock.lock()?;
+    acquire_inbox_write_lock(&lock)?;
 
     let result = write();
     // A child can briefly hold the descriptor after this operation finishes.
     let _ = lock.unlock();
     result
+}
+
+fn acquire_inbox_write_lock(lock: &File) -> io::Result<()> {
+    // Workers can wait for a normal commit, but shutdown also joins these workers.
+    let deadline = Instant::now() + INBOX_LOCK_WAIT;
+    loop {
+        match lock.try_lock() {
+            Ok(()) => return Ok(()),
+            Err(TryLockError::WouldBlock) => {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::WouldBlock,
+                        "Inbox is busy. Try again.",
+                    ));
+                }
+
+                thread::sleep(remaining.min(INBOX_LOCK_RETRY_INTERVAL));
+            }
+            Err(TryLockError::Error(error)) => return Err(error),
+        }
+    }
 }

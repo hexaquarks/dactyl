@@ -181,6 +181,36 @@ fn refreshing_inbox_does_not_require_the_favorites_writer_lock() {
 }
 
 #[test]
+fn a_held_inbox_write_lock_reports_a_recoverable_refresh_error() {
+    let profile = tempfile::tempdir().unwrap();
+    let library = profile.path().join("library");
+    let pdf = profile.path().join("pdf");
+    seed(&library);
+
+    let mut workspace = Workspace::with_profile(library.clone(), pdf).unwrap();
+    open_inbox(&mut workspace);
+    wait(&mut workspace, |workspace| {
+        render(workspace, 80, 24).contains("NEW   Galaxies")
+    });
+
+    let inbox_lock = fs::File::options()
+        .write(true)
+        .open(library.join("workspace/inbox.lock"))
+        .unwrap();
+    inbox_lock.lock().unwrap();
+    press(&mut workspace, KeyCode::Char('r'), KeyModifiers::NONE);
+    wait(&mut workspace, |workspace| {
+        render(workspace, 80, 24).contains("Inbox storage")
+    });
+    assert!(render(&workspace, 80, 24).contains("NEW   Galaxies"));
+    assert!(workspace.take_inbox_request().is_none());
+    inbox_lock.unlock().unwrap();
+
+    press(&mut workspace, KeyCode::Char('r'), KeyModifiers::NONE);
+    assert_eq!(next_request(&mut workspace).subject(), "astro-ph.GA");
+}
+
+#[test]
 fn inbox_actions_save_or_queue_exact_editions_without_reading_or_fetching_them() {
     let profile = tempfile::tempdir().unwrap();
     let library = profile.path().join("library");
