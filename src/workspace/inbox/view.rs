@@ -385,16 +385,21 @@ impl InboxView {
                     let prefix = if status.limited { "Partial  " } else { "" };
                     format!("{prefix}{} {}", problem.short_kind, problem.subject)
                 }
-                Some(_) => match &status.checking {
-                    Some(checking) => {
-                        let progress = checking.strip_suffix(" subjects").unwrap_or(checking);
-                        format!("{heading}  {progress}")
-                    }
-                    None => heading.to_owned(),
-                },
-                None => heading.to_owned(),
+                _ => heading.to_owned(),
             };
-            draw_coverage_summary(frame, line_at(body, 0), title, problem.is_some(), hits);
+            let progress = status
+                .checking
+                .as_deref()
+                .filter(|_| problem.is_some() && rows > 1)
+                .map(|checking| checking.strip_suffix(" subjects").unwrap_or(checking));
+            draw_coverage_summary(
+                frame,
+                line_at(body, 0),
+                title,
+                progress,
+                problem.is_some(),
+                hits,
+            );
             used += 1;
         }
 
@@ -523,6 +528,7 @@ fn draw_coverage_summary(
     frame: &mut Frame,
     area: Rect,
     title: String,
+    progress: Option<&str>,
     inspecting: bool,
     hits: &mut HitTargets,
 ) {
@@ -535,6 +541,22 @@ fn draw_coverage_summary(
 
     let button = Rect::new(area.right() - width, area.y, width, 1);
     let text = Rect::new(area.x, area.y, area.width - width, 1);
+    let title = if let Some(progress) = progress {
+        let available = usize::from(text.width);
+        let progress_width = Line::raw(progress).width();
+        let heading_width = available.saturating_sub(progress_width + 2);
+
+        // Clip the heading first. A truncated count can describe the wrong batch.
+        if progress_width > available {
+            truncate("Checking", available)
+        } else if heading_width == 0 {
+            progress.to_owned()
+        } else {
+            format!("{}  {progress}", truncate(&title, heading_width))
+        }
+    } else {
+        title
+    };
     frame.render_widget(Line::styled(title, theme::text().bold()), text);
     frame.render_widget(Line::styled(label, theme::text().bg(theme::BUTTON)), button);
     hits.commands.push((Command::NextProblem, button));

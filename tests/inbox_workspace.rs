@@ -478,6 +478,73 @@ fn restart_during_offline_retry_keeps_cached_results_and_checkpoint() {
 }
 
 #[test]
+fn compact_offline_details_shows_the_full_retry_count() {
+    let profile = tempfile::tempdir().unwrap();
+    let library = profile.path().join("library");
+    let pdf = profile.path().join("pdf");
+    let subjects = [
+        "astro-ph.GA",
+        "cs.AI",
+        "cs.CL",
+        "cs.CV",
+        "cs.DS",
+        "cs.LG",
+        "cs.NI",
+        "cs.PL",
+        "cs.SE",
+        "cs.SY",
+    ];
+    seed(&library);
+    fs::write(
+        library.join("workspace/discover-favorites.json"),
+        serde_json::to_vec(&subjects).unwrap(),
+    )
+    .unwrap();
+
+    let checked_at = OffsetDateTime::now_utc();
+    InboxStore::new(&library)
+        .update(|state| {
+            for subject in &subjects[1..] {
+                state.follow(subject, checked_at - Span::days(1));
+                let request = state.refresh_request(subject, checked_at).unwrap();
+                state.apply(
+                    CoverageCompletion {
+                        request,
+                        result: CoverageResult::Complete(Vec::new()),
+                    },
+                    checked_at,
+                );
+            }
+        })
+        .unwrap();
+
+    let mut workspace = Workspace::with_profile(library, pdf).unwrap();
+    open_inbox(&mut workspace);
+    press(&mut workspace, KeyCode::Char('r'), KeyModifiers::NONE);
+    let checks: Vec<_> = subjects
+        .iter()
+        .map(|_| next_request(&mut workspace))
+        .collect();
+    for request in checks {
+        assert!(workspace.finish_inbox_coverage(CoverageCompletion {
+            request,
+            result: CoverageResult::Offline("Connection refused".into()),
+        }));
+    }
+
+    click_label(&mut workspace, 55, 13, "Details");
+    press(&mut workspace, KeyCode::Char('r'), KeyModifiers::NONE);
+    for _ in subjects {
+        next_request(&mut workspace);
+    }
+
+    let compact = render(&workspace, 55, 13);
+    assert!(compact.contains("Checking 1 of 10"), "{compact}");
+    assert!(compact.contains("Next"), "{compact}");
+    assert!(compact.contains("❯ NEW   Galaxies"), "{compact}");
+}
+
+#[test]
 fn overlapping_refreshes_show_mixed_results_and_only_commit_complete_coverage() {
     let profile = tempfile::tempdir().unwrap();
     let library = profile.path().join("library");
