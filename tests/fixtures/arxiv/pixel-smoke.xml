@@ -1,0 +1,22 @@
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <entry>
+    <id>https://arxiv.org/abs/2501.34567v1</id>
+    <title>Elevation figures</title>
+    <summary>Two synthetic field surveys arranged by site.</summary>
+    <published>2025-01-14T00:00:00Z</published>
+    <updated>2025-01-14T00:00:00Z</updated>
+    <author><name>Fixture author</name></author>
+    <category term="astro-ph.GA"/>
+    <link title="pdf" type="application/pdf" href="https://arxiv.org/pdf/2501.34567v1"/>
+  </entry>
+  <entry>
+    <id>https://arxiv.org/abs/2501.45678v1</id>
+    <title>Contour figures</title>
+    <summary>The same three survey sites in a different chart order.</summary>
+    <published>2025-01-13T00:00:00Z</published>
+    <updated>2025-01-13T00:00:00Z</updated>
+    <author><name>Fixture author</name></author>
+    <category term="astro-ph.GA"/>
+    <link title="pdf" type="application/pdf" href="https://arxiv.org/pdf/2501.45678v1"/>
+  </entry>
+</feed>
