@@ -1999,7 +1999,8 @@ fn paper_selection_keeps_metadata_muted_and_separates_records_when_there_is_room
     assert_eq!(next.y, authors.y + 2);
 
     let gap = Position::new(authors.x, authors.y + 1);
-    assert_eq!(buffer[gap].bg, theme::DIALOG_BACKGROUND);
+    assert_eq!(buffer[gap].bg, theme::BACKGROUND);
+    assert_eq!(buffer[gap].symbol(), " ");
 
     assert!(!send_mouse(&mut workspace, buffer.area, gap, LEFT_CLICK));
     let picker = render(&workspace, 132, 42);
@@ -2013,7 +2014,7 @@ fn browse_result_background_extends_through_metadata_padding_and_the_scrollbar()
     complete_numbered_results(&mut workspace, request, 18, 0);
 
     let mut terminal = Terminal::new(TestBackend::new(132, 32)).unwrap();
-    for (width, height) in [(132, 32), (55, 19)] {
+    for (width, height) in [(132, 32), (61, 23)] {
         terminal.backend_mut().resize(width, height);
         press(&mut workspace, KeyCode::Home);
         terminal.draw(|frame| workspace.draw(frame)).unwrap();
@@ -2021,6 +2022,8 @@ fn browse_result_background_extends_through_metadata_padding_and_the_scrollbar()
         let buffer = terminal.backend().buffer();
         let first = find_label(buffer, "Author 1");
         let second = find_label(buffer, "Author 2");
+        assert_eq!(second.y, first.y + 3);
+
         let track = (first.x..buffer.area.right())
             .find(|&x| matches!(buffer[(x, first.y)].symbol(), "▐" | "▕"))
             .unwrap();
@@ -2028,7 +2031,8 @@ fn browse_result_background_extends_through_metadata_padding_and_the_scrollbar()
 
         for x in left..track {
             assert_eq!(buffer[(x, first.y)].bg, theme::SELECTION);
-            assert_eq!(buffer[(x, first.y + 1)].bg, theme::DIALOG_BACKGROUND);
+            assert_eq!(buffer[(x, first.y + 1)].bg, theme::BACKGROUND);
+            assert_eq!(buffer[(x, first.y + 1)].symbol(), " ");
             assert_eq!(buffer[(x, second.y - 1)].bg, theme::DIALOG_BACKGROUND);
             assert_eq!(buffer[(x, second.y)].bg, theme::DIALOG_BACKGROUND);
         }

@@ -1156,9 +1156,9 @@ fn draw_choices<'a>(
         });
     frame.render_stateful_widget(list.items(items), body, &mut state);
 
-    // Keep gaps unhighlighted when the adjacent paper is selected.
+    // Paint the space between papers with the workspace background.
     for gap in gaps {
-        frame.render_widget(Block::default().style(theme::dialog()), gap);
+        frame.render_widget(Block::default().style(theme::text()), gap);
     }
     panel.scroll.draw(frame, area, rows, visible.start, focused);
 }
