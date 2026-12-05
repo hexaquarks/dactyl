@@ -42,7 +42,7 @@ impl Workspace {
             || self.paper_side_has_focus()
     }
 
-    fn discovery_has_focus(&self) -> bool {
+    pub(super) fn discovery_has_focus(&self) -> bool {
         self.browse.is_some() && self.focus.get() == Focus::Content && !self.overlay_open()
     }
 

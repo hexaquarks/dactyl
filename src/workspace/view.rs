@@ -350,6 +350,7 @@ pub(super) fn draw(frame: &mut Frame, workspace: &Workspace) {
             frame,
             layout.paper,
             &workspace.discovery,
+            workspace.discovery_has_focus(),
             !workspace.overlay_open(),
             &workspace.pdf_loading,
         );
