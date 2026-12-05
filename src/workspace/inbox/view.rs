@@ -323,7 +323,7 @@ impl InboxView {
                     let record = state
                         .event(id)
                         .expect("inbox view and state updated together");
-                    paper_lines(record, width, area.height, index == self.selected)
+                    paper_lines(state, record, width, area.height, index == self.selected)
                 })
                 .collect::<Vec<_>>()
         };
@@ -452,7 +452,13 @@ fn line_at(area: Rect, offset: u16) -> Rect {
     Rect::new(area.x, area.y + offset, area.width, 1)
 }
 
-fn paper_lines(event: &InboxEvent, width: u16, height: u16, selected: bool) -> Vec<Line<'static>> {
+fn paper_lines(
+    state: &InboxState,
+    event: &InboxEvent,
+    width: u16,
+    height: u16,
+    selected: bool,
+) -> Vec<Line<'static>> {
     let (status, style) = if event.is_read() {
         ("Read", theme::muted())
     } else {
@@ -475,10 +481,9 @@ fn paper_lines(event: &InboxEvent, width: u16, height: u16, selected: bool) -> V
     }
 
     if height > 1 {
-        let reasons = event
-            .subjects
-            .iter()
-            .map(String::as_str)
+        let reasons = state
+            .matching_subjects(event)
+            .into_iter()
             .collect::<Vec<_>>()
             .join(", ");
         let date = event.event_time().to_offset(UtcOffset::UTC).date();

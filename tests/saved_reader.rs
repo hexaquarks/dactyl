@@ -1517,6 +1517,7 @@ fn library_navigation_uses_equal_icon_space_for_sidebar_labels() {
     for (icon, label) in [
         ("⌂", "Saved papers"),
         ("⌕", "Browse arXiv"),
+        ("◇", "What's new"),
         ("▸", "Following"),
     ] {
         assert_eq!(ratatui::text::Span::raw(icon).width(), 1);
@@ -1592,9 +1593,11 @@ fn sidebar_group_headings_and_gaps_do_not_activate_destinations() {
         let saved = label_in(&workspace, screen, sidebar, "Saved papers");
         let discover = label_in(&workspace, screen, sidebar, "DISCOVER");
         let browse = label_in(&workspace, screen, sidebar, "Browse arXiv");
+        let inbox = label_in(&workspace, screen, sidebar, "What's new");
 
         assert_eq!(saved.y, library.y + 2);
         assert_eq!(browse.y, discover.y + 2);
+        assert_eq!(inbox.y, browse.y + 1);
         assert!(discover.y > saved.y + 1);
         let menu = render_at(&workspace, width, height);
         assert!(!menu.contains("Following"), "{menu}");
@@ -1602,7 +1605,7 @@ fn sidebar_group_headings_and_gaps_do_not_activate_destinations() {
         for point in [
             discover,
             Position::new(browse.x, browse.y - 1),
-            Position::new(browse.x, browse.y + 1),
+            Position::new(inbox.x, inbox.y + 1),
         ] {
             click(&mut workspace, screen, point);
             assert_eq!(render_at(&workspace, width, height), menu);
@@ -1653,6 +1656,12 @@ fn short_library_keeps_all_destinations_reachable_with_single_line_entries() {
     press(&mut workspace, KeyCode::Down);
     press(&mut workspace, KeyCode::Enter);
     assert!(render_at(&workspace, screen.width, screen.height).contains("Computer Science"));
+
+    let _ = workspace.handle_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL));
+    press(&mut workspace, KeyCode::Char('r'));
+    press(&mut workspace, KeyCode::Down);
+    press(&mut workspace, KeyCode::Enter);
+    assert!(render_at(&workspace, screen.width, screen.height).contains("What's new  All"));
 
     let _ = workspace.handle_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL));
     press(&mut workspace, KeyCode::Char('r'));

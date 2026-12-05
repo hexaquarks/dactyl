@@ -30,7 +30,8 @@ pub(in crate::workspace) struct Inbox {
     refresh_pending: Option<bool>,
     refresh_after_pending: bool,
     imported: bool,
-    batch_total: usize,
+    // Last queued or completed activity for each subject in the current batch.
+    batch: BTreeMap<String, OffsetDateTime>,
     outgoing: VecDeque<CoverageRequest>,
     canceled: VecDeque<CoverageRequest>,
     running: BTreeMap<String, CoverageRequest>,
@@ -271,6 +272,8 @@ impl Inbox {
             current
         });
         self.outgoing.retain(|request| state.is_current(request));
+        self.batch
+            .retain(|subject, _| state.follows.contains_key(subject));
         self.problems
             .retain(|subject, _| state.follows.contains_key(subject));
         self.state = state;
@@ -285,6 +288,8 @@ impl Inbox {
             .state
             .follows
             .iter()
+            // A check can finish while the worker reloads settings for this refresh.
+            .filter(|(subject, _)| self.batch.get(*subject).is_none_or(|last| *last < at))
             .filter(|(_, follow)| {
                 force
                     || follow
@@ -309,10 +314,10 @@ impl Inbox {
         };
 
         if self.running.is_empty() {
-            self.batch_total = 0;
+            self.batch.clear();
         }
 
-        self.batch_total += 1;
+        self.batch.insert(subject.to_owned(), at);
         self.running.insert(subject.to_owned(), request.clone());
         self.outgoing.push_back(request);
     }
@@ -329,6 +334,8 @@ impl Inbox {
         }
 
         self.running.remove(request.subject());
+        self.batch
+            .insert(request.subject().to_owned(), OffsetDateTime::now_utc());
         match status {
             RefreshStatus::Complete | RefreshStatus::Stale => {
                 self.problems.remove(request.subject());
@@ -363,11 +370,9 @@ impl Inbox {
         }
 
         if !self.running.is_empty() {
-            let checking = self.batch_total.saturating_sub(self.running.len()) + 1;
-            status.push(format!(
-                "Checking {checking} of {} subjects",
-                self.batch_total
-            ));
+            let batch_total = self.batch.len();
+            let checking = batch_total.saturating_sub(self.running.len()) + 1;
+            status.push(format!("Checking {checking} of {batch_total} subjects"));
         }
 
         let pending = self

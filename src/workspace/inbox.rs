@@ -95,6 +95,23 @@ impl InboxState {
         }
     }
 
+    pub(super) fn matching_subjects<'a>(&self, event: &'a InboxEvent) -> BTreeSet<&'a str> {
+        // A complete search can verify a cross-listing even while that subject's check
+        // is pending. Keep its display reasons separate from per-subject search history.
+        let current_matches = event
+            .paper
+            .categories
+            .iter()
+            .filter(|category| self.follows.contains_key(*category));
+
+        event
+            .subjects
+            .iter()
+            .chain(current_matches)
+            .map(String::as_str)
+            .collect()
+    }
+
     pub fn set_read(&mut self, id: &EventId, read: bool) -> bool {
         let EventId::NewPaper(base) = id;
         let Some(event) = self.events.get_mut(base) else {

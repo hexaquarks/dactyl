@@ -289,11 +289,6 @@ fn overlapping_refreshes_show_mixed_results_and_only_commit_complete_coverage() 
 
     press(&mut workspace, KeyCode::Char('r'), KeyModifiers::NONE);
     press(&mut workspace, KeyCode::Char('m'), KeyModifiers::NONE);
-    wait(&mut workspace, |workspace| {
-        render(workspace, 160, 44).contains("Read  Galaxies")
-    });
-    assert!(workspace.take_inbox_request().is_none());
-
     assert!(workspace.finish_inbox_coverage(CoverageCompletion {
         request: failed,
         result: CoverageResult::Failed("HTTP 503".into()),
@@ -306,9 +301,21 @@ fn overlapping_refreshes_show_mixed_results_and_only_commit_complete_coverage() 
             reason: "Daily announcements only".into(),
         },
     }));
+    wait(&mut workspace, |workspace| {
+        render(workspace, 160, 44).contains("Read  Galaxies")
+    });
+    assert!(workspace.take_inbox_request().is_none());
+    let checking = render(&workspace, 160, 44);
+    assert!(checking.contains("Checking 3 of 3 subjects"), "{checking}");
+
+    let mut cross_listed = sample_paper();
+    cross_listed.id = PaperId::new("2501.99999", 1.try_into().unwrap());
+    cross_listed.title = "Cross-listed transient".into();
+    cross_listed.categories = vec!["astro-ph.GA".into(), "cs.LG".into(), "cs.CL".into()];
+    cross_listed.published_at = Some(OffsetDateTime::now_utc() - Span::minutes(5));
     assert!(workspace.finish_inbox_coverage(CoverageCompletion {
         request: complete,
-        result: CoverageResult::Complete(vec![sample_paper()]),
+        result: CoverageResult::Complete(vec![cross_listed]),
     }));
     wait(&mut workspace, |workspace| {
         let screen = render(workspace, 160, 44);
@@ -318,12 +325,14 @@ fn overlapping_refreshes_show_mixed_results_and_only_commit_complete_coverage() 
     let result = render(&workspace, 160, 44);
     assert!(result.contains("Check failed for cs.AI"), "{result}");
     assert!(result.contains("Limited coverage for cs.LG"), "{result}");
+    assert!(result.contains("astro-ph.GA, cs.LG"), "{result}");
+    assert!(!result.contains("cs.CL"), "{result}");
     assert!(result.contains("❯ Read  Galaxies"), "{result}");
     let persisted = store.load().unwrap();
     assert!(persisted.checkpoint("astro-ph.GA") > previous);
     assert_eq!(persisted.checkpoint("cs.AI"), None);
     assert_eq!(persisted.checkpoint("cs.LG"), None);
-    assert_eq!(persisted.events().len(), 1);
+    assert_eq!(persisted.events().len(), 2);
     assert!(!pdf.exists());
 }
 
