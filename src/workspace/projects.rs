@@ -281,16 +281,7 @@ impl ProjectUi {
                     self.show_dialog(Dialog::create_for_paper(picker));
                 }
             }
-            DialogAction::Submit(write) => {
-                if let ProjectCommand::Create { name, .. } = &write.command
-                    && let Err(error) = self.projects.validate_creation_name(name)
-                {
-                    self.error = Some(error.to_string());
-                    return None;
-                }
-
-                return Some(self.submit(write));
-            }
+            DialogAction::Submit(write) => return Some(self.submit(write)),
         }
         None
     }

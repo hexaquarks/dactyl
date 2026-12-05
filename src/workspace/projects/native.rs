@@ -1,3 +1,5 @@
+use std::io::ErrorKind;
+
 use crossterm::event::{KeyCode, KeyEvent, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::{
     Frame,
@@ -69,14 +71,17 @@ impl Workspace {
                     self.project_ui.completed(projects, feedback);
                 }
                 ProjectReply::Written(Err(failure)) => {
+                    let busy = failure.error.kind() == ErrorKind::WouldBlock;
                     let error = failure.error.to_string();
                     if failure.saved_source {
                         self.project_ui.add_failed_after_save(error);
                     } else {
                         self.project_ui.failed(error);
                     }
-                    self.dashboard.refresh();
-                    self.refresh_projects();
+                    if !busy {
+                        self.dashboard.refresh();
+                        self.refresh_projects();
+                    }
                 }
             }
         }

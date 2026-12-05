@@ -314,17 +314,33 @@ impl Library {
     }
 
     pub(crate) fn lock_writes(&self) -> io::Result<fs::File> {
-        fs::create_dir_all(&self.directory)?;
-        let lock = fs::File::options()
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(self.directory.join(".lock"))?;
+        let lock = self.open_write_lock()?;
 
         // Atomic replacements keep readers safe. This lock also protects a writer's read and merge.
         lock.lock()?;
 
         Ok(lock)
+    }
+
+    pub(crate) fn try_lock_writes(&self) -> io::Result<fs::File> {
+        let lock = self.open_write_lock()?;
+        lock.try_lock().map_err(|error| match error {
+            fs::TryLockError::WouldBlock => {
+                io::Error::new(io::ErrorKind::WouldBlock, "Library is busy. Try again.")
+            }
+            fs::TryLockError::Error(error) => error,
+        })?;
+
+        Ok(lock)
+    }
+
+    fn open_write_lock(&self) -> io::Result<fs::File> {
+        fs::create_dir_all(&self.directory)?;
+        fs::File::options()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(self.directory.join(".lock"))
     }
 
     fn write_record(&self, path: &Path, record: &SavedPaper) -> io::Result<()> {

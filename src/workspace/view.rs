@@ -34,6 +34,7 @@ pub(super) struct WorkspaceLayout {
     browse_note_retry: Rect,
     saved_queue_feedback: Rect,
     saved_queue_open: Rect,
+    saved_project_feedback: Rect,
     status: Rect,
 }
 
@@ -49,10 +50,13 @@ impl Workspace {
         {
             layout.reserve_browse_note_recovery();
         }
-        if area.width < MULTIPANE_WIDTH
-            && let Some((feedback, can_open)) = saved_queue_feedback(self)
-        {
-            layout.reserve_saved_queue_feedback(feedback, can_open);
+        if area.width < MULTIPANE_WIDTH {
+            if let Some((feedback, can_open)) = saved_queue_feedback(self) {
+                layout.reserve_saved_queue_feedback(feedback, can_open);
+            }
+            if let Some(feedback) = saved_project_feedback(self) {
+                layout.reserve_saved_project_feedback(feedback);
+            }
         }
 
         if self.browse.is_none()
@@ -231,6 +235,23 @@ impl WorkspaceLayout {
         }
     }
 
+    fn reserve_saved_project_feedback(&mut self, feedback: &str) {
+        let width = self.paper.width.saturating_sub(1);
+        if width == 0 {
+            return;
+        }
+
+        let height = super::notes::feedback_rows(feedback, width);
+        // Keep the Saved heading and selected row above the feedback.
+        if self.paper.height <= height + 2 {
+            return;
+        }
+
+        self.paper.height -= height;
+        self.saved_project_feedback =
+            Rect::new(self.paper.x + 1, self.paper.bottom(), width, height);
+    }
+
     pub(super) fn pane(&self, focus: Focus) -> Rect {
         match focus {
             Focus::Navigation => self.tree,
@@ -299,6 +320,16 @@ pub(super) fn draw(frame: &mut Frame, workspace: &Workspace) {
         draw_right_pane(frame, &layout, workspace);
     }
     draw_saved_queue_feedback(frame, &layout, workspace);
+    if !layout.saved_project_feedback.is_empty()
+        && let Some(feedback) = saved_project_feedback(workspace)
+    {
+        frame.render_widget(
+            Paragraph::new(feedback)
+                .style(theme::muted().bg(theme::ELEVATED))
+                .wrap(Wrap { trim: true }),
+            layout.saved_project_feedback,
+        );
+    }
     draw_status_bar(frame, &layout, workspace);
 
     if workspace.focus.get() == Focus::Assistant
@@ -830,7 +861,7 @@ fn status_message(
         message.show_error(error);
     } else if !retry && workspace.dashboard.pane_save_failed {
         message.show_error("Could not save pane sizes".into());
-    } else {
+    } else if layout.saved_project_feedback.is_empty() {
         append_project_feedback(workspace, width_with_help, &mut message);
     }
 
@@ -924,6 +955,17 @@ fn saved_queue_feedback(workspace: &Workspace) -> Option<(&str, bool)> {
     };
     let queue = &workspace.dashboard.queue;
     Some((queue.add_notice(&paper.id)?, queue.contains(&paper.id)))
+}
+
+fn saved_project_feedback(workspace: &Workspace) -> Option<&str> {
+    if workspace.overlay_open() {
+        return None;
+    }
+
+    let (_, Source::Saved) = workspace.action_target()? else {
+        return None;
+    };
+    workspace.project_ui.feedback()
 }
 
 fn draw_saved_queue_feedback(frame: &mut Frame, layout: &WorkspaceLayout, workspace: &Workspace) {

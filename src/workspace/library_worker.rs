@@ -228,7 +228,7 @@ fn apply_project(
         .ensure_saved
         .map(|source| (source.paper, source.position));
     let mut source_outcome = None;
-    let result = research.apply_project_with_source(write.command, source, |saved| {
+    let result = research.try_apply_project_with_source(write.command, source, |saved| {
         source_outcome = Some(saved);
     });
 

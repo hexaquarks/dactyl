@@ -135,6 +135,139 @@ fn saved_actions_can_cancel_or_create_a_destination_without_leaving_saved() {
 }
 
 #[test]
+fn compact_saved_names_the_destination_and_keeps_actions_clickable() {
+    let mut app = Fixture::new();
+    app.wait("Budget Study");
+    app.click("Budget Study", 25);
+    app.terminal.backend_mut().resize(55, 13);
+
+    app.open_create_and_add("Compact replication");
+    app.press(KeyCode::Enter);
+    app.wait("Added to Compact replication");
+    app.wait("Budget Study");
+
+    app.click("Actions", 0);
+    app.wait("Add to project");
+    app.press(KeyCode::Esc);
+    app.press(KeyCode::Enter);
+    app.wait("Page 9 / 9");
+}
+
+#[test]
+fn held_library_lock_leaves_create_and_add_retryable_and_safe_to_cancel() {
+    let mut app = Fixture::new();
+    app.wait("Budget Study");
+    app.click("Budget Study", 25);
+    app.open_create_and_add("Cancelled draft");
+
+    let lock = app.lock_library();
+    app.press(KeyCode::Enter);
+    app.wait("Library is busy. Try again.");
+    assert!(app.screen().contains("Cancelled draft"));
+    app.press(KeyCode::Esc);
+    app.wait("New project");
+    app.press(KeyCode::Esc);
+    drop(lock);
+    assert!(app.store.load_projects().unwrap().records().is_empty());
+
+    app.open_create_and_add("Kept draft");
+    let lock = app.lock_library();
+    app.press(KeyCode::Enter);
+    app.wait("Library is busy. Try again.");
+    assert!(app.screen().contains("Kept draft"));
+    drop(lock);
+
+    app.press(KeyCode::Enter);
+    app.wait("Added to Kept draft");
+    let projects = app.store.load_projects().unwrap();
+    assert_eq!(projects.records().len(), 1);
+    assert_eq!(projects.records()[0].name(), "Kept draft");
+    assert_eq!(
+        projects.records()[0].papers(),
+        std::slice::from_ref(&app.paper)
+    );
+}
+
+#[test]
+fn duplicate_create_can_retry_the_same_draft_after_another_client_archives() {
+    let mut app = Fixture::with_projects(|store, _| {
+        store
+            .apply_project(ProjectCommand::Create {
+                name: "Shared name".into(),
+                papers: Vec::new(),
+            })
+            .unwrap();
+    });
+    app.wait("Shared name");
+    app.click("Manage projects", 0);
+    app.press(KeyCode::Char('n'));
+    app.wait("Project name");
+    assert!(app.workspace.handle_paste("Shared name".into()));
+    app.press(KeyCode::Enter);
+    app.wait("Project name already exists");
+
+    let other = ResearchStore::new(app._profile.path().join("library"));
+    let original = other.load_projects().unwrap().records()[0].id();
+    other
+        .apply_project(ProjectCommand::Archive(original))
+        .unwrap();
+
+    app.press(KeyCode::Enter);
+    app.wait("Created Shared name");
+    let projects = other.load_projects().unwrap();
+    assert!(projects.get(original).unwrap().is_archived());
+    assert_eq!(
+        projects
+            .records()
+            .iter()
+            .filter(|project| !project.is_archived())
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn duplicate_rename_can_retry_the_same_draft_after_another_client_archives() {
+    let mut app = Fixture::with_projects(|store, _| {
+        for name in ["My draft", "Shared name"] {
+            store
+                .apply_project(ProjectCommand::Create {
+                    name: name.into(),
+                    papers: Vec::new(),
+                })
+                .unwrap();
+        }
+    });
+    app.wait("Shared name");
+    app.click("Manage projects", 0);
+    app.click("My draft", 25);
+    app.press(KeyCode::Char('a'));
+    app.wait("Rename");
+    app.press(KeyCode::Enter);
+    app.wait("Project name");
+    for _ in 0.."My draft".len() {
+        app.press(KeyCode::Backspace);
+    }
+    assert!(app.workspace.handle_paste("Shared name".into()));
+    app.press(KeyCode::Enter);
+    app.wait("Project name already exists");
+
+    let other = ResearchStore::new(app._profile.path().join("library"));
+    let original = other.load_projects().unwrap();
+    let draft = original.records()[0].id();
+    let conflicting = original.records()[1].id();
+    other
+        .apply_project(ProjectCommand::Archive(conflicting))
+        .unwrap();
+
+    app.press(KeyCode::Enter);
+    app.wait("Renamed to Shared name");
+    let projects = other.load_projects().unwrap();
+    assert_eq!(projects.get(draft).unwrap().name(), "Shared name");
+    assert!(projects.get(conflicting).unwrap().is_archived());
+}
+
+#[test]
 fn saved_confirmation_counts_active_archived_and_queue_refs_and_clears_them_together() {
     let mut app = Fixture::with_projects(|store, paper| {
         store
@@ -706,6 +839,24 @@ impl Fixture {
             .workspace
             .handle_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL));
         self.press(KeyCode::Char('a'));
+    }
+
+    fn open_create_and_add(&mut self, name: &str) {
+        self.actions();
+        self.click("Add to project", 0);
+        self.wait("New project");
+        self.press(KeyCode::Enter);
+        self.wait("Project name");
+        assert!(self.workspace.handle_paste(name.into()));
+    }
+
+    fn lock_library(&self) -> fs::File {
+        let lock = fs::File::options()
+            .write(true)
+            .open(self._profile.path().join("library/.lock"))
+            .unwrap();
+        lock.lock().unwrap();
+        lock
     }
 
     fn screen(&mut self) -> String {

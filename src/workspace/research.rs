@@ -130,16 +130,29 @@ impl ResearchStore {
     }
 
     pub fn apply_project(&self, command: ProjectCommand) -> io::Result<ProjectUpdate> {
-        self.apply_project_with_source(command, None, |_| {})
+        let _lock = self.library.lock_writes()?;
+
+        self.apply_project_locked(command, None, |_| {})
     }
 
-    pub(super) fn apply_project_with_source(
+    pub(super) fn try_apply_project_with_source(
         &self,
         command: ProjectCommand,
         source: Option<(Paper, ReadingPosition)>,
         on_saved: impl FnOnce(SaveOutcome),
     ) -> io::Result<ProjectUpdate> {
-        let _lock = self.library.lock_writes()?;
+        // A busy library leaves the form available for an explicit retry.
+        let _lock = self.library.try_lock_writes()?;
+
+        self.apply_project_locked(command, source, on_saved)
+    }
+
+    fn apply_project_locked(
+        &self,
+        command: ProjectCommand,
+        source: Option<(Paper, ReadingPosition)>,
+        on_saved: impl FnOnce(SaveOutcome),
+    ) -> io::Result<ProjectUpdate> {
         let mut state = self.read_and_recover()?;
         let source_id = source.as_ref().map(|(paper, _)| &paper.id);
         if source_id.is_some_and(|id| !command.saved_editions().contains(id)) {
