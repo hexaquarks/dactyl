@@ -1,6 +1,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
-    fs::{self, File},
+    fs::File,
     io,
     path::{Path, PathBuf},
     sync::mpsc::{self, Receiver, Sender, TryRecvError},
@@ -11,6 +11,8 @@ use serde::{Deserialize, Serialize};
 use tempfile::NamedTempFile;
 use time::OffsetDateTime;
 use uuid::Uuid;
+
+use crate::workspace::inbox::store::with_inbox_write_lock;
 
 const FAVORITES_FILE: &str = "discover-favorites.json";
 const SAVE_ERROR: &str = "Cannot save favorites";
@@ -191,33 +193,30 @@ pub(in crate::workspace) fn read_membership(directory: &Path) -> io::Result<Memb
     Ok(membership)
 }
 
-pub(in crate::workspace) fn with_membership<T>(
-    directory: &Path,
-    use_membership: impl FnOnce(Membership) -> io::Result<T>,
-) -> io::Result<T> {
-    fs::create_dir_all(directory)?;
-    let lock = File::options()
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(directory.join(FAVORITES_LOCK))?;
-    lock.try_lock()?;
+fn save_membership(directory: &Path, code: &str, following: bool) -> io::Result<Membership> {
+    with_inbox_write_lock(directory, || {
+        let lock = File::options()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(directory.join(FAVORITES_LOCK))?;
+        lock.try_lock()?;
 
-    let result = read_membership(directory).and_then(use_membership);
-    // A child can briefly hold the descriptor after this operation finishes.
-    let _ = lock.unlock();
-    result
+        let result = write_membership(directory, code, following);
+        // A child can briefly hold the descriptor after this operation finishes.
+        let _ = lock.unlock();
+        result
+    })
 }
 
-fn save_membership(directory: &Path, code: &str, following: bool) -> io::Result<Membership> {
-    with_membership(directory, |mut membership| {
-        set_membership(&mut membership, code, following);
+fn write_membership(directory: &Path, code: &str, following: bool) -> io::Result<Membership> {
+    let mut membership = read_membership(directory)?;
+    set_membership(&mut membership, code, following);
 
-        let mut staged = NamedTempFile::new_in(directory)?;
-        serde_json::to_writer(staged.as_file_mut(), &membership)?;
-        staged.as_file().sync_all()?;
-        staged.persist(directory.join(FAVORITES_FILE))?;
+    let mut staged = NamedTempFile::new_in(directory)?;
+    serde_json::to_writer(staged.as_file_mut(), &membership)?;
+    staged.as_file().sync_all()?;
+    staged.persist(directory.join(FAVORITES_FILE))?;
 
-        Ok(membership)
-    })
+    Ok(membership)
 }

@@ -6,7 +6,7 @@ use std::{
 
 use tempfile::NamedTempFile;
 
-use crate::workspace::discovery::favorites::{Membership, read_membership, with_membership};
+use crate::workspace::discovery::favorites::{Membership, read_membership};
 
 use super::InboxState;
 
@@ -48,9 +48,9 @@ impl InboxStore {
         &self,
         apply: impl FnOnce(&mut InboxState, &Membership) -> T,
     ) -> io::Result<(InboxState, T)> {
-        // Keep the membership stable until rows and coverage have committed.
-        with_membership(&self.workspace, |membership| {
-            self.update(|state| apply(state, &membership))
+        self.update_locked(|state| {
+            let membership = read_membership(&self.workspace)?;
+            Ok(apply(state, &membership))
         })
     }
 
@@ -58,33 +58,43 @@ impl InboxStore {
         &self,
         apply: impl FnOnce(&mut InboxState) -> T,
     ) -> io::Result<(InboxState, T)> {
-        fs::create_dir_all(&self.workspace)?;
-        let lock = File::options()
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(self.workspace.join("inbox.lock"))?;
-        lock.try_lock()?;
-
-        let result = self.write_locked(apply);
-        // Release the lock explicitly if a child inherited the descriptor before exec.
-        let _ = lock.unlock();
-        result
+        self.update_locked(|state| Ok(apply(state)))
     }
 
-    fn write_locked<T>(
+    fn update_locked<T>(
         &self,
-        apply: impl FnOnce(&mut InboxState) -> T,
+        apply: impl FnOnce(&mut InboxState) -> io::Result<T>,
     ) -> io::Result<(InboxState, T)> {
-        // Each operation starts with the latest disk state so independent updates can merge.
-        let mut state = self.load()?;
-        let result = apply(&mut state);
+        with_inbox_write_lock(&self.workspace, || {
+            // Read the latest state so independent updates can merge.
+            let mut state = self.load()?;
+            let result = apply(&mut state)?;
 
-        let mut staged = NamedTempFile::new_in(&self.workspace)?;
-        serde_json::to_writer(staged.as_file_mut(), &state)?;
-        staged.as_file().sync_all()?;
-        staged.persist(self.workspace.join("inbox.json"))?;
+            let mut staged = NamedTempFile::new_in(&self.workspace)?;
+            serde_json::to_writer(staged.as_file_mut(), &state)?;
+            staged.as_file().sync_all()?;
+            staged.persist(self.workspace.join("inbox.json"))?;
 
-        Ok((state, result))
+            Ok((state, result))
+        })
     }
+}
+
+// Favorites writes take this lock too, so membership stays stable through a coverage commit.
+pub(in crate::workspace) fn with_inbox_write_lock<T>(
+    workspace: &Path,
+    write: impl FnOnce() -> io::Result<T>,
+) -> io::Result<T> {
+    fs::create_dir_all(workspace)?;
+    let lock = File::options()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(workspace.join("inbox.lock"))?;
+    lock.lock()?;
+
+    let result = write();
+    // A child can briefly hold the descriptor after this operation finishes.
+    let _ = lock.unlock();
+    result
 }

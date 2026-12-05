@@ -146,6 +146,41 @@ fn browse_current_papers_opens_the_followed_scope_and_back_restores_inbox_filter
 }
 
 #[test]
+fn refreshing_inbox_does_not_require_the_favorites_writer_lock() {
+    let profile = tempfile::tempdir().unwrap();
+    let library = profile.path().join("library");
+    let pdf = profile.path().join("pdf");
+    seed(&library);
+    let store = InboxStore::new(&library);
+    let previous = store.load().unwrap().checkpoint("astro-ph.GA");
+
+    let writer_lock = fs::File::options()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(library.join("workspace/discover-favorites.lock"))
+        .unwrap();
+    writer_lock.try_lock().unwrap();
+
+    let mut workspace = Workspace::with_profile(library, pdf).unwrap();
+    open_inbox(&mut workspace);
+    press(&mut workspace, KeyCode::Char('r'), KeyModifiers::NONE);
+    let request = next_request(&mut workspace);
+    assert_eq!(request.subject(), "astro-ph.GA");
+    assert!(workspace.finish_inbox_coverage(CoverageCompletion {
+        request,
+        result: CoverageResult::Complete(Vec::new()),
+    }));
+    wait(&mut workspace, |workspace| {
+        let screen = render(workspace, 80, 24);
+        !screen.contains("Checking")
+            && !screen.contains("Inbox storage")
+            && store.load().unwrap().checkpoint("astro-ph.GA") > previous
+    });
+    writer_lock.unlock().unwrap();
+}
+
+#[test]
 fn inbox_actions_save_or_queue_exact_editions_without_reading_or_fetching_them() {
     let profile = tempfile::tempdir().unwrap();
     let library = profile.path().join("library");
