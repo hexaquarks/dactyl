@@ -120,6 +120,10 @@ impl ResearchStore {
     }
 
     pub fn load_projects(&self) -> io::Result<Projects> {
+        if !self.directory.try_exists()? {
+            return Ok(Projects::default());
+        }
+
         let _lock = self.library.lock_writes()?;
 
         Ok(self.read_and_recover()?.projects)
