@@ -26,7 +26,7 @@ use crate::{
 
 use super::{
     Discovery, Input, Pane, Results,
-    form::{FormLayout, draw_rule},
+    form::{FormLayout, SUBJECT_SCROLLBAR_COLUMNS, draw_rule},
     mouse::{HitAreas, Panel},
     preview::Status,
     tree::CategoryList,
@@ -36,8 +36,8 @@ const TREE_INDENT: usize = 2;
 const FAVORITE_ROW_INSET: usize = 1;
 const STAR_TARGET_COLUMNS: u16 = 2;
 // These five-point text glyphs have a larger footprint at the terminal's normal font size.
-const FAVORITE_STAR: &str = "✭";
-const UNSTARRED: &str = "✩";
+const FAVORITE_STAR: &str = "🟊";
+const UNSTARRED: &str = "✫";
 const CATEGORY_TAB_LABELS: [(CategoryList, &str); 2] = [
     (CategoryList::All, "All"),
     (CategoryList::Favorites, "Favorites"),
@@ -451,6 +451,9 @@ fn tree_item(
 
     let marker = match node.kind {
         Kind::Subject if favorite && child => subject_star(true).patch_style(theme::dialog_title()),
+        Kind::Subject if child && !active && !current => {
+            subject_star(false).patch_style(Style::new().fg(theme::TEXT))
+        }
         Kind::Subject => subject_star(favorite),
         _ if !filter.trim().is_empty() || tree.is_expanded(index) => Span::raw("−"),
         _ => Span::raw("+"),
@@ -1236,10 +1239,17 @@ fn draw_choices<'a>(
         Pane::Papers => (paper_choice_list(focused), theme::text()),
     };
 
-    let mut choices_at_width = choices(area);
+    let mut body = area;
+    if pane == Pane::Categories && area.width > SUBJECT_SCROLLBAR_COLUMNS {
+        // Keep the subject labels' wrapping stable when the track appears.
+        body.width -= SUBJECT_SCROLLBAR_COLUMNS;
+    }
+
+    let mut choices_at_width = choices(body);
     let mut rows = choice_rows(&choices_at_width, area.height);
-    let body = rows.body(area);
-    if body != area {
+    let scrolling_body = rows.body(area);
+    if scrolling_body.width < body.width {
+        body = scrolling_body;
         choices_at_width = choices(body);
         rows = choice_rows(&choices_at_width, area.height);
     }
