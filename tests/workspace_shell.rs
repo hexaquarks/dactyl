@@ -37,10 +37,21 @@ fn sidebar_glyphs_keep_labels_aligned_in_normal_and_narrow_layouts() {
             .positions()
             .find(|&point| sidebar[point].symbol() == "⌕")
             .unwrap();
-        let dashboard_icon = (discover_icon.x, discover_icon.y - 4);
-        assert_eq!(sidebar[dashboard_icon].symbol(), "⌂");
+        let saved_icon = sidebar
+            .area
+            .positions()
+            .find(|&point| sidebar[point].symbol() == "⌂")
+            .unwrap();
+        let queue_icon = sidebar
+            .area
+            .positions()
+            .find(|&point| sidebar[point].symbol() == "≡")
+            .unwrap();
+        assert_eq!(saved_icon.x, discover_icon.x);
+        assert_eq!(queue_icon.x, saved_icon.x);
+        assert!(saved_icon.y < queue_icon.y && queue_icon.y < discover_icon.y);
 
-        for glyph in ["⌂", "⌕"] {
+        for glyph in ["⌂", "≡", "⌕"] {
             assert_eq!(ratatui::text::Span::raw(glyph).width(), 1);
         }
 
@@ -699,6 +710,7 @@ fn prefix_feedback_and_searchable_help_keep_the_workspace_underneath() {
     assert_eq!(draw(&workspace, COLUMNS, ROWS), initial);
 
     press(&mut workspace, KeyCode::Char('j'));
+    press(&mut workspace, KeyCode::Char('j'));
     press(&mut workspace, KeyCode::Enter);
     let browse = text(&draw(&workspace, COLUMNS, ROWS));
     assert!(browse.contains("Subjects"), "{browse}");
@@ -1004,7 +1016,10 @@ fn mouse_focus_divider_and_browse_routing_follow_the_rendered_workspace() {
     assert_eq!(restored[(CHAT_LEFT + 6, 0)].symbol(), "┌");
 
     let (column, row) = label_location(&restored, "Saved papers");
-    assert!(workspace.handle_mouse(click(MouseEventKind::ScrollDown, column, row), screen));
+    // Wheel past Reading queue to Browse.
+    for _ in 0..2 {
+        assert!(workspace.handle_mouse(click(MouseEventKind::ScrollDown, column, row), screen));
+    }
     press(&mut workspace, KeyCode::Enter);
     let destination = text(&draw(&workspace, COLUMNS, ROWS));
     assert!(destination.contains("Subjects"), "{destination}");
@@ -1098,13 +1113,13 @@ fn sidebar_focus_moves_without_activating_another_saved_destination() {
 
     press(&mut workspace, KeyCode::Down);
     let moved = draw(&workspace, COLUMNS, ROWS);
-    let browse = moved
+    let queue = moved
         .area
         .positions()
-        .find(|&point| moved[point].symbol() == "⌕")
+        .find(|&point| moved[point].symbol() == "≡")
         .unwrap();
     assert_eq!(moved[active].symbol(), "▏");
-    assert_eq!(moved[browse].bg, dactyl::theme::ACCENT);
-    assert_ne!(moved[active].bg, moved[browse].bg);
+    assert_eq!(moved[queue].bg, dactyl::theme::ACCENT);
+    assert_ne!(moved[active].bg, moved[queue].bg);
     assert!(text(&moved).contains("No saved papers"));
 }

@@ -1644,9 +1644,10 @@ fn short_library_keeps_all_destinations_reachable_with_single_line_entries() {
 
     let menu = render_at(&workspace, screen.width, screen.height);
     assert!(menu.contains("Saved"), "{menu}");
-    assert!(menu.contains("Following"), "{menu}");
+    assert!(menu.contains("Reading queue"), "{menu}");
     assert!(menu.contains("Browse arXiv"), "{menu}");
 
+    press(&mut workspace, KeyCode::Down);
     press(&mut workspace, KeyCode::Down);
     press(&mut workspace, KeyCode::Enter);
     assert!(render_at(&workspace, screen.width, screen.height).contains("Computer Science"));

@@ -8,7 +8,7 @@ use ratatui::{
 
 use crate::{paper::Paper, theme};
 
-use super::{Focus, Workspace, text::truncate};
+use super::{Focus, Workspace, queue_worker::QueueJob, research::MoveDirection, text::truncate};
 
 const MENU_WIDTH: u16 = 68;
 const MENU_MARGIN: Margin = Margin::new(2, 1);
@@ -17,6 +17,7 @@ const HEADER_ROWS: u16 = 3;
 #[derive(Clone, Copy)]
 pub(super) enum Source {
     Saved,
+    ReadingQueue,
     Browse,
     ReaderPdf,
     ReaderNotes,
@@ -32,6 +33,15 @@ pub(super) struct Target {
 pub(super) enum Command {
     SaveToLibrary,
     RetryLibraryMembership,
+    SaveAndQueue,
+    AddToQueue,
+    OpenQueue,
+    RetryQueue,
+    RetryOpened,
+    MoveEarlier(bool),
+    MoveLater(bool),
+    FinishReading,
+    RemoveFromQueue,
 }
 
 impl Command {
@@ -39,6 +49,22 @@ impl Command {
         match self {
             Self::SaveToLibrary => "Save to library",
             Self::RetryLibraryMembership => "Retry adding paper to library",
+            Self::SaveAndQueue => "Save & queue",
+            Self::AddToQueue => "Add to queue",
+            Self::OpenQueue => "Open queue",
+            Self::RetryQueue => "Retry adding to queue",
+            Self::RetryOpened => "Retry recording open",
+            Self::MoveEarlier(_) => "Move earlier",
+            Self::MoveLater(_) => "Move later",
+            Self::FinishReading => "Finish",
+            Self::RemoveFromQueue => "Remove from queue",
+        }
+    }
+
+    fn enabled(self) -> bool {
+        match self {
+            Self::MoveEarlier(enabled) | Self::MoveLater(enabled) => enabled,
+            _ => true,
         }
     }
 }
@@ -92,10 +118,21 @@ impl Menu {
                 KeyCode::Esc => return Some(Outcome::Cancel),
                 KeyCode::Enter => return Some(Outcome::Run(self.commands[self.selected])),
                 KeyCode::Up | KeyCode::Char('k') => {
-                    self.selected = self.selected.saturating_sub(1);
+                    if let Some(previous) = self.commands[..self.selected]
+                        .iter()
+                        .rposition(|command| command.enabled())
+                    {
+                        self.selected = previous;
+                    }
                 }
                 KeyCode::Down | KeyCode::Char('j') => {
-                    self.selected = (self.selected + 1).min(self.commands.len() - 1);
+                    let next = self.selected + 1;
+                    if let Some(offset) = self.commands[next..]
+                        .iter()
+                        .position(|command| command.enabled())
+                    {
+                        self.selected = next + offset;
+                    }
                 }
                 _ => {}
             },
@@ -105,6 +142,7 @@ impl Menu {
                 if rows.contains(Position::new(mouse.column, mouse.row))
                     && let Some(&command) =
                         self.commands.get(first + usize::from(mouse.row - rows.y))
+                    && command.enabled()
                 {
                     return Some(Outcome::Run(command));
                 }
@@ -157,8 +195,10 @@ impl Menu {
             let selected = row == self.selected;
             let style = if selected {
                 theme::dialog().fg(theme::BACKGROUND).bg(theme::ACCENT)
-            } else {
+            } else if command.enabled() {
                 theme::dialog()
+            } else {
+                theme::dialog().fg(theme::MUTED)
             };
             let line = if selected {
                 format!("{} {}", theme::LIST_POINTER, command.label())
@@ -190,7 +230,11 @@ impl Workspace {
         }
 
         let focus = self.focus.get();
-        if focus == Focus::Navigation || self.dashboard.editing_filter() {
+        if focus == Focus::Navigation
+            || (self.destination == super::sidebar::Destination::Saved
+                && self.reader.is_none()
+                && self.dashboard.editing_filter())
+        {
             return None;
         }
         if let Some(reader) = &self.reader {
@@ -203,25 +247,58 @@ impl Workspace {
             return Some((&reader.paper, source));
         }
 
+        if self.on_reading_queue() {
+            let id = self.dashboard.queue.selected_id()?;
+            return self
+                .dashboard
+                .saved()
+                .entries()
+                .iter()
+                .find(|entry| entry.paper.id == *id)
+                .map(|entry| (&entry.paper, Source::ReadingQueue));
+        }
         self.dashboard
             .openable_paper()
             .map(|paper| (paper, Source::Saved))
     }
 
     pub(super) fn available_actions(&self, paper: &Paper, source: Source) -> Vec<Command> {
-        if self.dashboard.note_membership_failed(&paper.id) {
-            return vec![Command::RetryLibraryMembership];
-        }
-        if self.dashboard.save_status(&paper.id).is_some() {
-            return Vec::new();
+        let queue = &self.dashboard.queue;
+        if matches!(source, Source::ReadingQueue) {
+            let mut commands = Vec::new();
+            if queue.is_up_next(&paper.id) {
+                commands.push(Command::MoveEarlier(
+                    queue.move_available(&paper.id, MoveDirection::Earlier),
+                ));
+                commands.push(Command::MoveLater(
+                    queue.move_available(&paper.id, MoveDirection::Later),
+                ));
+            }
+            commands.extend([Command::FinishReading, Command::RemoveFromQueue]);
+            return commands;
         }
 
-        match source {
-            Source::Browse | Source::ReaderPdf | Source::ReaderNotes | Source::ReaderChat => {
-                vec![Command::SaveToLibrary]
-            }
-            _ => Vec::new(),
+        let saved = self.dashboard.save_status(&paper.id).is_some();
+        let mut commands = Vec::new();
+        if self.dashboard.note_membership_failed(&paper.id) {
+            commands.push(Command::RetryLibraryMembership);
+        } else if !saved && !matches!(source, Source::Saved) {
+            commands.push(Command::SaveToLibrary);
         }
+        if queue.retry_opened(&paper.id).is_some() {
+            commands.push(Command::RetryOpened);
+        }
+        let queue_command = if queue.retry_add(&paper.id).is_some() {
+            Command::RetryQueue
+        } else if queue.contains(&paper.id) {
+            Command::OpenQueue
+        } else if !saved && matches!(source, Source::Browse) {
+            Command::SaveAndQueue
+        } else {
+            Command::AddToQueue
+        };
+        commands.push(queue_command);
+        commands
     }
 
     pub(super) fn execute_action(&mut self, command: Command, target: Target) {
@@ -232,6 +309,45 @@ impl Workspace {
                     || self.dashboard.note_membership_failed(&target.paper.id);
                 self.ensure_paper_membership(target.paper, from_note);
             }
+            (Command::SaveAndQueue | Command::AddToQueue, _) => {
+                self.save_and_queue(target.paper, None);
+            }
+            (Command::OpenQueue, _) => {
+                if self.show_reading_queue() {
+                    self.dashboard.queue.select(target.paper.id);
+                }
+            }
+            (Command::RetryOpened, _) => {
+                if let Some(job) = self.dashboard.queue.retry_opened(&target.paper.id) {
+                    self.dashboard.queue_job(job);
+                }
+            }
+            (Command::RetryQueue, _) => self.retry_queue_add(&target.paper.id),
+            (Command::MoveEarlier(true), Source::ReadingQueue) => {
+                self.dashboard
+                    .queue_job(QueueJob::Move(target.paper.id, MoveDirection::Earlier));
+            }
+            (Command::MoveLater(true), Source::ReadingQueue) => {
+                self.dashboard
+                    .queue_job(QueueJob::Move(target.paper.id, MoveDirection::Later));
+            }
+            (Command::FinishReading, Source::ReadingQueue) => {
+                self.dashboard.queue_job(QueueJob::Finish(target.paper.id));
+            }
+            (Command::RemoveFromQueue, Source::ReadingQueue) => {
+                self.dashboard.queue_job(QueueJob::Remove(target.paper.id));
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) fn execute_current_action(&mut self, command: Command) {
+        if let Some((paper, source)) = self.action_target() {
+            let target = Target {
+                paper: paper.clone(),
+                source,
+            };
+            self.execute_action(command, target);
         }
     }
 
@@ -252,9 +368,9 @@ impl Workspace {
             return;
         };
         let commands = self.available_actions(paper, source);
-        if commands.is_empty() {
+        let Some(selected) = commands.iter().position(|command| command.enabled()) else {
             return;
-        }
+        };
 
         let target = Target {
             paper: paper.clone(),
@@ -263,7 +379,7 @@ impl Workspace {
         self.actions = Some(Menu {
             target,
             commands,
-            selected: 0,
+            selected,
         });
         self.graphics.get_mut().set_occluded(true);
     }

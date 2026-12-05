@@ -140,6 +140,42 @@ fn retry_from_browse_saves_the_last_displayed_position_for_the_exact_edition() {
 }
 
 #[test]
+fn saving_and_queueing_from_browse_resolves_failed_first_note_membership() {
+    for competing_position in [
+        None,
+        Some(ReadingPosition {
+            page: 3,
+            ..ReadingPosition::default()
+        }),
+    ] {
+        let (profile, mut workspace, paper) = fail_note_membership_after_browse_back();
+        let library = Library::new(profile.library_dir());
+        if let Some(position) = competing_position {
+            library.save(paper.clone(), position).unwrap();
+        }
+
+        prefix(&mut workspace, 'a');
+        assert!(screen(&workspace).contains("Save & queue"));
+        press(&mut workspace, KeyCode::Down);
+        press(&mut workspace, KeyCode::Enter);
+        wait_for(&mut workspace, |workspace| {
+            let view = screen(workspace);
+            view.contains("Added to reading queue") && !view.contains("Note saved locally")
+        });
+
+        let saved = library.load().unwrap();
+        assert_eq!(
+            saved.position(&paper.id).unwrap().page,
+            competing_position.map_or(2, |p| p.page)
+        );
+        assert_eq!(
+            fs::read_to_string(profile.notes_path(1)).unwrap(),
+            "A note before returning to Browse"
+        );
+    }
+}
+
+#[test]
 fn compact_browse_shows_the_full_note_warning_and_a_clickable_retry() {
     let (profile, mut workspace, paper) = fail_note_membership_after_browse_back();
     let wrapped = screen_at(&workspace, 36, 7);

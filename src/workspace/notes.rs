@@ -28,6 +28,17 @@ const RECOVERY_FILE_PREFIX: &str = ".dactyl-notes-";
 const MAX_ERROR_ROWS: u16 = 3;
 pub(super) const MIN_FEEDBACK_ROWS: u16 = 3;
 
+pub(super) fn latest_excerpt(pdf_path: &Path) -> Option<String> {
+    const EXCERPT_COLUMNS: usize = 160;
+    let text = fs::read_to_string(pdf_path.with_extension(SIDECAR_EXTENSION)).ok()?;
+    let line = text
+        .lines()
+        .rev()
+        .map(str::trim)
+        .find(|line| !line.is_empty())?;
+    Some(super::text::truncate(line, EXCERPT_COLUMNS))
+}
+
 #[derive(Default)]
 pub(super) struct Notes {
     pub(super) visible: bool,

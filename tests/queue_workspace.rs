@@ -1,0 +1,397 @@
+use std::fs;
+use std::num::NonZeroU32;
+use std::path::PathBuf;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use dactyl::library::{Library, ReadingPosition};
+use dactyl::paper::{Paper, PaperId};
+use dactyl::workspace::{
+    Workspace,
+    research::{QueueCommand, ResearchStore},
+};
+use ratatui::{Terminal, backend::TestBackend};
+use tempfile::TempDir;
+use time::OffsetDateTime;
+
+const WIDTH: u16 = 100;
+const HEIGHT: u16 = 24;
+const DEADLINE: Duration = Duration::from_secs(8);
+const PDF: &[u8] = include_bytes!("fixtures/raster-retention.pdf");
+
+#[test]
+fn compact_saved_queue_result_preserves_actions_and_the_queue_link() {
+    let profile = Profile::new();
+    profile.save("2611.34934", "Compact reading", 9, true);
+    let mut workspace = profile.workspace();
+    prefix(&mut workspace, 'p');
+
+    wait_at(&mut workspace, "Compact reading", 55, 13);
+    prefix(&mut workspace, 'a');
+    let menu = wait_at(&mut workspace, "Add to queue", 55, 13);
+    click(&mut workspace, &menu, "Add to queue", 55, 13);
+
+    let saved = wait_at(&mut workspace, "Added to reading queue", 55, 13);
+    assert!(saved.contains("Enter  Open"), "{saved}");
+    assert!(saved.contains("Open queue"), "{saved}");
+    assert!(saved.contains("Help"), "{saved}");
+    click(&mut workspace, &saved, "Actions", 55, 13);
+    let menu = wait_at(&mut workspace, "╭ Actions", 55, 13);
+    assert!(menu.contains("Open queue"), "{menu}");
+    key(&mut workspace, KeyCode::Esc);
+
+    let tiny = wait_at(&mut workspace, "Added to reading queue", 36, 7);
+    assert!(tiny.contains("❯  2611.34934v1"), "{tiny}");
+    assert!(tiny.contains("Actions"), "{tiny}");
+    assert!(tiny.contains("Ctrl-x ?"), "{tiny}");
+    assert!(tiny.contains("Open queue"), "{tiny}");
+
+    let saved = wait_at(&mut workspace, "Open queue", 55, 13);
+    click(&mut workspace, &saved, "Open queue", 55, 13);
+    let queue = wait_at(&mut workspace, "Up next", 55, 13);
+    assert!(queue.contains("Page 9"), "{queue}");
+}
+
+#[test]
+fn compact_saved_shows_the_full_queue_failure_and_a_clickable_retry_menu() {
+    let profile = Profile::new();
+    profile.save("2611.34934", "Compact failed addition", 1, false);
+    let mut workspace = profile.workspace();
+    prefix(&mut workspace, 'p');
+    wait_at(&mut workspace, "Compact failed addition", 55, 13);
+
+    let store = profile.library().join("workspace");
+    fs::create_dir_all(&store).unwrap();
+    fs::write(store.join("research.json"), b"{broken").unwrap();
+    prefix(&mut workspace, 'a');
+    wait_at(&mut workspace, "Add to queue", 55, 13);
+    key(&mut workspace, KeyCode::Enter);
+
+    let saved = wait_at(
+        &mut workspace,
+        "Paper saved. Couldn’t add to queue. Retry.",
+        55,
+        13,
+    );
+    assert!(!saved.contains("Open queue"), "{saved}");
+    click(&mut workspace, &saved, "Actions", 55, 13);
+    wait_at(&mut workspace, "Retry adding to queue", 55, 13);
+}
+
+#[test]
+fn queue_reopens_at_saved_position_and_restores_finish_through_undo() {
+    let profile = Profile::new();
+    let edition = profile.save_and_queue("2611.34934", "Reading sequence", 9, true);
+    let note = profile.pdf().join(format!("{}.notes.md", edition.id));
+    fs::write(note, "First thought\n\nCompare the estimates\n").unwrap();
+
+    let mut workspace = profile.workspace();
+    enter_queue(&mut workspace);
+
+    let view = wait(&mut workspace, "Up next");
+    assert!(view.contains("Page 9"));
+    assert!(view.contains("Reading sequence"));
+    assert!(view.contains("Compare the estimates"));
+    key(&mut workspace, KeyCode::Enter);
+
+    wait(&mut workspace, "Page 9 /");
+    let (_, _, position) = workspace.active_document().unwrap();
+    assert_eq!(position.page, 9);
+
+    key(&mut workspace, KeyCode::Esc);
+    let queue = wait(&mut workspace, "Continue reading");
+    assert!(queue.contains("Reading sequence"));
+
+    let _ = workspace.handle_key(KeyEvent::new(KeyCode::Char('F'), KeyModifiers::SHIFT));
+    wait(&mut workspace, "Browse saved papers");
+    key(&mut workspace, KeyCode::Char('u'));
+    let restored = wait(&mut workspace, "Continue reading");
+    assert!(restored.contains("Reading sequence"));
+    assert!(restored.contains("Page 9"));
+
+    key(&mut workspace, KeyCode::Char('F'));
+    wait(&mut workspace, "Browse saved papers");
+    key(&mut workspace, KeyCode::Enter);
+    wait(&mut workspace, "Finished");
+
+    let saved = Library::new(profile.library()).load().unwrap();
+    assert_eq!(saved.position(&edition.id).unwrap().page, 9);
+}
+
+#[test]
+fn failed_open_stays_up_next_and_page_one_retry_starts_reading() {
+    let profile = Profile::new();
+    let edition = profile.save_and_queue("2611.34934", "Offline reading", 1, false);
+    let mut workspace = profile.workspace();
+    enter_queue(&mut workspace);
+
+    wait(&mut workspace, "Offline reading");
+    key(&mut workspace, KeyCode::Enter);
+    wait(&mut workspace, "Retry");
+    key(&mut workspace, KeyCode::Esc);
+
+    let queue = wait(&mut workspace, "Up next");
+    assert!(queue.contains("Offline reading"));
+    assert!(!queue.contains("Continue reading"));
+
+    fs::create_dir_all(profile.pdf()).unwrap();
+    fs::write(profile.pdf().join(format!("{}.pdf", edition.id)), PDF).unwrap();
+    key(&mut workspace, KeyCode::Enter);
+    wait(&mut workspace, "Page 1 /");
+    key(&mut workspace, KeyCode::Esc);
+
+    let queue = wait(&mut workspace, "Continue reading");
+    assert!(queue.contains("Offline reading"));
+}
+
+#[test]
+fn a_failed_ready_update_can_retry_from_the_queue_without_another_open() {
+    let profile = Profile::new();
+    let edition = profile.save_and_queue("2611.34934", "Ready update recovery", 1, true);
+    let mut workspace = profile.workspace();
+    enter_queue(&mut workspace);
+    wait(&mut workspace, "Up next");
+
+    let path = profile.library().join("workspace/research.json");
+    let previous_state = fs::read(&path).unwrap();
+    fs::write(&path, b"{broken").unwrap();
+    key(&mut workspace, KeyCode::Enter);
+    wait(&mut workspace, "Page 1 /");
+
+    key(&mut workspace, KeyCode::Esc);
+    let queue = wait(&mut workspace, "Could not record successful open");
+    assert!(queue.contains("Up next"));
+    assert!(queue.contains("Retry"));
+
+    fs::write(path, previous_state).unwrap();
+    key(&mut workspace, KeyCode::Char('r'));
+    wait(&mut workspace, "Continue reading");
+
+    let snapshot = ResearchStore::new(profile.library()).load_queue().unwrap();
+    assert_eq!(snapshot.reading()[0].id, edition.id);
+}
+
+#[test]
+fn both_failed_ready_updates_remain_retryable_for_their_own_editions() {
+    let profile = Profile::new();
+    let first = profile.save_and_queue("2611.34934", "First failed update", 1, true);
+    let second = profile.save_and_queue("2611.34935", "Second failed update", 1, true);
+    let mut workspace = profile.workspace();
+    enter_queue(&mut workspace);
+    wait(&mut workspace, "Up next");
+
+    let path = profile.library().join("workspace/research.json");
+    let previous_state = fs::read(&path).unwrap();
+    fs::write(&path, b"{broken").unwrap();
+
+    key(&mut workspace, KeyCode::Enter);
+    wait(&mut workspace, "Page 1 /");
+    key(&mut workspace, KeyCode::Esc);
+    wait(&mut workspace, "Could not record successful open");
+
+    key(&mut workspace, KeyCode::Down);
+    key(&mut workspace, KeyCode::Enter);
+    wait(&mut workspace, "Page 1 /");
+    key(&mut workspace, KeyCode::Esc);
+    wait(&mut workspace, "Up next");
+
+    fs::write(path, previous_state).unwrap();
+    key(&mut workspace, KeyCode::Char('r'));
+    wait(&mut workspace, "Continue reading");
+    key(&mut workspace, KeyCode::Down);
+    key(&mut workspace, KeyCode::Char('r'));
+
+    wait_for_screen(
+        &mut workspace,
+        WIDTH,
+        HEIGHT,
+        "both editions started",
+        |screen| {
+            screen.contains("First failed update")
+                && screen.contains("Second failed update")
+                && !screen.contains("Up next")
+        },
+    );
+    let queue = ResearchStore::new(profile.library()).load_queue().unwrap();
+    assert_eq!(queue.reading()[0].id, second.id);
+    assert_eq!(queue.reading()[1].id, first.id);
+}
+
+#[test]
+fn undo_conflict_refreshes_a_new_exact_edition_saved_by_another_client() {
+    let profile = Profile::new();
+    profile.save_and_queue("2611.34934", "Original queue item", 1, false);
+    let mut workspace = profile.workspace();
+    enter_queue(&mut workspace);
+    wait(&mut workspace, "Original queue item");
+
+    key(&mut workspace, KeyCode::Char('F'));
+    wait(&mut workspace, "Undo");
+    profile.save_and_queue("2611.34935", "Another session's edition", 1, false);
+    key(&mut workspace, KeyCode::Char('u'));
+
+    wait(&mut workspace, "Queue changed. Review queue.");
+    let queue = wait(&mut workspace, "Another session's edition");
+    assert!(!queue.contains("Original queue item"));
+}
+
+#[test]
+fn moving_up_next_keeps_the_selected_edition_and_undo_is_clickable_after_resize() {
+    let profile = Profile::new();
+    let first = profile.save_and_queue("2611.34934", "First reading", 1, false);
+    profile.save_and_queue("2611.34935", "Second reading", 1, false);
+    let mut workspace = profile.workspace();
+    enter_queue(&mut workspace);
+
+    wait(&mut workspace, "First reading");
+    let _ = workspace.handle_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL));
+    key(&mut workspace, KeyCode::Char('a'));
+    let menu = wait(&mut workspace, "Move later");
+    click(&mut workspace, &menu, "Move later", WIDTH, HEIGHT);
+    wait_for_order(&mut workspace, "Second reading", "First reading");
+
+    key(&mut workspace, KeyCode::Delete);
+    let queue = wait_at(&mut workspace, "Undo", 55, 13);
+    assert!(queue.contains("Second reading"));
+    assert!(!queue.contains("First reading"));
+    click(&mut workspace, &queue, "Undo", 55, 13);
+    wait_for_order(&mut workspace, "Second reading", "First reading");
+
+    let compact = wait_at(&mut workspace, "Page 1  2611.34934v1", 36, 7);
+    assert!(compact.contains('❯'));
+    assert!(compact.contains("Enter  Open"));
+    let queue = ResearchStore::new(profile.library()).load_queue().unwrap();
+    assert_eq!(queue.up_next()[1].id, first.id);
+}
+
+fn click(workspace: &mut Workspace, screen: &str, label: &str, width: u16, height: u16) {
+    let (row, line, column) = screen
+        .lines()
+        .enumerate()
+        .find_map(|(row, line)| line.find(label).map(|column| (row, line, column)))
+        .unwrap();
+    let mouse = MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: line[..column].chars().count() as u16,
+        row: row as u16,
+        modifiers: KeyModifiers::NONE,
+    };
+    workspace.handle_mouse(mouse, ratatui::layout::Rect::new(0, 0, width, height));
+}
+
+fn wait_for_order(workspace: &mut Workspace, first: &str, second: &str) {
+    wait_for_screen(
+        workspace,
+        WIDTH,
+        HEIGHT,
+        "queue order",
+        |screen| matches!((screen.find(first), screen.find(second)), (Some(before), Some(after)) if before < after),
+    );
+}
+
+struct Profile(TempDir);
+
+impl Profile {
+    fn new() -> Self {
+        Self(tempfile::tempdir().unwrap())
+    }
+
+    fn library(&self) -> PathBuf {
+        self.0.path().join("library")
+    }
+
+    fn pdf(&self) -> PathBuf {
+        self.0.path().join("pdf")
+    }
+
+    fn workspace(&self) -> Workspace {
+        Workspace::with_profile(self.library(), self.pdf()).unwrap()
+    }
+
+    fn save_and_queue(&self, id: &str, title: &str, page: usize, cached: bool) -> Paper {
+        let paper = self.save(id, title, page, cached);
+        ResearchStore::new(self.library())
+            .apply_queue(QueueCommand::Add {
+                id: paper.id.clone(),
+                queued_at: OffsetDateTime::UNIX_EPOCH,
+                opened_at: None,
+            })
+            .unwrap();
+        paper
+    }
+
+    fn save(&self, id: &str, title: &str, page: usize, cached: bool) -> Paper {
+        let paper = Paper {
+            id: PaperId::new(id, NonZeroU32::MIN),
+            title: title.into(),
+            authors: Vec::new(),
+            summary: String::new(),
+            categories: Vec::new(),
+            pdf_url: "http://127.0.0.1:1/offline.pdf".into(),
+            published_at: None,
+        };
+        if cached {
+            fs::create_dir_all(self.pdf()).unwrap();
+            fs::write(self.pdf().join(format!("{}.pdf", paper.id)), PDF).unwrap();
+        }
+
+        let position = ReadingPosition {
+            page,
+            ..ReadingPosition::default()
+        };
+        Library::new(self.library())
+            .save(paper.clone(), position)
+            .unwrap();
+        paper
+    }
+}
+
+fn enter_queue(workspace: &mut Workspace) {
+    wait(workspace, "Saved papers");
+    prefix(workspace, 'h');
+    key(workspace, KeyCode::Down);
+    key(workspace, KeyCode::Enter);
+}
+
+fn prefix(workspace: &mut Workspace, binding: char) {
+    let _ = workspace.handle_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL));
+    key(workspace, KeyCode::Char(binding));
+}
+
+fn key(workspace: &mut Workspace, code: KeyCode) {
+    let _ = workspace.handle_key(KeyEvent::from(code));
+}
+
+fn wait(workspace: &mut Workspace, expected: &str) -> String {
+    wait_at(workspace, expected, WIDTH, HEIGHT)
+}
+
+fn wait_at(workspace: &mut Workspace, expected: &str, width: u16, height: u16) -> String {
+    wait_for_screen(workspace, width, height, expected, |screen| {
+        screen.contains(expected)
+    })
+}
+
+fn wait_for_screen(
+    workspace: &mut Workspace,
+    width: u16,
+    height: u16,
+    expected: &str,
+    ready: impl Fn(&str) -> bool,
+) -> String {
+    let deadline = Instant::now() + DEADLINE;
+    let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+
+    loop {
+        workspace.poll();
+        terminal.draw(|frame| workspace.draw(frame)).unwrap();
+        let screen = terminal.backend().to_string();
+
+        if ready(&screen) {
+            return screen;
+        }
+        assert!(Instant::now() < deadline, "Missing {expected:?}:\n{screen}");
+        thread::sleep(Duration::from_millis(10));
+    }
+}

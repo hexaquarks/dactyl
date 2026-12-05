@@ -128,6 +128,10 @@ impl Library {
         Self { directory }
     }
 
+    pub(crate) fn directory(&self) -> &Path {
+        &self.directory
+    }
+
     pub fn load(&self) -> io::Result<SavedPapers> {
         let mut saved = SavedPapers::default();
         let files = match fs::read_dir(&self.directory) {
@@ -226,6 +230,17 @@ impl Library {
         fs::remove_file(path)
     }
 
+    /// Move the saved record into the unlink journal while holding the library write lock.
+    pub(crate) fn stage_unlink(&self, id: &PaperId, journal: &Path) -> io::Result<bool> {
+        let path = self.path(id)?;
+        if read_optional_record(&path)?.is_none() {
+            return Ok(false);
+        }
+
+        fs::rename(path, journal)?;
+        Ok(true)
+    }
+
     pub fn update_position(&self, id: &PaperId, position: ReadingPosition) -> io::Result<()> {
         self.update_position_if_saved(id, position).map(|_| ())
     }
@@ -280,7 +295,7 @@ impl Library {
         Ok(self.directory.join(filename))
     }
 
-    fn lock_writes(&self) -> io::Result<fs::File> {
+    pub(crate) fn lock_writes(&self) -> io::Result<fs::File> {
         fs::create_dir_all(&self.directory)?;
         let lock = fs::File::options()
             .write(true)

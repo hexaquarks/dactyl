@@ -1,5 +1,6 @@
 mod browser;
 mod filter;
+pub(super) mod row;
 mod search;
 pub(super) mod thumbnails;
 mod view;
@@ -25,6 +26,10 @@ use thumbnails::Thumbnails;
 
 use super::library_worker::{LibraryWorker, Reply, Request};
 use super::pane_sizes::PaneSizes;
+use super::{
+    queue::QueueView,
+    queue_worker::{QueueJob, QueueReply},
+};
 
 pub(super) const TITLE: &str = "Saved papers";
 pub(super) const SAVED_STATUS: &str = "Saved";
@@ -36,6 +41,7 @@ const PDF_AVAILABILITY_INTERVAL: Duration = Duration::from_secs(2);
 pub(super) struct Dashboard {
     worker: Option<LibraryWorker>,
     saved: SavedPapers,
+    pub(super) queue: QueueView,
     browser: Browser,
     field: Option<Field>,
     controls: RefCell<Vec<(Rect, KeyEvent)>>,
@@ -80,6 +86,7 @@ enum SaveKind {
 
 struct PendingSave {
     kind: SaveKind,
+    for_queue: bool,
     initial_position: Option<ReadingPosition>,
     position_after_save: Option<ReadingPosition>,
 }
@@ -137,13 +144,19 @@ impl Dashboard {
         pdfs: PdfCache,
     ) -> io::Result<Self> {
         let chats = ConversationStorage::new(&directory);
-        let worker = LibraryWorker::start(Library::new(directory), chats, sizes_path, sizes)?;
+        let worker = LibraryWorker::start(
+            Library::new(directory),
+            chats,
+            sizes_path,
+            sizes,
+            pdfs.clone(),
+        )?;
         let mut dashboard = Self {
             worker: Some(worker),
             thumbnails: RefCell::new(Thumbnails::with_cache(pdfs)),
             ..Self::default()
         };
-        dashboard.load();
+        dashboard.queue_job(QueueJob::Refresh);
 
         Ok(dashboard)
     }
@@ -370,6 +383,7 @@ impl Dashboard {
             match reply {
                 Reply::PaneSizesSaved(result) => self.pane_save_failed = result.is_err(),
                 Reply::Loaded(result) => self.finish_load(result),
+                Reply::Queue(reply) => self.finish_queue_job(*reply),
                 Reply::Saved(id, result) => self.finish_save(id, result),
                 Reply::CachedPdfChecked(id, exists) => {
                     if let Some(check) = &mut self.cached_pdf
@@ -408,7 +422,111 @@ impl Dashboard {
             changed = true;
         }
 
+        if changed {
+            self.queue.reconcile(&self.saved);
+        }
         changed
+    }
+
+    pub(super) fn saved(&self) -> &SavedPapers {
+        &self.saved
+    }
+
+    pub(super) fn queue_job(&mut self, mut job: QueueJob) {
+        if !self.queue.begin(&job) {
+            return;
+        }
+
+        match &mut job {
+            QueueJob::Refresh => self.load(),
+            QueueJob::SaveAndAdd {
+                paper,
+                initial_position,
+                ..
+            } => {
+                let id = &paper.id;
+                let pending_position = self
+                    .pending
+                    .get(id)
+                    .and_then(|save| save.position_after_save.or(save.initial_position));
+                *initial_position = self
+                    .note_retry_position(id)
+                    .or(*initial_position)
+                    .or(pending_position);
+
+                if self.saved.position(id).is_none() && !self.pending.contains_key(id) {
+                    let kind = if self.note_membership_failed(id) {
+                        SaveKind::Note
+                    } else {
+                        SaveKind::Metadata
+                    };
+                    self.pending.insert(
+                        id.clone(),
+                        PendingSave {
+                            kind,
+                            for_queue: true,
+                            initial_position: *initial_position,
+                            position_after_save: None,
+                        },
+                    );
+                }
+            }
+            _ => {}
+        }
+
+        if !self.send(Request::Queue(job.clone())) {
+            self.finish_queue_job(QueueReply {
+                job,
+                saved: None,
+                result: Err(io::Error::other(WORKER_UNAVAILABLE)),
+            });
+        }
+    }
+
+    fn finish_queue_job(&mut self, reply: QueueReply) {
+        let target = reply.job.add_target().cloned();
+        let conflict = reply.result.as_ref().is_ok_and(|snapshot| {
+            matches!(snapshot.outcome, super::research::QueueOutcome::Conflict)
+        });
+        let lost_membership = target.is_some()
+            && reply
+                .result
+                .as_ref()
+                .is_err_and(|error| error.kind() == io::ErrorKind::NotFound);
+        let saved = self.queue.finish(reply);
+
+        if let Some(id) = target {
+            self.finish_queue_membership(id, saved);
+        }
+        if conflict || lost_membership {
+            self.refresh();
+        }
+    }
+
+    fn finish_queue_membership(&mut self, id: PaperId, saved: Option<SaveOutcome>) {
+        let pending_here = self.pending.get(&id).is_some_and(|save| save.for_queue);
+        match (pending_here, saved) {
+            (true, Some(outcome)) => self.finish_save(id, Ok(outcome)),
+            (false, Some(outcome)) => {
+                let resume = self.note_retry_position(&id);
+                if self.membership_error(&id).is_some() {
+                    self.write_errors.remove(&id);
+                }
+                self.install_save(outcome, resume);
+            }
+            (true, None) => {
+                let pending = self
+                    .pending
+                    .remove(&id)
+                    .expect("This queue job owns the pending save");
+                if pending.kind == SaveKind::Note {
+                    let resume = pending.position_after_save.or(pending.initial_position);
+                    self.write_errors
+                        .insert(id, WriteError::NoteMembership(resume));
+                }
+            }
+            (false, None) => {}
+        }
     }
 
     pub(super) fn is_loading(&self) -> bool {
@@ -454,12 +572,15 @@ impl Dashboard {
         paper: Paper,
         initial_position: Option<ReadingPosition>,
     ) {
-        let initial_position = match self.write_errors.get(&paper.id) {
-            Some(WriteError::NoteMembership(position)) => position.or(initial_position),
-            _ => initial_position,
-        };
+        let position = self.note_retry_position(&paper.id).or(initial_position);
+        self.submit_save(paper, position, SaveKind::Note);
+    }
 
-        self.submit_save(paper, initial_position, SaveKind::Note);
+    fn note_retry_position(&self, id: &PaperId) -> Option<ReadingPosition> {
+        match self.write_errors.get(id) {
+            Some(WriteError::NoteMembership(position)) => *position,
+            _ => None,
+        }
     }
 
     fn submit_save(&mut self, paper: Paper, position: Option<ReadingPosition>, kind: SaveKind) {
@@ -489,6 +610,7 @@ impl Dashboard {
                 id,
                 PendingSave {
                     kind,
+                    for_queue: false,
                     initial_position: position,
                     position_after_save: None,
                 },
@@ -518,13 +640,18 @@ impl Dashboard {
         }
         self.write_errors.remove(&id);
 
+        let resume = pending.and_then(|save| save.position_after_save);
+        self.install_save(outcome, resume);
+    }
+
+    fn install_save(&mut self, outcome: SaveOutcome, resume: Option<ReadingPosition>) {
         let record = outcome.record;
         if outcome.created
-            && let Some(position) = pending.and_then(|save| save.position_after_save)
+            && let Some(position) = resume
             && position != record.position
         {
             let request = Request::AdvancePosition(record.clone(), position);
-            self.submit_position_update(&id, position, request);
+            self.submit_position_update(&record.paper.id, position, request);
         }
 
         self.saved.insert(record);
@@ -960,7 +1087,11 @@ mod tests {
         let Reply::Loaded(initial) = replies.recv_timeout(worker_deadline).unwrap() else {
             panic!("Expected the initial library read");
         };
+        let Reply::Queue(queue) = replies.recv_timeout(worker_deadline).unwrap() else {
+            panic!("Expected the initial reading queue read");
+        };
         dashboard.finish_load(initial);
+        dashboard.queue.finish(*queue);
 
         dashboard.refresh();
         dashboard.update_position(&id, next);
@@ -1084,8 +1215,14 @@ mod tests {
 
         let saved = library.load().unwrap();
         let sizes_path = PaneSizes::path(directory.path());
-        let worker =
-            LibraryWorker::start(library, chats, sizes_path, PaneSizes::default()).unwrap();
+        let worker = LibraryWorker::start(
+            library,
+            chats,
+            sizes_path,
+            PaneSizes::default(),
+            PdfCache::new(directory.path().join("pdf")),
+        )
+        .unwrap();
         let mut dashboard = Dashboard {
             saved,
             worker: Some(worker),

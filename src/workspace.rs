@@ -12,7 +12,10 @@ mod pane_sizes;
 mod paper_side;
 mod pdf_loading;
 mod pdf_loads;
+mod queue;
+mod queue_worker;
 mod reader;
+pub mod research;
 mod shortcut_help;
 mod sidebar;
 mod text;
@@ -460,6 +463,12 @@ impl Workspace {
         if let Some(outcome) = outcome {
             let resume = self.dashboard.position(&reader.paper.id);
             reader.finish_open(outcome, resume);
+            if let Some(ready_at) = reader.opened_at {
+                self.dashboard.queue_job(queue_worker::QueueJob::Opened(
+                    reader.paper.id.clone(),
+                    ready_at,
+                ));
+            }
             self.attach_notes();
             return true;
         }
@@ -626,6 +635,12 @@ impl Workspace {
                 None => {}
             }
 
+            return;
+        }
+
+        if self.on_reading_queue() {
+            let action = self.dashboard.queue.key(key);
+            self.apply_queue_action(action);
             return;
         }
 
