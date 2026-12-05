@@ -81,6 +81,143 @@ fn queueing_an_unsaved_ready_reader_checkpoints_the_displayed_page_on_first_save
 }
 
 #[test]
+fn save_and_queue_from_browse_starts_the_exact_live_reader_at_its_displayed_page() {
+    let profile = tempfile::tempdir().unwrap();
+    let library_path = profile.path().join("library");
+    let cache = profile.path().join("pdf");
+    let paper = paper();
+    let mut other_edition = paper.clone();
+    other_edition.id = PaperId::new(paper.id.arxiv_id(), NonZeroU32::new(2).unwrap());
+    other_edition.title = "Revised inference budgets".into();
+    fs::create_dir_all(&cache).unwrap();
+    fs::write(
+        cache.join(format!("{}.pdf", paper.id)),
+        include_bytes!("fixtures/raster-retention.pdf"),
+    )
+    .unwrap();
+
+    let mut workspace = Workspace::with_profile(library_path.clone(), cache.clone()).unwrap();
+    workspace.open(paper.clone());
+    wait(&mut workspace, "Page 1 / 9");
+    for page in 2..=9 {
+        key(&mut workspace, KeyCode::Right);
+        wait(&mut workspace, &format!("Page {page} / 9"));
+    }
+
+    prefix(&mut workspace, 'n');
+    wait(&mut workspace, "Computer Science");
+    key(&mut workspace, KeyCode::Char('/'));
+    key(&mut workspace, KeyCode::Char('x'));
+    key(&mut workspace, KeyCode::Enter);
+    let request = workspace.take_discovery_update().unwrap();
+    workspace.finish_discovery(Completion {
+        generation: request.generation,
+        result: Ok(FeedResults::Papers(vec![
+            paper.clone(),
+            other_edition.clone(),
+        ])),
+    });
+
+    let results = wait(&mut workspace, &other_edition.title);
+    click(&mut workspace, &results, &other_edition.title);
+    prefix(&mut workspace, 'a');
+    let menu = wait(&mut workspace, "Save & queue");
+    click(&mut workspace, &menu, "Save & queue");
+    wait(&mut workspace, "Added to reading queue");
+
+    let results = wait(&mut workspace, &paper.title);
+    click(&mut workspace, &results, &paper.title);
+    prefix(&mut workspace, 'a');
+    let menu = wait(&mut workspace, "Save & queue");
+    click(&mut workspace, &menu, "Save & queue");
+    wait(&mut workspace, "Added to reading queue");
+    assert_eq!(workspace.selected_paper().unwrap().id, paper.id);
+    key(&mut workspace, KeyCode::Esc);
+    wait(&mut workspace, "Page 9 / 9");
+    drop(workspace);
+
+    let library = Library::new(library_path.clone());
+    assert_eq!(library.load().unwrap().position(&paper.id).unwrap().page, 9);
+    let queue = ResearchStore::new(library_path.clone())
+        .load_queue()
+        .unwrap();
+    assert_eq!(queue.reading()[0].id, paper.id);
+    assert_eq!(queue.up_next()[0].id, other_edition.id);
+    assert_eq!(
+        library.load().unwrap().position(&other_edition.id),
+        Some(ReadingPosition::default())
+    );
+
+    let mut restarted = Workspace::with_profile(library_path, cache).unwrap();
+    wait(&mut restarted, "Saved papers");
+    key(&mut restarted, KeyCode::Down);
+    key(&mut restarted, KeyCode::Enter);
+    wait(&mut restarted, "Continue reading");
+    key(&mut restarted, KeyCode::Enter);
+    wait(&mut restarted, "Page 9 / 9");
+    assert_eq!(restarted.active_document().unwrap().0.id, paper.id);
+}
+
+#[test]
+fn retry_uses_a_reader_that_became_ready_after_the_add_failed() {
+    let profile = tempfile::tempdir().unwrap();
+    let library_path = profile.path().join("library");
+    let cache = profile.path().join("pdf");
+    let paper = paper();
+    let library = Library::new(library_path.clone());
+    let position = ReadingPosition {
+        page: 9,
+        ..ReadingPosition::default()
+    };
+    library.save(paper.clone(), position).unwrap();
+    fs::create_dir_all(&cache).unwrap();
+    fs::write(
+        cache.join(format!("{}.pdf", paper.id)),
+        include_bytes!("fixtures/raster-retention.pdf"),
+    )
+    .unwrap();
+
+    let settings = library_path.join("workspace");
+    fs::create_dir_all(&settings).unwrap();
+    let research_file = settings.join("research.json");
+    fs::write(&research_file, b"{not JSON").unwrap();
+
+    let mut workspace = Workspace::with_profile(library_path.clone(), cache).unwrap();
+    wait(&mut workspace, &paper.title);
+    prefix(&mut workspace, 'p');
+    prefix(&mut workspace, 'a');
+    let menu = wait(&mut workspace, "Add to queue");
+    click(&mut workspace, &menu, "Add to queue");
+    wait(&mut workspace, "Couldn’t add to queue");
+
+    key(&mut workspace, KeyCode::Enter);
+    wait(&mut workspace, "Page 9 / 9");
+    wait(&mut workspace, "Could not record successful open");
+    fs::remove_file(research_file).unwrap();
+    let competing_position = ReadingPosition {
+        page: 7,
+        ..position
+    };
+    Library::new(library_path.clone())
+        .save(paper.clone(), competing_position)
+        .unwrap();
+
+    prefix(&mut workspace, 'a');
+    let menu = wait(&mut workspace, "Retry adding to queue");
+    click(&mut workspace, &menu, "Retry adding to queue");
+    let result = wait(&mut workspace, "Added to reading queue");
+    assert!(!result.contains("Could not record successful open"));
+
+    let queue = ResearchStore::new(library_path).load_queue().unwrap();
+    assert!(queue.up_next().is_empty());
+    assert_eq!(queue.reading()[0].id, paper.id);
+    assert_eq!(
+        library.load().unwrap().position(&paper.id),
+        Some(competing_position)
+    );
+}
+
+#[test]
 fn queue_input_is_owned_by_its_destination_after_leaving_a_saved_search() {
     let profile = tempfile::tempdir().unwrap();
     let library_path = profile.path().join("library");

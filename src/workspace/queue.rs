@@ -15,7 +15,7 @@ use time::OffsetDateTime;
 use crate::{
     library::{SaveOutcome, SavedPaper, SavedPapers},
     math::render_prose,
-    paper::PaperId,
+    paper::{Paper, PaperId},
     scrollbar::{ListRows, ListScroll, Scroll, clamp_selection},
     theme,
 };
@@ -201,6 +201,17 @@ impl QueueView {
         if is_open && matches!(self.retry, Some(QueueJob::Refresh)) {
             self.retry = None;
             self.notice = None;
+        }
+
+        if let Some(id) = reply.job.add_target()
+            && let Some(pending) = self.open_retries.get(id)
+            && snapshot
+                .queue
+                .reading()
+                .iter()
+                .any(|entry| &entry.id == id && entry.last_opened >= *pending)
+        {
+            self.open_retries.remove(id);
         }
 
         self.queue = snapshot.queue;
@@ -610,26 +621,41 @@ fn draw_row(
 }
 
 impl Workspace {
-    pub(super) fn save_and_queue(
-        &mut self,
-        paper: crate::paper::Paper,
-        opened_at: Option<time::OffsetDateTime>,
-    ) {
-        let initial_position = self
-            .reader
-            .as_ref()
-            .filter(|reader| opened_at.is_some() && reader.paper.id == paper.id)
-            .map(|reader| {
+    pub(super) fn save_and_queue(&mut self, paper: Paper, opened_at: Option<OffsetDateTime>) {
+        self.queue_with_current_reader(QueueJob::SaveAndAdd {
+            paper: Box::new(paper),
+            opened_at,
+            initial_position: None,
+        });
+    }
+
+    pub(super) fn retry_queue_add(&mut self, id: &PaperId) {
+        if let Some(job) = self.dashboard.queue.retry_add(id) {
+            self.queue_with_current_reader(job);
+        }
+    }
+
+    fn queue_with_current_reader(&mut self, mut job: QueueJob) {
+        if let QueueJob::SaveAndAdd {
+            paper,
+            opened_at,
+            initial_position,
+        } = &mut job
+            && let Some(reader) = self.reader.as_ref()
+            && reader.paper.id == paper.id
+            && reader.document().is_some()
+        {
+            // Shortcut Browse leaves its reader and displayed position available.
+            *opened_at = reader.opened_at.or(*opened_at);
+            *initial_position = Some(
                 self.graphics
                     .borrow()
                     .displayed_position()
-                    .unwrap_or(reader.position)
-            });
-        self.dashboard.queue_job(QueueJob::SaveAndAdd {
-            paper: Box::new(paper),
-            opened_at,
-            initial_position,
-        });
+                    .unwrap_or(reader.position),
+            );
+        }
+
+        self.dashboard.queue_job(job);
     }
 
     pub(super) fn on_reading_queue(&self) -> bool {

@@ -309,16 +309,8 @@ impl Workspace {
                     || self.dashboard.note_membership_failed(&target.paper.id);
                 self.ensure_paper_membership(target.paper, from_note);
             }
-            (Command::SaveAndQueue | Command::AddToQueue, source) => {
-                let opened_at = match source {
-                    Source::ReaderPdf | Source::ReaderNotes | Source::ReaderChat => self
-                        .reader
-                        .as_ref()
-                        .filter(|reader| reader.paper.id == target.paper.id)
-                        .and_then(|reader| reader.opened_at),
-                    _ => None,
-                };
-                self.save_and_queue(target.paper, opened_at);
+            (Command::SaveAndQueue | Command::AddToQueue, _) => {
+                self.save_and_queue(target.paper, None);
             }
             (Command::OpenQueue, _) => {
                 if self.show_reading_queue() {
@@ -330,11 +322,7 @@ impl Workspace {
                     self.dashboard.queue_job(job);
                 }
             }
-            (Command::RetryQueue, _) => {
-                if let Some(job) = self.dashboard.queue.retry_add(&target.paper.id) {
-                    self.dashboard.queue_job(job);
-                }
-            }
+            (Command::RetryQueue, _) => self.retry_queue_add(&target.paper.id),
             (Command::MoveEarlier(true), Source::ReadingQueue) => {
                 self.dashboard
                     .queue_job(QueueJob::Move(target.paper.id, MoveDirection::Earlier));
