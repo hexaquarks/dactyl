@@ -58,7 +58,7 @@ pub struct Workspace {
     actions: Option<actions::Menu>,
     confirmation: Option<Confirmation>,
     quit_confirmed: bool,
-    quit_after_note: Option<PaperId>,
+    pending_quit: Option<PendingQuit>,
     destination: Destination,
     browse: Option<BrowseVisit>,
     reader_origin: Option<ReaderOrigin>,
@@ -72,6 +72,10 @@ pub struct Workspace {
     graphics: RefCell<PageGraphics>,
     assistant: Assistant,
     notes: Notes,
+}
+
+struct PendingQuit {
+    notes: Vec<PaperId>,
 }
 
 impl Default for Workspace {
@@ -88,7 +92,7 @@ impl Default for Workspace {
             actions: None,
             confirmation: None,
             quit_confirmed: false,
-            quit_after_note: None,
+            pending_quit: None,
             destination: Destination::Saved,
             browse: None,
             reader_origin: None,
@@ -197,10 +201,7 @@ impl Workspace {
         };
         reader.last_presented_request = requested;
 
-        let id = &reader.paper.id;
-        if displayed != self.dashboard.position(id) {
-            self.dashboard.update_position(id, displayed);
-        }
+        self.dashboard.update_position(&reader.paper.id, displayed);
     }
 
     pub fn stop_pdf_graphics(&mut self, writer: &mut impl Write) -> io::Result<()> {
@@ -262,16 +263,15 @@ impl Workspace {
         false
     }
 
-    /// Wait for a first note's library write before closing the terminal.
+    /// Wait for membership before closing if it carries a note or reading progress.
     pub fn flush_notes_before_quitting(&mut self) -> bool {
         if !self.flush_notes_before_leaving() {
             return false;
         }
 
-        if let Some(reader) = &self.reader
-            && self.dashboard.note_membership_pending(&reader.paper.id)
-        {
-            self.quit_after_note = Some(reader.paper.id.clone());
+        let notes = self.dashboard.notes_waiting_for_membership();
+        if !notes.is_empty() || self.dashboard.has_positions_waiting_for_membership() {
+            self.pending_quit = Some(PendingQuit { notes });
             return false;
         }
 
@@ -296,7 +296,7 @@ impl Workspace {
     pub fn poll(&mut self) -> bool {
         let now = Instant::now();
         let dashboard_changed = self.poll_library();
-        self.finish_note_quit();
+        self.finish_pending_quit();
         let browse_started = self.dashboard.take_initial_empty()
             && self.reader.is_none()
             && self.browse.is_none()
@@ -338,16 +338,24 @@ impl Workspace {
             || self.pdf_loading.needs_redraw(now)
     }
 
-    fn finish_note_quit(&mut self) {
-        let Some(id) = &self.quit_after_note else {
+    fn finish_pending_quit(&mut self) {
+        let Some(pending) = &self.pending_quit else {
             return;
         };
-        if self.dashboard.note_membership_pending(id) {
+
+        let note_pending = pending
+            .notes
+            .iter()
+            .any(|id| self.dashboard.note_membership_pending(id));
+        if note_pending || self.dashboard.has_positions_waiting_for_membership() {
             return;
         }
 
-        self.quit_confirmed = !self.dashboard.note_membership_failed(id);
-        self.quit_after_note = None;
+        self.quit_confirmed = !pending
+            .notes
+            .iter()
+            .any(|id| self.dashboard.note_membership_failed(id));
+        self.pending_quit = None;
     }
 
     fn poll_selected_pdf_availability(&mut self, now: Instant) {
@@ -524,22 +532,17 @@ impl Workspace {
     }
 
     fn ensure_paper_membership(&mut self, paper: Paper, from_note: bool) {
-        let mut initial_position = None;
-        if let Some(reader) = &mut self.reader
-            && reader.paper.id == paper.id
-        {
-            // A frame rendered after the save must not checkpoint an older preview page.
-            reader.last_presented_request = reader.position;
+        let initial_position = self
+            .reader
+            .as_ref()
+            .filter(|reader| self.browse.is_none() && reader.paper.id == paper.id)
+            .map(|reader| {
+                self.graphics
+                    .get_mut()
+                    .displayed_position()
+                    .unwrap_or(reader.position)
+            });
 
-            if self.browse.is_none() {
-                initial_position = Some(
-                    self.graphics
-                        .get_mut()
-                        .displayed_position()
-                        .unwrap_or(reader.position),
-                );
-            }
-        }
         if from_note {
             self.dashboard
                 .ensure_saved_from_note(paper, initial_position);

@@ -14,7 +14,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent};
 use ratatui::layout::{Position, Rect};
 
 use crate::conversation_storage::{CompletedTurn, ConversationStorage};
-use crate::library::{Library, ReadingPosition, SavedPapers};
+use crate::library::{Library, ReadingPosition, SaveOutcome, SavedPaper, SavedPapers};
 use crate::paper::{Paper, PaperId};
 use crate::pdf::PdfCache;
 
@@ -47,7 +47,7 @@ pub(super) struct Dashboard {
     pub(super) pane_save_failed: bool,
     load_error: Option<String>,
     positions: HashMap<PaperId, LocalPosition>,
-    pending: HashMap<PaperId, SaveKind>,
+    pending: HashMap<PaperId, PendingSave>,
     removing: HashSet<PaperId>,
     pub(super) removal_error: Option<String>,
     write_errors: HashMap<PaperId, WriteError>,
@@ -76,6 +76,11 @@ enum SaveKind {
     Position,
     Metadata,
     Note,
+}
+
+struct PendingSave {
+    kind: SaveKind,
+    position_after_save: Option<ReadingPosition>,
 }
 
 enum WriteError {
@@ -364,29 +369,7 @@ impl Dashboard {
             match reply {
                 Reply::PaneSizesSaved(result) => self.pane_save_failed = result.is_err(),
                 Reply::Loaded(result) => self.finish_load(result),
-                Reply::Saved(id, result) => {
-                    let kind = self.pending.remove(&id);
-
-                    match result {
-                        Ok(record) => {
-                            let updating = self
-                                .positions
-                                .get(&id)
-                                .is_some_and(|position| position.updates_in_flight > 0);
-                            if matches!(kind, Some(SaveKind::Metadata | SaveKind::Note))
-                                && !updating
-                            {
-                                self.positions.remove(&id);
-                            }
-                            self.saved.insert(record);
-                            self.refresh_browser();
-                            self.write_errors.remove(&id);
-                        }
-                        Err(error) => {
-                            self.record_save_failure(id, kind, &error.to_string());
-                        }
-                    }
-                }
+                Reply::Saved(id, result) => self.finish_save(id, result),
                 Reply::CachedPdfChecked(id, exists) => {
                     if let Some(check) = &mut self.cached_pdf
                         && check.id == id
@@ -411,19 +394,8 @@ impl Dashboard {
                     self.removal_error = Some(format!("Could not remove {id}: {error}"));
                     self.reconcile_load(saved);
                 }
-                Reply::PositionUpdated(id, result) => {
-                    self.acknowledge_position_update(&id);
-                    if let Err(error) = result {
-                        self.write_errors.insert(
-                            id,
-                            WriteError::Position(format!(
-                                "Could not save reading position: {error}"
-                            )),
-                        );
-                    } else if matches!(self.write_errors.get(&id), Some(WriteError::Position(_))) {
-                        self.write_errors.remove(&id);
-                    }
-                }
+                Reply::PositionUpdated(id, result) => self.finish_position_update(id, result),
+                Reply::PositionAdvanced(id, record) => self.finish_position_advance(id, record),
                 Reply::ChatLoaded(id, result) => {
                     if let Some(turns) = self.finish_chat_load(&id, result) {
                         on_chat_loaded(id, turns);
@@ -488,7 +460,7 @@ impl Dashboard {
         let id = paper.id.clone();
         if let Some(pending) = self.pending.get_mut(&id) {
             if kind == SaveKind::Note {
-                *pending = kind;
+                pending.kind = kind;
             }
             return;
         }
@@ -506,10 +478,47 @@ impl Dashboard {
         };
         if self.send(request) {
             self.write_errors.remove(&id);
-            self.pending.insert(id, kind);
+            self.pending.insert(
+                id,
+                PendingSave {
+                    kind,
+                    position_after_save: None,
+                },
+            );
         } else {
             self.record_save_failure(id, Some(kind), WORKER_UNAVAILABLE);
         }
+    }
+
+    fn finish_save(&mut self, id: PaperId, result: io::Result<SaveOutcome>) {
+        let pending = self.pending.remove(&id);
+        let kind = pending.as_ref().map(|save| save.kind);
+        let outcome = match result {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                self.record_save_failure(id, kind, &error.to_string());
+                return;
+            }
+        };
+
+        if matches!(kind, Some(SaveKind::Metadata | SaveKind::Note))
+            && !self.position_update_pending(&id)
+        {
+            self.positions.remove(&id);
+        }
+        self.write_errors.remove(&id);
+
+        let record = outcome.record;
+        if outcome.created
+            && let Some(position) = pending.and_then(|save| save.position_after_save)
+            && position != record.position
+        {
+            let request = Request::AdvancePosition(record.clone(), position);
+            self.submit_position_update(&id, position, request);
+        }
+
+        self.saved.insert(record);
+        self.refresh_browser();
     }
 
     fn record_save_failure(&mut self, id: PaperId, kind: Option<SaveKind>, error: &str) {
@@ -532,7 +541,23 @@ impl Dashboard {
     }
 
     pub(super) fn note_membership_pending(&self, id: &PaperId) -> bool {
-        self.pending.get(id) == Some(&SaveKind::Note)
+        self.pending
+            .get(id)
+            .is_some_and(|save| save.kind == SaveKind::Note)
+    }
+
+    pub(super) fn notes_waiting_for_membership(&self) -> Vec<PaperId> {
+        self.pending
+            .iter()
+            .filter(|(_, save)| save.kind == SaveKind::Note)
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
+
+    pub(super) fn has_positions_waiting_for_membership(&self) -> bool {
+        self.pending
+            .values()
+            .any(|save| save.position_after_save.is_some())
     }
 
     pub(super) fn can_remove(&self, id: &PaperId) -> bool {
@@ -593,11 +618,7 @@ impl Dashboard {
         self.refresh_browser();
 
         // A queued write can target an edition that another session has just re-saved.
-        let updating = self
-            .positions
-            .get(id)
-            .is_some_and(|position| position.updates_in_flight > 0);
-        if !self.pending.contains_key(id) && !updating {
+        if !self.pending.contains_key(id) && !self.position_update_pending(id) {
             self.positions.remove(id);
         }
     }
@@ -727,12 +748,30 @@ impl Dashboard {
     }
 
     pub(super) fn update_position(&mut self, id: &PaperId, position: ReadingPosition) {
-        let saving_position = self.pending.get(id) == Some(&SaveKind::Position);
-        if self.saved.position(id).is_none() && !saving_position {
+        if let Some(save) = self.pending.get_mut(id)
+            && save.kind != SaveKind::Position
+        {
+            // A preview can advance while its membership write is blocked.
+            save.position_after_save = Some(position);
             return;
         }
 
-        let sent = self.send(Request::UpdatePosition(id.clone(), position));
+        let saved_or_saving = self.saved.position(id).is_some() || self.pending.contains_key(id);
+        if !saved_or_saving || self.position(id) == position {
+            return;
+        }
+
+        let request = Request::UpdatePosition(id.clone(), position);
+        self.submit_position_update(id, position, request);
+    }
+
+    fn submit_position_update(
+        &mut self,
+        id: &PaperId,
+        position: ReadingPosition,
+        request: Request,
+    ) {
+        let sent = self.send(request);
         let local = self.positions.entry(id.clone()).or_default();
         local.latest = position;
 
@@ -742,6 +781,32 @@ impl Dashboard {
             let message = format!("Could not save reading position: {WORKER_UNAVAILABLE}");
             self.write_errors
                 .insert(id.clone(), WriteError::Position(message));
+        }
+    }
+
+    fn position_update_pending(&self, id: &PaperId) -> bool {
+        self.positions
+            .get(id)
+            .is_some_and(|position| position.updates_in_flight > 0)
+    }
+
+    fn finish_position_advance(&mut self, id: PaperId, record: SavedPaper) {
+        self.finish_position_update(id.clone(), Ok(()));
+        if !self.pending.contains_key(&id) && !self.position_update_pending(&id) {
+            self.positions.remove(&id);
+        }
+
+        self.saved.insert(record);
+        self.refresh_browser();
+    }
+
+    fn finish_position_update(&mut self, id: PaperId, result: io::Result<()>) {
+        self.acknowledge_position_update(&id);
+        if let Err(error) = result {
+            let message = format!("Could not save reading position: {error}");
+            self.write_errors.insert(id, WriteError::Position(message));
+        } else if matches!(self.write_errors.get(&id), Some(WriteError::Position(_))) {
+            self.write_errors.remove(&id);
         }
     }
 
@@ -882,6 +947,103 @@ mod tests {
         assert_eq!(before_updates.as_ref().unwrap().position(&id), Some(old));
         dashboard.finish_load(before_updates);
         assert_eq!(dashboard.position(&id), latest);
+    }
+
+    #[test]
+    fn movement_during_first_save_applies_only_to_membership_created_here() {
+        let feed = include_str!("../../tests/fixtures/arxiv/papers.xml");
+        let paper = parse_feed(feed).unwrap().remove(0);
+        let id = &paper.id;
+        let mut next_edition = paper.clone();
+        let next_version = std::num::NonZeroU32::new(id.version().get() + 1).unwrap();
+        next_edition.id = PaperId::new(id.arxiv_id(), next_version);
+
+        let start = ReadingPosition::default();
+        let intermediate = ReadingPosition { page: 2, ..start };
+        let latest = ReadingPosition { page: 3, ..start };
+        let competing_position = ReadingPosition {
+            page: 9,
+            pdf_scroll_row: 6,
+            pdf_scroll_page_rows: 42,
+        };
+        let worker_deadline = Duration::from_secs(5);
+        let poll_interval = Duration::from_millis(5);
+
+        for competing_save in [false, true] {
+            let profile = tempfile::tempdir().unwrap();
+            let path = profile.path().to_owned();
+            let library = Library::new(path.clone());
+            let neighboring_record = library
+                .save(next_edition.clone(), competing_position)
+                .unwrap();
+
+            let mut dashboard = Dashboard::new(
+                path.clone(),
+                PaneSizes::path(&path),
+                PaneSizes::default(),
+                PdfCache::new(path.join("pdf")),
+            )
+            .unwrap();
+            let replies = &dashboard.worker.as_ref().unwrap().replies;
+            let Reply::Loaded(initial) = replies.recv_timeout(worker_deadline).unwrap() else {
+                panic!("Expected the initial library read");
+            };
+            dashboard.finish_load(initial);
+
+            let other_record = if competing_save {
+                let mut other_paper = paper.clone();
+                other_paper.title = "Metadata from the other client".into();
+                Some(library.save(other_paper, competing_position).unwrap())
+            } else {
+                None
+            };
+
+            dashboard.ensure_saved(paper.clone(), Some(start));
+            dashboard.update_position(id, intermediate);
+            dashboard.update_position(id, latest);
+
+            let deadline = Instant::now() + worker_deadline;
+            while dashboard.pending.contains_key(id) {
+                assert!(Instant::now() < deadline, "Membership remained pending");
+                dashboard.poll(false, |_, _| {});
+                std::thread::sleep(poll_interval);
+            }
+            drop(dashboard);
+
+            let saved = library.load().unwrap();
+            assert_eq!(saved.entries().len(), 2);
+            assert!(saved.entries().contains(&neighboring_record));
+            if let Some(other_record) = other_record {
+                assert!(saved.entries().contains(&other_record));
+            } else {
+                assert_eq!(saved.position(id), Some(latest));
+            }
+        }
+    }
+
+    #[test]
+    fn first_save_movement_keeps_a_record_changed_before_the_position_write() {
+        let feed = include_str!("../../tests/fixtures/arxiv/papers.xml");
+        let paper = parse_feed(feed).unwrap().remove(0);
+        let profile = tempfile::tempdir().unwrap();
+        let library = Library::new(profile.path().to_owned());
+        let other_client = Library::new(profile.path().to_owned());
+        let initial = ReadingPosition::default();
+        let latest = ReadingPosition { page: 3, ..initial };
+        let competing_position = ReadingPosition {
+            page: 9,
+            pdf_scroll_row: 6,
+            pdf_scroll_page_rows: 42,
+        };
+
+        let written = library.ensure_saved_at(paper.clone(), initial).unwrap();
+        let competing = other_client.save(paper, competing_position).unwrap();
+        let current = library
+            .advance_position_from(&written.record, latest)
+            .unwrap();
+
+        assert_eq!(current.as_ref(), Some(&competing));
+        assert_eq!(library.load().unwrap().entries(), &[competing]);
     }
 
     #[test]

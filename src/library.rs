@@ -33,7 +33,7 @@ impl Default for ReadingPosition {
     }
 }
 
-#[derive(Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct SavedPaper {
     pub paper: Paper,
     pub position: ReadingPosition,
@@ -111,6 +111,12 @@ pub struct Library {
     directory: PathBuf,
 }
 
+pub(crate) struct SaveOutcome {
+    pub record: SavedPaper,
+    /// Whether this write created the versioned record under the library lock.
+    pub created: bool,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SaveMode {
     Update,
@@ -148,19 +154,29 @@ impl Library {
     }
 
     pub fn save(&self, paper: Paper, position: ReadingPosition) -> io::Result<SavedPaper> {
+        self.save_with_status(paper, position)
+            .map(|outcome| outcome.record)
+    }
+
+    pub(crate) fn save_with_status(
+        &self,
+        paper: Paper,
+        position: ReadingPosition,
+    ) -> io::Result<SaveOutcome> {
         self.save_record(paper, position, SaveMode::Update)
     }
 
     /// Save a missing edition at page one, or return the existing record as stored on disk.
     pub fn ensure_saved(&self, paper: Paper) -> io::Result<SavedPaper> {
         self.ensure_saved_at(paper, ReadingPosition::default())
+            .map(|outcome| outcome.record)
     }
 
     pub(crate) fn ensure_saved_at(
         &self,
         paper: Paper,
         initial_position: ReadingPosition,
-    ) -> io::Result<SavedPaper> {
+    ) -> io::Result<SaveOutcome> {
         self.save_record(paper, initial_position, SaveMode::Ensure)
     }
 
@@ -169,13 +185,18 @@ impl Library {
         mut paper: Paper,
         position: ReadingPosition,
         mode: SaveMode,
-    ) -> io::Result<SavedPaper> {
+    ) -> io::Result<SaveOutcome> {
         let path = self.path(&paper.id)?;
         let _lock = self.lock_writes()?;
+        let existing = read_optional_record(&path)?;
+        let created = existing.is_none();
 
-        if let Some(existing) = read_optional_record(&path)? {
+        if let Some(existing) = existing {
             if mode == SaveMode::Ensure {
-                return Ok(existing);
+                return Ok(SaveOutcome {
+                    record: existing,
+                    created,
+                });
             }
 
             paper.categories.extend(existing.paper.categories);
@@ -190,7 +211,7 @@ impl Library {
         let record = SavedPaper { paper, position };
         self.write_record(&path, &record)?;
 
-        Ok(record)
+        Ok(SaveOutcome { record, created })
     }
 
     pub fn remove(&self, id: &PaperId) -> io::Result<()> {
@@ -215,15 +236,38 @@ impl Library {
         id: &PaperId,
         position: ReadingPosition,
     ) -> io::Result<bool> {
+        self.update_position_record(id, position, None)
+            .map(|record| record.is_some())
+    }
+
+    /// Advance a just-created record only if it still matches, and return the current record.
+    pub(crate) fn advance_position_from(
+        &self,
+        expected: &SavedPaper,
+        position: ReadingPosition,
+    ) -> io::Result<Option<SavedPaper>> {
+        self.update_position_record(&expected.paper.id, position, Some(expected))
+    }
+
+    fn update_position_record(
+        &self,
+        id: &PaperId,
+        position: ReadingPosition,
+        expected: Option<&SavedPaper>,
+    ) -> io::Result<Option<SavedPaper>> {
         let path = self.path(id)?;
         let _lock = self.lock_writes()?;
         let Some(mut record) = read_optional_record(&path)? else {
-            return Ok(false);
+            return Ok(None);
         };
+
+        if expected.is_some_and(|expected| *expected != record) {
+            return Ok(Some(record));
+        }
 
         record.position = position;
         self.write_record(&path, &record)?;
-        Ok(true)
+        Ok(Some(record))
     }
 
     pub(crate) fn is_saved(&self, id: &PaperId) -> io::Result<bool> {

@@ -4,7 +4,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::{self, JoinHandle};
 
 use crate::conversation_storage::{CompletedTurn, ConversationStorage};
-use crate::library::{Library, ReadingPosition, SavedPaper, SavedPapers};
+use crate::library::{Library, ReadingPosition, SaveOutcome, SavedPaper, SavedPapers};
 use crate::paper::{Paper, PaperId};
 
 use super::pane_sizes::{PaneSizeSave, PaneSizes};
@@ -27,6 +27,7 @@ pub(super) enum Request {
     Remove(PaperId),
     CheckCachedPdf(PaperId, PathBuf),
     UpdatePosition(PaperId, ReadingPosition),
+    AdvancePosition(SavedPaper, ReadingPosition),
     LoadChat(PaperId, usize),
     CheckpointChat(PaperId, Vec<CompletedTurn>),
     SavePaneSizes(PaneSizes),
@@ -36,12 +37,13 @@ pub(super) enum Request {
 pub(super) enum Reply {
     Loaded(io::Result<SavedPapers>),
     PaneSizesSaved(io::Result<()>),
-    Saved(PaperId, io::Result<SavedPaper>),
+    Saved(PaperId, io::Result<SaveOutcome>),
     CachedPdfChecked(PaperId, bool),
     Removed(PaperId),
     RemovalFailed(PaperId, io::Error, io::Result<SavedPapers>),
     Missing(PaperId),
     PositionUpdated(PaperId, io::Result<()>),
+    PositionAdvanced(PaperId, SavedPaper),
     ChatLoaded(PaperId, io::Result<Vec<CompletedTurn>>),
     ChatCheckpointed(PaperId, io::Result<usize>),
 }
@@ -101,8 +103,8 @@ fn run(
             Request::Save { paper, position } => {
                 let id = paper.id.clone();
                 let result = match position {
-                    Some(position) => library.save(paper, position),
-                    None => library.ensure_saved(paper),
+                    Some(position) => library.save_with_status(paper, position),
+                    None => library.ensure_saved_at(paper, ReadingPosition::default()),
                 };
 
                 Reply::Saved(id, result)
@@ -120,6 +122,14 @@ fn run(
                 match library.update_position_if_saved(&id, position) {
                     Ok(false) => Reply::Missing(id),
                     result => Reply::PositionUpdated(id, result.map(|_| ())),
+                }
+            }
+            Request::AdvancePosition(expected, position) => {
+                let id = expected.paper.id.clone();
+                match library.advance_position_from(&expected, position) {
+                    Ok(Some(record)) => Reply::PositionAdvanced(id, record),
+                    Ok(None) => Reply::Missing(id),
+                    Err(error) => Reply::PositionUpdated(id, Err(error)),
                 }
             }
             Request::LoadChat(id, page_count) => {
@@ -278,7 +288,7 @@ mod tests {
         match worker.replies.recv_timeout(REPLY_TIMEOUT).unwrap() {
             Reply::Saved(id, result) => {
                 assert_eq!(id, expected_id);
-                result
+                result.map(|outcome| outcome.record)
             }
             _ => panic!("Expected a save reply"),
         }
