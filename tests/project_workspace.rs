@@ -404,6 +404,184 @@ fn unsaved_browse_selection_is_saved_only_when_project_add_is_confirmed() {
 }
 
 #[test]
+fn retrying_a_stale_destination_requires_selecting_another_project() {
+    let mut app = Fixture::with_projects(|store, _| {
+        for name in ["Agent evaluations", "Replication"] {
+            store
+                .apply_project(ProjectCommand::Create {
+                    name: name.into(),
+                    papers: Vec::new(),
+                })
+                .unwrap();
+        }
+    });
+    let initial = app.store.load_projects().unwrap();
+    let first = initial.records()[0].id();
+    let second = initial.records()[1].id();
+
+    app.wait("Agent evaluations");
+    app.click("Budget Study", 25);
+    app.actions();
+    app.click("Add to project", 0);
+    app.wait("New project");
+
+    app.store
+        .apply_project(ProjectCommand::Archive(first))
+        .unwrap();
+    app.press(KeyCode::Enter);
+    app.wait_until("archived destination refresh", |screen| {
+        screen.contains("New project") && !screen.contains("Agent evaluations")
+    });
+
+    app.press(KeyCode::Enter);
+    let screen = app.screen();
+    assert!(screen.contains("Project is archived."), "{screen}");
+    assert!(
+        app.store
+            .load_projects()
+            .unwrap()
+            .get(second)
+            .unwrap()
+            .papers()
+            .is_empty()
+    );
+
+    app.press(KeyCode::Home);
+    app.press(KeyCode::Enter);
+    app.wait("Added to Replication");
+    let updated = app.store.load_projects().unwrap();
+    assert_eq!(
+        updated.get(second).unwrap().papers(),
+        std::slice::from_ref(&app.paper)
+    );
+}
+
+#[test]
+fn project_add_from_unsaved_reader_keeps_the_resume_page() {
+    let mut app = Fixture::new();
+    let paper = app.cached_unsaved_paper("Unsaved reader");
+    app.wait("Budget Study");
+    app.workspace.open(paper.clone());
+    app.wait("Page 1 / 9");
+    for page in 2..=9 {
+        app.press(KeyCode::Right);
+        app.wait(&format!("Page {page} / 9"));
+    }
+
+    app.actions();
+    app.click("Save & add to project", 0);
+    app.press(KeyCode::Enter);
+    assert!(app.workspace.handle_paste("Replication".into()));
+    app.press(KeyCode::Enter);
+    app.wait("Added to Replication");
+    assert_eq!(
+        app.library
+            .load()
+            .unwrap()
+            .position(&paper.id)
+            .unwrap()
+            .page,
+        9
+    );
+
+    app.press(KeyCode::Esc);
+    app.click("Replication", 0);
+    app.wait("Replication / Papers");
+    app.press(KeyCode::Enter);
+    app.wait("Page 9 / 9");
+}
+
+#[test]
+fn returning_from_browse_reindexes_project_rows_after_a_new_save() {
+    let mut app = Fixture::with_projects(|store, paper| {
+        store
+            .apply_project(ProjectCommand::Create {
+                name: "Agent evaluations".into(),
+                papers: vec![paper.clone()],
+            })
+            .unwrap();
+    });
+    app.wait("Agent evaluations");
+    app.click("Agent evaluations", 0);
+    app.wait("Budget Study");
+    let _ = app
+        .workspace
+        .handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL));
+    app.wait("Subjects");
+    app.press(KeyCode::Char('/'));
+    assert!(app.workspace.handle_paste("aardvark".into()));
+    app.press(KeyCode::Enter);
+    let request = app.workspace.take_discovery_update().unwrap();
+    let paper = app.cached_unsaved_paper("Aardvark replication");
+    app.workspace.finish_discovery(Completion {
+        generation: request.generation,
+        result: Ok(FeedResults::Papers(vec![paper])),
+    });
+    app.wait("Aardvark replication");
+    app.actions();
+    app.click("Save to library", 0);
+    app.wait_until("new Saved record", |screen| {
+        screen
+            .lines()
+            .any(|line| line.contains("Saved papers     2"))
+    });
+
+    app.press(KeyCode::Esc);
+    let screen = app.render();
+    assert!(screen.contains("Agent evaluations / Papers"), "{screen}");
+    assert!(screen.contains("Budget Study"), "{screen}");
+    assert!(!screen.contains("Aardvark replication"), "{screen}");
+}
+
+#[cfg(unix)]
+#[test]
+fn failed_project_write_reports_when_the_source_was_saved_and_allows_retry() {
+    let mut app = Fixture::with_projects(|store, _| {
+        store
+            .apply_project(ProjectCommand::Create {
+                name: "Agent evaluations".into(),
+                papers: Vec::new(),
+            })
+            .unwrap();
+    });
+    let paper = app.cached_unsaved_paper("Unsaved reader");
+    app.wait("Agent evaluations");
+    app.workspace.open(paper.clone());
+    app.wait("Page 1 / 9");
+
+    app.actions();
+    app.click("Save & add to project", 0);
+    let directory = app._profile.path().join("library/workspace");
+    let original = fs::metadata(&directory).unwrap().permissions();
+    let mut read_only = original.clone();
+    read_only.set_readonly(true);
+    fs::set_permissions(&directory, read_only).unwrap();
+
+    app.press(KeyCode::Enter);
+    app.wait_until("rejected project write", |screen| {
+        screen.contains("Permission denied") || screen.contains("Project add failed.")
+    });
+    fs::set_permissions(directory, original).unwrap();
+    app.wait("Paper saved. Project add failed.");
+
+    assert!(app.library.load().unwrap().position(&paper.id).is_some());
+    assert!(
+        app.store.load_projects().unwrap().records()[0]
+            .papers()
+            .is_empty()
+    );
+    let screen = app.screen();
+    assert!(!screen.contains("Save & add to project"), "{screen}");
+
+    app.press(KeyCode::Enter);
+    app.wait("Added to Agent evaluations");
+    assert_eq!(
+        app.store.load_projects().unwrap().records()[0].papers(),
+        &[paper.id]
+    );
+}
+
+#[test]
 fn rename_updates_project_breadcrumb_without_changing_id_or_membership() {
     let mut app = Fixture::with_projects(|store, paper| {
         store
@@ -502,6 +680,23 @@ impl Fixture {
         }
     }
 
+    fn cached_unsaved_paper(&self, title: &str) -> Paper {
+        let saved = self.library.load().unwrap();
+        let initial = &saved.entries()[0].paper;
+        let paper = Paper {
+            id: PaperId::new(initial.id.arxiv_id(), NonZeroU32::new(2).unwrap()),
+            title: title.to_owned(),
+            ..initial.clone()
+        };
+        let path = self
+            ._profile
+            .path()
+            .join("pdf")
+            .join(format!("{}.pdf", paper.id));
+        fs::write(path, PDF).unwrap();
+        paper
+    }
+
     fn press(&mut self, code: KeyCode) {
         let _ = self.workspace.handle_key(KeyEvent::from(code));
     }
@@ -515,6 +710,10 @@ impl Fixture {
 
     fn screen(&mut self) -> String {
         self.workspace.poll();
+        self.render()
+    }
+
+    fn render(&mut self) -> String {
         self.terminal
             .draw(|frame| self.workspace.draw(frame))
             .unwrap();
@@ -522,10 +721,14 @@ impl Fixture {
     }
 
     fn wait(&mut self, expected: &str) {
+        self.wait_until(expected, |screen| screen.contains(expected));
+    }
+
+    fn wait_until(&mut self, expected: &str, matches: impl Fn(&str) -> bool) {
         let deadline = Instant::now() + SCREEN_WAIT;
         loop {
             let screen = self.screen();
-            if screen.contains(expected) {
+            if matches(&screen) {
                 return;
             }
             assert!(

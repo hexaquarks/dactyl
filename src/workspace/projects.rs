@@ -14,7 +14,7 @@ use crossterm::event::{KeyCode, KeyEvent, MouseEvent};
 use ratatui::layout::Rect;
 
 use crate::{
-    library::SavedPapers,
+    library::{ReadingPosition, SavedPapers},
     paper::Paper,
     projects::{ProjectCommand, ProjectId, Projects},
 };
@@ -47,7 +47,12 @@ pub(super) enum ProjectOption {
 
 pub(super) struct ProjectWrite {
     pub(super) command: ProjectCommand,
-    pub(super) ensure_saved: Option<Box<Paper>>,
+    pub(super) ensure_saved: Option<Box<ProjectSourceSave>>,
+}
+
+pub(super) struct ProjectSourceSave {
+    pub(super) paper: Paper,
+    pub(super) position: ReadingPosition,
 }
 
 pub(super) enum ProjectAction {
@@ -64,14 +69,16 @@ impl ProjectUi {
 
     pub(super) fn replace(&mut self, projects: Projects) {
         let rows = self.manager_rows();
-        self.manager_cursor_mut().remember(&rows);
+        if self.manager_cursor().selected(&rows).is_some() {
+            self.manager_cursor_mut().remember(&rows);
+        }
         self.projects = projects;
         self.loaded = true;
         self.load_error = None;
     }
 
-    pub(super) fn is_loaded(&self) -> bool {
-        self.loaded
+    pub(super) fn can_add_to_project(&self) -> bool {
+        self.loaded && !self.pending
     }
 
     pub(super) fn reconcile_saved(&mut self, saved: &SavedPapers) {
@@ -100,8 +107,13 @@ impl ProjectUi {
         self.show_dialog(Dialog::add_papers(id));
     }
 
-    pub(super) fn show_destinations(&mut self, paper: Paper, saved: bool) {
-        self.show_dialog(Dialog::destinations(paper, saved));
+    pub(super) fn show_destinations(
+        &mut self,
+        paper: Paper,
+        saved: bool,
+        position: ReadingPosition,
+    ) {
+        self.show_dialog(Dialog::destinations(paper, saved, position, &self.projects));
     }
 
     pub(super) fn show_remove(&mut self, id: ProjectId, paper: &Paper) {
@@ -213,6 +225,8 @@ impl ProjectUi {
 
     pub(super) fn completed(&mut self, projects: Projects, feedback: String) {
         self.replace(projects);
+        let rows = self.manager_rows();
+        self.manager_cursor_mut().remember(&rows);
         self.pending = false;
         self.dialog = None;
         self.error = None;
@@ -224,6 +238,13 @@ impl ProjectUi {
         self.error = Some(error);
     }
 
+    pub(super) fn add_failed_after_save(&mut self, error: String) {
+        if let Some(dialog) = &mut self.dialog {
+            dialog.mark_source_saved();
+        }
+        self.failed(format!("Paper saved. Project add failed. {error}"));
+    }
+
     fn submit(&mut self, write: ProjectWrite) -> ProjectAction {
         self.pending = true;
         self.error = None;
@@ -232,6 +253,10 @@ impl ProjectUi {
     }
 
     fn show_dialog(&mut self, dialog: Dialog) {
+        if self.pending {
+            return;
+        }
+
         self.dialog = Some(dialog);
         self.error = None;
     }

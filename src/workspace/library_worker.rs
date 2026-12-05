@@ -60,7 +60,12 @@ pub(super) enum Reply {
 
 pub(super) enum ProjectReply {
     Loaded(io::Result<Projects>),
-    Written(io::Result<(Projects, String)>),
+    Written(Result<(Projects, String), ProjectWriteFailure>),
+}
+
+pub(super) struct ProjectWriteFailure {
+    pub(super) error: io::Error,
+    pub(super) saved_source: bool,
 }
 
 impl LibraryWorker {
@@ -210,7 +215,7 @@ fn apply_project(
     write: ProjectWrite,
     research: &ResearchStore,
     replies: &Sender<Reply>,
-) -> io::Result<(Projects, String)> {
+) -> Result<(Projects, String), ProjectWriteFailure> {
     let action = match &write.command {
         ProjectCommand::Create { papers, .. } if papers.is_empty() => "Created",
         ProjectCommand::Create { .. } | ProjectCommand::Add { .. } => "Added to",
@@ -219,9 +224,23 @@ fn apply_project(
         ProjectCommand::Restore(_) => "Restored",
         ProjectCommand::Remove { .. } => "Removed from",
     };
-    let source = write.ensure_saved.map(|paper| *paper);
-    let update = research.apply_project_with_source(write.command, source, |saved| {
+    let source = write
+        .ensure_saved
+        .map(|source| (source.paper, source.position));
+    let mut source_outcome = None;
+    let result = research.apply_project_with_source(write.command, source, |saved| {
+        source_outcome = Some(saved);
+    });
+
+    // A successful library save survives a failed project write.
+    let saved_source = source_outcome.is_some();
+    if let Some(saved) = source_outcome {
         let _ = replies.send(Reply::Saved(saved.record.paper.id.clone(), Ok(saved)));
+    }
+
+    let update = result.map_err(|error| ProjectWriteFailure {
+        error,
+        saved_source,
     })?;
     let name = update
         .projects
@@ -356,7 +375,10 @@ mod tests {
                     name: "Agent evaluations".into(),
                     papers: vec![id.clone()],
                 },
-                ensure_saved: Some(Box::new(paper)),
+                ensure_saved: Some(Box::new(super::super::projects::ProjectSourceSave {
+                    paper,
+                    position: ReadingPosition::default(),
+                })),
             }))
             .unwrap();
 

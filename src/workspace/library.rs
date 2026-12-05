@@ -596,7 +596,7 @@ impl Dashboard {
         self.submit_save(paper, position, SaveKind::Note);
     }
 
-    fn note_retry_position(&self, id: &PaperId) -> Option<ReadingPosition> {
+    pub(super) fn note_retry_position(&self, id: &PaperId) -> Option<ReadingPosition> {
         match self.write_errors.get(id) {
             Some(WriteError::NoteMembership(position)) => *position,
             _ => None,

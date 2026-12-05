@@ -9,13 +9,13 @@ use ratatui::{
 use ratatui_textarea::{CursorMove, TextArea};
 
 use crate::{
-    library::SavedPapers,
+    library::{ReadingPosition, SavedPapers},
     paper::{Paper, PaperId},
     projects::{ProjectCommand, ProjectId, Projects},
     theme,
 };
 
-use super::{ProjectWrite, list::Cursor};
+use super::{ProjectSourceSave, ProjectWrite, list::Cursor};
 
 const DIALOG_WIDTH: u16 = 80;
 const LIST_HEIGHT: u16 = 20;
@@ -90,6 +90,7 @@ enum Destination {
 struct Source {
     paper: Paper,
     already_saved: bool,
+    position: ReadingPosition,
 }
 
 impl Dialog {
@@ -123,14 +124,36 @@ impl Dialog {
         }))
     }
 
-    pub(super) fn destinations(paper: Paper, already_saved: bool) -> Self {
-        Self::Destinations(Box::new(Destinations {
+    pub(super) fn destinations(
+        paper: Paper,
+        already_saved: bool,
+        position: ReadingPosition,
+        projects: &Projects,
+    ) -> Self {
+        let mut picker = Box::new(Destinations {
             source: Source {
                 paper,
                 already_saved,
+                position,
             },
             cursor: Cursor::default(),
-        }))
+        });
+        let rows = picker.rows(projects);
+        picker.cursor.remember(&rows);
+
+        Self::Destinations(picker)
+    }
+
+    pub(super) fn mark_source_saved(&mut self) {
+        match self {
+            Self::Destinations(picker) => picker.source.already_saved = true,
+            Self::Name(form) => {
+                if let NameTarget::CreateAndAdd(picker) = &mut form.target {
+                    picker.source.already_saved = true;
+                }
+            }
+            _ => {}
+        }
     }
 
     pub(super) fn archive(id: ProjectId, name: &str) -> Self {
@@ -390,8 +413,13 @@ impl NameFocus {
 }
 
 impl Source {
-    fn ensure_saved(&self) -> Option<Box<Paper>> {
-        (!self.already_saved).then(|| Box::new(self.paper.clone()))
+    fn ensure_saved(&self) -> Option<Box<ProjectSourceSave>> {
+        (!self.already_saved).then(|| {
+            Box::new(ProjectSourceSave {
+                paper: self.paper.clone(),
+                position: self.position,
+            })
+        })
     }
 
     fn label(&self) -> &'static str {
@@ -457,10 +485,13 @@ impl Destinations {
     fn draw(&self, frame: &mut Frame, layout: Layout, projects: &Projects) {
         let [title, list] = separated_heading(layout.body);
         let source = format!("{}  {}", self.source.paper.id, self.source.paper.title);
+        let rows = self.rows(projects);
         frame.render_widget(Line::styled(source, theme::muted()), title);
-        self.cursor.draw(frame, list, &self.rows(projects), true);
+        self.cursor.draw(frame, list, &rows, true);
         draw_button(frame, layout.cancel, "Cancel", false);
-        draw_button(frame, layout.submit, "Select", true);
+        if self.cursor.selected(&rows).is_some() {
+            draw_button(frame, layout.submit, "Select", true);
+        }
     }
 }
 
@@ -513,8 +544,16 @@ impl AddPicker {
     fn key(&mut self, key: KeyEvent, saved: &SavedPapers, projects: &Projects) -> DialogAction {
         match key.code {
             KeyCode::Enter => return self.submit(),
-            KeyCode::Tab | KeyCode::BackTab => self.search_focused = !self.search_focused,
-            KeyCode::Up | KeyCode::Down if self.search_focused => self.search_focused = false,
+            KeyCode::Tab | KeyCode::BackTab => {
+                self.search_focused = !self.search_focused;
+                if !self.search_focused {
+                    self.cursor.remember(&self.rows(saved, projects));
+                }
+            }
+            KeyCode::Up | KeyCode::Down if self.search_focused => {
+                self.search_focused = false;
+                self.cursor.remember(&self.rows(saved, projects));
+            }
             _ if self.search_focused => {
                 edit_field(&mut self.search, key);
             }

@@ -36,7 +36,11 @@ impl<K> Default for Cursor<K> {
 
 impl<K: Clone + Eq> Cursor<K> {
     pub(super) fn selected<'a>(&self, rows: &'a [(K, String)]) -> Option<&'a K> {
-        rows.get(self.index_of(rows)).map(|(id, _)| id)
+        if let Some(selected) = &self.selected {
+            return rows.iter().find(|(id, _)| id == selected).map(|(id, _)| id);
+        }
+
+        rows.first().map(|(id, _)| id)
     }
 
     fn index_of(&self, rows: &[(K, String)]) -> usize {
@@ -55,6 +59,19 @@ impl<K: Clone + Eq> Cursor<K> {
     }
 
     pub(super) fn select_key(&mut self, key: KeyCode, rows: &[(K, String)]) {
+        if !matches!(
+            key,
+            KeyCode::Up
+                | KeyCode::Down
+                | KeyCode::Char('k' | 'j')
+                | KeyCode::PageUp
+                | KeyCode::PageDown
+                | KeyCode::Home
+                | KeyCode::End
+        ) {
+            return;
+        }
+
         let index = self.index_of(rows);
         let page = match key {
             KeyCode::PageUp => self.scroll.get_mut().page(index, false),
@@ -116,14 +133,14 @@ impl<K: Clone + Eq> Cursor<K> {
         }
 
         let heights = ListRows::single_lines(rows.len(), area.height);
-        let selected = self.index_of(rows);
-        let window = scroll.visible(&heights, Some(selected));
+        let selected = self.selected(rows);
+        let window = scroll.visible(&heights, Some(self.index_of(rows)));
         let body = heights.body(area);
         self.body.set(body);
         for (offset, index) in window.clone().enumerate() {
             let (id, label) = &rows[index];
             let row = Rect::new(body.x, body.y + offset as u16, body.width, 1);
-            let line = row_line(label, index == selected, focused);
+            let line = row_line(label, Some(id) == selected, focused);
             frame.buffer_mut().set_style(row, line.style);
             frame.render_widget(line, row);
             hits.push((row, id.clone()));

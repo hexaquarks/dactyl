@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tempfile::NamedTempFile;
 
-use crate::library::{Library, SaveOutcome, SavedPaper};
+use crate::library::{Library, ReadingPosition, SaveOutcome, SavedPaper};
 use crate::paper::{Paper, PaperId};
 use crate::projects::{ProjectCommand, ProjectId, ProjectMemberships, Projects};
 
@@ -132,12 +132,12 @@ impl ResearchStore {
     pub(super) fn apply_project_with_source(
         &self,
         command: ProjectCommand,
-        source: Option<Paper>,
+        source: Option<(Paper, ReadingPosition)>,
         on_saved: impl FnOnce(SaveOutcome),
     ) -> io::Result<ProjectUpdate> {
         let _lock = self.library.lock_writes()?;
         let mut state = self.read_and_recover()?;
-        let source_id = source.as_ref().map(|paper| &paper.id);
+        let source_id = source.as_ref().map(|(paper, _)| &paper.id);
         if source_id.is_some_and(|id| !command.saved_editions().contains(id)) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -155,8 +155,8 @@ impl ResearchStore {
 
         // Validate against the latest project state before saving unsaved source metadata.
         let id = state.projects.apply(command).map_err(io::Error::other)?;
-        if let Some(paper) = source {
-            on_saved(self.library.ensure_saved_locked(paper)?);
+        if let Some((paper, position)) = source {
+            on_saved(self.library.ensure_saved_locked(paper, position)?);
         }
         self.write_state(&state)?;
 

@@ -95,6 +95,7 @@ impl Workspace {
             self.sidebar
                 .restore(sidebar, &self.discovery.favorite_subjects());
         }
+        self.reindex_project_papers();
     }
 
     pub(super) fn show_discovery(&mut self) {

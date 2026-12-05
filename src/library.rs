@@ -195,8 +195,12 @@ impl Library {
     }
 
     /// Use this when a research-state transaction already holds the library write lock.
-    pub(crate) fn ensure_saved_locked(&self, paper: Paper) -> io::Result<SaveOutcome> {
-        self.save_record_locked(paper, ReadingPosition::default(), SaveMode::Ensure)
+    pub(crate) fn ensure_saved_locked(
+        &self,
+        paper: Paper,
+        position: ReadingPosition,
+    ) -> io::Result<SaveOutcome> {
+        self.save_record_locked(paper, position, SaveMode::Ensure)
     }
 
     fn save_record_locked(

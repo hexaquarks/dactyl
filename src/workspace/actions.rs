@@ -292,8 +292,8 @@ impl Workspace {
     }
 
     pub(super) fn available_actions(&self, paper: &Paper, source: Source) -> Vec<Command> {
-        let mut commands = self.predecessor_actions(paper, source);
-        if self.project_ui.is_loaded() {
+        let mut commands = self.library_and_queue_actions(paper, source);
+        if self.project_ui.can_add_to_project() {
             let saved = self.dashboard.saved().position(&paper.id).is_some();
             commands.push(Command::AddToProject { saved });
         }
@@ -301,7 +301,7 @@ impl Workspace {
         commands
     }
 
-    fn predecessor_actions(&self, paper: &Paper, source: Source) -> Vec<Command> {
+    fn library_and_queue_actions(&self, paper: &Paper, source: Source) -> Vec<Command> {
         let queue = &self.dashboard.queue;
         if matches!(source, Source::ReadingQueue) {
             let mut commands = Vec::new();
@@ -343,7 +343,25 @@ impl Workspace {
     pub(super) fn execute_action(&mut self, command: Command, target: Target) {
         match (command, target.source) {
             (Command::AddToProject { saved }, _) => {
-                self.project_ui.show_destinations(target.paper, saved)
+                let reader_position = self.reader.as_ref().and_then(|reader| {
+                    if reader.paper.id != target.paper.id || reader.document().is_none() {
+                        return None;
+                    }
+
+                    Some(
+                        self.graphics
+                            .borrow()
+                            .displayed_position()
+                            .unwrap_or(reader.position),
+                    )
+                });
+                let position = self
+                    .dashboard
+                    .note_retry_position(&target.paper.id)
+                    .or(reader_position)
+                    .unwrap_or_default();
+                self.project_ui
+                    .show_destinations(target.paper, saved, position);
             }
             (Command::SaveToLibrary, Source::Saved) => {}
             (Command::SaveToLibrary | Command::RetryLibraryMembership, _) => {

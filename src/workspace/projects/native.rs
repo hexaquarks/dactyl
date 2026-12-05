@@ -68,8 +68,13 @@ impl Workspace {
                 ProjectReply::Written(Ok((projects, feedback))) => {
                     self.project_ui.completed(projects, feedback);
                 }
-                ProjectReply::Written(Err(error)) => {
-                    self.project_ui.failed(error.to_string());
+                ProjectReply::Written(Err(failure)) => {
+                    let error = failure.error.to_string();
+                    if failure.saved_source {
+                        self.project_ui.add_failed_after_save(error);
+                    } else {
+                        self.project_ui.failed(error);
+                    }
                     self.dashboard.refresh();
                     self.refresh_projects();
                 }
@@ -81,7 +86,7 @@ impl Workspace {
         self.reindex_project_papers();
     }
 
-    fn reindex_project_papers(&mut self) {
+    pub(in crate::workspace) fn reindex_project_papers(&mut self) {
         let Destination::ProjectPapers(id) = self.destination else {
             return;
         };
