@@ -1515,10 +1515,10 @@ fn library_navigation_uses_equal_icon_space_for_sidebar_labels() {
     let buffer = terminal.backend().buffer();
 
     for (icon, label) in [
-        ("⌂", "Saved papers"),
-        ("⌕", "Browse arXiv"),
+        ("⚑", "Saved papers"),
+        ("▦", "Browse arXiv"),
         ("◇", "What's new"),
-        ("▸", "Following"),
+        ("▶", "Following"),
     ] {
         assert_eq!(ratatui::text::Span::raw(icon).width(), 1);
         let label_point = label_in(&workspace, screen, sidebar, label);
@@ -1583,7 +1583,7 @@ fn cross_listed_subjects_keep_names_and_click_targets_in_a_compact_library() {
 #[test]
 fn sidebar_group_headings_and_gaps_do_not_activate_destinations() {
     let profile = TestProfile::new();
-    for (width, height) in [(112, 24), (48, 18)] {
+    for (width, height) in [(112, 24), (48, 20)] {
         let mut workspace = saved_dashboard(&profile, &["Atlas"]);
         press(&mut workspace, KeyCode::Tab);
 
@@ -1597,21 +1597,21 @@ fn sidebar_group_headings_and_gaps_do_not_activate_destinations() {
 
         assert_eq!(saved.y, library.y + 2);
         assert_eq!(browse.y, discover.y + 2);
-        assert_eq!(inbox.y, browse.y + 1);
+        assert_eq!(inbox.y, browse.y + 2);
         assert!(discover.y > saved.y + 1);
         let menu = render_at(&workspace, width, height);
         assert!(!menu.contains("Following"), "{menu}");
 
-        for point in [
-            discover,
-            Position::new(browse.x, browse.y - 1),
-            Position::new(inbox.x, inbox.y + 1),
-        ] {
+        for point in [discover, Position::new(browse.x, browse.y - 1)] {
             click(&mut workspace, screen, point);
             assert_eq!(render_at(&workspace, width, height), menu);
         }
 
-        click(&mut workspace, screen, browse);
+        click(
+            &mut workspace,
+            screen,
+            Position::new(browse.x, browse.y + 1),
+        );
         assert!(render_at(&workspace, width, height).contains("Computer Science"));
     }
 }
@@ -1620,27 +1620,35 @@ fn sidebar_group_headings_and_gaps_do_not_activate_destinations() {
 fn short_sidebar_expansion_leaves_room_for_the_first_subject() {
     let profile = TestProfile::new();
     profile.star_subjects(&["astro-ph.GA"]);
-    for (width, height, first_subject) in [
-        (48, 14, "Astrophysics of Galaxies"),
-        (12, 14, "Astrophysics"),
-        (12, 15, "Astrophysics"),
-    ] {
+    for (width, height) in [(48, 14), (12, 14), (12, 15)] {
         let mut workspace = saved_dashboard(&profile, &["Atlas"]);
         press(&mut workspace, KeyCode::Tab);
 
         let screen = Rect::new(0, 0, width, height);
-        let categories = label_in(&workspace, screen, screen, "Following");
-        click(&mut workspace, screen, categories);
+        let (saved, collapsed, expanded, subject) = if width == 12 {
+            ("⚑", "▶", "▼", "└─")
+        } else {
+            ("Saved", "Following", "Following", "astro-ph.GA")
+        };
+        let following = label_in(&workspace, screen, screen, collapsed);
+        click(&mut workspace, screen, following);
 
-        let expanded = render_at(&workspace, width, screen.height);
-        assert!(expanded.contains("Saved"), "{expanded}");
-        assert!(expanded.contains("Following"), "{expanded}");
-        assert!(expanded.contains(first_subject), "{expanded}");
+        let visible = render_at(&workspace, width, screen.height);
+        assert!(visible.contains(saved), "{visible}");
+        assert!(visible.contains(expanded), "{visible}");
+        let first_subject = label_in(&workspace, screen, screen, subject);
+        click(&mut workspace, screen, first_subject);
+
+        let query = workspace.take_discovery_update().unwrap().query.unwrap();
+        assert_eq!(
+            query.parameters()[0],
+            ("search_query", "cat:astro-ph.GA".to_owned())
+        );
     }
 }
 
 #[test]
-fn short_library_keeps_all_destinations_reachable_with_single_line_entries() {
+fn short_library_scrolls_complete_destination_pairs() {
     let profile = TestProfile::new();
     profile.star_subjects(&["astro-ph.GA"]);
     let mut workspace = saved_dashboard(&profile, &["Atlas"]);
@@ -1648,12 +1656,21 @@ fn short_library_keeps_all_destinations_reachable_with_single_line_entries() {
     press(&mut workspace, KeyCode::Tab);
 
     let menu = render_at(&workspace, screen.width, screen.height);
-    assert!(menu.contains("Saved"), "{menu}");
-    assert!(menu.contains("Reading queue"), "{menu}");
-    assert!(menu.contains("Browse arXiv"), "{menu}");
+    assert!(menu.contains("Saved") && menu.contains("1 paper"), "{menu}");
 
-    press(&mut workspace, KeyCode::Down);
-    press(&mut workspace, KeyCode::Down);
+    press(&mut workspace, KeyCode::Char('j'));
+    let queue = render_at(&workspace, screen.width, screen.height);
+    assert!(
+        queue.contains("Reading queue") && queue.contains("0 to read"),
+        "{queue}"
+    );
+
+    press(&mut workspace, KeyCode::Char('j'));
+    let browse = render_at(&workspace, screen.width, screen.height);
+    assert!(
+        browse.contains("Browse arXiv") && browse.contains("Topics"),
+        "{browse}"
+    );
     press(&mut workspace, KeyCode::Enter);
     assert!(render_at(&workspace, screen.width, screen.height).contains("Computer Science"));
 
@@ -1669,7 +1686,7 @@ fn short_library_keeps_all_destinations_reachable_with_single_line_entries() {
     press(&mut workspace, KeyCode::Right);
     press(&mut workspace, KeyCode::Down);
     let expanded = render_at(&workspace, screen.width, screen.height);
-    assert!(expanded.contains("Astrophysics"), "{expanded}");
+    assert!(expanded.contains("astro-ph.GA"), "{expanded}");
 }
 
 #[test]
@@ -1699,7 +1716,7 @@ fn resized_sidebar_shows_the_complete_following_label() {
     let sidebar = Rect::new(0, 0, narrow_divider.x, screen.height - 1);
     let category = label_in(&workspace, screen, sidebar, "Following");
     click(&mut workspace, screen, category);
-    assert!(render_at(&workspace, screen.width, screen.height).contains("Astrophysics"));
+    assert!(render_at(&workspace, screen.width, screen.height).contains("Ast..."));
 }
 
 #[test]

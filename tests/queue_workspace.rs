@@ -93,6 +93,7 @@ fn queue_reopens_at_saved_position_and_restores_finish_through_undo() {
     assert!(view.contains("Page 9"));
     assert!(view.contains("Reading sequence"));
     assert!(view.contains("Compare the estimates"));
+    assert!(view.contains("1 to read"), "{view}");
     key(&mut workspace, KeyCode::Enter);
 
     wait(&mut workspace, "Page 9 /");
@@ -102,6 +103,7 @@ fn queue_reopens_at_saved_position_and_restores_finish_through_undo() {
     key(&mut workspace, KeyCode::Esc);
     let queue = wait(&mut workspace, "Continue reading");
     assert!(queue.contains("Reading sequence"));
+    assert!(queue.contains("0 to read"), "{queue}");
 
     let _ = workspace.handle_key(KeyEvent::new(KeyCode::Char('F'), KeyModifiers::SHIFT));
     wait(&mut workspace, "Browse saved papers");

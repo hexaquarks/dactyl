@@ -24,6 +24,7 @@ const SCREEN_WAIT: Duration = Duration::from_secs(5);
 const POLL_INTERVAL: Duration = Duration::from_millis(5);
 const WIDTH: u16 = 120;
 const HEIGHT: u16 = 30;
+const PROJECT_SIDEBAR_WIDTH: usize = 32;
 const LONG_PROJECT_PREFIX: &str = concat!(
     "Replication of inference budgets and evaluation protocols for autonomous research agents ",
     "in multilingual benchmark settings with incomplete evidence for"
@@ -51,8 +52,10 @@ fn create_add_unlink_archive_and_restore_keep_saved_paper_and_other_project() {
     app.press(KeyCode::Esc);
     app.create_project("Replication");
 
+    app.assert_sidebar_count("Agent evaluations", "0 papers");
     app.add_first_edition("Agent evaluations");
     app.add_first_edition("Replication");
+    app.assert_sidebar_count("Agent evaluations", "1 paper");
     app.click("Agent evaluations", 25);
     app.press(KeyCode::Enter);
     app.wait("Agent evaluations / Papers");
@@ -65,6 +68,8 @@ fn create_add_unlink_archive_and_restore_keep_saved_paper_and_other_project() {
     app.press(KeyCode::Tab);
     app.press(KeyCode::Enter);
     app.wait("No papers in this project");
+    app.assert_sidebar_count("Agent evaluations", "0 papers");
+    app.assert_sidebar_count("Replication", "1 paper");
 
     app.click("Replication", 0);
     app.wait("Replication / Papers");
@@ -752,11 +757,7 @@ fn returning_from_browse_reindexes_project_rows_after_a_new_save() {
     app.wait("Aardvark replication");
     app.actions();
     app.click("Save to library", 0);
-    app.wait_until("new Saved record", |screen| {
-        screen
-            .lines()
-            .any(|line| line.contains("Saved papers     2"))
-    });
+    app.assert_sidebar_count("Saved papers", "2 papers");
 
     app.press(KeyCode::Esc);
     let screen = app.render();
@@ -898,6 +899,13 @@ impl Fixture {
 
         let store = ResearchStore::new(library_dir.clone());
         seed(&store, &paper);
+        let workspace_settings = library_dir.join("workspace");
+        fs::create_dir_all(&workspace_settings).unwrap();
+        fs::write(
+            workspace_settings.join("pane-sizes.json"),
+            format!(r#"{{"sidebar":{PROJECT_SIDEBAR_WIDTH}}}"#),
+        )
+        .unwrap();
         let workspace = Workspace::with_profile(library_dir, pdf_dir).unwrap();
         let terminal = Terminal::new(TestBackend::new(WIDTH, HEIGHT)).unwrap();
 
@@ -972,6 +980,28 @@ impl Fixture {
 
     fn wait(&mut self, expected: &str) {
         self.wait_until(expected, |screen| screen.contains(expected));
+    }
+
+    fn assert_sidebar_count(&mut self, title: &str, count: &str) {
+        self.wait_until(count, |screen| {
+            let sidebar = screen
+                .lines()
+                .map(|row| row.chars().take(PROJECT_SIDEBAR_WIDTH).collect::<String>());
+            let mut rows = sidebar.peekable();
+            while let Some(row) = rows.next() {
+                if let Some((prefix, _)) = row.split_once(title)
+                    && let Some(subtitle) = rows.peek()
+                {
+                    let title_column = prefix.chars().count();
+                    let text: String = subtitle.chars().skip(title_column).collect();
+                    if text.trim_end() == count {
+                        return true;
+                    }
+                }
+            }
+
+            false
+        });
     }
 
     fn wait_until(&mut self, expected: &str, matches: impl Fn(&str) -> bool) {

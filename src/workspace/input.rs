@@ -393,6 +393,7 @@ impl Workspace {
     }
 
     pub fn cancel_pending_input(&mut self) {
+        self.sidebar.hover(None);
         self.prefix.cancel();
         self.pane_drag = None;
         self.graphics.get_mut().end_drag();
@@ -415,6 +416,12 @@ impl Workspace {
 
     /// Route mouse events through the topmost dialog before the workspace. Returns whether to redraw.
     pub fn handle_mouse(&mut self, mouse: MouseEvent, screen: Rect) -> bool {
+        if mouse.kind == MouseEventKind::Moved {
+            let sidebar_available = self.screen.get() == screen && !self.overlay_open();
+            let point = sidebar_available.then_some(Position::new(mouse.column, mouse.row));
+            return self.sidebar.hover(point);
+        }
+
         let prefix_was_armed = self.prefix.armed;
         self.prefix.cancel();
 

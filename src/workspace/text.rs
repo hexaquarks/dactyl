@@ -17,19 +17,22 @@ pub(super) fn wrapped_excerpt<'a>(
     if wrapped.len() > rows
         && let Some(last) = lines.last_mut()
     {
-        *last = with_ellipsis(last, width);
+        *last = with_suffix(last, width, "…");
     }
 
     lines
 }
 
 pub(super) fn truncate(text: &str, width: usize) -> String {
-    let span = Span::raw(text);
-    if span.width() <= width {
+    truncate_with_suffix(text, width, "…")
+}
+
+pub(super) fn truncate_with_suffix(text: &str, width: usize, suffix: &str) -> String {
+    if Span::raw(text).width() <= width {
         return text.to_owned();
     }
 
-    with_ellipsis(text, width)
+    with_suffix(text, width, suffix)
 }
 
 pub(super) fn trailing_excerpt(text: &str, width: usize) -> &str {
@@ -57,12 +60,17 @@ pub(super) fn trailing_excerpt(text: &str, width: usize) -> &str {
         .map_or(suffix, |(_, words)| words.trim_start())
 }
 
-fn with_ellipsis(text: &str, width: usize) -> String {
-    if width == 0 {
-        return String::new();
+fn with_suffix(text: &str, width: usize, suffix: &str) -> String {
+    let suffix_width = Span::raw(suffix).width();
+    if width < suffix_width {
+        return fitted_prefix(suffix, width);
     }
 
-    let mut remaining = width - 1;
+    let prefix = fitted_prefix(text, width - suffix_width);
+    format!("{}{suffix}", prefix.trim_end())
+}
+
+fn fitted_prefix(text: &str, mut remaining: usize) -> String {
     let mut shortened = String::new();
     for grapheme in Span::raw(text).styled_graphemes(Style::default()) {
         let columns = Span::raw(grapheme.symbol).width();
@@ -74,17 +82,24 @@ fn with_ellipsis(text: &str, width: usize) -> String {
         remaining -= columns;
     }
 
-    format!("{}…", shortened.trim_end())
+    shortened
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{trailing_excerpt, truncate, wrapped_excerpt};
+    use super::{trailing_excerpt, truncate, truncate_with_suffix, wrapped_excerpt};
 
     #[test]
     fn excerpts_use_the_last_available_column_for_the_ellipsis() {
         assert_eq!(wrapped_excerpt("abcdefghijk", 6, 1), ["abcde…"]);
         assert_eq!(truncate("銀河研究", 5), "銀河…");
+    }
+
+    #[test]
+    fn ascii_suffix_uses_terminal_columns_without_splitting_names() {
+        assert_eq!(truncate_with_suffix("銀河研究", 6, "..."), "銀...");
+        assert_eq!(truncate_with_suffix("銀河研究", 2, "..."), "..");
+        assert_eq!(truncate_with_suffix("銀河", 4, "..."), "銀河");
     }
 
     #[test]

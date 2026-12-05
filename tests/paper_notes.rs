@@ -19,6 +19,8 @@ use tokio::sync::oneshot;
 
 const PDF: &[u8] = include_bytes!("fixtures/physical-pages.pdf");
 const TIMEOUT: Duration = Duration::from_secs(5);
+const EXPANDED_TREE_AREA: Rect = Rect::new(0, 0, 120, 32);
+const NOTEBOOK_PROJECT: &str = "Agent audit";
 
 #[test]
 fn project_notebook_reopens_saved_markdown_and_keeps_paper_notes_separate() {
@@ -74,7 +76,7 @@ fn notebook_conflict_keeps_editor_focus_and_recovers_local_bytes() {
     let lock = fs::File::create(directory.join(".notebook.lock")).unwrap();
     lock.try_lock().unwrap();
     prefix(&mut workspace, 'r');
-    click_label(&mut workspace, "Saved papers");
+    click_label_at(&mut workspace, "Saved papers", EXPANDED_TREE_AREA);
     wait_for(&mut workspace, |workspace| {
         screen(workspace).contains("notebook is locked by another process")
     });
@@ -311,7 +313,7 @@ fn reopening_a_notebook_never_edits_an_old_snapshot_during_reload() {
     });
     press(&mut workspace, KeyCode::Char('e'));
     prefix(&mut workspace, 'r');
-    click_label(&mut workspace, "Saved papers");
+    click_label_at(&mut workspace, "Saved papers", EXPANDED_TREE_AREA);
 
     fs::write(&path, "External result").unwrap();
     open_notebook(&mut workspace);
@@ -1005,7 +1007,7 @@ impl Profile {
     fn create_notebook_project(&self) -> ProjectId {
         ResearchStore::new(self.library_dir())
             .apply_project(ProjectCommand::Create {
-                name: "Agent evaluations".into(),
+                name: NOTEBOOK_PROJECT.into(),
                 papers: Vec::new(),
             })
             .unwrap()
@@ -1021,15 +1023,19 @@ impl Profile {
 }
 
 fn open_notebook(workspace: &mut Workspace) {
-    if !screen(workspace)
-        .lines()
-        .any(|line| line.contains("  Notebook"))
+    let notebook_leaf = "└─ Notebook";
+    if !screen_at(
+        workspace,
+        EXPANDED_TREE_AREA.width,
+        EXPANDED_TREE_AREA.height,
+    )
+    .contains(notebook_leaf)
     {
-        click_label(workspace, "Agent evaluations");
+        click_label_at(workspace, NOTEBOOK_PROJECT, EXPANDED_TREE_AREA);
         prefix(workspace, 'r');
         press(workspace, KeyCode::Right);
     }
-    click_label(workspace, "  Notebook");
+    click_label_at(workspace, notebook_leaf, EXPANDED_TREE_AREA);
 }
 
 fn click_label(workspace: &mut Workspace, label: &str) {

@@ -9,7 +9,7 @@ use crossterm::{
     SynchronizedUpdate,
     event::{
         self, DisableBracketedPaste, DisableFocusChange, DisableMouseCapture, EnableBracketedPaste,
-        EnableFocusChange, EnableMouseCapture, Event,
+        EnableFocusChange, EnableMouseCapture, Event, MouseEventKind,
     },
     execute,
 };
@@ -23,6 +23,7 @@ use zeroize::Zeroize;
 const EVENT_POLL_INTERVAL: Duration = Duration::from_millis(50);
 const GRAPHICS_POLL_INTERVAL: Duration = Duration::from_millis(8);
 const ASSISTANT_REPLY_POLL_INTERVAL: Duration = Duration::from_millis(16);
+const MAX_MOUSE_MOVE_BATCH: usize = 32;
 
 fn main() -> io::Result<()> {
     let shutdown_requested = Arc::new(AtomicBool::new(false));
@@ -70,6 +71,7 @@ fn run_events(
     let mut bracketed_paste = false;
     let mut provider_paste_active = false;
     let mut discard_buffered_paste = false;
+    let mut pending_event = None;
 
     loop {
         if shutdown_requested.swap(false, Ordering::Relaxed) {
@@ -92,7 +94,7 @@ fn run_events(
 
         // Wait for one idle poll before revealing chat. A credential paste may span multiple reads.
         if provider_paste_ended || discard_buffered_paste {
-            discard_buffered_paste = event::poll(EVENT_POLL_INTERVAL)?;
+            discard_buffered_paste = pending_event.is_some() || event::poll(EVENT_POLL_INTERVAL)?;
         }
 
         if !discard_buffered_paste {
@@ -127,12 +129,12 @@ fn run_events(
                 continue;
             }
 
-            if !event::poll(poll_interval)? {
+            if pending_event.is_none() && !event::poll(poll_interval)? {
                 continue;
             }
         }
 
-        match event::read()? {
+        match read_input(&mut pending_event)? {
             Event::Key(key) => {
                 if workspace.handle_key(key).is_break() {
                     break;
@@ -159,6 +161,35 @@ fn run_events(
     }
 
     Ok(())
+}
+
+fn read_input(pending: &mut Option<Event>) -> io::Result<Event> {
+    let input = match pending.take() {
+        Some(input) => input,
+        None => event::read()?,
+    };
+    let Event::Mouse(mut mouse) = input else {
+        return Ok(input);
+    };
+    if mouse.kind != MouseEventKind::Moved {
+        return Ok(Event::Mouse(mouse));
+    }
+
+    // Keep only the latest position in a burst and leave clicks, drags and keys in order.
+    for _ in 1..MAX_MOUSE_MOVE_BATCH {
+        if !event::poll(Duration::ZERO)? {
+            break;
+        }
+        match event::read()? {
+            Event::Mouse(next) if next.kind == MouseEventKind::Moved => mouse = next,
+            next => {
+                *pending = Some(next);
+                break;
+            }
+        }
+    }
+
+    Ok(Event::Mouse(mouse))
 }
 
 fn update_bracketed_paste(

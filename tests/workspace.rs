@@ -87,9 +87,15 @@ fn three_rows_allow_switching_browse_sides_and_returning_with_the_tree() {
     let mut workspace = Workspace::default();
     let navigation = render(&workspace, COMPACT_COLUMNS, SHORT_ROWS);
     assert!(navigation.contains("Saved papers"), "{navigation}");
-    assert!(navigation.contains("Reading queue"), "{navigation}");
+    assert!(navigation.contains("0 papers"), "{navigation}");
 
     press(&mut workspace, KeyCode::Down);
+    let queue = render(&workspace, COMPACT_COLUMNS, SHORT_ROWS);
+    assert!(
+        queue.contains("Reading queue") && queue.contains("0 to read"),
+        "{queue}"
+    );
+
     press(&mut workspace, KeyCode::Down);
     press(&mut workspace, KeyCode::Enter);
     let categories = render(&workspace, COMPACT_COLUMNS, SHORT_ROWS);
@@ -106,7 +112,7 @@ fn three_rows_allow_switching_browse_sides_and_returning_with_the_tree() {
     assert_eq!(workspace.handle_key(prefix), ControlFlow::Continue(()));
     press(&mut workspace, KeyCode::Char('r'));
     let navigation = render(&workspace, COMPACT_COLUMNS, SHORT_ROWS);
-    assert!(navigation.contains("▏⌕  Browse arXiv"), "{navigation}");
+    assert!(navigation.contains("▏▦  Browse arXiv"), "{navigation}");
 
     press(&mut workspace, KeyCode::Home);
     let navigation = render(&workspace, COMPACT_COLUMNS, SHORT_ROWS);
@@ -155,10 +161,10 @@ fn tiny_terminal_still_shows_the_focused_pane() {
 
     let screen = render(&workspace, 12, 1);
 
-    assert!(screen.contains("Saved"), "{screen}");
+    assert!(screen.contains("Sa..."), "{screen}");
     press(&mut workspace, KeyCode::Down);
     press(&mut workspace, KeyCode::Down);
-    assert!(render(&workspace, 12, 1).contains("Browse"));
+    assert!(render(&workspace, 12, 1).contains("Br..."));
     let _ = render(&workspace, 1, 1);
 }
 
