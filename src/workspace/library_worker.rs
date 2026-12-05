@@ -10,9 +10,9 @@ use crate::pdf::PdfCache;
 use crate::projects::{ProjectCommand, Projects};
 
 use super::pane_sizes::{PaneSizeSave, PaneSizes};
+use super::projects::ProjectWrite;
 use super::queue_worker::{QueueJob, QueuePdfChecks, QueueReply};
 use super::research::{ResearchStore, SavedMemberships};
-use super::projects::ProjectWrite;
 
 pub(super) struct LibraryWorker {
     pub(super) pane_save: PaneSizeSave,

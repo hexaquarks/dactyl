@@ -300,11 +300,9 @@ impl Sidebar {
 
     fn entries(&self, favorites: &[&'static str]) -> Vec<Entry> {
         let mut entries = ROOTS.to_vec();
-        if favorites.is_empty() {
-            return entries;
+        if !favorites.is_empty() {
+            entries.push(Entry::Following);
         }
-
-        entries.push(Entry::Following);
         if self.following_open {
             entries.extend(
                 favorites

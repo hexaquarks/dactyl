@@ -26,12 +26,12 @@ use thumbnails::Thumbnails;
 
 use super::library_worker::{LibraryWorker, ProjectReply, Reply, Request};
 use super::pane_sizes::PaneSizes;
+use super::projects::ProjectWrite;
+use super::research::SavedMemberships;
 use super::{
     queue::QueueView,
     queue_worker::{QueueJob, QueueReply},
 };
-use super::projects::ProjectWrite;
-use super::research::SavedMemberships;
 
 pub(super) const TITLE: &str = "Saved papers";
 pub(super) const SAVED_STATUS: &str = "Saved";

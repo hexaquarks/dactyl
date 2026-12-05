@@ -266,7 +266,7 @@ fn browse_reopening_the_current_project_edition_preserves_its_project_origin() {
     let _ = app
         .workspace
         .handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL));
-    app.wait("Categories");
+    app.wait("Subjects");
     app.press(KeyCode::Char('/'));
     assert!(app.workspace.handle_paste("budget".into()));
     app.press(KeyCode::Enter);
@@ -282,7 +282,7 @@ fn browse_reopening_the_current_project_edition_preserves_its_project_origin() {
     app.press(KeyCode::Enter);
     app.wait("Page 9 / 9");
     app.press(KeyCode::Esc);
-    app.wait("Categories");
+    app.wait("Subjects");
     app.press(KeyCode::Esc);
     app.wait("Page 9 / 9");
     app.press(KeyCode::Esc);
@@ -353,7 +353,7 @@ fn unsaved_browse_selection_is_saved_only_when_project_add_is_confirmed() {
     let mut app = Fixture::new();
     app.wait("Budget Study");
     app.click("Browse arXiv", 0);
-    app.wait("Categories");
+    app.wait("Subjects");
     app.press(KeyCode::Char('/'));
     assert!(app.workspace.handle_paste("replication".into()));
     app.press(KeyCode::Enter);

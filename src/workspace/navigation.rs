@@ -318,13 +318,10 @@ impl Workspace {
                 self.focus_pane(Focus::Content);
             }
             Some(ReaderOrigin::Browse(mut origin)) => {
-                self.reader_origin = origin
-                    .reopened_reader
-                    .take()
-                    .map(|reader| match reader {
-                        ReopenedReader::ReadingQueue(id) => ReaderOrigin::ReadingQueue(id),
-                        ReopenedReader::ProjectPapers(id) => ReaderOrigin::ProjectPapers(id),
-                    });
+                self.reader_origin = origin.reopened_reader.take().map(|reader| match reader {
+                    ReopenedReader::ReadingQueue(id) => ReaderOrigin::ReadingQueue(id),
+                    ReopenedReader::ProjectPapers(id) => ReaderOrigin::ProjectPapers(id),
+                });
                 self.restore_browse(*origin);
             }
             Some(ReaderOrigin::ProjectPapers(id)) => {
