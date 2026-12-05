@@ -1,10 +1,11 @@
-use std::{collections::HashMap, io, path::Path};
+#[cfg(unix)]
+use std::os::unix::fs::MetadataExt;
+use std::{collections::HashMap, fs, io, path::Path, time::SystemTime};
 
 use time::OffsetDateTime;
 
 use crate::{
     library::{Library, ReadingPosition, SaveOutcome},
-    page_graphics::PdfRevision,
     paper::{Paper, PaperId},
     pdf::{PdfCache, validate_cached_pdf},
 };
@@ -53,14 +54,40 @@ pub(super) enum QueuePdfStatus {
     Unavailable,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct CachedPdfRevision {
+    bytes: u64,
+    modified: SystemTime,
+    #[cfg(unix)]
+    file_identity: (u64, u64),
+    #[cfg(unix)]
+    changed_at: (i64, i64),
+}
+
+impl CachedPdfRevision {
+    fn read(path: &Path) -> io::Result<Self> {
+        let metadata = fs::metadata(path)?;
+
+        Ok(Self {
+            bytes: metadata.len(),
+            modified: metadata.modified()?,
+            // Replacements can preserve size and mtime. Change time also guards inode reuse.
+            #[cfg(unix)]
+            file_identity: (metadata.dev(), metadata.ino()),
+            #[cfg(unix)]
+            changed_at: (metadata.ctime(), metadata.ctime_nsec()),
+        })
+    }
+}
+
 #[derive(Default)]
 pub(super) struct QueuePdfChecks {
-    by_edition: HashMap<PaperId, (PdfRevision, QueuePdfStatus)>,
+    by_edition: HashMap<PaperId, (CachedPdfRevision, QueuePdfStatus)>,
 }
 
 impl QueuePdfChecks {
     fn status(&mut self, id: &PaperId, path: &Path) -> QueuePdfStatus {
-        let revision = match PdfRevision::read(path) {
+        let revision = match CachedPdfRevision::read(path) {
             Ok(revision) => revision,
             Err(error) => {
                 self.by_edition.remove(id);
@@ -83,12 +110,16 @@ impl QueuePdfChecks {
             QueuePdfStatus::Unavailable
         };
         // An atomic replacement can race with Poppler. Only report the revision it checked.
-        if PdfRevision::read(path).ok() != Some(revision) {
+        if CachedPdfRevision::read(path).ok() != Some(revision) {
             self.by_edition.remove(id);
             return QueuePdfStatus::Unavailable;
         }
 
-        self.by_edition.insert(id.clone(), (revision, status));
+        // Without file identity, validate again on the next queue worker request.
+        if cfg!(unix) {
+            self.by_edition.insert(id.clone(), (revision, status));
+        }
+
         status
     }
 }
@@ -225,9 +256,47 @@ fn paper_details(
 
 #[cfg(test)]
 mod tests {
-    use std::{fs, num::NonZeroU32};
+    use std::num::NonZeroU32;
 
     use super::*;
+
+    #[test]
+    fn cached_pdf_status_revalidates_same_size_and_timestamp_replacements() {
+        let profile = tempfile::tempdir().unwrap();
+        let path = profile.path().join("paper.pdf");
+        let id = PaperId::new("2601.12345", NonZeroU32::MIN);
+        let valid = include_bytes!("../../tests/fixtures/physical-pages.pdf").as_slice();
+        let header = b"%PDF-1.7\n";
+        let mut corrupt = vec![b' '; valid.len()];
+        corrupt[..header.len()].copy_from_slice(header);
+
+        let transitions = [
+            (valid, QueuePdfStatus::Ready, corrupt.as_slice()),
+            (corrupt.as_slice(), QueuePdfStatus::Unavailable, valid),
+        ];
+        let results = transitions.map(|(original, initial_status, replacement)| {
+            fs::write(&path, original).unwrap();
+            let before = fs::metadata(&path).unwrap();
+            let modified = before.modified().unwrap();
+            let mut checks = QueuePdfChecks::default();
+            assert_eq!(checks.status(&id, &path), initial_status);
+
+            let staged = tempfile::NamedTempFile::new_in(profile.path()).unwrap();
+            fs::write(staged.path(), replacement).unwrap();
+            staged.as_file().set_modified(modified).unwrap();
+            staged.persist(&path).unwrap();
+            let after = fs::metadata(&path).unwrap();
+            assert_eq!(after.len(), before.len());
+            assert_eq!(after.modified().unwrap(), modified);
+
+            checks.status(&id, &path)
+        });
+
+        assert_eq!(
+            results,
+            [QueuePdfStatus::Unavailable, QueuePdfStatus::Ready]
+        );
+    }
 
     #[test]
     fn queue_refresh_reports_a_corrupt_pdf_and_detects_a_replacement() {
