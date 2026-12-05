@@ -475,7 +475,10 @@ fn reopening_the_evidence_edition_through_browse_preserves_each_back_stop() {
     wait_for_text(&mut workspace, "Attach this page");
 
     open_browse_result(&mut workspace, &fixture.b);
-    wait_for_text(&mut workspace, "Attach this page");
+    let frame = wait_for_text(&mut workspace, "Attach this page");
+    let footer = frame.lines().last().unwrap();
+    assert!(footer.contains("Cancel"));
+    assert!(!footer.contains("Esc"), "{footer}");
     key(&mut workspace, KeyCode::Esc);
     assert!(!wait_for_text(&mut workspace, "Subjects").contains("Attach this page"));
     key(&mut workspace, KeyCode::Esc);

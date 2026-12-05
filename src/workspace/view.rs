@@ -14,6 +14,7 @@ use super::{
     actions::{Command, Source},
     discovery,
     keybindings::Prefix,
+    navigation::ReaderOrigin,
     pane_navigation::{MIN_CHAT_HEIGHT, MIN_CHAT_WIDTH, MIN_PANE_WIDTH, clamp_split_size},
     paper_side,
     text::trailing_excerpt,
@@ -792,7 +793,12 @@ fn status_message(
             if ready {
                 message.add_action(StatusCommand::AttachEvidence, "a", ATTACH);
             }
-            message.add_action(cancel, "Esc", CANCEL);
+            // Escape returns to the inner Browse route before leaving the evidence chooser.
+            if matches!(workspace.reader_origin, Some(ReaderOrigin::Browse(_))) {
+                message.add_link(cancel, CANCEL);
+            } else {
+                message.add_action(cancel, "Esc", CANCEL);
+            }
         }
 
         return message;
