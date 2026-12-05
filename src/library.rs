@@ -111,6 +111,18 @@ pub struct Library {
     directory: PathBuf,
 }
 
+pub(crate) struct LibraryWriteLock {
+    file: fs::File,
+}
+
+impl Drop for LibraryWriteLock {
+    fn drop(&mut self) {
+        // A child starting concurrently can retain the descriptor until exec.
+        // Release the lock when the transaction ends even if that copy is still open.
+        let _ = self.file.unlock();
+    }
+}
+
 pub(crate) struct SaveOutcome {
     pub record: SavedPaper,
     /// Whether this write created the versioned record under the library lock.
@@ -313,16 +325,16 @@ impl Library {
         Ok(self.directory.join(filename))
     }
 
-    pub(crate) fn lock_writes(&self) -> io::Result<fs::File> {
+    pub(crate) fn lock_writes(&self) -> io::Result<LibraryWriteLock> {
         let lock = self.open_write_lock()?;
 
         // Atomic replacements keep readers safe. This lock also protects a writer's read and merge.
         lock.lock()?;
 
-        Ok(lock)
+        Ok(LibraryWriteLock { file: lock })
     }
 
-    pub(crate) fn try_lock_writes(&self) -> io::Result<fs::File> {
+    pub(crate) fn try_lock_writes(&self) -> io::Result<LibraryWriteLock> {
         let lock = self.open_write_lock()?;
         lock.try_lock().map_err(|error| match error {
             fs::TryLockError::WouldBlock => {
@@ -331,7 +343,7 @@ impl Library {
             fs::TryLockError::Error(error) => error,
         })?;
 
-        Ok(lock)
+        Ok(LibraryWriteLock { file: lock })
     }
 
     fn open_write_lock(&self) -> io::Result<fs::File> {
@@ -377,4 +389,43 @@ fn read_record(path: &Path) -> io::Result<SavedPaper> {
     }
 
     Ok(record)
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn blocking_write_lock_releases_with_an_inherited_descriptor_open() {
+        assert_write_lock_releases(Library::lock_writes);
+    }
+
+    #[test]
+    fn nonblocking_write_lock_releases_with_an_inherited_descriptor_open() {
+        assert_write_lock_releases(Library::try_lock_writes);
+    }
+
+    fn assert_write_lock_releases(acquire: fn(&Library) -> io::Result<LibraryWriteLock>) {
+        let profile = tempfile::tempdir().unwrap();
+        let library_path = profile.path().join("library");
+        let owner = Library::new(library_path.clone());
+        let contender = Library::new(library_path);
+
+        let lock = acquire(&owner).unwrap();
+        // A child paused before exec shares the same open file description.
+        let inherited_descriptor = lock.file.try_clone().unwrap();
+
+        let busy = contender
+            .try_lock_writes()
+            .err()
+            .expect("owner holds the lock");
+        assert_eq!(busy.kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(busy.to_string(), "Library is busy. Try again.");
+
+        drop(lock);
+        let _next_lock = contender
+            .try_lock_writes()
+            .expect("the owner finished while the inherited descriptor is still open");
+        drop(inherited_descriptor);
+    }
 }

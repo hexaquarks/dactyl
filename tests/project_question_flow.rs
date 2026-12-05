@@ -440,7 +440,7 @@ fn changing_a_conflicting_staged_project_name_keeps_the_question_and_origin() {
     key(&mut workspace, KeyCode::Tab);
     key(&mut workspace, KeyCode::Enter);
     let deadline = Instant::now() + CASE_TIMEOUT;
-    while draw(&workspace, WIDE).contains("Save question") {
+    while draw(&workspace, WIDE).contains("Capture project question") {
         assert!(
             Instant::now() < deadline,
             "The revised capture did not finish"
@@ -737,6 +737,7 @@ fn compact_evidence_chooser_attaches_the_displayed_page_and_returns_to_detail() 
     ));
     key(&mut workspace, KeyCode::Enter);
     fixture.wait_for_question(&mut workspace, |question| question.evidence().len() == 1);
+    wait_for_text(&mut workspace, &format!("{PROJECT} / Question"));
 
     let state = fixture.store.load_projects().unwrap();
     let question = &state.get(fixture.project).unwrap().questions()[0];
