@@ -154,6 +154,66 @@ fn compact_saved_names_the_destination_and_keeps_actions_clickable() {
 }
 
 #[test]
+fn compact_saved_shows_what_distinguishes_long_project_names() {
+    let mut app = Fixture::new();
+    app.wait("Budget Study");
+    app.click("Budget Study", 25);
+    app.terminal.backend_mut().resize(55, 13);
+
+    let prefix = concat!(
+        "Replication of inference budgets and evaluation protocols for autonomous research agents ",
+        "in multilingual benchmark settings with incomplete evidence for"
+    );
+    for cohort in ["North cohort", "South cohort"] {
+        let name = format!("{prefix} {cohort}");
+        app.open_create_and_add(&name);
+        app.press(KeyCode::Enter);
+        app.wait_until(cohort, |screen| {
+            screen.contains("Added to Replication") && screen.contains(cohort)
+        });
+
+        let screen = app.screen();
+        assert!(screen.contains("Added to Replication"), "{screen}");
+        assert!(screen.contains("2611.34934v1"), "{screen}");
+        let footer = screen.lines().last().unwrap();
+        assert!(
+            footer.contains("Actions") && footer.contains("Open"),
+            "{screen}"
+        );
+    }
+
+    app.click("Actions", 0);
+    app.wait("Add to project");
+    app.press(KeyCode::Esc);
+    app.click("Open", 0);
+    app.wait("Page 9 / 9");
+}
+
+#[test]
+fn compact_saved_marks_omitted_feedback_while_keeping_the_destination_tail() {
+    let mut app = Fixture::new();
+    app.wait("Budget Study");
+    app.click("Budget Study", 25);
+    app.terminal.backend_mut().resize(55, 13);
+
+    let middle = "repeated evaluations of the rollout with multiple groups ".repeat(15);
+    app.open_create_and_add(&format!("Replication {middle}Nordic cohort"));
+    app.press(KeyCode::Enter);
+    app.wait_until("success with the destination tail", |screen| {
+        screen.contains("Added to Replication") && screen.contains("Nordic cohort")
+    });
+
+    let screen = app.screen();
+    let first_feedback_row = screen.lines().find(|row| row.contains("Added to")).unwrap();
+    assert!(first_feedback_row.contains('…'), "{screen}");
+    assert!(screen.contains("2611.34934v1"), "{screen}");
+    assert!(
+        screen.lines().last().unwrap().contains("Actions"),
+        "{screen}"
+    );
+}
+
+#[test]
 fn held_library_lock_leaves_create_and_add_retryable_and_safe_to_cancel() {
     let mut app = Fixture::new();
     app.wait("Budget Study");
@@ -841,8 +901,7 @@ impl Fixture {
     fn open_create_and_add(&mut self, name: &str) {
         self.actions();
         self.click("Add to project", 0);
-        self.wait("New project");
-        self.press(KeyCode::Enter);
+        self.click("New project", 0);
         self.wait("Project name");
         assert!(self.workspace.handle_paste(name.into()));
     }

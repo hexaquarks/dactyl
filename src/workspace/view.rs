@@ -24,6 +24,8 @@ const SIDEBAR_WIDTH: u16 = 24;
 const CHAT_PERCENT: u16 = 38;
 const UPPER_PERCENT: u16 = 55;
 const STATUS_HEIGHT: u16 = 1;
+// Two borders, the Saved heading, and one row for the selected edition.
+const MIN_SAVED_HEIGHT_WITH_FEEDBACK: u16 = 4;
 
 #[derive(Default)]
 pub(super) struct WorkspaceLayout {
@@ -34,8 +36,13 @@ pub(super) struct WorkspaceLayout {
     browse_note_retry: Rect,
     saved_queue_feedback: Rect,
     saved_queue_open: Rect,
-    saved_project_feedback: Rect,
+    saved_project_feedback: Option<SavedProjectFeedback>,
     status: Rect,
+}
+
+struct SavedProjectFeedback {
+    area: Rect,
+    paragraph: Paragraph<'static>,
 }
 
 impl Workspace {
@@ -237,19 +244,38 @@ impl WorkspaceLayout {
 
     fn reserve_saved_project_feedback(&mut self, feedback: &str) {
         let width = self.paper.width.saturating_sub(1);
-        if width == 0 {
+        let available_rows = usize::from(
+            self.paper
+                .height
+                .saturating_sub(MIN_SAVED_HEIGHT_WITH_FEEDBACK),
+        );
+        if width <= 1 || available_rows == 0 {
             return;
         }
 
-        let height = super::notes::feedback_rows(feedback, width);
-        // Keep the Saved heading and selected row above the feedback.
-        if self.paper.height <= height + 2 {
-            return;
+        // Leave one column for the omission marker if the full destination cannot fit.
+        let mut rows = textwrap::wrap(feedback, usize::from(width - 1));
+        let omitted = rows.len().saturating_sub(available_rows);
+        if omitted > 0 {
+            if available_rows == 1 {
+                rows.drain(..omitted);
+                rows[0] = format!("…{}", rows[0]).into();
+            } else {
+                rows.drain(1..=omitted);
+                rows[0] = format!("{}…", rows[0]).into();
+            }
         }
 
+        let height = rows.len() as u16;
+        let lines: Vec<_> = rows
+            .into_iter()
+            .map(|row| Line::raw(row.into_owned()))
+            .collect();
         self.paper.height -= height;
-        self.saved_project_feedback =
-            Rect::new(self.paper.x + 1, self.paper.bottom(), width, height);
+        self.saved_project_feedback = Some(SavedProjectFeedback {
+            area: Rect::new(self.paper.x + 1, self.paper.bottom(), width, height),
+            paragraph: Paragraph::new(lines).style(theme::muted().bg(theme::ELEVATED)),
+        });
     }
 
     pub(super) fn pane(&self, focus: Focus) -> Rect {
@@ -320,15 +346,8 @@ pub(super) fn draw(frame: &mut Frame, workspace: &Workspace) {
         draw_right_pane(frame, &layout, workspace);
     }
     draw_saved_queue_feedback(frame, &layout, workspace);
-    if !layout.saved_project_feedback.is_empty()
-        && let Some(feedback) = saved_project_feedback(workspace)
-    {
-        frame.render_widget(
-            Paragraph::new(feedback)
-                .style(theme::muted().bg(theme::ELEVATED))
-                .wrap(Wrap { trim: true }),
-            layout.saved_project_feedback,
-        );
+    if let Some(feedback) = &layout.saved_project_feedback {
+        frame.render_widget(&feedback.paragraph, feedback.area);
     }
     draw_status_bar(frame, &layout, workspace);
 
@@ -861,7 +880,7 @@ fn status_message(
         message.show_error(error);
     } else if !retry && workspace.dashboard.pane_save_failed {
         message.show_error("Could not save pane sizes".into());
-    } else if layout.saved_project_feedback.is_empty() {
+    } else if layout.saved_project_feedback.is_none() {
         append_project_feedback(workspace, width_with_help, &mut message);
     }
 
