@@ -27,7 +27,7 @@ use crate::{
 use super::{
     Discovery, Input, Pane, Results,
     form::{FormLayout, SUBJECT_SCROLLBAR_COLUMNS, draw_rule},
-    mouse::{HitAreas, Panel},
+    mouse::{ChoiceHit, HitAreas, Panel},
     preview::Status,
     tree::CategoryList,
 };
@@ -304,7 +304,7 @@ fn draw_tree(
                 let gap = u16::from(next_starts_group && area.height > 1);
                 let selected = active && tree.cursor == Some(index);
                 let lines = tree_item(discovery, index, filter, area, gap, selected);
-                Choice::new(index, ListItem::new(lines), gap)
+                Choice::new(index, lines, gap)
             })
             .collect()
     };
@@ -318,9 +318,17 @@ fn draw_tree(
         &mut hits.categories,
         active,
     );
-    for &(row, index) in &hits.categories.choices {
+    for hit in &hits.categories.choices {
+        let ChoiceHit {
+            area: row,
+            index,
+            first_line_visible,
+        } = *hit;
         let column = category_indent(discovery, index) as u16;
-        if tree.node(index).kind == Kind::Subject && column + STAR_TARGET_COLUMNS <= row.width {
+        if first_line_visible
+            && tree.node(index).kind == Kind::Subject
+            && column + STAR_TARGET_COLUMNS <= row.width
+        {
             let star = Rect::new(row.x + column, row.y, STAR_TARGET_COLUMNS, 1);
             hits.stars.push((star, index));
         }
@@ -1203,13 +1211,13 @@ fn draw_paper_details(frame: &mut Frame, area: Rect, paper: &Paper) -> [Rect; 2]
 
 struct Choice<'a> {
     index: usize,
-    item: ListItem<'a>,
+    lines: Vec<Line<'a>>,
     gap: u16,
 }
 
 impl<'a> Choice<'a> {
-    fn new(index: usize, item: ListItem<'a>, gap: u16) -> Self {
-        Self { index, item, gap }
+    fn new(index: usize, lines: Vec<Line<'a>>, gap: u16) -> Self {
+        Self { index, lines, gap }
     }
 }
 
@@ -1263,22 +1271,44 @@ fn draw_choices<'a>(
         .items
         .extend(choices_at_width.iter().map(|choice| choice.index));
 
-    // The widget and pointer targets use the same complete records.
-    let mut y = body.y;
+    // Slice the lines before handing them to Ratatui so its record-based list
+    // and the mouse targets agree when the viewport cuts through a record.
     let mut gaps = Vec::new();
     let items = choices_at_width
         .into_iter()
+        .enumerate()
         .skip(visible.start)
         .take(visible.len())
-        .map(|choice| {
-            let height = choice.item.height() as u16;
-            let hit = Rect::new(body.x, y, body.width, height - choice.gap);
-            panel.choices.push((hit, choice.index));
-            if choice.gap > 0 {
-                gaps.push(Rect::new(body.x, hit.bottom(), body.width, choice.gap));
+        .map(|(index, choice)| {
+            let (area, lines) = panel.scroll.clip_record(&rows, body, visible.start, index);
+            let gap_start = choice.lines.len().saturating_sub(usize::from(choice.gap));
+            let content_height = gap_start.min(lines.end).saturating_sub(lines.start) as u16;
+            if content_height > 0 {
+                panel.choices.push(ChoiceHit {
+                    area: Rect {
+                        height: content_height,
+                        ..area
+                    },
+                    index: choice.index,
+                    first_line_visible: lines.start == 0,
+                });
             }
-            y += height;
-            choice.item
+            if content_height < area.height {
+                gaps.push(Rect::new(
+                    area.x,
+                    area.y + content_height,
+                    area.width,
+                    area.height - content_height,
+                ));
+            }
+            ListItem::new(
+                choice
+                    .lines
+                    .into_iter()
+                    .skip(lines.start)
+                    .take(lines.len())
+                    .collect::<Vec<_>>(),
+            )
         });
     frame.render_stateful_widget(list.items(items), body, &mut state);
 
@@ -1290,7 +1320,7 @@ fn draw_choices<'a>(
 }
 
 fn choice_rows(choices: &[Choice<'_>], height: u16) -> ListRows {
-    ListRows::new(choices.iter().map(|choice| choice.item.height()), height)
+    ListRows::new(choices.iter().map(|choice| choice.lines.len()), height).with_clipped_records()
 }
 
 fn paper_item(
@@ -1299,7 +1329,7 @@ fn paper_item(
     gap: u16,
     title_limit: usize,
     active: bool,
-) -> ListItem<'static> {
+) -> Vec<Line<'static>> {
     let width = usize::from(area.width).saturating_sub(PAPER_CURSOR_WIDTH);
     let available_rows = usize::from(area.height);
     let metadata_rows = usize::from(available_rows >= 2);
@@ -1324,7 +1354,7 @@ fn paper_item(
         lines.push(Line::default());
     }
 
-    ListItem::new(lines)
+    lines
 }
 
 fn paper_metadata(paper: &Paper, width: usize) -> Line<'static> {

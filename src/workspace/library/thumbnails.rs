@@ -2,6 +2,7 @@ use std::{
     collections::HashSet,
     io,
     num::{NonZeroU32, NonZeroUsize},
+    ops::Range,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -78,8 +79,14 @@ impl Thumbnails {
         self.visible.clear();
     }
 
-    pub(super) fn draw(&mut self, frame: &mut Frame, bounds: Rect, id: &PaperId) -> Status {
-        self.draw_thumbnail(frame, bounds, id, false)
+    pub(super) fn draw(
+        &mut self,
+        frame: &mut Frame,
+        bounds: Rect,
+        rows: Range<u16>,
+        id: &PaperId,
+    ) -> Status {
+        self.draw_thumbnail(frame, bounds, id, rows, false)
     }
 
     pub(in crate::workspace) fn has_stored(&self, id: &PaperId) -> bool {
@@ -100,7 +107,7 @@ impl Thumbnails {
         bounds: Rect,
         id: &PaperId,
     ) {
-        self.draw_thumbnail(frame, bounds, id, true);
+        self.draw_thumbnail(frame, bounds, id, 0..bounds.height, true);
     }
 
     fn draw_thumbnail(
@@ -108,6 +115,7 @@ impl Thumbnails {
         frame: &mut Frame,
         bounds: Rect,
         id: &PaperId,
+        rows: Range<u16>,
         stored_only: bool,
     ) -> Status {
         let Some(pdfs) = &self.pdfs else {
@@ -139,7 +147,7 @@ impl Thumbnails {
         self.visible.push(key.clone());
 
         if let Some(thumbnail) = self.cache.get_mut(&key) {
-            thumbnail.draw(frame, bounds);
+            thumbnail.draw_rows(frame, bounds, rows);
             Status::Ready
         } else if self.unavailable.contains(&key) {
             Status::Unavailable

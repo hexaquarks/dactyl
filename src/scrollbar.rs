@@ -12,12 +12,13 @@ use crate::theme;
 // Herdr's Catppuccin Mocha overlay0. Dactyl already uses overlay1 for muted text.
 const OVERLAY: Color = Color::Rgb(108, 112, 134);
 
-/// Terminal row positions for a list that keeps complete records in view.
+/// Terminal row positions for list records, including their spacing.
 pub(crate) struct ListRows {
     starts: Vec<usize>,
     height: usize,
     trailing_gap: usize,
     last_start: usize,
+    clip_records: bool,
 }
 
 impl ListRows {
@@ -48,7 +49,14 @@ impl ListRows {
             height,
             trailing_gap,
             last_start,
+            clip_records: false,
         }
+    }
+
+    /// Text renderers can expose partially visible records during wheel scrolling.
+    pub(crate) fn with_clipped_records(mut self) -> Self {
+        self.clip_records = true;
+        self
     }
 
     pub(crate) fn single_lines(count: usize, height: u16) -> Self {
@@ -63,7 +71,11 @@ impl ListRows {
     }
 
     fn has_track(&self, area: Rect) -> bool {
-        area.width > 1 && self.height > 0 && self.total() > self.height
+        area.width > 1 && self.overflows()
+    }
+
+    fn overflows(&self) -> bool {
+        self.height > 0 && self.total() > self.height
     }
 
     fn total(&self) -> usize {
@@ -97,6 +109,23 @@ impl ListRows {
     fn end_from(&self, start: usize) -> usize {
         let bottom = self.starts[start] + self.height + self.trailing_gap;
         self.starts.partition_point(|&row| row <= bottom) - 1
+    }
+
+    fn last_top(&self) -> usize {
+        self.total().saturating_sub(self.height)
+    }
+
+    fn record_at(&self, row: usize) -> usize {
+        self.starts
+            .partition_point(|&start| start <= row)
+            .saturating_sub(1)
+    }
+
+    fn clipped_window(&self, top: usize) -> Range<usize> {
+        let start = self.record_at(top);
+        let bottom = (top + self.height).min(self.total());
+        let end = self.starts.partition_point(|&row| row < bottom);
+        start..end.max(start)
     }
 
     fn page_from(&self, index: usize, forward: bool) -> usize {
@@ -137,7 +166,7 @@ struct Scrollbar {
 
 impl Scrollbar {
     fn new(area: Rect, rows: ListRows, start: usize) -> Option<Self> {
-        if !rows.has_track(area) {
+        if area.is_empty() || !rows.overflows() {
             return None;
         }
 
@@ -150,6 +179,14 @@ impl Scrollbar {
         let thumb = thumb_start..thumb_start + length as u16;
 
         Some(Self { track, thumb, rows })
+    }
+
+    fn position_thumb(&mut self, top: usize) {
+        let length = self.thumb.len();
+        let travel = usize::from(self.track.height) - length;
+        let offset = scaled(top, travel, self.rows.last_top()) as u16;
+        let start = self.track.y + offset;
+        self.thumb = start..start + length as u16;
     }
 
     fn draw(&self, frame: &mut Frame, focused: bool) {
@@ -184,16 +221,36 @@ impl Scrollbar {
             return self.rows.window(start, None);
         }
 
-        let row = row.clamp(self.track.y, self.track.bottom() - 1);
-        let offset = row - self.track.y;
-        // A resize can shorten the thumb during a drag.
-        let anchor = grab.map_or(length / 2, |offset| offset.min(length - 1));
-        let top = offset.saturating_sub(anchor).min(travel);
+        let top = self.thumb_at(row, grab);
         let start = self
             .rows
             .nearest_start(usize::from(top), usize::from(travel));
 
         self.rows.window(start, None)
+    }
+
+    fn clipped_top_at(&self, row: u16, grab: Option<u16>) -> usize {
+        let travel = self.track.height - self.thumb.len() as u16;
+        if travel == 0 {
+            return if row > self.track.y {
+                self.rows.last_top()
+            } else {
+                0
+            };
+        }
+
+        let thumb = usize::from(self.thumb_at(row, grab));
+        scaled(thumb, self.rows.last_top(), usize::from(travel))
+    }
+
+    fn thumb_at(&self, row: u16, grab: Option<u16>) -> u16 {
+        let length = self.thumb.len() as u16;
+        let travel = self.track.height - length;
+        let row = row.clamp(self.track.y, self.track.bottom() - 1);
+        let offset = row - self.track.y;
+        // A resize can shorten the thumb during a drag.
+        let anchor = grab.map_or(length / 2, |offset| offset.min(length - 1));
+        offset.saturating_sub(anchor).min(travel)
     }
 }
 
@@ -208,13 +265,25 @@ fn scaled(value: usize, scale: usize, total: usize) -> usize {
 #[derive(Default)]
 pub(crate) struct ListScroll {
     start: usize,
+    skipped_lines: usize,
+    detached: bool,
+    area: Rect,
     bar: Option<Scrollbar>,
     grab: Option<Grab>,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct ListPosition {
+    pub(crate) record: usize,
+    skipped_lines: usize,
+    detached: bool,
 }
 
 struct Grab {
     offset: u16,
     last_row: u16,
+    initial_row: u16,
+    initial_top: usize,
 }
 
 pub(crate) enum Scroll {
@@ -227,18 +296,120 @@ impl ListScroll {
         self.start
     }
 
-    pub(crate) fn at(start: usize) -> Self {
+    pub(crate) fn position(&self) -> ListPosition {
+        ListPosition {
+            record: self.start,
+            skipped_lines: self.skipped_lines,
+            detached: self.detached,
+        }
+    }
+
+    pub(crate) fn at(position: ListPosition) -> Self {
         Self {
-            start,
+            start: position.record,
+            skipped_lines: position.skipped_lines,
+            detached: position.detached,
             ..Self::default()
         }
     }
 
     pub(crate) fn visible(&self, rows: &ListRows, selected: Option<usize>) -> Range<usize> {
+        if self.detached {
+            if rows.clip_records && rows.overflows() {
+                return rows.clipped_window(self.clipped_top(rows));
+            }
+            return rows.window(self.start, None);
+        }
+
         rows.window(self.start, selected)
     }
 
+    fn clipped_top(&self, rows: &ListRows) -> usize {
+        let start = self.start.min(rows.starts.len().saturating_sub(2));
+        let record_height = rows.starts[start + 1] - rows.starts[start];
+        let skipped = self.skipped_lines.min(record_height.saturating_sub(1));
+        (rows.starts[start] + skipped).min(rows.last_top())
+    }
+
+    /// Return the visible rectangle and the local line range for a displayed record.
+    pub(crate) fn clip_record(
+        &self,
+        rows: &ListRows,
+        body: Rect,
+        first: usize,
+        index: usize,
+    ) -> (Rect, Range<usize>) {
+        let top = if self.detached && rows.clip_records && rows.overflows() {
+            self.clipped_top(rows)
+        } else {
+            rows.starts[first]
+        };
+        let record_top = rows.starts[index];
+        let visible_top = record_top.max(top);
+        let visible_bottom = rows.starts[index + 1].min(top + usize::from(body.height));
+        let lines = visible_top - record_top..visible_bottom - record_top;
+        let area = Rect::new(
+            body.x,
+            body.y + (visible_top - top) as u16,
+            body.width,
+            lines.len() as u16,
+        );
+        (area, lines)
+    }
+
+    pub(crate) fn reveal_selection(&mut self) {
+        self.detached = false;
+        self.skipped_lines = 0;
+    }
+
+    pub(crate) fn keep_viewport(&mut self) {
+        self.detached = true;
+    }
+
+    /// Consume a wheel report over the last drawn list without touching its selection.
+    pub(crate) fn wheel(&mut self, mouse: MouseEvent) -> bool {
+        if !self.area.contains(Position::new(mouse.column, mouse.row)) {
+            return false;
+        }
+        let forward = match mouse.kind {
+            MouseEventKind::ScrollUp => false,
+            MouseEventKind::ScrollDown => true,
+            _ => return false,
+        };
+        let Some(bar) = &self.bar else {
+            return true;
+        };
+
+        let rows = &bar.rows;
+        if rows.clip_records {
+            let top = if self.detached {
+                self.clipped_top(rows)
+            } else {
+                rows.starts[self.start]
+            };
+            // Keyboard navigation can align the last record past the wheel's bottom bound.
+            if forward && top >= rows.last_top() {
+                return true;
+            }
+            let next = step(top, forward, rows.last_top());
+            if next != top {
+                self.start = rows.record_at(next);
+                self.skipped_lines = next - rows.starts[self.start];
+                self.detached = true;
+            }
+        } else {
+            let next = step(self.start, forward, rows.last_start);
+            self.detached |= next != self.start;
+            self.start = next;
+        }
+        true
+    }
+
     pub(crate) fn page(&mut self, selected: usize, forward: bool) -> Option<usize> {
+        if self.detached {
+            self.start = selected;
+            self.reveal_selection();
+        }
         let rows = &self.bar.as_ref()?.rows;
         let start = rows.page_from(self.start, forward).min(rows.last_start);
 
@@ -257,10 +428,21 @@ impl ListScroll {
         start: usize,
         focused: bool,
     ) {
+        self.area = area;
+        let clipped_top = (self.detached && rows.clip_records && rows.overflows())
+            .then(|| self.clipped_top(&rows));
+        self.skipped_lines = clipped_top.map_or(0, |top| top - rows.starts[start]);
         self.start = start;
-        let next = Scrollbar::new(area, rows, start);
-        if let Some(bar) = &next {
-            bar.draw(frame, focused);
+
+        let has_track = rows.has_track(area);
+        let mut next = Scrollbar::new(area, rows, start);
+        if let Some(bar) = &mut next {
+            if let Some(top) = clipped_top {
+                bar.position_thumb(top);
+            }
+            if has_track {
+                bar.draw(frame, focused);
+            }
         } else {
             self.cancel_drag();
         }
@@ -268,6 +450,7 @@ impl ListScroll {
     }
 
     pub(crate) fn clear_geometry(&mut self) {
+        self.area = Rect::default();
         self.bar = None;
     }
 
@@ -275,19 +458,15 @@ impl ListScroll {
         self.grab = None;
     }
 
-    pub(crate) fn on_track(&self, position: Position) -> bool {
-        self.bar
-            .as_ref()
-            .is_some_and(|bar| bar.track.contains(position))
-    }
-
     pub(crate) fn mouse(&mut self, mouse: MouseEvent) -> Option<Scroll> {
         let point = Position::new(mouse.column, mouse.row);
-        let Some(bar) = &self.bar else {
+        let Some(bar) = self.bar.as_ref().filter(|_| self.area.width > 1) else {
             self.cancel_drag();
             return None;
         };
 
+        let clipped = self.detached && bar.rows.clip_records;
+        let mut initial_top = None;
         let window = match mouse.kind {
             MouseEventKind::Down(MouseButton::Left) => {
                 self.grab = None;
@@ -298,16 +477,21 @@ impl ListScroll {
                     self.grab = Some(Grab {
                         offset: mouse.row - bar.thumb.start,
                         last_row: mouse.row,
+                        initial_row: mouse.row,
+                        initial_top: self.clipped_top(&bar.rows),
                     });
                     return Some(Scroll::Consumed);
                 }
-                bar.window_at(mouse.row, None)
+                None
             }
             MouseEventKind::Drag(MouseButton::Left) | MouseEventKind::Up(MouseButton::Left) => {
                 let grab = self.grab.as_mut()?;
                 let moved = mouse.row != grab.last_row;
                 let offset = grab.offset;
                 grab.last_row = mouse.row;
+                if mouse.row == grab.initial_row {
+                    initial_top = Some(grab.initial_top);
+                }
 
                 if mouse.kind == MouseEventKind::Up(MouseButton::Left) {
                     self.grab = None;
@@ -315,13 +499,39 @@ impl ListScroll {
                 if !moved {
                     return Some(Scroll::Consumed);
                 }
-                bar.window_at(mouse.row, Some(offset))
+                Some(offset)
             }
             _ => return None,
         };
 
+        if clipped {
+            let top = initial_top
+                .map(|top| top.min(bar.rows.last_top()))
+                .unwrap_or_else(|| bar.clipped_top_at(mouse.row, window));
+            self.start = bar.rows.record_at(top);
+            self.skipped_lines = top - bar.rows.starts[self.start];
+            return Some(Scroll::Consumed);
+        }
+
+        let window = bar.window_at(mouse.row, window);
         self.start = window.start;
+        self.reveal_selection();
         Some(Scroll::To(window))
+    }
+}
+
+pub(crate) fn is_wheel(mouse: MouseEvent) -> bool {
+    matches!(
+        mouse.kind,
+        MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
+    )
+}
+
+fn step(position: usize, forward: bool, last: usize) -> usize {
+    if forward {
+        position.saturating_add(1).min(last)
+    } else {
+        position.saturating_sub(1).min(last)
     }
 }
 
@@ -336,6 +546,81 @@ pub(crate) fn clamp_selection(selected: usize, window: &Range<usize>) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crossterm::event::KeyModifiers;
+    use ratatui::{Terminal, backend::TestBackend};
+
+    #[test]
+    fn wheel_down_at_the_last_keyboard_record_never_reveals_earlier_rows() {
+        let area = Rect::new(0, 0, 10, 5);
+        let rows = || ListRows::new([3, 3, 3], area.height).with_clipped_records();
+        let mut terminal = Terminal::new(TestBackend::new(area.width, area.height)).unwrap();
+        let mut scroll = ListScroll::default();
+        let end = scroll.visible(&rows(), Some(2));
+        assert_eq!(end, 2..3);
+        terminal
+            .draw(|frame| scroll.draw(frame, area, rows(), end.start, true))
+            .unwrap();
+
+        let wheel = MouseEvent {
+            kind: MouseEventKind::ScrollDown,
+            column: area.x,
+            row: area.y,
+            modifiers: KeyModifiers::NONE,
+        };
+        assert!(scroll.wheel(wheel));
+        assert_eq!(scroll.visible(&rows(), Some(2)), end);
+
+        assert!(scroll.wheel(MouseEvent {
+            kind: MouseEventKind::ScrollUp,
+            ..wheel
+        }));
+        assert_eq!(scroll.visible(&rows(), Some(2)), 1..3);
+    }
+
+    #[test]
+    fn wheel_clips_wrapped_records_and_clamps_at_the_last_physical_row() {
+        let area = Rect::new(0, 0, 10, 5);
+        let rows = || ListRows::with_trailing_gap([4, 4, 4], area.height, 1).with_clipped_records();
+        let mut terminal = Terminal::new(TestBackend::new(area.width, area.height)).unwrap();
+        let mut scroll = ListScroll::default();
+        terminal
+            .draw(|frame| scroll.draw(frame, area, rows(), 0, true))
+            .unwrap();
+        let wheel = MouseEvent {
+            kind: MouseEventKind::ScrollDown,
+            column: area.x,
+            row: area.y,
+            modifiers: KeyModifiers::NONE,
+        };
+
+        assert!(scroll.wheel(wheel));
+        let window = scroll.visible(&rows(), Some(0));
+        assert_eq!(window, 0..2);
+        let (first, lines) = scroll.clip_record(&rows(), area, window.start, 0);
+        assert_eq!(first.height, 3);
+        assert_eq!(lines, 1..4);
+
+        for _ in 0..20 {
+            assert!(scroll.wheel(wheel));
+        }
+        let window = scroll.visible(&rows(), Some(0));
+        assert_eq!(window, 1..3);
+        let (_, tail) = scroll.clip_record(&rows(), area, window.start, 2);
+        assert_eq!(tail, 0..3);
+        terminal
+            .draw(|frame| scroll.draw(frame, area, rows(), window.start, true))
+            .unwrap();
+        assert_eq!(
+            terminal.backend().buffer()[(area.right() - 1, area.bottom() - 1)].symbol(),
+            "▐"
+        );
+
+        let restored = ListScroll::at(scroll.position());
+        assert_eq!(restored.visible(&rows(), Some(0)), window);
+
+        scroll.reveal_selection();
+        assert!(scroll.visible(&rows(), Some(0)).contains(&0));
+    }
 
     #[test]
     fn a_card_keeps_its_pixels_visible_when_only_its_trailing_gap_overflows() {

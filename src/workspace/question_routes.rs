@@ -185,12 +185,7 @@ impl Workspace {
             if matches!(mouse.kind, MouseEventKind::Moved) {
                 return false;
             }
-            if matches!(
-                mouse.kind,
-                MouseEventKind::Down(MouseButton::Left)
-                    | MouseEventKind::ScrollUp
-                    | MouseEventKind::ScrollDown
-            ) {
+            if mouse.kind == MouseEventKind::Down(MouseButton::Left) {
                 self.focus_pane(Focus::Content);
             }
         }

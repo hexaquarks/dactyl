@@ -276,6 +276,9 @@ impl Capture {
 
         let layout = self.dialog_layout(screen);
         let point = Position::new(mouse.column, mouse.row);
+        if self.choice_count() > 0 && self.view.get_mut().scroll.wheel(mouse) {
+            return None;
+        }
         let scroll = self.view.get_mut().scroll.mouse(mouse);
         if let Some(scroll) = scroll {
             if let Scroll::To(window) = scroll {
@@ -310,7 +313,7 @@ impl Capture {
                     if let Some(excerpt) = self.content.excerpt_mut() {
                         excerpt.editor.input(mouse);
                     }
-                } else {
+                } else if self.step == Step::Preview {
                     self.move_body(mouse.kind == MouseEventKind::ScrollDown, false);
                 }
             }
@@ -384,6 +387,7 @@ impl Capture {
     }
 
     fn select(&mut self, index: usize) {
+        self.view.get_mut().scroll.reveal_selection();
         if self.step == Step::Project {
             self.target_index = index;
         } else {

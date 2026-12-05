@@ -13,7 +13,7 @@ use crate::{
     scrollbar::{ListRows, ListScroll, Scroll, clamp_selection},
     theme,
     workspace::{
-        input::move_list_selection,
+        input::{is_list_navigation, move_list_selection},
         library::thumbnails::Thumbnails,
         text::{truncate, wrapped_excerpt},
         view::below_header,
@@ -119,7 +119,6 @@ pub(in crate::workspace) struct InboxView {
 #[derive(Default)]
 struct HitTargets {
     area: Rect,
-    list: Rect,
     rows: Vec<(usize, Rect)>,
     commands: Vec<(Command, Rect)>,
 }
@@ -130,18 +129,36 @@ impl InboxView {
     }
 
     pub(in crate::workspace) fn update(&mut self, state: &InboxState) {
-        let selected = self.selected().cloned();
-        self.rows = state.ordered_events(self.unread_only, self.pinned.as_ref());
-        let previous_index = self.selected.min(self.rows.len().saturating_sub(1));
-        self.selected = selected
-            .and_then(|id| self.rows.iter().position(|candidate| *candidate == id))
-            .unwrap_or(previous_index);
+        let rows = state.ordered_events(self.unread_only, self.pinned.as_ref());
+        if rows == self.rows {
+            return;
+        }
+
+        let position_of = |index| {
+            let id = self.rows.get(index)?;
+            rows.iter().position(|candidate| candidate == id)
+        };
+        let previous_selection = position_of(self.selected);
+        self.selected =
+            previous_selection.unwrap_or_else(|| self.selected.min(rows.len().saturating_sub(1)));
+
+        let scroll = self.scroll.get_mut();
+        let mut viewport = scroll.position();
+        viewport.record = position_of(viewport.record).unwrap_or(self.selected);
+        *scroll = ListScroll::at(viewport);
+        if previous_selection.is_none() {
+            scroll.reveal_selection();
+        }
+
+        self.rows = rows;
+        self.hits.get_mut().rows.clear();
     }
 
     pub(in crate::workspace) fn toggle_filter(&mut self, state: &InboxState) {
         self.unread_only = !self.unread_only;
         self.marked_last = false;
         self.update(state);
+        self.scroll.get_mut().reveal_selection();
     }
 
     pub(in crate::workspace) fn pin(&mut self, id: EventId, state: &InboxState) {
@@ -184,6 +201,9 @@ impl InboxView {
                 return None;
             }
             _ => {
+                if is_list_navigation(key) {
+                    self.scroll.get_mut().reveal_selection();
+                }
                 let visible = self.hits.get_mut().rows.len();
                 self.selected = move_list_selection(key, self.selected, self.rows.len(), visible);
                 return None;
@@ -216,39 +236,32 @@ impl InboxView {
             return (false, None);
         }
 
-        if let Some(scroll) = self.scroll.get_mut().mouse(mouse) {
+        let scroll = self.scroll.get_mut();
+        if scroll.wheel(mouse) {
+            return (true, None);
+        }
+        if let Some(scroll) = scroll.mouse(mouse) {
             if let Scroll::To(window) = scroll {
                 self.selected = clamp_selection(self.selected, &window);
             }
             return (true, None);
         }
 
+        if mouse.kind != MouseEventKind::Down(MouseButton::Left) {
+            return (false, None);
+        }
+
         let point = Position::new(mouse.column, mouse.row);
-        match mouse.kind {
-            MouseEventKind::Down(MouseButton::Left) => {
-                if let Some((command, _)) = hits
-                    .commands
-                    .iter()
-                    .find(|(_, bounds)| bounds.contains(point))
-                {
-                    return (true, Some(*command));
-                }
-                if let Some((index, _)) =
-                    hits.rows.iter().find(|(_, bounds)| bounds.contains(point))
-                {
-                    self.selected = *index;
-                    return (true, None);
-                }
-            }
-            MouseEventKind::ScrollUp if hits.list.contains(point) => {
-                self.selected = self.selected.saturating_sub(1);
-                return (true, None);
-            }
-            MouseEventKind::ScrollDown if hits.list.contains(point) => {
-                self.selected = (self.selected + 1).min(self.rows.len().saturating_sub(1));
-                return (true, None);
-            }
-            _ => {}
+        if let Some((command, _)) = hits
+            .commands
+            .iter()
+            .find(|(_, bounds)| bounds.contains(point))
+        {
+            return (true, Some(*command));
+        }
+        if let Some((index, _)) = hits.rows.iter().find(|(_, bounds)| bounds.contains(point)) {
+            self.selected = *index;
+            return (true, None);
         }
 
         (false, None)
@@ -269,6 +282,7 @@ impl InboxView {
             ..HitTargets::default()
         };
         if area.is_empty() {
+            self.scroll.borrow_mut().clear_geometry();
             return;
         }
 
@@ -419,7 +433,6 @@ impl InboxView {
         hits: &mut HitTargets,
     ) {
         let mut scroll = self.scroll.borrow_mut();
-        hits.list = area;
         if area.is_empty() || self.rows.is_empty() {
             scroll.clear_geometry();
             return;
@@ -437,8 +450,9 @@ impl InboxView {
                 })
                 .collect::<Vec<_>>()
         };
-        let layout_for =
-            |lines: &[Vec<Line<'_>>]| ListRows::new(lines.iter().map(Vec::len), area.height);
+        let layout_for = |lines: &[Vec<Line<'_>>]| {
+            ListRows::new(lines.iter().map(Vec::len), area.height).with_clipped_records()
+        };
 
         let mut lines = render_rows(area.width);
         let mut layout = layout_for(&lines);
@@ -449,10 +463,13 @@ impl InboxView {
         }
 
         let window = scroll.visible(&layout, Some(self.selected));
-        let mut row = body.y;
         for index in window.clone() {
-            let lines = std::mem::take(&mut lines[index]);
-            let bounds = Rect::new(body.x, row, body.width, lines.len() as u16);
+            let (bounds, visible) = scroll.clip_record(&layout, body, window.start, index);
+            let lines = std::mem::take(&mut lines[index])
+                .into_iter()
+                .skip(visible.start)
+                .take(visible.len())
+                .collect::<Vec<_>>();
             let selected = index == self.selected;
             let style = if selected {
                 theme::text().bg(theme::SELECTION)
@@ -462,7 +479,6 @@ impl InboxView {
 
             frame.render_widget(Paragraph::new(lines).style(style), bounds);
             hits.rows.push((index, bounds));
-            row = bounds.bottom();
         }
 
         scroll.draw(frame, area, layout, window.start, focused);

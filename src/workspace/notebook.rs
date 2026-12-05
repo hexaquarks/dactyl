@@ -20,7 +20,7 @@ use crate::scrollbar::{ListRows, ListScroll, Scroll};
 use crate::theme;
 
 use super::{
-    input::move_list_selection,
+    input::{is_list_navigation, move_list_selection},
     notebook_capture::{Capture, Target},
     notebook_sources::{self, SourceLink},
     notebook_store as store,
@@ -853,9 +853,13 @@ impl Document {
         let entries = notebook_sources::extract(self.baseline.as_deref().unwrap_or_default());
         let state = sources.state.get_mut();
         let selected = sources.entries.get(state.selection);
-        state.selection = selected
-            .and_then(|selected| entries.iter().position(|entry| entry == selected))
-            .unwrap_or_else(|| state.selection.min(entries.len().saturating_sub(1)));
+        let retained =
+            selected.and_then(|selected| entries.iter().position(|entry| entry == selected));
+        if retained.is_none() {
+            state.scroll.reveal_selection();
+        }
+        state.selection =
+            retained.unwrap_or_else(|| state.selection.min(entries.len().saturating_sub(1)));
         sources.entries = entries;
     }
 
@@ -878,6 +882,9 @@ impl Document {
                 .map_or(Navigation::Stay, Navigation::OpenSource);
         }
 
+        if is_list_navigation(key.code) {
+            state.scroll.reveal_selection();
+        }
         state.selection = move_list_selection(
             key.code,
             state.selection,
@@ -1027,6 +1034,7 @@ impl Sources {
         state.open = controls.first().map_or(Rect::default(), |(area, _)| *area);
         state.back = controls.get(1).map_or(Rect::default(), |(area, _)| *area);
         state.hits.clear();
+        state.scroll.clear_geometry();
         if self.entries.is_empty() {
             frame.render_widget("No notebook citations", body);
             return;
@@ -1077,30 +1085,28 @@ impl Sources {
 
     fn mouse(&mut self, mouse: MouseEvent) -> Navigation {
         let state = self.state.get_mut();
-        match mouse.kind {
-            MouseEventKind::ScrollUp => state.selection = state.selection.saturating_sub(1),
-            MouseEventKind::ScrollDown => {
-                state.selection = (state.selection + 1).min(self.entries.len().saturating_sub(1))
-            }
-            MouseEventKind::Down(MouseButton::Left) => {
-                let point = Position::new(mouse.column, mouse.row);
-                if state.back.contains(point) {
-                    return Navigation::CloseSources;
-                }
-                if state.open.contains(point) {
-                    return self
-                        .entries
-                        .get(state.selection)
-                        .cloned()
-                        .map_or(Navigation::Stay, Navigation::OpenSource);
-                }
-                if let Some(&(_, index)) = state.hits.iter().find(|(area, _)| area.contains(point))
-                {
-                    state.selection = index;
-                    return Navigation::OpenSource(self.entries[index].clone());
-                }
-            }
-            _ => {}
+        if state.scroll.wheel(mouse) {
+            return Navigation::Stay;
+        }
+        if mouse.kind != MouseEventKind::Down(MouseButton::Left) {
+            return Navigation::Stay;
+        }
+
+        let point = Position::new(mouse.column, mouse.row);
+        if state.back.contains(point) {
+            return Navigation::CloseSources;
+        }
+        if state.open.contains(point) {
+            return self
+                .entries
+                .get(state.selection)
+                .cloned()
+                .map_or(Navigation::Stay, Navigation::OpenSource);
+        }
+        if let Some(&(_, index)) = state.hits.iter().find(|(area, _)| area.contains(point)) {
+            state.selection = index;
+            state.scroll.reveal_selection();
+            return Navigation::OpenSource(self.entries[index].clone());
         }
 
         Navigation::Stay

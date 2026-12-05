@@ -133,16 +133,27 @@ fn a_compact_slash_list_reserves_its_track_and_accepts_the_wheel() {
         .draw(|frame| assistant.draw_command_suggestions(frame, chat))
         .unwrap();
     let track = scrollbar_point(&terminal, "▕");
-    assert!(assistant.handle_command_mouse(mouse_at(track, MouseEventKind::ScrollDown), chat));
+    assert!(assistant.handle_command_mouse(mouse_at(track, MouseEventKind::ScrollDown)));
+    terminal
+        .draw(|frame| assistant.draw_command_suggestions(frame, chat))
+        .unwrap();
+    let scrolled = terminal.backend().to_string();
+    assert!(scrolled.contains("/logout"));
+    assert!(!scrolled.contains("› /logout"));
+    assert_eq!(
+        assistant.suggestions.selected("/").unwrap().name(),
+        "/login"
+    );
+
+    press(&mut assistant, KeyCode::Down, None);
     terminal
         .draw(|frame| assistant.draw_command_suggestions(frame, chat))
         .unwrap();
     assert!(terminal.backend().to_string().contains("› /logout"));
 
-    assert!(assistant.handle_command_mouse(
-        mouse_at(track, MouseEventKind::Down(MouseButton::Left)),
-        chat,
-    ));
+    assert!(
+        assistant.handle_command_mouse(mouse_at(track, MouseEventKind::Down(MouseButton::Left)))
+    );
     terminal
         .draw(|frame| assistant.draw_command_suggestions(frame, chat))
         .unwrap();

@@ -59,8 +59,6 @@ impl<K> Default for Panel<K> {
 
 #[derive(Default)]
 struct Hits {
-    list: Rect,
-    detail: Rect,
     controls: Vec<(Rect, Click)>,
 }
 
@@ -177,6 +175,7 @@ impl<K: Copy + Eq> Panel<K> {
     }
 
     fn select(&mut self, id: Uuid) {
+        self.list_scroll.get_mut().reveal_selection();
         if self.selected != Some(id) {
             self.selected = Some(id);
             self.source = None;
@@ -273,14 +272,17 @@ impl<K: Copy + Eq> Panel<K> {
                     .map(QuestionEffect::OpenSource);
             }
             KeyCode::Tab | KeyCode::Down | KeyCode::Char('j') if count > 0 => {
+                self.detail_scroll.get_mut().reveal_selection();
                 self.source = Some(self.source.map_or(0, |active| (active + 1).min(count - 1)));
                 self.detail_row = None;
             }
             KeyCode::Up | KeyCode::Char('k') => {
+                self.detail_scroll.get_mut().reveal_selection();
                 self.source = self.source.and_then(|active| active.checked_sub(1));
                 self.detail_row = None;
             }
             KeyCode::Home => {
+                self.detail_scroll.get_mut().reveal_selection();
                 self.source = None;
                 self.detail_row = Some(0);
             }
@@ -307,6 +309,9 @@ impl<K: Copy + Eq> Panel<K> {
         let selected = self.selected_question(projects);
         let point = Position::new(mouse.column, mouse.row);
 
+        if self.list_scroll.get_mut().wheel(mouse) || self.detail_scroll.get_mut().wheel(mouse) {
+            return None;
+        }
         if let Some(scroll) = self.list_scroll.get_mut().mouse(mouse) {
             if let Scroll::To(window) = scroll {
                 let questions = self.visible_questions(project);
@@ -327,43 +332,17 @@ impl<K: Copy + Eq> Panel<K> {
             return None;
         }
 
-        let hits = self.hits.get_mut();
-        match mouse.kind {
-            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
-                if hits.detail.contains(point) =>
-            {
-                let lines = selected
-                    .map(|item| detail_lines(item, hits.detail.width))
-                    .unwrap_or_default();
-                let current = self.detail_row.unwrap_or(0);
-                let next = if mouse.kind == MouseEventKind::ScrollDown {
-                    (current + 1).min(lines.len().saturating_sub(1))
-                } else {
-                    current.saturating_sub(1)
-                };
-                self.source = None;
-                self.detail_row = Some(next);
-                None
-            }
-            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown if hits.list.contains(point) => {
-                let code = if mouse.kind == MouseEventKind::ScrollDown {
-                    KeyCode::Down
-                } else {
-                    KeyCode::Up
-                };
-                self.move_question(code, project, selected?);
-                None
-            }
-            MouseEventKind::Down(MouseButton::Left) => {
-                let hit = hits
-                    .controls
-                    .iter()
-                    .find(|(area, _)| area.contains(point))?
-                    .1;
-                self.click(hit, selected)
-            }
-            _ => None,
+        if mouse.kind != MouseEventKind::Down(MouseButton::Left) {
+            return None;
         }
+        let hit = self
+            .hits
+            .get_mut()
+            .controls
+            .iter()
+            .find(|(area, _)| area.contains(point))?
+            .1;
+        self.click(hit, selected)
     }
 
     fn click(&mut self, hit: Click, selected: Option<&ProjectQuestion>) -> Option<ClickResult> {
@@ -527,8 +506,6 @@ impl<K: Copy + Eq> Panel<K> {
         if area.height > 2 {
             take_row(&mut area);
         }
-        hits.list = area;
-
         let questions = self.visible_questions(project);
         if questions.is_empty() {
             let message = if self.filter == QuestionState::Open {
@@ -568,7 +545,6 @@ impl<K: Copy + Eq> Panel<K> {
             return;
         }
 
-        hits.detail = area;
         // Reserve the scrollbar column before wrapping so pointer geometry matches the visible rows.
         let mut lines = detail_lines(question, area.width);
         if lines.len() > usize::from(area.height) && area.width > 1 {

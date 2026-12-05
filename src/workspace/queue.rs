@@ -3,7 +3,7 @@ use std::{
     collections::{HashMap, HashSet},
 };
 
-use crossterm::event::{KeyCode, MouseEvent, MouseEventKind};
+use crossterm::event::{KeyCode, MouseEvent};
 use ratatui::{
     Frame,
     layout::{Position, Rect},
@@ -22,7 +22,7 @@ use crate::{
 
 use super::{
     Focus, Workspace,
-    input::move_list_selection,
+    input::{is_list_navigation, move_list_selection},
     library::{Dashboard, row},
     queue_worker::{QueueDetails, QueueJob, QueuePdfStatus, QueueReply},
     research::{MoveDirection, QueueOutcome, QueueUndo, ReadingQueue},
@@ -81,6 +81,7 @@ impl QueueView {
     }
 
     pub(super) fn select(&mut self, id: PaperId) {
+        self.geometry.get_mut().scroll.reveal_selection();
         if let Some(index) = self.paper_ids.iter().position(|entry| *entry == id) {
             self.selected = index;
         } else {
@@ -122,10 +123,14 @@ impl QueueView {
             .filter(|id| saved.position(id).is_some())
             .cloned()
             .collect();
-        self.selected = previous
+        let retained = previous
             .as_ref()
-            .and_then(|id| self.paper_ids.iter().position(|entry| entry == id))
-            .unwrap_or_else(|| self.selected.min(self.paper_ids.len().saturating_sub(1)));
+            .and_then(|id| self.paper_ids.iter().position(|entry| entry == id));
+        if retained.is_none() {
+            self.geometry.get_mut().scroll.reveal_selection();
+        }
+        self.selected =
+            retained.unwrap_or_else(|| self.selected.min(self.paper_ids.len().saturating_sub(1)));
     }
 
     pub(super) fn begin(&mut self, job: &QueueJob) -> bool {
@@ -338,7 +343,11 @@ impl QueueView {
             KeyCode::Char('F') => QueueJob::Finish(id.clone()),
             KeyCode::Delete => QueueJob::Remove(id.clone()),
             _ => {
-                let visible = self.geometry.get_mut().hits.len();
+                let geometry = self.geometry.get_mut();
+                if is_list_navigation(key) {
+                    geometry.scroll.reveal_selection();
+                }
+                let visible = geometry.hits.len();
                 self.selected =
                     move_list_selection(key, self.selected, self.paper_ids.len(), visible);
                 return None;
@@ -363,22 +372,20 @@ impl QueueView {
         }
         if let Some((_, index)) = geometry.hits.iter().find(|(area, _)| area.contains(point)) {
             self.selected = *index;
+            geometry.scroll.reveal_selection();
         }
         None
     }
 
     pub(super) fn scroll(&mut self, mouse: MouseEvent) -> bool {
-        match self.geometry.get_mut().scroll.mouse(mouse) {
+        let scroll = &mut self.geometry.get_mut().scroll;
+        if scroll.wheel(mouse) {
+            return true;
+        }
+        match scroll.mouse(mouse) {
             Some(Scroll::To(window)) => self.selected = clamp_selection(self.selected, &window),
             Some(Scroll::Consumed) => {}
-            None => {
-                let key = match mouse.kind {
-                    MouseEventKind::ScrollUp => KeyCode::Up,
-                    MouseEventKind::ScrollDown => KeyCode::Down,
-                    _ => return false,
-                };
-                self.key(key);
-            }
+            None => return false,
         }
         true
     }
@@ -494,24 +501,34 @@ impl QueueView {
         let heights = ListRows::new(
             (0..self.paper_ids.len()).map(|index| usize::from(row_lines(index))),
             area.height,
-        );
+        )
+        .with_clipped_records();
         let body = heights.body(area);
         let window = geometry.scroll.visible(&heights, Some(self.selected));
 
-        let mut top = body.y;
         for index in window.clone() {
-            if starts_group(index) && heading_height > 0 {
+            let (area, visible) = geometry
+                .scroll
+                .clip_record(&heights, body, window.start, index);
+            let heading_rows = if starts_group(index) {
+                usize::from(heading_height)
+            } else {
+                0
+            };
+            if heading_rows > 0 && visible.start == 0 {
                 let label = if group(index) {
                     "Continue reading"
                 } else {
                     "Up next"
                 };
-                let heading = Rect::new(body.x, top, body.width, 1);
+                let heading = Rect { height: 1, ..area };
                 frame.render_widget(
                     Line::styled(label, theme::pane_title(focused).bold()),
                     heading,
                 );
-                top += heading_height;
+            }
+            if visible.end <= heading_rows {
+                continue;
             }
 
             let id = &self.paper_ids[index];
@@ -521,24 +538,29 @@ impl QueueView {
                 .iter()
                 .find(|entry| entry.paper.id == *id)
             else {
-                top += row_height;
                 continue;
             };
 
             let selected = index == self.selected;
-            let row = Rect::new(body.x, top, body.width, row_height);
+            let first = visible.start.max(heading_rows);
+            let row = Rect::new(
+                area.x,
+                area.y + (first - visible.start) as u16,
+                area.width,
+                (visible.end - first) as u16,
+            );
+            let visible_lines = (first - heading_rows) as u16..(visible.end - heading_rows) as u16;
             let details = self.details.get(id);
             let page = dashboard.position(id).page;
             draw_row(
                 frame,
-                row,
+                row::Slice::new(row, row_height, visible_lines),
                 paper,
                 page,
                 details,
                 row::Focus { selected, focused },
             );
             geometry.hits.push((row, index));
-            top += row_height;
         }
 
         geometry
@@ -586,13 +608,13 @@ fn footer_areas(content: Rect, notice: Option<&str>) -> (Rect, Rect, Rect) {
 
 fn draw_row(
     frame: &mut Frame,
-    area: Rect,
+    slice: row::Slice,
     record: &SavedPaper,
     page: usize,
     details: Option<&QueueDetails>,
     focus: row::Focus,
 ) {
-    let (content, title_style) = row::prepare(frame, area, focus);
+    let (content, title_style) = row::prepare(frame, slice.area, focus);
     let title = render_prose(&record.paper.title);
     let availability = match details.map(|details| details.pdf_status) {
         Some(QueuePdfStatus::Ready) => "PDF on disk",
@@ -601,7 +623,7 @@ fn draw_row(
     };
 
     let position = format!("Page {page}  {}", record.paper.id);
-    let title = if content.height == 1 {
+    let title = if slice.height == 1 {
         format!("{position}  {title}")
     } else {
         title.into_owned()
@@ -610,17 +632,22 @@ fn draw_row(
         truncate(&title, usize::from(content.width)),
         title_style,
     )];
-    if content.height > 1 {
+    if slice.height > 1 {
         let metadata = format!("{position}  {availability}");
         lines.push(Line::styled(metadata, theme::muted()));
     }
-    if content.height > 2
+    if slice.height > 2
         && let Some(note) = details.and_then(|details| details.latest_note.as_deref())
     {
         let excerpt = truncate(note, usize::from(content.width));
         lines.push(Line::styled(excerpt, theme::muted()));
     }
 
+    let lines = lines
+        .into_iter()
+        .skip(usize::from(slice.lines.start))
+        .take(slice.lines.len())
+        .collect::<Vec<_>>();
     frame.render_widget(Paragraph::new(lines), content);
 }
 

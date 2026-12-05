@@ -22,7 +22,7 @@ use crate::{
     arxiv::{Completion, Feed, FeedResults, PublicationWindow, Query, Request},
     assistant::Findings,
     paper::{Paper, PaperId},
-    scrollbar::{ListScroll, Scroll, clamp_selection},
+    scrollbar::{ListPosition, ListScroll, Scroll, clamp_selection},
     taxonomy::{Kind, Taxonomy},
 };
 
@@ -71,8 +71,8 @@ pub(super) struct Origin {
     query: Option<Query>,
     results: Results,
     selected: Option<PaperId>,
-    categories_top: usize,
-    papers_top: usize,
+    categories_top: ListPosition,
+    papers_top: ListPosition,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -134,8 +134,8 @@ impl Discovery {
             query: self.active_query.clone(),
             results: self.results.clone(),
             selected: self.selected_paper().map(|paper| paper.id.clone()),
-            categories_top: hits.categories.scroll.start(),
-            papers_top: hits.papers.scroll.start(),
+            categories_top: hits.categories.scroll.position(),
+            papers_top: hits.papers.scroll.position(),
         }
     }
 
@@ -365,6 +365,9 @@ impl Discovery {
         if self.hits.get_mut().scroll_findings(mouse, screen) {
             return (true, None);
         }
+        if self.hits.get_mut().wheel(mouse, screen) {
+            return (true, None);
+        }
 
         if self.input.is_none()
             && let Some((pane, scroll)) = self.hits.get_mut().scrollbar(mouse, screen)
@@ -441,16 +444,13 @@ impl Discovery {
             Target::Choice(Pane::Categories, index) => {
                 self.pane = Pane::Categories;
                 self.tree.cursor = Some(index);
+                self.hits.get_mut().categories.scroll.reveal_selection();
                 self.handle_picker_key(KeyCode::Enter)
             }
             Target::Choice(Pane::Papers, index) => {
                 self.pane = Pane::Papers;
                 self.result_cursor = index;
                 None
-            }
-            Target::Scroll(pane) => {
-                self.pane = pane;
-                self.handle_picker_key(direction)
             }
         };
 
@@ -465,6 +465,9 @@ impl Discovery {
 
     fn show_category_list(&mut self, list: CategoryList) {
         self.pane = Pane::Categories;
+        if list != self.tree.list {
+            self.hits.get_mut().categories.scroll = ListScroll::default();
+        }
         self.tree.show_list(list);
     }
 
@@ -538,6 +541,19 @@ impl Discovery {
                 self.page_categories(key == KeyCode::PageDown);
             }
             _ if self.pane == Pane::Categories => {
+                if matches!(
+                    key,
+                    KeyCode::Up
+                        | KeyCode::Down
+                        | KeyCode::Home
+                        | KeyCode::End
+                        | KeyCode::Left
+                        | KeyCode::Right
+                        | KeyCode::Enter
+                        | KeyCode::Char('h' | 'j' | 'k' | 'l')
+                ) {
+                    self.hits.get_mut().categories.scroll.reveal_selection();
+                }
                 if let Some(index) = self.tree.handle_key(key) {
                     self.choose_subject(index);
                 }
@@ -571,6 +587,12 @@ impl Discovery {
         let Results::Loaded { papers, .. } = &self.results else {
             return None;
         };
+        if matches!(
+            key,
+            KeyCode::Up | KeyCode::Down | KeyCode::Home | KeyCode::End | KeyCode::Char('j' | 'k')
+        ) {
+            self.hits.get_mut().papers.scroll.reveal_selection();
+        }
 
         match key {
             KeyCode::Up | KeyCode::Char('k') => {

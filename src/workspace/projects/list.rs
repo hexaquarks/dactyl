@@ -1,4 +1,4 @@
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 
 use crossterm::event::{KeyCode, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::{
@@ -11,14 +11,13 @@ use ratatui::{
 use crate::{
     scrollbar::{ListRows, ListScroll, Scroll, clamp_selection},
     theme,
-    workspace::input::move_list_selection,
+    workspace::input::{is_list_navigation, move_list_selection},
 };
 
 pub(super) struct Cursor<K> {
     selected: Option<K>,
     index: usize,
     hits: RefCell<Vec<(Rect, K)>>,
-    body: Cell<Rect>,
     scroll: RefCell<ListScroll>,
 }
 
@@ -28,7 +27,6 @@ impl<K> Default for Cursor<K> {
             selected: None,
             index: 0,
             hits: RefCell::default(),
-            body: Cell::default(),
             scroll: RefCell::default(),
         }
     }
@@ -59,16 +57,7 @@ impl<K: Clone + Eq> Cursor<K> {
     }
 
     pub(super) fn select_key(&mut self, key: KeyCode, rows: &[(K, String)]) {
-        if !matches!(
-            key,
-            KeyCode::Up
-                | KeyCode::Down
-                | KeyCode::Char('k' | 'j')
-                | KeyCode::PageUp
-                | KeyCode::PageDown
-                | KeyCode::Home
-                | KeyCode::End
-        ) {
+        if !is_list_navigation(key) {
             return;
         }
 
@@ -81,11 +70,15 @@ impl<K: Clone + Eq> Cursor<K> {
         let next = page.unwrap_or_else(|| {
             move_list_selection(key, index, rows.len(), self.hits.get_mut().len())
         });
+        self.scroll.get_mut().reveal_selection();
         self.select(rows, next);
     }
 
     /// Return the identity only for a click on a visible record.
     pub(super) fn mouse(&mut self, mouse: MouseEvent, rows: &[(K, String)]) -> Option<K> {
+        if self.scroll.get_mut().wheel(mouse) {
+            return None;
+        }
         match self.scroll.get_mut().mouse(mouse) {
             Some(Scroll::To(window)) => {
                 let next = clamp_selection(self.index_of(rows), &window);
@@ -97,17 +90,6 @@ impl<K: Clone + Eq> Cursor<K> {
         }
 
         let point = Position::new(mouse.column, mouse.row);
-        if self.body.get().contains(point) {
-            let key = match mouse.kind {
-                MouseEventKind::ScrollUp => Some(KeyCode::Up),
-                MouseEventKind::ScrollDown => Some(KeyCode::Down),
-                _ => None,
-            };
-            if let Some(key) = key {
-                self.select_key(key, rows);
-                return None;
-            }
-        }
         if mouse.kind != MouseEventKind::Down(MouseButton::Left) {
             return None;
         }
@@ -117,6 +99,7 @@ impl<K: Clone + Eq> Cursor<K> {
             .iter()
             .find(|(area, _)| area.contains(point))?;
         let next = rows.iter().position(|(id, _)| id == hit)?;
+        self.scroll.get_mut().reveal_selection();
         self.select(rows, next);
         self.selected.clone()
     }
@@ -125,7 +108,6 @@ impl<K: Clone + Eq> Cursor<K> {
         let mut hits = self.hits.borrow_mut();
         let mut scroll = self.scroll.borrow_mut();
         hits.clear();
-        self.body.set(Rect::default());
 
         if area.is_empty() || rows.is_empty() {
             scroll.clear_geometry();
@@ -136,7 +118,6 @@ impl<K: Clone + Eq> Cursor<K> {
         let selected = self.selected(rows);
         let window = scroll.visible(&heights, Some(self.index_of(rows)));
         let body = heights.body(area);
-        self.body.set(body);
         for (offset, index) in window.clone().enumerate() {
             let (id, label) = &rows[index];
             let row = Rect::new(body.x, body.y + offset as u16, body.width, 1);

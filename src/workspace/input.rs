@@ -6,7 +6,7 @@ use crossterm::event::{
 use ratatui::layout::{Position, Rect};
 use zeroize::Zeroize;
 
-use crate::paper::Paper;
+use crate::{paper::Paper, scrollbar::is_wheel};
 
 use super::{
     Destination, Focus, Workspace,
@@ -463,7 +463,7 @@ impl Workspace {
             self.focus_pane(Focus::Content);
             return true;
         }
-        if !filter_focused && self.handle_list_mouse(mouse, screen) {
+        if (!filter_focused || is_wheel(mouse)) && self.handle_list_mouse(mouse, screen) {
             return true;
         }
         if self.handle_pane_drag(mouse, screen) {
@@ -488,7 +488,9 @@ impl Workspace {
                 .paper
                 .contains(Position::new(mouse.column, mouse.row))
         {
-            self.focus_pane(Focus::Content);
+            if !is_wheel(mouse) || !self.notebook.sources_open() {
+                self.focus_pane(Focus::Content);
+            }
             self.notebook_mouse(mouse);
             return true;
         }
@@ -527,19 +529,10 @@ impl Workspace {
             return false;
         }
 
-        match mouse.kind {
-            MouseEventKind::Down(MouseButton::Left) => {
-                self.dashboard.click(point);
-            }
-            MouseEventKind::ScrollDown => {
-                self.dashboard.handle_key(KeyEvent::from(KeyCode::Down));
-            }
-            MouseEventKind::ScrollUp => {
-                self.dashboard.handle_key(KeyEvent::from(KeyCode::Up));
-            }
-            _ => return false,
+        if mouse.kind != MouseEventKind::Down(MouseButton::Left) {
+            return false;
         }
-
+        self.dashboard.click(point);
         true
     }
 
@@ -550,38 +543,36 @@ impl Workspace {
         }
 
         let layout = self.workspace_layout(screen);
+        let wheel = is_wheel(mouse);
         if !layout.tree.is_empty()
             && self
                 .sidebar
                 .scroll_mouse(mouse, &self.discovery.favorite_subjects())
         {
-            self.focus_pane(Focus::Navigation);
+            if !wheel {
+                self.focus_pane(Focus::Navigation);
+            }
             return true;
         }
         if self.inbox_screen() && self.handle_inbox_mouse(mouse, view::pane_content(layout.paper)) {
             return true;
         }
-        let point = Position::new(mouse.column, mouse.row);
-        if self.on_reading_queue() && !layout.paper.is_empty() {
-            let wheel = matches!(
-                mouse.kind,
-                MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
-            );
-            if (!wheel || layout.paper.contains(point)) && self.dashboard.queue.scroll(mouse) {
+        if self.on_reading_queue() && !layout.paper.is_empty() && self.dashboard.queue.scroll(mouse)
+        {
+            if !wheel {
                 self.focus_pane(Focus::Content);
-                return true;
             }
+            return true;
         }
         if self.browse.is_none()
-            && !self.project_screen()
-            && !self.notebook_screen()
+            && self.destination == Destination::Saved
             && self.reader.is_none()
-            && !self.on_reading_queue()
-            && !self.inbox_screen()
             && !layout.paper.is_empty()
             && self.dashboard.scroll_mouse(mouse)
         {
-            self.focus_pane(Focus::Content);
+            if !wheel {
+                self.focus_pane(Focus::Content);
+            }
             return true;
         }
         if !layout.chat.is_empty() {
@@ -591,9 +582,7 @@ impl Workspace {
                     return true;
                 }
             } else if self.focus.get() == Focus::Assistant {
-                return self
-                    .assistant
-                    .handle_command_mouse(mouse, view::chat_suggestions_area(self, layout.chat));
+                return self.assistant.handle_command_mouse(mouse);
             }
         }
 
@@ -770,12 +759,8 @@ impl Workspace {
         };
         let code = if down { KeyCode::Down } else { KeyCode::Up };
         match focus {
-            Focus::Navigation => {
-                self.focus_pane(focus);
-                self.handle_tree_key(code);
-            }
-            Focus::Content if self.inbox_screen() => return false,
-            Focus::Content => {
+            Focus::Navigation => return false,
+            Focus::Content if self.reader.is_some() => {
                 if mouse.modifiers.contains(KeyModifiers::CONTROL)
                     && let Some(reader) = &mut self.reader
                 {
@@ -785,9 +770,12 @@ impl Workspace {
 
                 self.handle_content_key(code);
             }
+            Focus::Content => return false,
             Focus::Assistant if self.notes.visible => return self.notes.scroll(mouse),
             Focus::Assistant => {
-                self.handle_assistant_key(KeyEvent::from(code));
+                if self.active_document().is_some() {
+                    self.assistant.scroll_chat(down);
+                }
             }
         }
         true
@@ -855,6 +843,19 @@ impl Workspace {
     pub fn quit_confirmed(&self) -> bool {
         self.quit_confirmed
     }
+}
+
+pub(super) fn is_list_navigation(key: KeyCode) -> bool {
+    matches!(
+        key,
+        KeyCode::Up
+            | KeyCode::Down
+            | KeyCode::Char('j' | 'k')
+            | KeyCode::PageUp
+            | KeyCode::PageDown
+            | KeyCode::Home
+            | KeyCode::End
+    )
 }
 
 pub(super) fn move_list_selection(

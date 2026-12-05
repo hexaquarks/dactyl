@@ -167,8 +167,14 @@ impl<K: Copy + Eq> Picker<K> {
             KeyCode::Enter => return self.pick(projects),
             KeyCode::Up | KeyCode::Char('k') => self.move_selection(false),
             KeyCode::Down | KeyCode::Char('j') => self.move_selection(true),
-            KeyCode::Home => self.selected = 0,
-            KeyCode::End => self.selected = self.entries.len().saturating_sub(1),
+            KeyCode::Home | KeyCode::End => {
+                self.scroll.get_mut().reveal_selection();
+                self.selected = if key.code == KeyCode::Home {
+                    0
+                } else {
+                    self.entries.len().saturating_sub(1)
+                };
+            }
             KeyCode::PageDown | KeyCode::PageUp => {
                 if let Some(index) = self
                     .scroll
@@ -185,6 +191,7 @@ impl<K: Copy + Eq> Picker<K> {
     }
 
     fn move_selection(&mut self, forward: bool) {
+        self.scroll.get_mut().reveal_selection();
         self.selected = if forward {
             (self.selected + 1).min(self.entries.len().saturating_sub(1))
         } else {
@@ -198,6 +205,9 @@ impl<K: Copy + Eq> Picker<K> {
         hits: DialogHits,
         projects: &[QuestionProject<'_, K>],
     ) -> OverlayResult<K> {
+        if self.scroll.get_mut().wheel(mouse) {
+            return OverlayResult::Keep;
+        }
         if let Some(scroll) = self.scroll.get_mut().mouse(mouse) {
             if let Scroll::To(window) = scroll {
                 self.selected = clamp_selection(self.selected, &window);
@@ -213,17 +223,13 @@ impl<K: Copy + Eq> Picker<K> {
             return OverlayResult::Keep;
         }
 
-        match mouse.kind {
-            MouseEventKind::ScrollUp => self.move_selection(false),
-            MouseEventKind::ScrollDown => self.move_selection(true),
-            MouseEventKind::Down(MouseButton::Left) => {
-                let clicked = usize::from(point.y - hits.body.y);
-                if clicked < hits.visible_choice_count {
-                    self.selected = hits.visible_choice_start + clicked;
-                    return self.pick(projects);
-                }
+        if mouse.kind == MouseEventKind::Down(MouseButton::Left) {
+            let clicked = usize::from(point.y - hits.body.y);
+            if clicked < hits.visible_choice_count {
+                self.selected = hits.visible_choice_start + clicked;
+                self.scroll.get_mut().reveal_selection();
+                return self.pick(projects);
             }
-            _ => {}
         }
 
         OverlayResult::Keep

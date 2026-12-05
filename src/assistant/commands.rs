@@ -1,9 +1,9 @@
 use std::cell::RefCell;
 
-use crossterm::event::{MouseEvent, MouseEventKind};
+use crossterm::event::MouseEvent;
 use ratatui::{
     Frame,
-    layout::{Position, Rect},
+    layout::Rect,
     text::Line,
     widgets::{Clear, Paragraph},
 };
@@ -80,6 +80,7 @@ impl Suggestions {
     }
 
     pub(super) fn advance(&mut self, input: &str, down: bool) {
+        self.scroll.get_mut().reveal_selection();
         let count = Self::matching(input).len();
         self.selected = if down {
             (self.selected + 1).min(count.saturating_sub(1))
@@ -96,12 +97,15 @@ impl Suggestions {
         self.scroll.get_mut().cancel_drag();
     }
 
-    pub(super) fn mouse(&mut self, mouse: MouseEvent, chat: Rect, draft: &str, idle: bool) -> bool {
+    pub(super) fn mouse(&mut self, mouse: MouseEvent, draft: &str) -> bool {
         if !self.open(draft) {
             self.cancel_drag();
             return false;
         }
 
+        if self.scroll.get_mut().wheel(mouse) {
+            return true;
+        }
         if let Some(update) = self.scroll.get_mut().mouse(mouse) {
             if let Scroll::To(window) = update {
                 self.selected = clamp_selection(self.selected, &window);
@@ -109,17 +113,7 @@ impl Suggestions {
             return true;
         }
 
-        let point = Position::new(mouse.column, mouse.row);
-        let area = suggestion_area(chat, Self::matching(draft).len(), idle);
-        if !area.contains(point) {
-            return false;
-        }
-        match mouse.kind {
-            MouseEventKind::ScrollUp => self.advance(draft, false),
-            MouseEventKind::ScrollDown => self.advance(draft, true),
-            _ => return false,
-        }
-        true
+        false
     }
 
     pub(super) fn draw(&self, frame: &mut Frame, chat: Rect, draft: &str, idle: bool) {

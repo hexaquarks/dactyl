@@ -15,7 +15,10 @@ use crate::{
     theme,
 };
 
-use super::super::{input::move_list_selection, text::wrapped_excerpt};
+use super::super::{
+    input::{is_list_navigation, move_list_selection},
+    text::wrapped_excerpt,
+};
 
 const ALL: &str = "All subjects";
 
@@ -48,6 +51,9 @@ impl Picker {
     }
 
     pub(super) fn handle_key(&mut self, key: KeyCode, subjects: &[String]) {
+        if is_list_navigation(key) {
+            self.scroll.get_mut().reveal_selection();
+        }
         self.selected = move_list_selection(
             key,
             self.selected,
@@ -67,6 +73,7 @@ impl Picker {
         };
 
         self.selected = index;
+        self.scroll.get_mut().reveal_selection();
         true
     }
 
@@ -83,6 +90,9 @@ impl Picker {
     }
 
     pub(super) fn scroll_mouse(&mut self, mouse: MouseEvent) -> bool {
+        if self.scroll.get_mut().wheel(mouse) {
+            return true;
+        }
         match self.scroll.get_mut().mouse(mouse) {
             Some(Scroll::To(window)) => self.selected = clamp_selection(self.selected, &window),
             Some(Scroll::Consumed) => {}
@@ -109,11 +119,14 @@ impl Picker {
                 .collect::<Vec<_>>()
         };
         let mut lines = wrap(area.width);
-        let mut rows = ListRows::new(lines.iter().map(Vec::len), area.height);
+        let geometry = |lines: &[Vec<String>]| {
+            ListRows::new(lines.iter().map(Vec::len), area.height).with_clipped_records()
+        };
+        let mut rows = geometry(&lines);
         let body = rows.body(area);
         if body != area {
             lines = wrap(body.width);
-            rows = ListRows::new(lines.iter().map(Vec::len), body.height);
+            rows = geometry(&lines);
         }
 
         let mut scroll = self.scroll.borrow_mut();
@@ -121,21 +134,23 @@ impl Picker {
         self.visible_rows.set(window.len());
         let mut hits = self.hits.borrow_mut();
         hits.clear();
-        let mut y = body.y;
-
         for index in window.clone() {
+            let (row, visible) = scroll.clip_record(&rows, body, window.start, index);
             let row_lines = std::mem::take(&mut lines[index]);
-            let row = Rect::new(body.x, y, body.width, row_lines.len() as u16);
             let style = if index == self.selected {
                 theme::pane_title(focused).bg(theme::SELECTION).bold()
             } else {
                 Style::new().fg(theme::TEXT)
             };
 
-            let lines = row_lines.into_iter().map(Line::raw).collect::<Vec<_>>();
+            let lines = row_lines
+                .into_iter()
+                .skip(visible.start)
+                .take(visible.len())
+                .map(Line::raw)
+                .collect::<Vec<_>>();
             frame.render_widget(Paragraph::new(lines).style(style), row);
             hits.push((row, index));
-            y = row.bottom();
         }
 
         scroll.draw(frame, area, rows, window.start, focused);
