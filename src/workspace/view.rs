@@ -11,7 +11,7 @@ use crate::theme::{self, ACCENT, MUTED};
 
 use super::{
     Focus, PaneSizes, Workspace,
-    actions::Command,
+    actions::{Command, Source},
     discovery,
     keybindings::Prefix,
     pane_navigation::{MIN_CHAT_HEIGHT, MIN_CHAT_WIDTH, MIN_PANE_WIDTH, clamp_split_size},
@@ -32,6 +32,8 @@ pub(super) struct WorkspaceLayout {
     pub(super) chat: Rect,
     browse_note_status: Rect,
     browse_note_retry: Rect,
+    saved_queue_feedback: Rect,
+    saved_queue_open: Rect,
     status: Rect,
 }
 
@@ -46,6 +48,11 @@ impl Workspace {
                 .is_some_and(|paper| self.dashboard.note_membership_failed(&paper.id))
         {
             layout.reserve_browse_note_recovery();
+        }
+        if area.width < MULTIPANE_WIDTH
+            && let Some((feedback, can_open)) = saved_queue_feedback(self)
+        {
+            layout.reserve_saved_queue_feedback(feedback, can_open);
         }
 
         if self.browse.is_none()
@@ -193,6 +200,37 @@ impl WorkspaceLayout {
         self.browse_note_retry = Rect::new(retry_x, retry_y, retry_width.min(width), retry_rows);
     }
 
+    fn reserve_saved_queue_feedback(&mut self, feedback: &str, can_open: bool) {
+        let width = self.status.width.saturating_sub(1);
+        if width == 0 {
+            return;
+        }
+
+        let feedback_width = Line::from(feedback).width() as u16;
+        let feedback_rows = super::notes::feedback_rows(feedback, width);
+        let open_width = Line::from(Command::OpenQueue.label()).width() as u16;
+        let show_open = can_open && open_width <= width;
+        let inline_open = show_open && feedback_width + 2 + open_width <= width;
+        let height = feedback_rows + u16::from(show_open && !inline_open);
+        // Leave room for the library heading, filter controls and selected row.
+        if self.paper.height <= height + 2 {
+            return;
+        }
+
+        self.paper.height -= height;
+        let x = self.status.x + 1;
+        let y = self.status.y - height;
+        self.saved_queue_feedback = Rect::new(x, y, feedback_width.min(width), feedback_rows);
+        if show_open {
+            let (open_x, open_y) = if inline_open {
+                (x + feedback_width + 2, y)
+            } else {
+                (x, y + feedback_rows)
+            };
+            self.saved_queue_open = Rect::new(open_x, open_y, open_width, 1);
+        }
+    }
+
     pub(super) fn pane(&self, focus: Focus) -> Rect {
         match focus {
             Focus::Navigation => self.tree,
@@ -260,6 +298,7 @@ pub(super) fn draw(frame: &mut Frame, workspace: &Workspace) {
         draw_paper(frame, &layout, workspace);
         draw_right_pane(frame, &layout, workspace);
     }
+    draw_saved_queue_feedback(frame, &layout, workspace);
     draw_status_bar(frame, &layout, workspace);
 
     if workspace.focus.get() == Focus::Assistant
@@ -640,7 +679,7 @@ impl StatusMessage {
         self.separate();
         self.line.push_span(feedback.to_owned());
 
-        let open_label = "Open queue";
+        let open_label = Command::OpenQueue.label();
         if can_open && self.line.width() + 2 + open_label.len() <= width {
             self.add_link(StatusCommand::OpenQueue, open_label);
         }
@@ -731,8 +770,8 @@ fn status_message(
     }
 
     if show_open && workspace.selected_library_paper().is_some() {
-        let remove = theme::shortcuts(&[("Del", "Remove")]);
-        if message.line.width() + 2 + remove.width() <= width_with_help {
+        let actions_with_remove = theme::shortcuts(&[("Del", "Remove"), ("Ctrl-x a", "Actions")]);
+        if message.line.width() + 2 + actions_with_remove.width() <= width_with_help {
             message.add_action(StatusCommand::Key(KeyCode::Delete), "Del", "Remove");
         }
     }
@@ -745,7 +784,9 @@ fn status_message(
         if workspace.dashboard.queue.retry_opened(&paper.id).is_some() {
             message.show_error("Could not record successful open".into());
         }
-        if let Some(feedback) = workspace.dashboard.queue.add_notice(&paper.id) {
+        if layout.saved_queue_feedback.is_empty()
+            && let Some(feedback) = workspace.dashboard.queue.add_notice(&paper.id)
+        {
             let can_open = workspace.dashboard.queue.contains(&paper.id);
             message.show_queue_feedback(feedback, can_open, width_with_help);
         }
@@ -795,9 +836,15 @@ fn append_actions_control(
     if !workspace.overlay_open()
         && let Some((paper, source)) = workspace.action_target()
         && !workspace.available_actions(paper, source).is_empty()
-        && message.fits_action("Ctrl-x a", "Actions", width_with_help)
     {
-        message.add_action(StatusCommand::Prefix('a'), "Ctrl-x a", "Actions");
+        let actions = StatusCommand::Prefix('a');
+        if message.fits_action("Ctrl-x a", "Actions", width_with_help) {
+            message.add_action(actions, "Ctrl-x a", "Actions");
+        } else if matches!(source, Source::Saved)
+            && message.line.width() + 2 + "Actions".len() <= width_with_help
+        {
+            message.add_link(actions, "Actions");
+        }
     }
 }
 
@@ -808,6 +855,9 @@ pub(super) fn status_command(
 ) -> Option<StatusCommand> {
     if layout.browse_note_retry.contains(point) {
         return Some(StatusCommand::RetryNoteMembership);
+    }
+    if layout.saved_queue_open.contains(point) {
+        return Some(StatusCommand::OpenQueue);
     }
 
     StatusBar::new(layout, workspace).command_at(point)
@@ -838,6 +888,42 @@ fn draw_browse_note_recovery(frame: &mut Frame, layout: &WorkspaceLayout) {
             .style(theme::text().fg(theme::BACKGROUND).bg(theme::ACCENT))
             .wrap(Wrap { trim: true }),
         layout.browse_note_retry,
+    );
+}
+
+fn saved_queue_feedback(workspace: &Workspace) -> Option<(&str, bool)> {
+    if workspace.overlay_open() {
+        return None;
+    }
+
+    let (paper, Source::Saved) = workspace.action_target()? else {
+        return None;
+    };
+    let queue = &workspace.dashboard.queue;
+    Some((queue.add_notice(&paper.id)?, queue.contains(&paper.id)))
+}
+
+fn draw_saved_queue_feedback(frame: &mut Frame, layout: &WorkspaceLayout, workspace: &Workspace) {
+    if layout.saved_queue_feedback.is_empty() {
+        return;
+    }
+
+    let Some((feedback, _)) = saved_queue_feedback(workspace) else {
+        return;
+    };
+    let y = layout.saved_queue_feedback.y;
+    let area = Rect::new(layout.status.x, y, layout.status.width, layout.status.y - y);
+    frame.render_widget(
+        Block::default().style(theme::muted().bg(theme::ELEVATED)),
+        area,
+    );
+    frame.render_widget(
+        Paragraph::new(feedback).wrap(Wrap { trim: true }),
+        layout.saved_queue_feedback,
+    );
+    frame.render_widget(
+        Line::styled(Command::OpenQueue.label(), theme::pane_title(true)),
+        layout.saved_queue_open,
     );
 }
 

@@ -21,6 +21,65 @@ const DEADLINE: Duration = Duration::from_secs(8);
 const PDF: &[u8] = include_bytes!("fixtures/raster-retention.pdf");
 
 #[test]
+fn compact_saved_queue_result_preserves_actions_and_the_queue_link() {
+    let profile = Profile::new();
+    profile.save("2611.34934", "Compact reading", 9, true);
+    let mut workspace = profile.workspace();
+    prefix(&mut workspace, 'p');
+
+    wait_at(&mut workspace, "Compact reading", 55, 13);
+    prefix(&mut workspace, 'a');
+    let menu = wait_at(&mut workspace, "Add to queue", 55, 13);
+    click(&mut workspace, &menu, "Add to queue", 55, 13);
+
+    let saved = wait_at(&mut workspace, "Added to reading queue", 55, 13);
+    assert!(saved.contains("Enter  Open"), "{saved}");
+    assert!(saved.contains("Open queue"), "{saved}");
+    assert!(saved.contains("Help"), "{saved}");
+    click(&mut workspace, &saved, "Actions", 55, 13);
+    let menu = wait_at(&mut workspace, "╭ Actions", 55, 13);
+    assert!(menu.contains("Open queue"), "{menu}");
+    key(&mut workspace, KeyCode::Esc);
+
+    let tiny = wait_at(&mut workspace, "Added to reading queue", 36, 7);
+    assert!(tiny.contains("❯  2611.34934v1"), "{tiny}");
+    assert!(tiny.contains("Actions"), "{tiny}");
+    assert!(tiny.contains("Ctrl-x ?"), "{tiny}");
+    assert!(tiny.contains("Open queue"), "{tiny}");
+
+    let saved = wait_at(&mut workspace, "Open queue", 55, 13);
+    click(&mut workspace, &saved, "Open queue", 55, 13);
+    let queue = wait_at(&mut workspace, "Up next", 55, 13);
+    assert!(queue.contains("Page 9"), "{queue}");
+}
+
+#[test]
+fn compact_saved_shows_the_full_queue_failure_and_a_clickable_retry_menu() {
+    let profile = Profile::new();
+    profile.save("2611.34934", "Compact failed addition", 1, false);
+    let mut workspace = profile.workspace();
+    prefix(&mut workspace, 'p');
+    wait_at(&mut workspace, "Compact failed addition", 55, 13);
+
+    let store = profile.library().join("workspace");
+    fs::create_dir_all(&store).unwrap();
+    fs::write(store.join("research.json"), b"{broken").unwrap();
+    prefix(&mut workspace, 'a');
+    wait_at(&mut workspace, "Add to queue", 55, 13);
+    key(&mut workspace, KeyCode::Enter);
+
+    let saved = wait_at(
+        &mut workspace,
+        "Paper saved. Couldn’t add to queue. Retry.",
+        55,
+        13,
+    );
+    assert!(!saved.contains("Open queue"), "{saved}");
+    click(&mut workspace, &saved, "Actions", 55, 13);
+    wait_at(&mut workspace, "Retry adding to queue", 55, 13);
+}
+
+#[test]
 fn queue_reopens_at_saved_position_and_restores_finish_through_undo() {
     let profile = Profile::new();
     let edition = profile.save_and_queue("2611.34934", "Reading sequence", 9, true);
@@ -251,6 +310,18 @@ impl Profile {
     }
 
     fn save_and_queue(&self, id: &str, title: &str, page: usize, cached: bool) -> Paper {
+        let paper = self.save(id, title, page, cached);
+        ResearchStore::new(self.library())
+            .apply_queue(QueueCommand::Add {
+                id: paper.id.clone(),
+                queued_at: OffsetDateTime::UNIX_EPOCH,
+                opened_at: None,
+            })
+            .unwrap();
+        paper
+    }
+
+    fn save(&self, id: &str, title: &str, page: usize, cached: bool) -> Paper {
         let paper = Paper {
             id: PaperId::new(id, NonZeroU32::MIN),
             title: title.into(),
@@ -272,23 +343,20 @@ impl Profile {
         Library::new(self.library())
             .save(paper.clone(), position)
             .unwrap();
-        ResearchStore::new(self.library())
-            .apply_queue(QueueCommand::Add {
-                id: paper.id.clone(),
-                queued_at: OffsetDateTime::UNIX_EPOCH,
-                opened_at: None,
-            })
-            .unwrap();
         paper
     }
 }
 
 fn enter_queue(workspace: &mut Workspace) {
     wait(workspace, "Saved papers");
-    let _ = workspace.handle_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL));
-    key(workspace, KeyCode::Char('h'));
+    prefix(workspace, 'h');
     key(workspace, KeyCode::Down);
     key(workspace, KeyCode::Enter);
+}
+
+fn prefix(workspace: &mut Workspace, binding: char) {
+    let _ = workspace.handle_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL));
+    key(workspace, KeyCode::Char(binding));
 }
 
 fn key(workspace: &mut Workspace, code: KeyCode) {
