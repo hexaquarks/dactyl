@@ -31,6 +31,12 @@ impl PaperId {
         format!("/pdf/{self}")
     }
 
+    pub(crate) fn matches_pdf_url(&self, url: &Url) -> bool {
+        let path = url.path().strip_suffix(".pdf").unwrap_or(url.path());
+
+        matches!(url.scheme(), "http" | "https") && path == self.pdf_path()
+    }
+
     pub(crate) fn pin_arxiv_pdf_url(&self, mut url: Url) -> Url {
         let official_host = matches!(
             url.host_str(),
@@ -41,6 +47,10 @@ impl PaperId {
             // Atom can advertise a bare link or a different version.
             let _ = url.set_scheme("https");
             url.set_path(&self.pdf_path());
+        }
+
+        // A mirror query can select different bytes even when the path names the right edition.
+        if self.matches_pdf_url(&url) {
             url.set_query(None);
             url.set_fragment(None);
         }

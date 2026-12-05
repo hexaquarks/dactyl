@@ -48,6 +48,7 @@ pub(super) enum Destination {
     Followed(&'static str),
     ManageProjects,
     ProjectPapers(ProjectId),
+    ProjectQuestions(ProjectId),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -69,6 +70,7 @@ pub(super) struct Sidebar {
     following_open: bool,
     expanded_projects: HashSet<ProjectId>,
     active_projects: Vec<(ProjectId, String)>,
+    open_questions: Vec<(ProjectId, usize)>,
     hits: RefCell<Vec<(Entry, Rect)>>,
     scroll: RefCell<ListScroll>,
 }
@@ -86,6 +88,20 @@ pub(super) struct Origin {
 
 impl Sidebar {
     pub(super) fn update_projects(&mut self, projects: &Projects) {
+        self.open_questions = projects
+            .records()
+            .iter()
+            .map(|project| {
+                let open = project
+                    .questions()
+                    .iter()
+                    .filter(|question| {
+                        question.state() == crate::project_questions::QuestionState::Open
+                    })
+                    .count();
+                (project.id(), open)
+            })
+            .collect();
         self.active_projects = projects
             .records()
             .iter()
@@ -144,8 +160,10 @@ impl Sidebar {
                 self.following_open = true;
             }
             KeyCode::Left | KeyCode::Char('h') => {
-                if let Entry::Project(id) | Entry::Leaf(Destination::ProjectPapers(id)) =
-                    self.selected
+                if let Entry::Project(id)
+                | Entry::Leaf(
+                    Destination::ProjectPapers(id) | Destination::ProjectQuestions(id),
+                ) = self.selected
                 {
                     self.expanded_projects.remove(&id);
                     self.selected = Entry::Project(id);
@@ -278,7 +296,7 @@ impl Sidebar {
             let mut entry_lines = std::mem::take(&mut lines[index]);
             let active = match entries[index] {
                 Entry::Project(id) => {
-                    active_destination == Destination::ProjectPapers(id)
+                    matches!(active_destination, Destination::ProjectPapers(active) | Destination::ProjectQuestions(active) if id == active)
                         && !self.expanded_projects.contains(&id)
                 }
                 entry => entry == Entry::Leaf(active_destination),
@@ -318,6 +336,7 @@ impl Sidebar {
             entries.push(Entry::Project(id));
             if self.expanded_projects.contains(&id) {
                 entries.push(Entry::Leaf(Destination::ProjectPapers(id)));
+                entries.push(Entry::Leaf(Destination::ProjectQuestions(id)));
             }
         }
 
@@ -374,6 +393,14 @@ impl Entry {
                 vec![project_branch_line(width, icon, name)]
             }
             Self::Leaf(Destination::ProjectPapers(_)) => child_lines("Papers", width, height),
+            Self::Leaf(Destination::ProjectQuestions(id)) => {
+                let count = sidebar
+                    .open_questions
+                    .iter()
+                    .find(|(project, _)| *project == id)
+                    .map_or(0, |(_, count)| *count);
+                child_lines(&format!("Open questions {count}"), width, height)
+            }
             Self::Leaf(Destination::Followed(code)) => {
                 child_lines(&Taxonomy::bundled().subject_label(code), width, height)
             }

@@ -24,6 +24,9 @@ impl Workspace {
     }
 
     pub fn accepts_paste(&self) -> bool {
+        if self.questions.overlay_open() {
+            return true;
+        }
         if self.project_ui.has_dialog() {
             return true;
         }
@@ -45,6 +48,9 @@ impl Workspace {
     }
 
     pub fn handle_paste(&mut self, mut text: String) -> bool {
+        if self.questions.overlay_open() {
+            return self.questions.paste(&text);
+        }
         if self.project_ui.has_dialog() {
             return self.project_ui.paste(&text);
         }
@@ -111,6 +117,10 @@ impl Workspace {
                 ControlFlow::Continue(())
             };
         }
+        if self.questions.overlay_open() {
+            self.handle_question_key(key);
+            return ControlFlow::Continue(());
+        }
         if self.project_ui.has_dialog() {
             self.handle_project_key(key);
             return ControlFlow::Continue(());
@@ -176,6 +186,14 @@ impl Workspace {
     }
 
     fn handle_pane_key(&mut self, key: KeyEvent) {
+        if self.focus.get() == Focus::Content
+            && key.code == KeyCode::Char('a')
+            && key.modifiers == KeyModifiers::NONE
+            && self.begin_evidence_attachment()
+        {
+            return;
+        }
+
         match (key.code, key.modifiers) {
             (KeyCode::Char('t'), KeyModifiers::CONTROL) => self.toggle_treeview(self.screen.get()),
             (KeyCode::Char('j'), KeyModifiers::CONTROL) if self.focus.get() != Focus::Assistant => {
@@ -197,6 +215,11 @@ impl Workspace {
                 if self.queue_has_focus() =>
             {
                 self.handle_content_key(KeyCode::Char('F'))
+            }
+            (KeyCode::Tab, KeyModifiers::NONE)
+                if self.focus.get() == Focus::Content && self.question_screen() =>
+            {
+                self.handle_question_key(key);
             }
             (KeyCode::Tab, KeyModifiers::NONE) => self.cycle_pane(false),
             (KeyCode::BackTab, _) | (KeyCode::Tab, KeyModifiers::SHIFT) => self.cycle_pane(true),
@@ -234,7 +257,7 @@ impl Workspace {
     }
 
     pub(super) fn selected_library_paper(&self) -> Option<&Paper> {
-        if self.project_screen() {
+        if self.project_screen() || self.question_screen() {
             return None;
         }
         match self.focus.get() {
@@ -377,6 +400,9 @@ impl Workspace {
         {
             return true;
         }
+        if self.questions.overlay_open() {
+            return self.handle_question_mouse(mouse, screen);
+        }
         if self.project_ui.has_dialog() {
             return self.handle_project_mouse(mouse, screen);
         }
@@ -403,7 +429,9 @@ impl Workspace {
         if filter_focused {
             return self.handle_library_field_mouse(mouse, screen);
         }
-        if self.handle_project_mouse(mouse, self.workspace_layout(screen).paper) {
+        if self.handle_question_mouse(mouse, self.workspace_layout(screen).paper)
+            || self.handle_project_mouse(mouse, self.workspace_layout(screen).paper)
+        {
             return true;
         }
 
@@ -592,6 +620,10 @@ impl Workspace {
             Some(view::StatusCommand::Prefix(command)) => {
                 self.handle_prefix_action(command, screen)
             }
+            Some(view::StatusCommand::AttachEvidence) => {
+                self.begin_evidence_attachment();
+            }
+            Some(view::StatusCommand::CancelEvidence) => self.finish_evidence_page_choice(),
             Some(view::StatusCommand::Key(key)) if self.browse.is_some() => {
                 self.handle_browse_key(KeyEvent::from(key));
             }
@@ -619,10 +651,12 @@ impl Workspace {
                     return;
                 };
 
-                if let Some(key) = reader.toolbar_key(point) {
-                    self.handle_content_key(key);
-                } else {
-                    self.graphics.get_mut().begin_drag(point);
+                match reader.toolbar_key(point) {
+                    Some(KeyCode::Esc) => self.return_from_paper(),
+                    Some(key) => self.handle_content_key(key),
+                    None => {
+                        self.graphics.get_mut().begin_drag(point);
+                    }
                 }
             }
             Focus::Assistant => {

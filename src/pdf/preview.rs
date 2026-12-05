@@ -14,7 +14,7 @@ use lru::LruCache;
 use reqwest::{Client, Url};
 use tempfile::{NamedTempFile, TempPath};
 
-use super::{PDF_USER_AGENT, PdfCache, download_error, versioned_url};
+use super::{PDF_USER_AGENT, PdfCache, download_error, pdf_redirects, versioned_url};
 use crate::paper::PaperId;
 
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(8);
@@ -64,7 +64,7 @@ impl PdfCache {
             .build()?;
 
         let url = versioned_url(paper, url)?;
-        let transfer = runtime.block_on(fetch_cancellable(url, &mut staged, cancelled));
+        let transfer = runtime.block_on(fetch_cancellable(paper, url, &mut staged, cancelled));
         runtime.shutdown_background();
         transfer?;
 
@@ -89,11 +89,12 @@ impl PreviewPdf {
 }
 
 async fn fetch_cancellable(
+    paper: &PaperId,
     url: Url,
     staged: &mut NamedTempFile,
     cancelled: &AtomicBool,
 ) -> io::Result<()> {
-    let mut pending = std::pin::pin!(fetch(url, staged));
+    let mut pending = std::pin::pin!(fetch(paper, url, staged));
     loop {
         if cancelled.load(Ordering::Relaxed) {
             return Err(io::Error::new(
@@ -108,10 +109,11 @@ async fn fetch_cancellable(
     }
 }
 
-async fn fetch(url: Url, staged: &mut NamedTempFile) -> io::Result<()> {
+async fn fetch(paper: &PaperId, url: Url, staged: &mut NamedTempFile) -> io::Result<()> {
     let client = Client::builder()
         .user_agent(PDF_USER_AGENT)
         .timeout(DOWNLOAD_TIMEOUT)
+        .redirect(pdf_redirects(paper, &url))
         .build()
         .map_err(download_error)?;
     let mut response = client

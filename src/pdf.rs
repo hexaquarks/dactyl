@@ -5,7 +5,7 @@ use std::process::Command;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use reqwest::{Url, blocking::Client};
+use reqwest::{Url, blocking::Client, redirect};
 use serde::{Deserialize, Serialize};
 use tempfile::{NamedTempFile, TempPath};
 
@@ -119,7 +119,7 @@ impl PdfCache {
         let mut staged = NamedTempFile::new_in(&self.directory)?;
 
         let url = versioned_url(id, url)?;
-        download(url, &mut staged)?;
+        download(id, url, &mut staged)?;
 
         let dimensions = read_page_dimensions(staged.path())?;
         staged.as_file().sync_all()?;
@@ -467,10 +467,28 @@ fn versioned_url(id: &PaperId, source: &str) -> io::Result<Url> {
     Ok(id.pin_arxiv_pdf_url(url))
 }
 
-fn download(url: Url, staged: &mut NamedTempFile) -> io::Result<()> {
+fn pdf_redirects(id: &PaperId, url: &Url) -> redirect::Policy {
+    let redirects = redirect::Policy::default();
+    if !id.matches_pdf_url(url) {
+        return redirects;
+    }
+
+    let id = id.clone();
+    redirect::Policy::custom(move |attempt| {
+        // A redirected PDF would otherwise be stored under the original edition's cache key.
+        if id.matches_pdf_url(attempt.url()) && attempt.url().query().is_none() {
+            return redirects.redirect(attempt);
+        }
+
+        attempt.error(format!("PDF redirect does not match {id}"))
+    })
+}
+
+fn download(id: &PaperId, url: Url, staged: &mut NamedTempFile) -> io::Result<()> {
     let client = Client::builder()
         .user_agent(PDF_USER_AGENT)
         .timeout(DOWNLOAD_TIMEOUT)
+        .redirect(pdf_redirects(id, &url))
         .build()
         .map_err(download_error)?;
 

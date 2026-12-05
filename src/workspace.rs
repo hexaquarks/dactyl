@@ -13,6 +13,8 @@ mod paper_side;
 mod pdf_loading;
 mod pdf_loads;
 mod projects;
+mod question_routes;
+pub mod questions;
 mod queue;
 mod queue_worker;
 mod reader;
@@ -69,6 +71,7 @@ pub struct Workspace {
     focus: Cell<Focus>,
     last_work_pane: Focus,
     dashboard: library::Dashboard,
+    questions: questions::QuestionWorkspace<crate::projects::ProjectId>,
     project_ui: projects::ProjectUi,
     project_papers: projects::ProjectPapers,
     discovery: discovery::Discovery,
@@ -105,6 +108,7 @@ impl Default for Workspace {
             focus: Cell::default(),
             last_work_pane: Focus::Content,
             dashboard: library::Dashboard::default(),
+            questions: questions::QuestionWorkspace::default(),
             project_ui: projects::ProjectUi::default(),
             project_papers: projects::ProjectPapers::default(),
             discovery: discovery::Discovery::default(),
@@ -200,6 +204,10 @@ impl Workspace {
             return;
         };
 
+        if !reader.tracks_reading_position() {
+            return;
+        }
+
         // A resize can change a displayed row without moving the reader's requested anchor.
         let requested = reader.position;
         if requested == reader.last_presented_request {
@@ -235,12 +243,15 @@ impl Workspace {
     }
 
     fn start_reader(&mut self, paper: Paper, origin: ReaderOrigin) {
+        self.start_reader_instance(reader::Reader::new(paper), origin);
+    }
+
+    fn start_reader_instance(&mut self, mut reader: reader::Reader, origin: ReaderOrigin) {
         self.reader_origin = Some(origin);
         self.zoom = None;
         self.assistant.select_paper(None);
         self.graphics.get_mut().clear();
 
-        let mut reader = reader::Reader::new(paper);
         if let Some(loads) = &mut self.pdf_loads {
             loads.request(&reader.paper, LoadMode::Open);
         } else {
@@ -519,6 +530,7 @@ impl Workspace {
     fn overlay_open(&self) -> bool {
         self.actions.is_some()
             || self.project_ui.has_dialog()
+            || self.questions.overlay_open()
             || self.shortcuts.is_some()
             || self.confirmation.is_some()
             || self.assistant.provider_dialog_open()
@@ -655,7 +667,9 @@ impl Workspace {
             self.apply_queue_action(action);
             return;
         }
-        if self.handle_project_key(KeyEvent::from(key)) {
+        if self.handle_question_key(KeyEvent::from(key))
+            || self.handle_project_key(KeyEvent::from(key))
+        {
             return;
         }
 

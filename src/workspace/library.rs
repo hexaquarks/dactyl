@@ -27,11 +27,13 @@ use thumbnails::Thumbnails;
 use super::library_worker::{LibraryWorker, ProjectReply, Reply, Request};
 use super::pane_sizes::PaneSizes;
 use super::projects::ProjectWrite;
+use super::questions::QuestionMutation;
 use super::research::SavedMemberships;
 use super::{
     queue::QueueView,
     queue_worker::{QueueJob, QueueReply},
 };
+use crate::projects::ProjectId;
 
 pub(super) const TITLE: &str = "Saved papers";
 pub(super) const SAVED_STATUS: &str = "Saved";
@@ -543,6 +545,15 @@ impl Dashboard {
         self.worker
             .as_ref()
             .is_some_and(|worker| worker.requests.send(Request::WriteProject(write)).is_ok())
+    }
+
+    pub(super) fn write_question(&self, mutation: QuestionMutation<ProjectId>) -> bool {
+        self.worker.as_ref().is_some_and(|worker| {
+            worker
+                .requests
+                .send(Request::WriteQuestion(mutation))
+                .is_ok()
+        })
     }
 
     pub(super) fn take_project_replies(&mut self) -> Vec<ProjectReply> {

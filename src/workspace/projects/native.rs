@@ -65,6 +65,31 @@ impl Workspace {
     pub(in crate::workspace) fn poll_projects(&mut self) {
         for reply in self.dashboard.take_project_replies() {
             match reply {
+                ProjectReply::QuestionWritten(Ok(update)) => {
+                    self.project_ui.replace(update.projects);
+                    self.question_write_succeeded();
+                }
+                ProjectReply::QuestionConflict { question, projects } => {
+                    self.project_ui.replace(projects);
+                    let latest = self
+                        .project_ui
+                        .projects()
+                        .records()
+                        .iter()
+                        .flat_map(|project| project.questions())
+                        .find(|current| current.id() == question);
+                    if let Some(latest) = latest {
+                        self.questions.write_conflicted(latest);
+                    } else {
+                        self.questions.write_failed("This question is unavailable.");
+                    }
+                }
+                ProjectReply::QuestionWritten(Err(error)) => {
+                    self.questions.write_failed(error.to_string());
+                    if error.kind() != ErrorKind::WouldBlock {
+                        self.refresh_projects();
+                    }
+                }
                 ProjectReply::Loaded(Ok(projects)) => self.project_ui.replace(projects),
                 ProjectReply::Loaded(Err(error)) => self.project_ui.load_failed(error.to_string()),
                 ProjectReply::Written(Ok((projects, feedback))) => {

@@ -15,6 +15,7 @@ pub(super) enum ReaderOrigin {
     ReadingQueue(PaperId),
     Browse(Box<BrowseOrigin>),
     ProjectPapers(ProjectId),
+    ProjectQuestions(ProjectId),
 }
 
 pub(super) struct BrowseVisit {
@@ -39,6 +40,7 @@ pub(super) struct BrowseOrigin {
 enum ReopenedReader {
     ReadingQueue(PaperId),
     ProjectPapers(ProjectId),
+    ProjectQuestions(ProjectId),
 }
 
 struct SuspendedReader {
@@ -135,7 +137,8 @@ impl Workspace {
             | Destination::Saved
             | Destination::ReadingQueue
             | Destination::ManageProjects
-            | Destination::ProjectPapers(_) => None,
+            | Destination::ProjectPapers(_)
+            | Destination::ProjectQuestions(_) => None,
         };
         self.discovery.open_scope(followed_subject);
         self.browse = Some(BrowseVisit {
@@ -186,6 +189,7 @@ impl Workspace {
             ) => {
                 self.show_project_destination(destination);
             }
+            Action::Navigate(Destination::ProjectQuestions(id)) => self.show_question_project(id),
         }
     }
 
@@ -244,6 +248,12 @@ impl Workspace {
                 Some(ReaderOrigin::ProjectPapers(id)) if visit.entry == BrowseEntry::Shortcut => {
                     visit.behind.destination = Destination::ProjectPapers(id);
                     (None, Some(ReopenedReader::ProjectPapers(id)))
+                }
+                Some(ReaderOrigin::ProjectQuestions(id))
+                    if visit.entry == BrowseEntry::Shortcut =>
+                {
+                    visit.behind.destination = Destination::ProjectQuestions(id);
+                    (None, Some(ReopenedReader::ProjectQuestions(id)))
                 }
                 _ => {
                     visit.behind = PaneOrigin::saved_list();
@@ -322,9 +332,11 @@ impl Workspace {
                 self.reader_origin = origin.reopened_reader.take().map(|reader| match reader {
                     ReopenedReader::ReadingQueue(id) => ReaderOrigin::ReadingQueue(id),
                     ReopenedReader::ProjectPapers(id) => ReaderOrigin::ProjectPapers(id),
+                    ReopenedReader::ProjectQuestions(id) => ReaderOrigin::ProjectQuestions(id),
                 });
                 self.restore_browse(*origin);
             }
+            Some(ReaderOrigin::ProjectQuestions(id)) => self.show_question_project(id),
             Some(ReaderOrigin::ProjectPapers(id)) => {
                 self.destination = Destination::ProjectPapers(id);
                 self.focus_pane(Focus::Content);
