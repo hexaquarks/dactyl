@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::{borrow::Cow, cell::RefCell};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::{
@@ -46,11 +46,11 @@ pub(super) enum Choice<K> {
 }
 
 impl<K> Choice<K> {
-    fn label(&self) -> &str {
+    fn label(&self) -> Cow<'_, str> {
         match self {
-            Self::NewProject => "New project…",
-            Self::Project(_, name) | Self::Question(_, name) => name,
-            Self::Paper(paper) => &paper.title,
+            Self::NewProject => "New project…".into(),
+            Self::Project(_, name) | Self::Question(_, name) => name.as_str().into(),
+            Self::Paper(paper) => format!("{}  {}", paper.id, paper.title).into(),
         }
     }
 }

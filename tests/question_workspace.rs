@@ -321,6 +321,35 @@ fn a_stale_reopen_button_cannot_reopen_a_different_question() {
 }
 
 #[test]
+fn evidence_picker_keeps_same_title_editions_distinguishable_in_compact_layouts() {
+    let saved = question(None);
+    let paper = source("2610.90002", 9);
+    let mut first = paper.paper().clone();
+    first.title = "A long study title shared by both editions and clipped at small widths".into();
+    let mut second = first.clone();
+    second.id = PaperId::new(first.id.arxiv_id(), NonZeroU32::new(2).unwrap());
+    let papers = [&first, &second];
+    let mut project = project(PROJECT, std::slice::from_ref(&saved));
+    project.papers = &papers;
+    let projects = [project];
+    let mut workspace = QuestionWorkspace::default();
+    workspace.show_project(PROJECT);
+    workspace.activate(QuestionAction::AddEvidence, &projects);
+
+    let compact = screen(&workspace, &projects, 80, 24);
+    assert!(compact.contains("2610.90002v1"));
+    assert!(compact.contains("2610.90002v2"));
+
+    let tiny = screen(&workspace, &projects, 36, 7);
+    assert!(tiny.contains("2610.90002v1"));
+    let second_row = click_text(&tiny, "2610.90002v2");
+    assert!(matches!(
+        workspace.mouse(second_row, &projects),
+        Some(QuestionEffect::ChooseEvidencePage { paper, .. }) if paper.id == second.id
+    ));
+}
+
+#[test]
 fn evidence_paper_picker_returns_to_the_original_question_after_confirmation_or_cancel() {
     let saved = question(None);
     let evidence = source("2610.90002", 9);
