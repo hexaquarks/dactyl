@@ -1,11 +1,12 @@
-use std::{collections::HashMap, io};
+use std::{collections::HashMap, io, path::Path};
 
 use time::OffsetDateTime;
 
 use crate::{
     library::{Library, ReadingPosition, SaveOutcome},
+    page_graphics::PdfRevision,
     paper::{Paper, PaperId},
-    pdf::PdfCache,
+    pdf::{PdfCache, validate_cached_pdf},
 };
 
 use super::{
@@ -41,8 +42,55 @@ pub(super) struct QueueSnapshot {
 }
 
 pub(super) struct QueueDetails {
-    pub(super) cached: bool,
+    pub(super) pdf_status: QueuePdfStatus,
     pub(super) latest_note: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum QueuePdfStatus {
+    Ready,
+    Missing,
+    Unavailable,
+}
+
+#[derive(Default)]
+pub(super) struct QueuePdfChecks {
+    by_edition: HashMap<PaperId, (PdfRevision, QueuePdfStatus)>,
+}
+
+impl QueuePdfChecks {
+    fn status(&mut self, id: &PaperId, path: &Path) -> QueuePdfStatus {
+        let revision = match PdfRevision::read(path) {
+            Ok(revision) => revision,
+            Err(error) => {
+                self.by_edition.remove(id);
+                return if error.kind() == io::ErrorKind::NotFound {
+                    QueuePdfStatus::Missing
+                } else {
+                    QueuePdfStatus::Unavailable
+                };
+            }
+        };
+        if let Some(&(checked, status)) = self.by_edition.get(id)
+            && checked == revision
+        {
+            return status;
+        }
+
+        let status = if validate_cached_pdf(path).is_ok() {
+            QueuePdfStatus::Ready
+        } else {
+            QueuePdfStatus::Unavailable
+        };
+        // An atomic replacement can race with Poppler. Only report the revision it checked.
+        if PdfRevision::read(path).ok() != Some(revision) {
+            self.by_edition.remove(id);
+            return QueuePdfStatus::Unavailable;
+        }
+
+        self.by_edition.insert(id.clone(), (revision, status));
+        status
+    }
 }
 
 impl QueueJob {
@@ -51,6 +99,7 @@ impl QueueJob {
         library: &Library,
         store: &ResearchStore,
         cache: &PdfCache,
+        checks: &mut QueuePdfChecks,
     ) -> QueueReply {
         let saved = match &self {
             Self::SaveAndAdd {
@@ -75,7 +124,7 @@ impl QueueJob {
             _ => None,
         };
         let result = self.apply(store).map(|(queue, outcome)| {
-            let details = paper_details(&queue, cache);
+            let details = paper_details(&queue, cache, checks);
             QueueSnapshot {
                 queue,
                 outcome,
@@ -149,19 +198,96 @@ impl QueueJob {
     }
 }
 
-fn paper_details(queue: &ReadingQueue, cache: &PdfCache) -> HashMap<PaperId, QueueDetails> {
+fn paper_details(
+    queue: &ReadingQueue,
+    cache: &PdfCache,
+    checks: &mut QueuePdfChecks,
+) -> HashMap<PaperId, QueueDetails> {
     let ids = queue
         .reading()
         .iter()
         .map(|entry| &entry.id)
         .chain(queue.up_next().iter().map(|entry| &entry.id));
-    ids.filter_map(|id| {
-        let path = cache.cached_path(id).ok()?;
-        let details = QueueDetails {
-            cached: path.is_file(),
-            latest_note: notes::latest_excerpt(&path),
+    let details = ids
+        .filter_map(|id| {
+            let path = cache.cached_path(id).ok()?;
+            let details = QueueDetails {
+                pdf_status: checks.status(id, &path),
+                latest_note: notes::latest_excerpt(&path),
+            };
+            Some((id.clone(), details))
+        })
+        .collect::<HashMap<_, _>>();
+    checks.by_edition.retain(|id, _| details.contains_key(id));
+
+    details
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{fs, num::NonZeroU32};
+
+    use super::*;
+
+    #[test]
+    fn queue_refresh_reports_a_corrupt_pdf_and_detects_a_replacement() {
+        let profile = tempfile::tempdir().unwrap();
+        let library_directory = profile.path().join("library");
+        let library = Library::new(library_directory.clone());
+        let store = ResearchStore::new(library_directory);
+        let cache = PdfCache::new(profile.path().join("pdfs"));
+        let mut checks = QueuePdfChecks::default();
+        let paper = Paper {
+            id: PaperId::new("2601.12345", NonZeroU32::MIN),
+            title: "Queue cache fixture".into(),
+            authors: Vec::new(),
+            summary: String::new(),
+            categories: Vec::new(),
+            pdf_url: String::new(),
+            published_at: None,
         };
-        Some((id.clone(), details))
-    })
-    .collect()
+        let path = cache.cached_path(&paper.id).unwrap();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+
+        let queued = QueueJob::SaveAndAdd {
+            paper: Box::new(paper.clone()),
+            opened_at: None,
+            initial_position: None,
+        }
+        .run(&library, &store, &cache, &mut checks)
+        .result
+        .unwrap();
+        assert_eq!(
+            queued.details[&paper.id].pdf_status,
+            QueuePdfStatus::Missing
+        );
+        assert_eq!(queued.queue.up_next()[0].id, paper.id);
+
+        fs::write(&path, b"%PDF-1.7\nAn incomplete PDF").unwrap();
+        let damaged = QueueJob::Refresh
+            .run(&library, &store, &cache, &mut checks)
+            .result
+            .unwrap();
+        assert_eq!(
+            damaged.details[&paper.id].pdf_status,
+            QueuePdfStatus::Unavailable
+        );
+
+        let replacement = path.with_extension("staged");
+        fs::write(
+            &replacement,
+            include_bytes!("../../tests/fixtures/physical-pages.pdf"),
+        )
+        .unwrap();
+        fs::rename(replacement, &path).unwrap();
+        let repaired = QueueJob::Refresh
+            .run(&library, &store, &cache, &mut checks)
+            .result
+            .unwrap();
+        assert_eq!(
+            repaired.details[&paper.id].pdf_status,
+            QueuePdfStatus::Ready
+        );
+        assert_eq!(repaired.queue.up_next()[0].id, paper.id);
+    }
 }

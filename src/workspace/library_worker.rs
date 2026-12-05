@@ -9,7 +9,7 @@ use crate::paper::{Paper, PaperId};
 use crate::pdf::PdfCache;
 
 use super::pane_sizes::{PaneSizeSave, PaneSizes};
-use super::queue_worker::{QueueJob, QueueReply};
+use super::queue_worker::{QueueJob, QueuePdfChecks, QueueReply};
 use super::research::ResearchStore;
 
 pub(super) struct LibraryWorker {
@@ -103,6 +103,7 @@ fn run(
     replies: Sender<Reply>,
 ) {
     let research = ResearchStore::new(library.directory().to_path_buf());
+    let mut queue_pdf_checks = QueuePdfChecks::default();
     let mut unsaved_sizes = None;
 
     for request in requests {
@@ -127,9 +128,17 @@ fn run(
                     Err(error) => Reply::RemovalFailed(id, error, library.load()),
                 };
                 let _ = replies.send(reply);
-                queue_reply(QueueJob::Refresh, &library, &research, &cache)
+                queue_reply(
+                    QueueJob::Refresh,
+                    &library,
+                    &research,
+                    &cache,
+                    &mut queue_pdf_checks,
+                )
             }
-            Request::Queue(job) => queue_reply(job, &library, &research, &cache),
+            Request::Queue(job) => {
+                queue_reply(job, &library, &research, &cache, &mut queue_pdf_checks)
+            }
             Request::CheckCachedPdf(id, path) => Reply::CachedPdfChecked(id, path.is_file()),
             Request::UpdatePosition(id, position) => {
                 match library.update_position_if_saved(&id, position) {
@@ -176,8 +185,9 @@ fn queue_reply(
     library: &Library,
     research: &ResearchStore,
     cache: &PdfCache,
+    checks: &mut QueuePdfChecks,
 ) -> Reply {
-    Reply::Queue(Box::new(job.run(library, research, cache)))
+    Reply::Queue(Box::new(job.run(library, research, cache, checks)))
 }
 
 fn checkpoint_chat(

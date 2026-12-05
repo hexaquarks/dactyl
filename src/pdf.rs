@@ -203,6 +203,15 @@ pub(crate) struct PageDimensions {
     pub(crate) height_over_width: f64,
 }
 
+/// Check reader compatibility without downloading, publishing previews, or repairing files.
+pub(crate) fn validate_cached_pdf(path: &Path) -> io::Result<()> {
+    if !fs::metadata(path)?.is_file() {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "Not a PDF file"));
+    }
+
+    read_page_dimensions(path).map(|_| ())
+}
+
 fn read_page_dimensions(path: &Path) -> io::Result<Vec<PageDimensions>> {
     let output = Command::new("pdfinfo")
         .env("LC_ALL", "C")

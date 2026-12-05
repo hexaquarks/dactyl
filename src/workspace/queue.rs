@@ -24,7 +24,7 @@ use super::{
     Focus, Workspace,
     input::move_list_selection,
     library::{Dashboard, row},
-    queue_worker::{QueueDetails, QueueJob, QueueReply},
+    queue_worker::{QueueDetails, QueueJob, QueuePdfStatus, QueueReply},
     research::{MoveDirection, QueueOutcome, QueueUndo, ReadingQueue},
     text::truncate,
     view::below_header,
@@ -590,10 +590,10 @@ fn draw_row(
 ) {
     let (content, title_style) = row::prepare(frame, area, focus);
     let title = render_prose(&record.paper.title);
-    let ready = if details.is_some_and(|details| details.cached) {
-        "PDF on disk"
-    } else {
-        "PDF downloads on open"
+    let availability = match details.map(|details| details.pdf_status) {
+        Some(QueuePdfStatus::Ready) => "PDF on disk",
+        Some(QueuePdfStatus::Missing) => "PDF downloads on open",
+        Some(QueuePdfStatus::Unavailable) | None => "Cached PDF unavailable",
     };
 
     let position = format!("Page {page}  {}", record.paper.id);
@@ -607,7 +607,7 @@ fn draw_row(
         title_style,
     )];
     if content.height > 1 {
-        let metadata = format!("{position}  {ready}");
+        let metadata = format!("{position}  {availability}");
         lines.push(Line::styled(metadata, theme::muted()));
     }
     if content.height > 2
