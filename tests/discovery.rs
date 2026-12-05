@@ -2457,6 +2457,80 @@ fn actions_saves_metadata_and_the_pdf_downloads_when_the_reader_opens() {
 }
 
 #[test]
+fn switching_to_following_and_back_restores_the_active_browse_search() {
+    for (width, height) in [(160, 44), (55, 13)] {
+        let profile = tempfile::tempdir().unwrap();
+        let library = profile.path().join("library");
+        let cache = profile.path().join("pdf");
+        let settings = library.join("workspace");
+        std::fs::create_dir_all(&settings).unwrap();
+        std::fs::write(
+            settings.join("discover-favorites.json"),
+            r#"["astro-ph.GA"]"#,
+        )
+        .unwrap();
+
+        std::fs::create_dir(&cache).unwrap();
+        for paper in parse_feed(PAPERS).unwrap() {
+            let filename = format!("{}.pdf", paper.id.to_string().replace('/', "_"));
+            std::fs::write(cache.join(filename), PDF).unwrap();
+        }
+
+        let mut workspace = Workspace::with_profile(library, cache).unwrap();
+        open_from_navigation(&mut workspace);
+        press(&mut workspace, KeyCode::Char('/'));
+        type_text(&mut workspace, "galaxy");
+        press(&mut workspace, KeyCode::Enter);
+        let submitted = workspace.take_discovery_update().unwrap();
+        complete(&mut workspace, submitted, PAPERS);
+        press(&mut workspace, KeyCode::Down);
+        let selected = workspace.selected_paper().unwrap().id.clone();
+
+        press(&mut workspace, KeyCode::Char('/'));
+        type_text(&mut workspace, " draft");
+        prefix(&mut workspace, 'r');
+        render(&workspace, width, height);
+        press(&mut workspace, KeyCode::End);
+        press(&mut workspace, KeyCode::Enter);
+        press(&mut workspace, KeyCode::Down);
+        press(&mut workspace, KeyCode::Enter);
+
+        let followed = workspace.take_discovery_update().unwrap();
+        assert_eq!(parameter(&followed, "search_query"), "cat:astro-ph.GA");
+        complete(&mut workspace, followed, PAPERS);
+        let following = render(&workspace, width, height);
+        assert!(!following.contains("draft"), "{following}");
+        assert!(!workspace.handle_paste("wrong scope".to_owned()));
+
+        prefix(&mut workspace, 'r');
+        render(&workspace, width, height);
+        press(&mut workspace, KeyCode::Home);
+        press(&mut workspace, KeyCode::Down);
+        press(&mut workspace, KeyCode::Enter);
+
+        let browse = render(&workspace, width, height);
+        assert!(browse.contains("Query [All arXiv]"), "{browse}");
+        assert!(browse.contains("galaxy draft"), "{browse}");
+        press(&mut workspace, KeyCode::Backspace);
+        type_text(&mut workspace, "ts");
+        let edited = render(&workspace, width, height);
+        assert!(edited.contains("galaxy drafts"), "{edited}");
+        assert_eq!(workspace.selected_paper().unwrap().id, selected);
+        assert!(workspace.take_discovery_update().is_none());
+
+        press(&mut workspace, KeyCode::Esc);
+        let cancelled = render(&workspace, width, height);
+        assert!(
+            screen_text(&cancelled).contains("Query galaxy"),
+            "{cancelled}"
+        );
+        assert!(!cancelled.contains("drafts"), "{cancelled}");
+        assert_eq!(workspace.selected_paper().unwrap().id, selected);
+        assert!(workspace.take_discovery_update().is_none());
+    }
+}
+
+#[test]
 fn switching_between_browse_saved_and_following_preserves_the_general_result() {
     for (width, height) in [(160, 44), (80, 24)] {
         let profile = tempfile::tempdir().unwrap();

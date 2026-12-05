@@ -65,6 +65,7 @@ pub(super) struct Origin {
     pane: Pane,
     subject: Option<usize>,
     text: String,
+    input: Option<Input>,
     feed: Feed,
     publication_window: PublicationWindow,
     query: Option<Query>,
@@ -97,6 +98,7 @@ impl Pane {
     }
 }
 
+#[derive(Clone)]
 enum Input {
     Filter(String),
     Search(String),
@@ -126,6 +128,7 @@ impl Discovery {
             pane: self.pane,
             subject: self.subject,
             text: self.text.clone(),
+            input: self.input.clone(),
             feed: self.feed,
             publication_window: self.publication_window,
             query: self.active_query.clone(),
@@ -150,10 +153,10 @@ impl Discovery {
         self.pane = origin.pane;
         self.subject = origin.subject;
         self.text = origin.text;
+        self.input = origin.input;
         self.feed = origin.feed;
         self.publication_window = origin.publication_window;
         self.active_query = origin.query;
-        self.input = None;
         self.abstract_scroll.set(None);
         self.clear_findings();
 
