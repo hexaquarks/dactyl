@@ -10,7 +10,9 @@ use ratatui::{
 use crate::theme::{self, ACCENT, MUTED};
 
 use super::{
-    Focus, PaneSizes, Workspace, discovery,
+    Focus, PaneSizes, Workspace,
+    actions::Command,
+    discovery,
     keybindings::Prefix,
     pane_navigation::{MIN_CHAT_HEIGHT, MIN_CHAT_WIDTH, MIN_PANE_WIDTH, clamp_split_size},
     paper_side,
@@ -28,12 +30,24 @@ pub(super) struct WorkspaceLayout {
     pub(super) tree: Rect,
     pub(super) paper: Rect,
     pub(super) chat: Rect,
+    browse_note_status: Rect,
+    browse_note_retry: Rect,
     status: Rect,
 }
 
 impl Workspace {
     pub(super) fn workspace_layout(&self, area: Rect) -> WorkspaceLayout {
         let mut layout = WorkspaceLayout::with_sizes(area, self);
+        if self.browse.is_some()
+            && self.discovery.actions_available()
+            && self
+                .discovery
+                .selected_paper()
+                .is_some_and(|paper| self.dashboard.note_membership_failed(&paper.id))
+        {
+            layout.reserve_browse_note_recovery();
+        }
+
         if self.browse.is_none()
             && let Some(focus) = self.zoom
         {
@@ -150,6 +164,35 @@ impl WorkspaceLayout {
         ]
     }
 
+    fn reserve_browse_note_recovery(&mut self) {
+        let width = self.paper.width.saturating_sub(2);
+        if width == 0 {
+            return;
+        }
+
+        let [status, retry] = browse_note_recovery_labels();
+        let status_width = Line::from(status).width() as u16;
+        let retry_width = Line::from(retry).width() as u16;
+        let stacked = status_width + retry_width > width;
+        let status_rows = super::notes::feedback_rows(status, width);
+        let retry_rows = super::notes::feedback_rows(retry, width);
+        let height = if stacked { status_rows + retry_rows } else { 1 };
+        if self.paper.height <= height {
+            return;
+        }
+
+        self.paper.height -= height;
+        let x = self.paper.x + 1;
+        let y = self.paper.bottom();
+        self.browse_note_status = Rect::new(x, y, status_width.min(width), status_rows);
+        let (retry_x, retry_y) = if stacked {
+            (x, y + status_rows)
+        } else {
+            (x + status_width, y)
+        };
+        self.browse_note_retry = Rect::new(retry_x, retry_y, retry_width.min(width), retry_rows);
+    }
+
     pub(super) fn pane(&self, focus: Focus) -> Rect {
         match focus {
             Focus::Navigation => self.tree,
@@ -212,6 +255,7 @@ pub(super) fn draw(frame: &mut Frame, workspace: &Workspace) {
             !workspace.overlay_open(),
             &workspace.pdf_loading,
         );
+        draw_browse_note_recovery(frame, &layout);
     } else {
         draw_paper(frame, &layout, workspace);
         draw_right_pane(frame, &layout, workspace);
@@ -439,6 +483,7 @@ pub(super) fn draw_empty_state(frame: &mut Frame, area: Rect, message: &str) {
 pub(super) enum StatusCommand {
     Prefix(char),
     Key(KeyCode),
+    RetryNoteMembership,
 }
 
 struct StatusBar {
@@ -601,7 +646,9 @@ fn status_message(
     }
 
     if workspace.browse.is_some() {
-        if let Some(paper) = workspace.discovery.selected_paper() {
+        if layout.browse_note_status.is_empty()
+            && let Some(paper) = workspace.discovery.selected_paper()
+        {
             if let Some(error) = workspace.dashboard.membership_error(&paper.id) {
                 message.show_error(error.to_owned());
             } else if let Some(status) = workspace.dashboard.browse_save_status(&paper.id) {
@@ -702,7 +749,39 @@ pub(super) fn status_command(
     workspace: &Workspace,
     point: Position,
 ) -> Option<StatusCommand> {
+    if layout.browse_note_retry.contains(point) {
+        return Some(StatusCommand::RetryNoteMembership);
+    }
+
     StatusBar::new(layout, workspace).command_at(point)
+}
+
+fn browse_note_recovery_labels() -> [&'static str; 2] {
+    let retry = Command::RetryLibraryMembership.label();
+    let status = super::library::NOTE_MEMBERSHIP_ERROR
+        .strip_suffix(retry)
+        .expect("The note recovery message ends with the retry label");
+    [status, retry]
+}
+
+fn draw_browse_note_recovery(frame: &mut Frame, layout: &WorkspaceLayout) {
+    if layout.browse_note_status.is_empty() {
+        return;
+    }
+
+    let [status, retry] = browse_note_recovery_labels();
+    frame.render_widget(
+        Paragraph::new(status)
+            .style(theme::text().fg(theme::ERROR))
+            .wrap(Wrap { trim: true }),
+        layout.browse_note_status,
+    );
+    frame.render_widget(
+        Paragraph::new(retry)
+            .style(theme::text().fg(theme::BACKGROUND).bg(theme::ACCENT))
+            .wrap(Wrap { trim: true }),
+        layout.browse_note_retry,
+    );
 }
 
 fn draw_status_bar(frame: &mut Frame, layout: &WorkspaceLayout, workspace: &Workspace) {

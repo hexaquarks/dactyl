@@ -35,7 +35,7 @@ pub(super) enum Command {
 }
 
 impl Command {
-    fn label(self) -> &'static str {
+    pub(super) fn label(self) -> &'static str {
         match self {
             Self::SaveToLibrary => "Save to library",
             Self::RetryLibraryMembership => "Retry adding paper to library",
@@ -232,6 +232,18 @@ impl Workspace {
                     || self.dashboard.note_membership_failed(&target.paper.id);
                 self.ensure_paper_membership(target.paper, from_note);
             }
+        }
+    }
+
+    pub(super) fn retry_browse_note_membership(&mut self) {
+        if let Some(paper) = self.discovery.selected_paper()
+            && self.dashboard.note_membership_failed(&paper.id)
+        {
+            let target = Target {
+                paper: paper.clone(),
+                source: Source::Browse,
+            };
+            self.execute_action(Command::RetryLibraryMembership, target);
         }
     }
 

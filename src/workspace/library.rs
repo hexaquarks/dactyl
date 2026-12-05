@@ -80,13 +80,14 @@ enum SaveKind {
 
 struct PendingSave {
     kind: SaveKind,
+    initial_position: Option<ReadingPosition>,
     position_after_save: Option<ReadingPosition>,
 }
 
 enum WriteError {
     Save(String),
     Position(String),
-    NoteMembership,
+    NoteMembership(Option<ReadingPosition>),
 }
 
 #[derive(Default)]
@@ -453,6 +454,11 @@ impl Dashboard {
         paper: Paper,
         initial_position: Option<ReadingPosition>,
     ) {
+        let initial_position = match self.write_errors.get(&paper.id) {
+            Some(WriteError::NoteMembership(position)) => position.or(initial_position),
+            _ => initial_position,
+        };
+
         self.submit_save(paper, initial_position, SaveKind::Note);
     }
 
@@ -461,6 +467,7 @@ impl Dashboard {
         if let Some(pending) = self.pending.get_mut(&id) {
             if kind == SaveKind::Note {
                 pending.kind = kind;
+                pending.initial_position = pending.initial_position.or(position);
             }
             return;
         }
@@ -482,11 +489,12 @@ impl Dashboard {
                 id,
                 PendingSave {
                     kind,
+                    initial_position: position,
                     position_after_save: None,
                 },
             );
         } else {
-            self.record_save_failure(id, Some(kind), WORKER_UNAVAILABLE);
+            self.record_save_failure(id, Some(kind), position, WORKER_UNAVAILABLE);
         }
     }
 
@@ -496,7 +504,9 @@ impl Dashboard {
         let outcome = match result {
             Ok(outcome) => outcome,
             Err(error) => {
-                self.record_save_failure(id, kind, &error.to_string());
+                let position =
+                    pending.and_then(|save| save.position_after_save.or(save.initial_position));
+                self.record_save_failure(id, kind, position, &error.to_string());
                 return;
             }
         };
@@ -521,9 +531,15 @@ impl Dashboard {
         self.refresh_browser();
     }
 
-    fn record_save_failure(&mut self, id: PaperId, kind: Option<SaveKind>, error: &str) {
+    fn record_save_failure(
+        &mut self,
+        id: PaperId,
+        kind: Option<SaveKind>,
+        position: Option<ReadingPosition>,
+        error: &str,
+    ) {
         let failure = if kind == Some(SaveKind::Note) {
-            WriteError::NoteMembership
+            WriteError::NoteMembership(position)
         } else {
             WriteError::Save(format!("Save failed: {error}"))
         };
@@ -531,7 +547,10 @@ impl Dashboard {
     }
 
     pub(super) fn note_membership_failed(&self, id: &PaperId) -> bool {
-        matches!(self.write_errors.get(id), Some(WriteError::NoteMembership))
+        matches!(
+            self.write_errors.get(id),
+            Some(WriteError::NoteMembership(_))
+        )
     }
 
     pub(super) fn needs_note_membership(&self, id: &PaperId) -> bool {
@@ -756,6 +775,13 @@ impl Dashboard {
             return;
         }
 
+        if self.saved.position(id).is_none()
+            && let Some(WriteError::NoteMembership(latest)) = self.write_errors.get_mut(id)
+        {
+            *latest = Some(position);
+            return;
+        }
+
         let saved_or_saving = self.saved.position(id).is_some() || self.pending.contains_key(id);
         if !saved_or_saving || self.position(id) == position {
             return;
@@ -862,7 +888,7 @@ impl Dashboard {
     pub(super) fn membership_error(&self, id: &PaperId) -> Option<&str> {
         match self.write_errors.get(id) {
             Some(WriteError::Save(message)) => Some(message),
-            Some(WriteError::NoteMembership) => Some(NOTE_MEMBERSHIP_ERROR),
+            Some(WriteError::NoteMembership(_)) => Some(NOTE_MEMBERSHIP_ERROR),
             _ => None,
         }
     }

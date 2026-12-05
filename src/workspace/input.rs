@@ -524,6 +524,7 @@ impl Workspace {
         screen: Rect,
     ) -> bool {
         match view::status_command(layout, self, point) {
+            Some(view::StatusCommand::RetryNoteMembership) => self.retry_browse_note_membership(),
             Some(view::StatusCommand::Prefix(command)) => {
                 self.handle_prefix_action(command, screen)
             }
