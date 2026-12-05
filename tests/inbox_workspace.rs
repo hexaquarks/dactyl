@@ -346,6 +346,69 @@ fn another_subjects_success_does_not_clear_a_coverage_write_failure() {
 }
 
 #[test]
+fn a_replacement_follow_does_not_inherit_the_previous_write_failure() {
+    let profile = tempfile::tempdir().unwrap();
+    let library = profile.path().join("library");
+    let pdf = profile.path().join("pdf");
+    seed(&library);
+
+    let mut workspace = Workspace::with_profile(library.clone(), pdf).unwrap();
+    open_inbox(&mut workspace);
+    press(&mut workspace, KeyCode::Char('r'), KeyModifiers::NONE);
+    let first = next_request(&mut workspace);
+
+    let settings = library.join("workspace");
+    let lock = fs::File::options()
+        .write(true)
+        .open(settings.join("inbox.lock"))
+        .unwrap();
+    lock.lock().unwrap();
+    assert!(workspace.finish_inbox_coverage(CoverageCompletion {
+        request: first,
+        result: CoverageResult::Complete(Vec::new()),
+    }));
+    wait(&mut workspace, |workspace| {
+        render(workspace, 160, 44).contains("Could not save coverage")
+    });
+
+    // A second session can unfollow and refollow between reads of Favorites.
+    let replacement = serde_json::json!({
+        "astro-ph.GA": {
+            "id": uuid::Uuid::new_v4(),
+            "at": OffsetDateTime::now_utc(),
+        },
+    });
+    let file = tempfile::NamedTempFile::new_in(&settings).unwrap();
+    serde_json::to_writer(file.as_file(), &replacement).unwrap();
+    file.persist(settings.join("discover-favorites.json"))
+        .unwrap();
+    lock.unlock().unwrap();
+
+    press(&mut workspace, KeyCode::Char('r'), KeyModifiers::NONE);
+    let retry = next_request(&mut workspace);
+    assert_eq!(retry.subject(), "astro-ph.GA");
+    assert!(workspace.finish_inbox_coverage(CoverageCompletion {
+        request: retry,
+        result: CoverageResult::Announcements(Vec::new()),
+    }));
+    wait(&mut workspace, |workspace| {
+        render(workspace, 160, 44).contains("Limited coverage for astro-ph.GA")
+    });
+
+    let screen = render(&workspace, 160, 44);
+    assert!(screen.contains("Waiting for first check"), "{screen}");
+    assert!(!screen.contains("Could not save coverage"), "{screen}");
+    assert!(!screen.contains("Last success"), "{screen}");
+    assert_eq!(
+        InboxStore::new(&library)
+            .load()
+            .unwrap()
+            .checkpoint("astro-ph.GA"),
+        None
+    );
+}
+
+#[test]
 fn inbox_actions_save_or_queue_exact_editions_without_reading_or_fetching_them() {
     let profile = tempfile::tempdir().unwrap();
     let library = profile.path().join("library");

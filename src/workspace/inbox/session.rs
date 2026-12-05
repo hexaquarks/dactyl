@@ -282,12 +282,20 @@ impl Inbox {
             current
         });
         self.outgoing.retain(|request| state.is_current(request));
-        self.batch
-            .retain(|subject, _| state.follows.contains_key(subject));
-        self.problems
-            .retain(|subject, _| state.follows.contains_key(subject));
+
+        // A replacement follow starts fresh even if it uses the same subject code.
+        let previous = &self.state.follows;
+        let same_follow = |subject: &str| {
+            previous
+                .get(subject)
+                .zip(state.follows.get(subject))
+                .is_some_and(|(old, new)| old.id == new.id)
+        };
+        self.batch.retain(|subject, _| same_follow(subject));
+        self.problems.retain(|subject, _| same_follow(subject));
         self.write_failures
-            .retain(|subject, _| state.follows.contains_key(subject));
+            .retain(|subject, _| same_follow(subject));
+
         self.state = state;
         self.view.update(&self.state);
         if self.retriable_edits.is_empty() {
