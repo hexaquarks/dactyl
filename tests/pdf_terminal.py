@@ -56,17 +56,7 @@ def build_fixture_runner(directory, discovery_feed=None, *, source_root=ROOT, ta
     source = source.replace(local, isolated)
     if discovery_feed is not None:
         name = "dactyl-pdf-discovery-fixture"
-        source = source.replace("    let arxiv = Client::start()?;\n", "")
-        start = source.index("fn update_discovery(")
-        end = source.index("\n}\n\n", start) + len("\n}\n\n")
-        source = source[:start] + source[end:]
-        source = source.replace("arxiv::{Client, Completion}", "arxiv::{Completion, FeedResults, parse_feed}")
-        update = """let discovery_changed = workspace.take_discovery_update().is_some_and(|request| {
-            let feed = include_str!("discovery.xml");
-            let result = parse_feed(feed).map(FeedResults::Papers).map_err(|error| error.to_string());
-            workspace.finish_discovery(Completion { generation: request.generation, result })
-        });"""
-        source = source.replace("let discovery_changed = update_discovery(workspace, &arxiv);", update)
+        source = with_offline_browse(source)
         (directory / "discovery.xml").write_text(discovery_feed)
 
     (directory / "main.rs").write_text(source)
@@ -96,6 +86,30 @@ zeroize = "1"
         check=True,
     )
     return target / "release" / name
+
+
+def with_offline_browse(source):
+    # Replace just the Browse completion. Inbox and revision polling still use
+    # the shared client, which the native smoke runs inside a network sandbox.
+    start = source.index("fn update_discovery(")
+    end = source.index("\n}\n", start) + len("\n}\n")
+    fixture = """fn update_discovery(workspace: &mut Workspace, _arxiv: &Client) -> bool {
+    use dactyl::arxiv::{FeedResults, parse_feed};
+
+    workspace.take_discovery_update().is_some_and(|request| {
+        let result = parse_feed(include_str!("discovery.xml"))
+            .map(FeedResults::Papers)
+            .map_err(|error| error.to_string());
+
+        workspace.finish_discovery(Completion {
+            generation: request.generation,
+            result,
+        })
+    })
+}
+"""
+
+    return source[:start] + fixture + source[end:]
 
 
 def create_profile(directory, page=1, source="graphics-pages.pdf", scroll_row=0):
