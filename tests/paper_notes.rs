@@ -71,13 +71,22 @@ fn notebook_conflict_keeps_editor_focus_and_recovers_local_bytes() {
 
     press(&mut workspace, KeyCode::Char('e'));
     assert!(workspace.handle_paste("Local draft ".into()));
+    let lock = fs::File::create(directory.join(".notebook.lock")).unwrap();
+    lock.try_lock().unwrap();
+    prefix(&mut workspace, 'r');
+    click_label(&mut workspace, "Saved papers");
+    wait_for(&mut workspace, |workspace| {
+        screen(workspace).contains("notebook is locked by another process")
+    });
     fs::write(&path, "External result").unwrap();
-    press(&mut workspace, KeyCode::Esc);
+    lock.unlock().unwrap();
+    press_control(&mut workspace, 's');
     wait_for(&mut workspace, |workspace| {
         screen(workspace).contains("notebook changed on disk")
     });
     let tiny = screen_at(&workspace, 36, 7);
     assert!(tiny.contains("Keep recovery copy"), "{tiny}");
+    assert!(tiny.contains("Local draft"), "{tiny}");
     assert!(workspace.handle_paste("continued ".into()));
     assert_eq!(fs::read_to_string(&path).unwrap(), "External result");
 
@@ -119,7 +128,9 @@ fn reopening_a_notebook_never_edits_an_old_snapshot_during_reload() {
     wait_for(&mut workspace, |workspace| {
         screen(workspace).contains("Original")
     });
-    press(&mut workspace, KeyCode::Esc);
+    press(&mut workspace, KeyCode::Char('e'));
+    prefix(&mut workspace, 'r');
+    click_label(&mut workspace, "Saved papers");
 
     fs::write(&path, "External result").unwrap();
     open_notebook(&mut workspace);
@@ -188,11 +199,15 @@ fn compact_notebook_source_links_open_on_click_and_return_to_the_preview() {
     let path = profile.notebook_path(project);
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     let paper = profile.paper(1);
+    let revised = profile.paper(2);
     fs::write(
         &path,
         concat!(
             "# Findings\n\n[Read one](dactyl://arxiv/astro-ph%2F0601001/v1?p=2)\n",
+            "\n[Page zero](dactyl://arxiv/astro-ph%2F0601001/v1?p=0) ",
+            "[External](https://arxiv.org/pdf/astro-ph/0601001v1)\n",
             "\n[Outside the PDF](dactyl://arxiv/astro-ph%2F0601001/v1?p=88)\n",
+            "\n[Read revision](dactyl://arxiv/astro-ph%2F0601001/v2?p=2)\n",
         ),
     )
     .unwrap();
@@ -202,27 +217,20 @@ fn compact_notebook_source_links_open_on_click_and_return_to_the_preview() {
         screen(workspace).contains("Read one")
     });
 
-    let (width, height) = (55, 13);
-    let preview = screen_at(&workspace, width, height);
-    let (row, text) = preview
-        .lines()
-        .enumerate()
-        .find(|(_, line)| line.contains("Read one"))
-        .unwrap();
-    let column = text[..text.find("Read one").unwrap()].chars().count();
-    assert!(workspace.handle_mouse(
-        MouseEvent {
-            kind: MouseEventKind::Down(MouseButton::Left),
-            row: row as u16,
-            column: column as u16,
-            modifiers: KeyModifiers::NONE
-        },
-        Rect::new(0, 0, width, height),
-    ));
+    let compact = Rect::new(0, 0, 55, 13);
+    for invalid in ["Page zero", "External"] {
+        click_label_at(&mut workspace, invalid, compact);
+        let preview = screen_at(&workspace, compact.width, compact.height);
+        assert!(preview.contains("Read one"), "{preview}");
+        assert!(workspace.active_document().is_none());
+    }
+    click_label_at(&mut workspace, "Read one", compact);
     wait_for_document(&mut workspace, &paper.id);
     assert_eq!(workspace.active_document().unwrap().2.page, 2);
     press(&mut workspace, KeyCode::Esc);
-    assert!(screen_at(&workspace, width, height).contains("Read one"));
+    wait_for(&mut workspace, |workspace| {
+        screen_at(workspace, compact.width, compact.height).contains("Read one")
+    });
     press(&mut workspace, KeyCode::Char('g'));
     assert!(screen_at(&workspace, 36, 7).contains("astro-ph/0601001v1  p. 2"));
     press(&mut workspace, KeyCode::Down);
@@ -232,7 +240,37 @@ fn compact_notebook_source_links_open_on_click_and_return_to_the_preview() {
     });
     assert!(workspace.active_document().is_none());
     press(&mut workspace, KeyCode::Esc);
-    assert!(screen_at(&workspace, 36, 7).contains("astro-ph/0601001v1  p. 88"));
+    wait_for(&mut workspace, |workspace| {
+        screen_at(workspace, 36, 7).contains("astro-ph/0601001v1  p. 88")
+    });
+    press(&mut workspace, KeyCode::Down);
+    press(&mut workspace, KeyCode::Enter);
+    wait_for_document(&mut workspace, &revised.id);
+    assert_eq!(workspace.active_document().unwrap().2.page, 2);
+}
+
+#[test]
+fn hovering_over_notebook_keeps_keyboard_focus_in_the_tree() {
+    let profile = Profile::new();
+    profile.create_notebook_project();
+    let mut workspace = profile.workspace();
+    open_notebook(&mut workspace);
+    wait_for(&mut workspace, |workspace| {
+        screen(workspace).contains("Write first note")
+    });
+    prefix(&mut workspace, 'r');
+
+    workspace.handle_mouse(
+        MouseEvent {
+            kind: MouseEventKind::Moved,
+            column: 60,
+            row: 14,
+            modifiers: KeyModifiers::NONE,
+        },
+        Rect::new(0, 0, 120, 28),
+    );
+    press(&mut workspace, KeyCode::Char('e'));
+    assert!(!workspace.handle_paste("Keyboard focus belongs to the tree.".into()));
 }
 
 #[test]
@@ -807,14 +845,20 @@ fn open_notebook(workspace: &mut Workspace) {
         .any(|line| line.contains("  Notebook"))
     {
         click_label(workspace, "Agent evaluations");
+        prefix(workspace, 'r');
+        press(workspace, KeyCode::Right);
     }
     click_label(workspace, "  Notebook");
 }
 
 fn click_label(workspace: &mut Workspace, label: &str) {
-    let area = Rect::new(0, 0, 120, 28);
-    wait_for(workspace, |workspace| screen(workspace).contains(label));
-    let screen = screen(workspace);
+    click_label_at(workspace, label, Rect::new(0, 0, 120, 28));
+}
+
+fn click_label_at(workspace: &mut Workspace, label: &str, area: Rect) {
+    let render = |workspace: &Workspace| screen_at(workspace, area.width, area.height);
+    wait_for(workspace, |workspace| render(workspace).contains(label));
+    let screen = render(workspace);
     let (row, column) = screen
         .lines()
         .enumerate()

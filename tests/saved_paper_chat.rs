@@ -117,6 +117,13 @@ fn notebook_copies_the_chosen_answer_and_opens_its_exact_physical_pages() {
             .active_document()
             .is_some_and(|(_, _, position)| position.page == 7)
     });
+    press(&mut workspace, KeyCode::Esc, KeyModifiers::NONE);
+    wait_for_screen(&mut workspace, "2610.90002v1  p. 7");
+    press(&mut workspace, KeyCode::Esc, KeyModifiers::NONE);
+    wait_for_screen(&mut workspace, "same token ceiling");
+    press(&mut workspace, KeyCode::Esc, KeyModifiers::NONE);
+    wait_for_screen(&mut workspace, "How does it generalize?");
+    assert_eq!(workspace.active_document().unwrap().2.page, 12);
 }
 
 fn start_notebook_capture(workspace: &mut Workspace) {

@@ -216,7 +216,10 @@ impl Workspace {
         };
 
         if !reader.tracks_reading_position()
-            || matches!(self.reader_origin, Some(ReaderOrigin::ProjectNotebook(_)))
+            || self
+                .reader_origin
+                .as_ref()
+                .is_some_and(ReaderOrigin::is_notebook_source)
         {
             return;
         }
@@ -286,6 +289,9 @@ impl Workspace {
     /// Keep the current paper and surface its draft if a write fails.
     pub fn flush_notes_before_leaving(&mut self) -> bool {
         if !self.notebook.ready_to_leave() {
+            if self.notebook_screen() && self.notebook.is_editing() {
+                self.focus_pane(Focus::Content);
+            }
             return false;
         }
 

@@ -468,6 +468,12 @@ impl Workspace {
             return self.handle_library_field_mouse(mouse, screen);
         }
         if self.notebook_screen()
+            && matches!(
+                mouse.kind,
+                MouseEventKind::Down(MouseButton::Left)
+                    | MouseEventKind::ScrollUp
+                    | MouseEventKind::ScrollDown
+            )
             && self
                 .workspace_layout(screen)
                 .paper

@@ -23,6 +23,7 @@ use super::{
     notebook_sources::{self, SourceLink},
     notebook_store as store,
     notes::{Preview, clipboard_markdown, draw_editor, editor_widget},
+    research::ResearchStore,
     text::truncate,
     view::below_header,
 };
@@ -32,14 +33,13 @@ pub(super) struct Notebook {
     library: Option<PathBuf>,
     document: Option<Document>,
     job: Option<Receiver<Outcome>>,
-    pub(super) visible: bool,
+    visible: bool,
     pub(super) capture: Option<Capture>,
-    pub(super) targets: Vec<Target>,
     pub(super) appended: Option<Target>,
     controls: RefCell<Vec<(Rect, Control)>>,
 }
 
-struct Document {
+pub(super) struct Document {
     target: Target,
     path: PathBuf,
     baseline: Option<String>,
@@ -178,6 +178,22 @@ impl Notebook {
         self.start(move || Outcome::Loaded(store::load(&path)));
     }
 
+    pub(super) fn suspend(&mut self) -> Document {
+        self.visible = false;
+        self.document
+            .take()
+            .expect("the notebook opened the source")
+    }
+
+    pub(super) fn resume(&mut self, mut document: Document) {
+        // The source reader may have appended a finding while this notebook was suspended.
+        document.loaded = false;
+        let path = document.path.clone();
+        self.document = Some(document);
+        self.visible = true;
+        self.load(path);
+    }
+
     pub(super) fn keyboard(&mut self, key: KeyEvent) -> Navigation {
         if self.job.is_some() && self.document.as_ref().is_some_and(|doc| doc.edit.is_some()) {
             return Navigation::Stay;
@@ -197,13 +213,16 @@ impl Notebook {
 
             return Navigation::Stay;
         }
-        if doc.sources.is_some() {
+        if doc.loaded && doc.sources.is_some() {
             return doc.source_key(key);
         }
         if key.code == KeyCode::Esc && key.modifiers == KeyModifiers::NONE {
             if doc.edit.is_some() {
                 self.save(true);
                 return Navigation::Stay;
+            }
+            if !doc.loaded && self.capture.is_none() {
+                self.job = None;
             }
 
             return Navigation::Close;
@@ -333,6 +352,15 @@ impl Notebook {
         true
     }
 
+    pub(super) fn close(&mut self) {
+        self.visible = false;
+        if let Some(doc) = &mut self.document
+            && doc.edit.is_some()
+        {
+            doc.finish_edit();
+        }
+    }
+
     pub(super) fn finish(&mut self) -> io::Result<()> {
         if let Some(receiver) = &self.job {
             let outcome = receiver.recv().map_err(io::Error::other)?;
@@ -391,46 +419,36 @@ impl Notebook {
             self.fail_capture("Wait for the current notebook write, then retry".into());
             return;
         }
-        if !self.targets.iter().any(|project| project.id == target.id) {
-            self.fail_capture("This project is no longer available".into());
-            return;
-        }
-
         let path = store::path(library, target.id);
-        if let Some(doc) = self
+        let research = ResearchStore::new(library.clone());
+        let draft = self
             .document
             .as_ref()
             .filter(|doc| doc.target.id == target.id && doc.dirty())
-        {
-            let text = doc.text();
-            let baseline = doc.baseline.clone();
+            .map(|doc| (doc.text(), doc.baseline.clone()));
 
-            self.start(move || {
-                let result =
-                    store::append_to_text(&text, transfer, &markdown).and_then(|appended| {
-                        store::save(&path, baseline.as_deref(), &appended)?;
-                        Ok(appended)
-                    });
-                let suffix = result
-                    .as_ref()
-                    .ok()
-                    .map(|appended| appended[text.len()..].to_owned());
-                Outcome::Appended {
-                    target,
-                    suffix,
-                    result,
-                }
+        self.start(move || {
+            // Hold the shared project lock through the notebook write so Archive cannot race it.
+            let result = research.write_for_active_project(target.id, || {
+                let Some((text, baseline)) = &draft else {
+                    return store::append(&path, transfer, &markdown);
+                };
+
+                let appended = store::append_to_text(text, transfer, &markdown)?;
+                store::save(&path, baseline.as_deref(), &appended)?;
+                Ok(appended)
             });
-        } else {
-            self.start(move || {
-                let result = store::append(&path, transfer, &markdown);
-                Outcome::Appended {
-                    target,
-                    suffix: None,
-                    result,
-                }
+            let suffix = draft.and_then(|(text, _)| {
+                let appended = result.as_ref().ok()?;
+                appended.strip_prefix(&text).map(str::to_owned)
             });
-        }
+
+            Outcome::Appended {
+                target,
+                suffix,
+                result,
+            }
+        });
     }
 
     fn start(&mut self, run: impl FnOnce() -> Outcome + Send + 'static) {
@@ -561,7 +579,9 @@ impl Notebook {
         );
         let gap = u16::from(area.height > 3 + u16::from(doc.feedback.is_some()));
         let mut body = below_header(area, 1 + gap);
-        if let Some(sources) = &doc.sources {
+        if doc.loaded
+            && let Some(sources) = &doc.sources
+        {
             if area.height <= 4 {
                 body = below_header(area, 1);
             }
@@ -606,7 +626,12 @@ impl Notebook {
     }
 
     pub(super) fn mouse(&mut self, mouse: MouseEvent) -> Navigation {
-        if let Some(sources) = self.document.as_mut().and_then(|doc| doc.sources.as_mut()) {
+        if let Some(sources) = self
+            .document
+            .as_mut()
+            .filter(|doc| doc.loaded)
+            .and_then(|doc| doc.sources.as_mut())
+        {
             let navigation = sources.mouse(mouse);
             if matches!(navigation, Navigation::CloseSources) {
                 if let Some(doc) = &mut self.document {
@@ -629,7 +654,7 @@ impl Notebook {
                 return self.run_control(control);
             }
         }
-        let Some(doc) = &mut self.document else {
+        let Some(doc) = self.document.as_mut().filter(|doc| doc.loaded) else {
             return Navigation::Stay;
         };
         if let Some(editor) = &mut doc.edit
@@ -737,6 +762,20 @@ impl Document {
         });
     }
 
+    fn refresh_sources(&mut self) {
+        let Some(sources) = &mut self.sources else {
+            return;
+        };
+
+        let entries = notebook_sources::extract(self.baseline.as_deref().unwrap_or_default());
+        let state = sources.state.get_mut();
+        let selected = sources.entries.get(state.selection);
+        state.selection = selected
+            .and_then(|selected| entries.iter().position(|entry| entry == selected))
+            .unwrap_or_else(|| state.selection.min(entries.len().saturating_sub(1)));
+        sources.entries = entries;
+    }
+
     fn source_key(&mut self, key: KeyEvent) -> Navigation {
         if key.modifiers != KeyModifiers::NONE {
             return Navigation::Stay;
@@ -767,15 +806,14 @@ impl Document {
 
     fn buttons(&self, pending: bool) -> Vec<(&'static str, &'static str, Control)> {
         if pending {
-            return vec![(
-                "",
-                if self.loaded {
-                    "Saving…"
-                } else {
-                    "Loading notebook…"
-                },
-                Control::Key(KeyCode::Null),
-            )];
+            if self.loaded {
+                return vec![("", "Saving…", Control::Key(KeyCode::Null))];
+            }
+
+            return vec![
+                ("", "Loading notebook…", Control::Key(KeyCode::Null)),
+                ("Esc", "Back", Control::Key(KeyCode::Esc)),
+            ];
         }
         if !self.loaded {
             return vec![
@@ -799,12 +837,16 @@ impl Document {
             ];
         }
         if self.is_empty() {
-            return vec![("e", "Write first note", Control::Key(KeyCode::Char('e')))];
+            return vec![
+                ("e", "Write first note", Control::Key(KeyCode::Char('e'))),
+                ("Esc", "Back", Control::Key(KeyCode::Esc)),
+            ];
         }
 
         vec![
             ("e", "Edit", Control::Key(KeyCode::Char('e'))),
             ("g", "Sources", Control::Key(KeyCode::Char('g'))),
+            ("Esc", "Back", Control::Key(KeyCode::Esc)),
         ]
     }
 
@@ -825,6 +867,7 @@ impl Document {
                 self.failed = false;
                 self.feedback = None;
                 self.sync_preview();
+                self.refresh_sources();
             }
             Outcome::Loaded(Err(error)) => self.fail(format!("Could not load notebook. {error}")),
             Outcome::Saved {

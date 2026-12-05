@@ -7,6 +7,7 @@ use tempfile::{Builder, NamedTempFile};
 use uuid::Uuid;
 
 use crate::markdown;
+use crate::projects::ProjectId;
 
 const NOTEBOOK_FILE: &str = "notebook.md";
 const WRITE_LOCK_FILE: &str = ".notebook.lock";
@@ -14,7 +15,7 @@ const RECOVERY_FILE_PREFIX: &str = ".dactyl-notebook-";
 const TRANSFER_MARKER_PREFIX: &str = "<!-- dactyl-transfer:";
 const TRANSFER_MARKER_SUFFIX: &str = " -->";
 
-pub(super) fn path(library_dir: &Path, project: impl std::fmt::Display) -> PathBuf {
+pub(super) fn path(library_dir: &Path, project: ProjectId) -> PathBuf {
     library_dir
         .join("workspace")
         .join("projects")
@@ -179,12 +180,19 @@ mod tests {
 
     use tempfile::TempDir;
 
+    use crate::projects::{ProjectCommand, Projects};
+
     use super::*;
 
     #[test]
     fn opens_and_saves_markdown_under_the_project_id() {
         let library = TempDir::new().unwrap();
-        let project = Uuid::new_v4();
+        let project = Projects::default()
+            .apply(ProjectCommand::Create {
+                name: "Notebook fixture".into(),
+                papers: Vec::new(),
+            })
+            .unwrap();
         let notebook = path(library.path(), project);
 
         let expected = library

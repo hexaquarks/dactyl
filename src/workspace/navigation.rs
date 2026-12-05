@@ -4,6 +4,7 @@ use crate::projects::ProjectId;
 
 use super::{
     Focus, Workspace, discovery, library,
+    notebook::Document as NotebookDocument,
     notes::Notes,
     pdf_loads::LoadMode,
     reader::Reader,
@@ -16,12 +17,18 @@ pub(super) enum ReaderOrigin {
     Browse(Box<BrowseOrigin>),
     ProjectPapers(ProjectId),
     ProjectQuestions(ProjectId),
-    ProjectNotebook(ProjectId),
+    ProjectNotebook(Box<NotebookSourceOrigin>),
 }
 
 pub(super) struct NotebookOrigin {
     panes: PaneOrigin,
     reader: Option<SuspendedReader>,
+}
+
+pub(super) struct NotebookSourceOrigin {
+    project: ProjectId,
+    document: NotebookDocument,
+    behind: Option<NotebookOrigin>,
 }
 
 pub(super) struct BrowseVisit {
@@ -47,6 +54,7 @@ enum ReopenedReader {
     ReadingQueue(PaperId),
     ProjectPapers(ProjectId),
     ProjectQuestions(ProjectId),
+    ProjectNotebook(Box<NotebookSourceOrigin>),
 }
 
 struct SuspendedReader {
@@ -66,6 +74,19 @@ struct PaneOrigin {
 }
 
 impl ReaderOrigin {
+    pub(super) fn is_notebook_source(&self) -> bool {
+        match self {
+            Self::ProjectNotebook(_) => true,
+            Self::Browse(origin) => {
+                matches!(
+                    origin.reopened_reader,
+                    Some(ReopenedReader::ProjectNotebook(_))
+                )
+            }
+            _ => false,
+        }
+    }
+
     fn take_interrupted_reader(&mut self, id: &PaperId) -> Option<SuspendedReader> {
         let Self::Browse(origin) = self else {
             return None;
@@ -178,26 +199,35 @@ impl Workspace {
     }
 
     pub(super) fn apply_sidebar_action(&mut self, action: Action) {
-        match action {
-            Action::Navigate(Destination::ReadingQueue) => {
+        let Action::Navigate(destination) = action;
+        if self.notebook_screen() {
+            if destination == self.destination {
+                self.focus_pane(Focus::Content);
+                return;
+            }
+            if !self.flush_notes_before_leaving() {
+                return;
+            }
+
+            self.notebook.close();
+            self.notebook_origin = None;
+        }
+
+        match destination {
+            Destination::ReadingQueue => {
                 self.show_reading_queue();
             }
-            Action::Navigate(Destination::Saved) => {
+            Destination::Saved => {
                 self.show_saved_papers();
             }
-            Action::Navigate(Destination::Browse) => {
-                self.show_browse(Destination::Browse, BrowseEntry::Destination);
-            }
-            Action::Navigate(destination @ Destination::Followed(_)) => {
+            Destination::Browse | Destination::Followed(_) => {
                 self.show_browse(destination, BrowseEntry::Destination);
             }
-            Action::Navigate(
-                destination @ (Destination::ManageProjects | Destination::ProjectPapers(_)),
-            ) => {
+            Destination::ManageProjects | Destination::ProjectPapers(_) => {
                 self.show_project_destination(destination);
             }
-            Action::Navigate(Destination::ProjectQuestions(id)) => self.show_question_project(id),
-            Action::Navigate(Destination::ProjectNotebook(id)) => {
+            Destination::ProjectQuestions(id) => self.show_question_project(id),
+            Destination::ProjectNotebook(id) => {
                 self.show_project_notebook(id, false);
             }
         }
@@ -264,6 +294,12 @@ impl Workspace {
                 {
                     visit.behind.destination = Destination::ProjectQuestions(id);
                     (None, Some(ReopenedReader::ProjectQuestions(id)))
+                }
+                Some(ReaderOrigin::ProjectNotebook(origin))
+                    if visit.entry == BrowseEntry::Shortcut =>
+                {
+                    visit.behind.destination = Destination::ProjectNotebook(origin.project);
+                    (None, Some(ReopenedReader::ProjectNotebook(origin)))
                 }
                 _ => {
                     visit.behind = PaneOrigin::saved_list();
@@ -343,13 +379,17 @@ impl Workspace {
                     ReopenedReader::ReadingQueue(id) => ReaderOrigin::ReadingQueue(id),
                     ReopenedReader::ProjectPapers(id) => ReaderOrigin::ProjectPapers(id),
                     ReopenedReader::ProjectQuestions(id) => ReaderOrigin::ProjectQuestions(id),
+                    ReopenedReader::ProjectNotebook(origin) => {
+                        ReaderOrigin::ProjectNotebook(origin)
+                    }
                 });
                 self.restore_browse(*origin);
             }
             Some(ReaderOrigin::ProjectQuestions(id)) => self.show_question_project(id),
-            Some(ReaderOrigin::ProjectNotebook(id)) => {
-                self.destination = Destination::ProjectNotebook(id);
-                self.notebook.visible = true;
+            Some(ReaderOrigin::ProjectNotebook(origin)) => {
+                self.destination = Destination::ProjectNotebook(origin.project);
+                self.notebook_origin = origin.behind;
+                self.notebook.resume(origin.document);
                 self.focus_pane(Focus::Content);
             }
             Some(ReaderOrigin::ProjectPapers(id)) => {
@@ -391,7 +431,7 @@ impl Workspace {
     }
 
     pub(super) fn close_notebook_destination(&mut self) {
-        self.notebook.visible = false;
+        self.notebook.close();
         if let Some(origin) = self.notebook_origin.take() {
             self.restore_panes(origin.panes);
             if let Some(reader) = origin.reader {
@@ -401,6 +441,15 @@ impl Workspace {
         } else if let Destination::ProjectNotebook(id) = self.destination {
             self.show_project_destination(Destination::ProjectPapers(id));
         }
+    }
+
+    pub(super) fn leave_notebook_for_source(&mut self, project: ProjectId) -> ReaderOrigin {
+        let document = self.notebook.suspend();
+        ReaderOrigin::ProjectNotebook(Box::new(NotebookSourceOrigin {
+            project,
+            document,
+            behind: self.notebook_origin.take(),
+        }))
     }
 
     fn restore_browse(&mut self, origin: BrowseOrigin) {

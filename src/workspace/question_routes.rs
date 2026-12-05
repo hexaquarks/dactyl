@@ -76,10 +76,19 @@ impl Workspace {
     }
 
     pub(super) fn open_paper_source(&mut self, source: PaperSource, origin: ReaderOrigin) -> bool {
+        self.open_paper_source_from(source, |_| origin)
+    }
+
+    pub(super) fn open_paper_source_from(
+        &mut self,
+        source: PaperSource,
+        return_address: impl FnOnce(&mut Self) -> ReaderOrigin,
+    ) -> bool {
         if !self.prepare_paper_change() {
             return false;
         }
 
+        let origin = return_address(self);
         self.start_reader_instance(Reader::for_source(source), origin);
         true
     }

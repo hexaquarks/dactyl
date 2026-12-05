@@ -10,7 +10,6 @@ use crate::{
 
 use super::{
     Workspace,
-    navigation::ReaderOrigin,
     notebook::{Navigation, ReaderAction},
     notebook_capture::{Capture, Command, Target},
     notebook_sources::SourceLink,
@@ -132,7 +131,6 @@ impl Workspace {
                 transfer,
                 markdown,
             }) => {
-                self.notebook.targets = self.notebook_targets();
                 self.notebook.append(target, transfer, markdown);
             }
             None => {}
@@ -166,17 +164,13 @@ impl Workspace {
             .notebook_paper(id)
             .cloned()
             .unwrap_or_else(|| arxiv_paper(id));
-        let origin = ReaderOrigin::ProjectNotebook(project);
-        let opened = if let Some(page) = source.page() {
-            self.open_paper_source(PaperSource::new(paper, page), origin)
+        if let Some(page) = source.page() {
+            self.open_paper_source_from(PaperSource::new(paper, page), |workspace| {
+                workspace.leave_notebook_for_source(project)
+            });
         } else if self.prepare_paper_change() {
+            let origin = self.leave_notebook_for_source(project);
             self.start_reader(paper, origin);
-            true
-        } else {
-            false
-        };
-        if opened {
-            self.notebook.visible = false;
         }
     }
 
@@ -229,6 +223,28 @@ mod tests {
     use crate::workspace::research::ResearchStore;
 
     use super::*;
+
+    #[test]
+    fn escape_can_leave_a_notebook_before_its_initial_load_completes() {
+        let profile = TempDir::new().unwrap();
+        let library = profile.path().join("library");
+        let cache = profile.path().join("pdf");
+        let project = ResearchStore::new(library.clone())
+            .apply_project(ProjectCommand::Create {
+                name: "Loading fixture".into(),
+                papers: Vec::new(),
+            })
+            .unwrap()
+            .id;
+        let mut workspace = Workspace::with_profile(library, cache).unwrap();
+        poll_until(&mut workspace, |workspace| {
+            workspace.notebook_target(project).is_some()
+        });
+
+        workspace.show_project_notebook(project, false);
+        workspace.notebook_key(KeyEvent::from(KeyCode::Esc));
+        assert!(workspace.destination == Destination::ProjectPapers(project));
+    }
 
     #[test]
     fn appending_a_question_to_an_active_draft_preserves_the_editor_undo_step() {
