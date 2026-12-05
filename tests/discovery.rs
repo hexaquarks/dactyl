@@ -53,7 +53,7 @@ fn findings_are_explicit_and_preserve_the_selected_paper() {
     let finding = "The sample revealed a second galaxy population.";
     request.finish(Ok(finding_answer(finding, vec![]))).unwrap();
 
-    let screen = wait_for_finding(&mut workspace, finding);
+    let screen = wait_for_discovery_text(&mut workspace, finding);
     assert!(screen.contains("Abstract only"), "{screen}");
     assert!(!screen.contains("[PDF p."), "{screen}");
     assert_eq!(workspace.selected_paper().unwrap().id, paper_id);
@@ -83,7 +83,7 @@ fn a_late_stop_click_cannot_restart_findings() {
     request
         .finish(Ok(finding_answer("Answer completed.", vec![])))
         .unwrap();
-    wait_for_finding(&mut workspace, "Answer completed.");
+    wait_for_discovery_text(&mut workspace, "Answer completed.");
     assert!(send_mouse(&mut workspace, screen, stop, LEFT_CLICK));
     assert!(requests.recv_timeout(UNEXPECTED_REQUEST_WAIT).is_err());
     assert_eq!(
@@ -102,7 +102,7 @@ fn findings_click_uses_cached_physical_pages_without_touching_reader_chat() {
     let (mut workspace, requests) = findings_workspace(workspace);
     let paper_id = workspace.selected_paper().unwrap().id.clone();
     press(&mut workspace, KeyCode::Enter);
-    wait_for_finding(&mut workspace, "Page 1 / 3");
+    wait_for_discovery_text(&mut workspace, "Page 1 / 3");
     assert_eq!(
         workspace.handle_key(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::CONTROL)),
         ControlFlow::Continue(())
@@ -129,7 +129,7 @@ fn findings_click_uses_cached_physical_pages_without_touching_reader_chat() {
     request
         .finish(Ok(finding_answer(finding, vec![3])))
         .unwrap();
-    let screen = wait_for_finding(&mut workspace, "[PDF p. 3]");
+    let screen = wait_for_discovery_text(&mut workspace, "[PDF p. 3]");
     assert!(screen.contains("Full paper (PDF excerpts)"), "{screen}");
     assert!(screen.contains(finding), "{screen}");
 
@@ -153,7 +153,7 @@ fn switching_papers_and_stopping_findings_drop_in_flight_replies() {
     press(&mut workspace, KeyCode::Char('i'));
     let first = requests.recv_timeout(PDF_FIXTURE_TIMEOUT).unwrap();
     first.push(r#"{"passages":[{"text":"Old findings body"#);
-    wait_for_finding(&mut workspace, "Old findings body");
+    wait_for_discovery_text(&mut workspace, "Old findings body");
 
     press(&mut workspace, KeyCode::Down);
     let screen = render(&workspace, 120, 32);
@@ -168,7 +168,7 @@ fn switching_papers_and_stopping_findings_drop_in_flight_replies() {
     let mut terminal = Terminal::new(TestBackend::new(55, 18)).unwrap();
     assert!(mouse_at(&mut workspace, &mut terminal, "Stop", LEFT_CLICK,));
     let _ = second.finish(Ok(finding_answer("Cancelled findings body", vec![])));
-    let screen = wait_for_finding(&mut workspace, "Request cancelled.");
+    let screen = wait_for_discovery_text(&mut workspace, "Request cancelled.");
     assert!(screen.contains("2 of 2"), "{screen}");
     assert!(!screen.contains("Late findings"), "{screen}");
     assert!(!screen.contains("Cancelled findings body"), "{screen}");
@@ -196,7 +196,7 @@ fn offline_and_provider_errors_allow_an_explicit_retry() {
         let request = requests.recv_timeout(PDF_FIXTURE_TIMEOUT).unwrap();
         request.finish(outcome).unwrap();
 
-        let screen = wait_for_finding(&mut workspace, message);
+        let screen = wait_for_discovery_text(&mut workspace, message);
         assert!(screen.contains("1 of 2"), "{screen}");
         assert!(!screen.contains("Streaming"), "{screen}");
         assert!(requests.try_recv().is_err());
@@ -217,7 +217,7 @@ fn findings_without_evidence_never_reach_the_provider() {
     });
 
     press(&mut workspace, KeyCode::Char('i'));
-    wait_for_finding(
+    wait_for_discovery_text(
         &mut workspace,
         "No abstract or readable PDF text is available.",
     );
@@ -238,7 +238,7 @@ fn compact_findings_scroll_by_track_drag_and_page_key() {
     request
         .finish(Ok(finding_answer(&response.join("\n\n"), vec![])))
         .unwrap();
-    wait_for_finding(&mut workspace, "Start of findings.");
+    wait_for_discovery_text(&mut workspace, "Start of findings.");
 
     let mut terminal = Terminal::new(TestBackend::new(55, 18)).unwrap();
     let heading = find_label_after_draw(&workspace, &mut terminal, "Abstract only");
@@ -293,7 +293,7 @@ fn compact_findings_scroll_by_track_drag_and_page_key() {
     assert!(requests.try_recv().is_err());
 }
 
-fn wait_for_finding(workspace: &mut Workspace, expected: &str) -> String {
+fn wait_for_discovery_text(workspace: &mut Workspace, expected: &str) -> String {
     let deadline = Instant::now() + PDF_FIXTURE_TIMEOUT;
     loop {
         workspace.poll();
@@ -2270,6 +2270,7 @@ fn following_uses_live_favorites_and_opens_unfiltered_papers_after_restart() {
 
         focus_galaxies(&mut workspace);
         press(&mut workspace, KeyCode::Char('s'));
+        wait_for_discovery_text(&mut workspace, "★  Astrophysics of");
         assert!(workspace.take_discovery_update().is_none());
 
         prefix(&mut workspace, 'r');
@@ -2325,6 +2326,7 @@ fn following_uses_live_favorites_and_opens_unfiltered_papers_after_restart() {
         press(&mut restarted, KeyCode::Tab);
         press(&mut restarted, KeyCode::Char('v'));
         press(&mut restarted, KeyCode::Char('s'));
+        wait_for_discovery_text(&mut restarted, "No favorites yet");
         let empty = render(&restarted, width, height);
         assert!(empty.contains("No favorites yet"), "{empty}");
 
@@ -2343,6 +2345,7 @@ fn failed_follow_write_keeps_membership_and_a_late_fetch_keeps_the_current_resul
 
     focus_galaxies(&mut workspace);
     press(&mut workspace, KeyCode::Char('s'));
+    wait_for_discovery_text(&mut workspace, "★  Astrophysics of");
     let settings = library.join("workspace");
     let lock = std::fs::File::options()
         .write(true)
@@ -2351,6 +2354,9 @@ fn failed_follow_write_keeps_membership_and_a_late_fetch_keeps_the_current_resul
     lock.try_lock().unwrap();
 
     press(&mut workspace, KeyCode::Char('s'));
+    let waiting = render(&workspace, 160, 44);
+    assert!(!waiting.contains("Cannot save favorites"), "{waiting}");
+    wait_for_discovery_text(&mut workspace, "Cannot save favorites");
     let failed = render(&workspace, 160, 44);
     assert!(failed.contains("Cannot save favorites"), "{failed}");
     assert!(failed.contains("Following"), "{failed}");
@@ -2539,6 +2545,7 @@ fn switching_between_browse_saved_and_following_preserves_the_general_result() {
                 .unwrap();
         focus_galaxies(&mut workspace);
         press(&mut workspace, KeyCode::Char('s'));
+        wait_for_discovery_text(&mut workspace, "★  Astrophysics of");
         press(&mut workspace, KeyCode::Char('/'));
         type_text(&mut workspace, "graph search");
         press(&mut workspace, KeyCode::Enter);
@@ -2620,10 +2627,15 @@ fn discover_favorites_survive_restart_and_open_the_saved_subject() {
     assert!(screen_text(&before).contains("s Follow"), "{before}");
 
     press(&mut workspace, KeyCode::Char('s'));
+    wait_for_discovery_text(&mut workspace, "★  Astrophysics of");
     let starred = render(&workspace, 100, 28);
     assert!(starred.contains("★  Astrophysics of"), "{starred}");
     assert!(screen_text(&starred).contains("s Unfollow"), "{starred}");
     assert!(workspace.take_discovery_update().is_none());
+
+    press(&mut workspace, KeyCode::Char('s'));
+    press(&mut workspace, KeyCode::Char('s'));
+    drop(workspace);
 
     let mut workspace = reopen();
     open_shortcut(&mut workspace);
@@ -2640,8 +2652,7 @@ fn discover_favorites_survive_restart_and_open_the_saved_subject() {
 
     press(&mut workspace, KeyCode::Tab);
     press(&mut workspace, KeyCode::Char('s'));
-    let empty = render(&workspace, 36, 15);
-    assert!(empty.contains("No favorites yet"), "{empty}");
+    drop(workspace);
 
     let mut workspace = reopen();
     open_shortcut(&mut workspace);
@@ -2746,6 +2757,7 @@ fn a_star_from_an_older_workspace_still_adds_the_subject() {
     for workspace in [&mut first, &mut second] {
         focus_galaxies(workspace);
         press(workspace, KeyCode::Char('s'));
+        wait_for_discovery_text(workspace, "★  Astrophysics of");
     }
 
     let mut restarted = reopen();

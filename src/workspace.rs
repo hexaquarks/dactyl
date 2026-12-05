@@ -324,6 +324,7 @@ impl Workspace {
         self.ensure_noted_paper();
         let thinking_changed = self.assistant.advance_thinking(now) && self.chat_feedback_visible();
         let findings_changed = self.discovery.poll_findings(now);
+        let favorites_changed = self.discovery.poll_favorites();
 
         browse_started
             || dashboard_changed
@@ -335,6 +336,7 @@ impl Workspace {
             || notes_changed
             || thinking_changed
             || findings_changed
+            || favorites_changed
             || self.pdf_loading.needs_redraw(now)
     }
 

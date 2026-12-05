@@ -161,19 +161,38 @@ impl SubjectTree {
             return;
         }
 
+        let code = node.code;
+        self.update_favorites(|favorites| favorites.toggle(code));
+    }
+
+    pub(super) fn poll_favorites(&mut self) -> bool {
+        let mut changed = false;
+
+        while let Some(result) = self.favorites.take_result() {
+            self.update_favorites(|favorites| favorites.apply_result(result));
+            changed = true;
+        }
+
+        changed
+    }
+
+    fn update_favorites(&mut self, update: impl FnOnce(&mut Favorites)) {
+        if self.list != CategoryList::Favorites {
+            update(&mut self.favorites);
+            return;
+        }
+
         let previous_position = self.cursor.and_then(|cursor| {
             self.visible(&self.filter)
                 .iter()
                 .position(|&index| index == cursor)
         });
-        self.favorites.toggle(node.code);
+        update(&mut self.favorites);
 
-        if self.list == CategoryList::Favorites {
-            let visible = self.visible(&self.filter);
-            if self.cursor.is_some_and(|cursor| !visible.contains(&cursor)) {
-                let position = previous_position.unwrap_or_default();
-                self.cursor = visible.get(position).or_else(|| visible.last()).copied();
-            }
+        let visible = self.visible(&self.filter);
+        if self.cursor.is_none_or(|cursor| !visible.contains(&cursor)) {
+            let position = previous_position.unwrap_or_default();
+            self.cursor = visible.get(position).or_else(|| visible.last()).copied();
         }
     }
 

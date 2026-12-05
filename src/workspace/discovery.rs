@@ -704,6 +704,10 @@ impl Discovery {
             .is_some_and(|findings| findings.poll(now))
     }
 
+    pub(super) fn poll_favorites(&mut self) -> bool {
+        self.tree.poll_favorites()
+    }
+
     fn can_retry(&self) -> bool {
         matches!(self.results, Results::Failed(_))
     }
