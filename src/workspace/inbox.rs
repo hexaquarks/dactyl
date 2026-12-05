@@ -36,6 +36,8 @@ struct Follow {
 pub struct InboxEvent {
     pub paper: Paper,
     pub subjects: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    announcement_subjects: BTreeSet<String>,
     pub observed_at: OffsetDateTime,
     pub read_state: ReadState,
 }
@@ -107,6 +109,7 @@ impl InboxState {
         event
             .subjects
             .iter()
+            .chain(&event.announcement_subjects)
             .chain(current_matches)
             .map(String::as_str)
             .collect()
@@ -198,27 +201,46 @@ impl InboxState {
             return RefreshStatus::Stale;
         }
 
-        let papers = match result {
-            CoverageResult::Complete(papers) => papers,
+        let (papers, complete) = match result {
+            CoverageResult::Complete(papers) => (papers, true),
+            CoverageResult::Announcements(papers) => (papers, false),
             CoverageResult::Limited { reason } => return RefreshStatus::Limited(reason),
             CoverageResult::Offline(reason) => return RefreshStatus::Offline(reason),
             CoverageResult::Failed(reason) => return RefreshStatus::Failed(reason),
         };
 
         for paper in papers {
-            let submitted_after_follow = paper
-                .published_at
-                .is_some_and(|date| date > follow.followed_at);
+            if !complete && !paper.categories.contains(&request.subject) {
+                continue;
+            }
+
+            let published_at = paper.published_at;
+            let submitted_after_follow = published_at.is_some_and(|date| date > follow.followed_at);
+            let paper_id = paper.id.clone();
             let event = self
                 .events
                 .entry(paper.id.arxiv_id().to_owned())
                 .or_insert_with(|| InboxEvent {
                     paper,
                     subjects: BTreeSet::new(),
+                    announcement_subjects: BTreeSet::new(),
                     observed_at,
                     read_state: ReadState::Baseline,
                 });
 
+            if event.paper.id == paper_id && event.paper.published_at.is_none() {
+                event.paper.published_at = published_at;
+            }
+
+            if !complete {
+                if !event.subjects.contains(&request.subject) {
+                    event.announcement_subjects.insert(request.subject.clone());
+                }
+                continue;
+            }
+
+            // An announcement tells us the paper exists, even before search indexes it.
+            event.announcement_subjects.remove(&request.subject);
             let new_match = event.subjects.insert(request.subject.clone());
             // The API can index an older submission after a complete baseline.
             let appeared_after_baseline = follow.checkpoint.is_some() && new_match;
@@ -229,8 +251,12 @@ impl InboxState {
             }
         }
 
-        follow.checkpoint = Some(request.through);
+        if !complete {
+            // Daily announcements include replacements and cannot certify the submitted-date range.
+            return RefreshStatus::Limited("Only daily announcements are available".into());
+        }
 
+        follow.checkpoint = Some(request.through);
         RefreshStatus::Complete
     }
 }

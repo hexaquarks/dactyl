@@ -7,7 +7,7 @@ use crate::{
     workspace::{Focus, Workspace, navigation::ReaderOrigin, sidebar::Destination},
 };
 
-use super::{EventId, view::Command};
+use super::{EventId, ReadState, view::Command};
 
 pub(in crate::workspace) struct InboxOpen {
     event: EventId,
@@ -82,6 +82,7 @@ impl Workspace {
                 }
             }
             Command::Actions => self.open_actions(),
+            Command::NextProblem => self.inbox.next_problem(),
         }
     }
 
@@ -114,7 +115,7 @@ impl Workspace {
             .inbox
             .state
             .event(&open.event)
-            .is_some_and(|event| !event.is_read())
+            .is_some_and(|event| event.read_state != ReadState::Read)
         {
             self.inbox.mark(open.event.clone(), true);
         }

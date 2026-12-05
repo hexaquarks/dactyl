@@ -16,7 +16,7 @@ use crate::{
 use super::{
     EventId, Follow, InboxState, RefreshStatus,
     store::InboxStore,
-    view::{BROWSE_CURRENT, InboxView, Status},
+    view::{BROWSE_CURRENT, CoverageProblem, InboxView, Status},
 };
 
 const STALE_AFTER: Duration = Duration::minutes(15);
@@ -114,6 +114,10 @@ impl Inbox {
         self.submit_edit(Edit::Toggle(id));
     }
 
+    pub fn next_problem(&mut self) {
+        self.view.next_problem(self.problems.len());
+    }
+
     fn submit_edit(&mut self, edit: Edit) {
         if !self.submit(Work::Edit(edit.clone())) {
             self.remember_edit(edit);
@@ -146,12 +150,18 @@ impl Inbox {
             return false;
         }
 
-        if matches!(completion.result, CoverageResult::Complete(_)) {
+        if matches!(
+            completion.result,
+            CoverageResult::Complete(_) | CoverageResult::Announcements(_)
+        ) {
             let request = completion.request.clone();
             let observed_at = OffsetDateTime::now_utc();
 
             if !self.submit(Work::Apply(completion, observed_at)) {
-                self.running.remove(request.subject());
+                self.complete_request(
+                    &request,
+                    RefreshStatus::Failed("Inbox worker stopped before saving coverage".into()),
+                );
             }
         } else {
             let CoverageCompletion { request, result } = completion;
@@ -165,8 +175,8 @@ impl Inbox {
                 CoverageResult::Offline(reason) => {
                     self.complete_request(&request, RefreshStatus::Offline(reason))
                 }
-                CoverageResult::Complete(_) => {
-                    unreachable!("complete coverage is persisted in the worker")
+                CoverageResult::Complete(_) | CoverageResult::Announcements(_) => {
+                    unreachable!("coverage with papers is persisted in the worker")
                 }
             }
         }
@@ -217,11 +227,12 @@ impl Inbox {
                     self.complete_request(&request, status);
                     self.replace_state(state);
                 }
-                Err(error) if self.is_running(&request) => {
-                    self.running.remove(request.subject());
-                    self.report_storage(error);
+                Err(error) => {
+                    self.complete_request(
+                        &request,
+                        RefreshStatus::Failed(format!("Could not save coverage. {error}")),
+                    );
                 }
-                Err(_) => {}
             },
         }
     }
@@ -389,17 +400,28 @@ impl Inbox {
             status.push(message.into());
         }
 
+        let mut limited = false;
+        let mut problems = Vec::new();
         for (subject, problem) in &self.problems {
-            let (kind, reason) = match problem {
-                RefreshStatus::Limited(reason) => ("Limited coverage", reason),
-                RefreshStatus::Failed(reason) => ("Check failed", reason),
-                RefreshStatus::Offline(reason) if self.state.events().is_empty() => {
-                    ("Offline", reason)
+            let (kind, short_kind, reason) = match problem {
+                RefreshStatus::Limited(reason) => {
+                    limited = true;
+                    ("Limited coverage", "Limited", reason)
                 }
-                RefreshStatus::Offline(reason) => ("Offline, showing cached papers", reason),
+                RefreshStatus::Failed(reason) => ("Check failed", "Failed", reason),
+                RefreshStatus::Offline(reason) if self.state.events().is_empty() => {
+                    ("Offline", "Offline", reason)
+                }
+                RefreshStatus::Offline(reason) => {
+                    ("Offline, showing cached papers", "Offline", reason)
+                }
                 _ => unreachable!("only failures are kept as problems"),
             };
-            status.push(format!("{kind} for {subject}. {reason}"));
+            problems.push(CoverageProblem {
+                subject: subject.clone(),
+                message: format!("{kind} for {subject}. {reason}"),
+                short_kind,
+            });
         }
 
         if self.imported {
@@ -436,6 +458,8 @@ impl Inbox {
 
         Status {
             lines: status,
+            problems,
+            limited,
             last_success,
         }
     }

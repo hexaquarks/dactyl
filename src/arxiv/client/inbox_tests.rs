@@ -1,12 +1,22 @@
 use super::{EMPTY_FEED, FIXTURE_TIMEOUT, serve, serve_before_response, spawn_client, submit};
 use super::{MIN_REQUEST_INTERVAL, Request};
 use crate::{
-    arxiv::{CoverageResult, coverage::CoverageJob, parse_search_page},
-    workspace::inbox::{InboxState, RefreshStatus},
+    arxiv::{
+        CoverageCompletion, CoverageRequest, CoverageResult, coverage::CoverageJob,
+        parse_search_page,
+    },
+    workspace::{
+        Workspace,
+        inbox::{InboxState, RefreshStatus, store::InboxStore},
+    },
 };
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::{Terminal, backend::TestBackend};
 use reqwest::Url;
 use std::{
+    fs,
     sync::{Mutex, mpsc},
+    thread,
     time::{Duration, Instant},
 };
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
@@ -299,20 +309,31 @@ fn assert_spacing(first: Instant, next: Instant) {
 }
 
 #[test]
-fn inbox_daily_announcements_are_limited_and_do_not_seed_a_baseline() {
+fn daily_announcements_reach_the_inbox_with_observation_time_and_limited_coverage() {
     static RATE_LIMIT: Mutex<Option<Instant>> = Mutex::new(None);
+    let undated = super::ANNOUNCEMENTS
+        .lines()
+        .filter(|line| !line.contains("<published>") && !line.contains("<updated>"))
+        .collect::<Vec<_>>()
+        .join("\n");
     let (endpoint, requests) = serve([
-        ("403 Forbidden", super::FORBIDDEN),
-        ("200 OK", super::ANNOUNCEMENTS),
+        ("403 Forbidden", super::FORBIDDEN.to_owned()),
+        ("200 OK", undated),
     ]);
     let client = spawn_client(endpoint.clone(), endpoint, &RATE_LIMIT).unwrap();
-    let mut inbox = InboxState::default();
-    let followed_at = timestamp("2026-11-30T12:00:00Z");
-    let through = timestamp("2026-12-01T12:00:00Z");
-    inbox.follow("eess.AS", followed_at);
-
-    let refresh = inbox.refresh_request("eess.AS", through).unwrap();
-    client.submit_coverage(refresh).unwrap();
+    let profile = tempfile::tempdir().unwrap();
+    let library = profile.path().join("library");
+    let pdf = profile.path().join("pdf");
+    fs::create_dir_all(library.join("workspace")).unwrap();
+    fs::write(
+        library.join("workspace/discover-favorites.json"),
+        r#"["eess.AS"]"#,
+    )
+    .unwrap();
+    let mut workspace = Workspace::with_profile(library.clone(), pdf.clone()).unwrap();
+    client
+        .submit_coverage(open_inbox_for_check(&mut workspace))
+        .unwrap();
 
     let (search, search_start) = requests.recv_timeout(FIXTURE_TIMEOUT).unwrap();
     let (fallback, fallback_start) = requests.recv_timeout(FIXTURE_TIMEOUT).unwrap();
@@ -324,13 +345,78 @@ fn inbox_daily_announcements_are_limited_and_do_not_seed_a_baseline() {
         .coverage_completions
         .recv_timeout(FIXTURE_TIMEOUT)
         .unwrap();
-    let status = inbox.apply(completion, through);
-    assert_eq!(
-        status,
-        RefreshStatus::Limited("Only daily announcements are available".into())
-    );
+    let before = OffsetDateTime::now_utc();
+    assert!(workspace.finish_inbox_coverage(completion));
+
+    let screen = wait_for_announcement(&mut workspace, "Limited coverage for eess.AS");
+    assert!(!screen.contains("Last success"), "{screen}");
+    drop(workspace);
+
+    let inbox = InboxStore::new(&library).load().unwrap();
+    let event = &inbox.events()["2611.12345"];
+    assert_eq!(event.paper.published_at, None);
+    assert_eq!(event.event_time(), event.observed_at);
+    assert!(event.observed_at >= before);
+    assert!(event.is_read());
+    assert!(event.subjects.is_empty());
     assert_eq!(inbox.checkpoint("eess.AS"), None);
-    assert!(inbox.events().is_empty());
+
+    let mut restarted = Workspace::with_profile(library.clone(), pdf.clone()).unwrap();
+    let request = open_inbox_for_check(&mut restarted);
+    assert!(restarted.finish_inbox_coverage(CoverageCompletion {
+        request,
+        result: CoverageResult::Offline("Connection refused".into()),
+    }));
+    let screen = wait_for_announcement(&mut restarted, "Offline, showing cached papers");
+    assert!(
+        screen.contains("Read  A replacement announcement"),
+        "{screen}"
+    );
+    assert!(!screen.contains("Last success"), "{screen}");
+    let cached = InboxStore::new(&library).load().unwrap();
+    assert_eq!(cached.events()["2611.12345"].observed_at, event.observed_at);
+    assert_eq!(cached.checkpoint("eess.AS"), None);
+    assert!(!pdf.exists());
+}
+
+fn open_inbox_for_check(workspace: &mut Workspace) -> CoverageRequest {
+    let input = [
+        KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL),
+        KeyEvent::from(KeyCode::Char('r')),
+        KeyEvent::from(KeyCode::Home),
+        KeyEvent::from(KeyCode::Down),
+        KeyEvent::from(KeyCode::Down),
+        KeyEvent::from(KeyCode::Down),
+        KeyEvent::from(KeyCode::Enter),
+    ];
+    for key in input {
+        assert!(workspace.handle_key(key).is_continue());
+    }
+
+    let start = Instant::now();
+    loop {
+        workspace.poll();
+        if let Some(request) = workspace.take_inbox_request() {
+            return request;
+        }
+        assert!(start.elapsed() < FIXTURE_TIMEOUT, "No inbox request");
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn wait_for_announcement(workspace: &mut Workspace, status: &str) -> String {
+    let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+    let start = Instant::now();
+    loop {
+        workspace.poll();
+        terminal.draw(|frame| workspace.draw(frame)).unwrap();
+        let screen = terminal.backend().to_string();
+        if screen.contains("A replacement announcement") && screen.contains(status) {
+            return screen;
+        }
+        assert!(start.elapsed() < FIXTURE_TIMEOUT, "{screen}");
+        thread::sleep(Duration::from_millis(5));
+    }
 }
 
 #[test]

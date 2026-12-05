@@ -43,6 +43,8 @@ pub struct CoverageCompletion {
 #[derive(Debug)]
 pub enum CoverageResult {
     Complete(Vec<Paper>),
+    // Daily announcements can supply metadata without proving submitted-date coverage.
+    Announcements(Vec<Paper>),
     Limited { reason: String },
     Offline(String),
     Failed(String),

@@ -122,6 +122,60 @@ fn only_a_ready_pdf_marks_read_and_unread_filter_removes_it_after_back() {
 }
 
 #[test]
+fn opening_an_observed_announcement_keeps_it_read_when_search_confirms_it() {
+    let profile = tempfile::tempdir().unwrap();
+    let library = profile.path().join("library");
+    let pdf = profile.path().join("pdf");
+    write_followed_subjects(&library);
+    fs::create_dir_all(&pdf).unwrap();
+    fs::write(
+        pdf.join("2501.01234v3.pdf"),
+        include_bytes!("fixtures/graphics-pages.pdf"),
+    )
+    .unwrap();
+    let store = InboxStore::new(&library);
+    let followed_at = OffsetDateTime::now_utc() - Span::days(1);
+    store
+        .update(|state| state.follow("astro-ph.GA", followed_at))
+        .unwrap();
+
+    let mut workspace = Workspace::with_profile(library, pdf).unwrap();
+    open_inbox(&mut workspace);
+    let request = next_request(&mut workspace);
+    let mut paper = sample_paper();
+    paper.published_at = None;
+    assert!(workspace.finish_inbox_coverage(CoverageCompletion {
+        request,
+        result: CoverageResult::Announcements(vec![paper.clone()]),
+    }));
+    wait(&mut workspace, |workspace| {
+        render(workspace, 80, 24).contains("Read  Galaxies")
+    });
+
+    press(&mut workspace, KeyCode::Enter, KeyModifiers::NONE);
+    wait(&mut workspace, |workspace| {
+        workspace.active_document().is_some()
+    });
+    wait(&mut workspace, |_| {
+        store.load().unwrap().events()["2501.01234"].read_state
+            == dactyl::workspace::inbox::ReadState::Read
+    });
+
+    press(&mut workspace, KeyCode::Esc, KeyModifiers::NONE);
+    press(&mut workspace, KeyCode::Char('r'), KeyModifiers::NONE);
+    let request = next_request(&mut workspace);
+    paper.published_at = Some(followed_at + Span::minutes(1));
+    assert!(workspace.finish_inbox_coverage(CoverageCompletion {
+        request,
+        result: CoverageResult::Complete(vec![paper]),
+    }));
+    wait(&mut workspace, |_| {
+        store.load().unwrap().checkpoint("astro-ph.GA").is_some()
+    });
+    assert!(store.load().unwrap().events()["2501.01234"].is_read());
+}
+
+#[test]
 fn browse_current_papers_opens_the_followed_scope_and_back_restores_inbox_filter() {
     let profile = tempfile::tempdir().unwrap();
     let library = profile.path().join("library");
@@ -208,6 +262,67 @@ fn a_held_inbox_write_lock_reports_a_recoverable_refresh_error() {
 
     press(&mut workspace, KeyCode::Char('r'), KeyModifiers::NONE);
     assert_eq!(next_request(&mut workspace).subject(), "astro-ph.GA");
+}
+
+#[test]
+fn another_subjects_success_does_not_clear_a_coverage_write_failure() {
+    let profile = tempfile::tempdir().unwrap();
+    let library = profile.path().join("library");
+    let pdf = profile.path().join("pdf");
+    seed(&library);
+    fs::write(
+        library.join("workspace/discover-favorites.json"),
+        r#"["astro-ph.GA","cs.AI"]"#,
+    )
+    .unwrap();
+    let store = InboxStore::new(&library);
+    let previous = store.load().unwrap().checkpoint("astro-ph.GA");
+    let mut workspace = Workspace::with_profile(library.clone(), pdf).unwrap();
+    open_inbox(&mut workspace);
+    press(&mut workspace, KeyCode::Char('r'), KeyModifiers::NONE);
+    let mut requests = [next_request(&mut workspace), next_request(&mut workspace)];
+    requests.sort_by(|left, right| left.subject().cmp(right.subject()));
+    let [held, other] = requests;
+
+    let lock = fs::File::options()
+        .write(true)
+        .open(library.join("workspace/inbox.lock"))
+        .unwrap();
+    lock.lock().unwrap();
+    assert!(workspace.finish_inbox_coverage(CoverageCompletion {
+        request: held,
+        result: CoverageResult::Complete(Vec::new()),
+    }));
+    wait(&mut workspace, |workspace| {
+        render(workspace, 160, 44).contains("Inbox is busy")
+    });
+    lock.unlock().unwrap();
+    assert!(workspace.finish_inbox_coverage(CoverageCompletion {
+        request: other,
+        result: CoverageResult::Complete(Vec::new()),
+    }));
+    wait(&mut workspace, |workspace| {
+        !render(workspace, 160, 44).contains("Checking")
+    });
+
+    let persisted = store.load().unwrap();
+    assert_eq!(persisted.checkpoint("astro-ph.GA"), previous);
+    assert!(persisted.checkpoint("cs.AI").is_some());
+    let after = render(&workspace, 160, 44);
+    assert!(after.contains("Check failed for astro-ph.GA"), "{after}");
+    assert!(after.contains("Inbox is busy"), "{after}");
+
+    press(&mut workspace, KeyCode::Char('r'), KeyModifiers::NONE);
+    let retry = next_request(&mut workspace);
+    assert_eq!(retry.subject(), "astro-ph.GA");
+    assert!(workspace.finish_inbox_coverage(CoverageCompletion {
+        request: retry,
+        result: CoverageResult::Complete(Vec::new()),
+    }));
+    wait(&mut workspace, |workspace| {
+        !render(workspace, 160, 44).contains("Check failed for astro-ph.GA")
+    });
+    assert!(store.load().unwrap().checkpoint("astro-ph.GA") > previous);
 }
 
 #[test]
@@ -393,6 +508,26 @@ fn overlapping_refreshes_show_mixed_results_and_only_commit_complete_coverage() 
     assert!(result.contains("astro-ph.GA, cs.LG"), "{result}");
     assert!(!result.contains("cs.CL"), "{result}");
     assert!(result.contains("❯ Read  Galaxies"), "{result}");
+    let compact = render(&workspace, 55, 13);
+    assert!(compact.contains("Limited coverage"), "{compact}");
+    assert!(compact.contains("Last success"), "{compact}");
+    click_label(&mut workspace, 55, 13, "Details");
+    let first = render(&workspace, 55, 13);
+    assert!(first.contains("Check failed for cs.AI"), "{first}");
+    press(&mut workspace, KeyCode::Char('c'), KeyModifiers::NONE);
+    let second = render(&workspace, 55, 13);
+    assert!(second.contains("Limited coverage for cs.LG"), "{second}");
+    press(&mut workspace, KeyCode::Esc, KeyModifiers::NONE);
+    assert!(render(&workspace, 55, 13).contains("❯ Read  Galaxies"));
+    let short = render(&workspace, 36, 7);
+    assert!(short.contains("Limited coverage"), "{short}");
+    click_label(&mut workspace, 36, 7, "Details");
+    let first = render(&workspace, 36, 7);
+    assert!(first.contains("Partial  Failed cs.AI"), "{first}");
+    press(&mut workspace, KeyCode::Char('c'), KeyModifiers::NONE);
+    let second = render(&workspace, 36, 7);
+    assert!(second.contains("Partial  Limited cs.LG"), "{second}");
+
     let persisted = store.load().unwrap();
     assert!(persisted.checkpoint("astro-ph.GA") > previous);
     assert_eq!(persisted.checkpoint("cs.AI"), None);

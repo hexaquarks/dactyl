@@ -109,6 +109,67 @@ fn limited_and_failed_checks_preserve_cached_rows_and_the_last_complete_checkpoi
 }
 
 #[test]
+fn undated_announcements_preserve_first_observation_and_yield_to_dated_coverage() {
+    let mut inbox = InboxState::default();
+    let followed_at = timestamp("2025-01-02T10:00:00Z");
+    let baseline_at = timestamp("2025-01-03T12:00:00Z");
+    let observed_at = timestamp("2025-01-04T12:00:00Z");
+    let retry_at = timestamp("2025-01-05T12:00:00Z");
+    let complete_at = timestamp("2025-01-06T12:00:00Z");
+    inbox.follow("astro-ph.GA", followed_at);
+
+    let request = inbox.refresh_request("astro-ph.GA", baseline_at).unwrap();
+    assert_eq!(
+        inbox.apply(
+            CoverageCompletion {
+                request,
+                result: CoverageResult::Complete(Vec::new()),
+            },
+            baseline_at,
+        ),
+        RefreshStatus::Complete
+    );
+
+    let mut paper = fixture_papers().remove(0);
+    paper.published_at = None;
+    let id = paper.id.arxiv_id().to_owned();
+    for at in [observed_at, retry_at] {
+        let request = inbox.refresh_request("astro-ph.GA", at).unwrap();
+        let status = inbox.apply(
+            CoverageCompletion {
+                request,
+                result: CoverageResult::Announcements(vec![paper.clone()]),
+            },
+            at,
+        );
+        assert!(matches!(status, RefreshStatus::Limited(_)));
+        assert_eq!(inbox.checkpoint("astro-ph.GA"), Some(baseline_at));
+    }
+    assert_eq!(inbox.events().len(), 1);
+    assert_eq!(inbox.events()[&id].event_time(), observed_at);
+    assert!(inbox.events()[&id].is_read());
+
+    let published_at = followed_at - time::Duration::seconds(1);
+    paper.published_at = Some(published_at);
+    let request = inbox.refresh_request("astro-ph.GA", complete_at).unwrap();
+    assert_eq!(
+        inbox.apply(
+            CoverageCompletion {
+                request,
+                result: CoverageResult::Complete(vec![paper]),
+            },
+            complete_at,
+        ),
+        RefreshStatus::Complete
+    );
+    let event = &inbox.events()[&id];
+    assert_eq!(event.observed_at, observed_at);
+    assert_eq!(event.event_time(), published_at);
+    assert!(!event.is_read());
+    assert_eq!(inbox.checkpoint("astro-ph.GA"), Some(complete_at));
+}
+
+#[test]
 fn stale_checks_cannot_advance_an_unfollowed_or_replaced_subscription() {
     let mut inbox = InboxState::default();
     let followed_at = timestamp("2025-01-03T12:30:30Z");

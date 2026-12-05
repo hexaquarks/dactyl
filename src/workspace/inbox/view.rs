@@ -36,20 +36,51 @@ pub(in crate::workspace) struct Controls {
 #[derive(Default)]
 pub(in crate::workspace) struct Status {
     pub lines: Vec<String>,
+    pub(super) problems: Vec<CoverageProblem>,
+    pub(super) limited: bool,
     pub last_success: Option<String>,
 }
 
+pub(super) struct CoverageProblem {
+    pub subject: String,
+    pub message: String,
+    pub short_kind: &'static str,
+}
+
 impl Status {
-    fn visible(&self, rows: u16) -> impl Iterator<Item = &str> {
+    fn summarize_problems(&self, rows: u16) -> bool {
+        let available =
+            usize::from(rows).saturating_sub(usize::from(rows > 1 && self.last_success.is_some()));
+        self.problems.len() > 1 && self.problems.len() + self.lines.len() > available
+    }
+
+    fn visible(
+        &self,
+        rows: u16,
+        summarized: bool,
+        inspected: Option<usize>,
+    ) -> impl Iterator<Item = &str> {
         let rows = usize::from(rows);
-        let show_success = self.last_success.is_some() && (rows > 1 || self.lines.is_empty());
+        let other_status = if summarized {
+            inspected.is_some()
+        } else {
+            !self.problems.is_empty() || !self.lines.is_empty()
+        };
+        let show_success = self.last_success.is_some() && (rows > 1 || !other_status);
         let available = rows.saturating_sub(usize::from(show_success));
 
-        self.lines.iter().take(available).map(String::as_str).chain(
-            self.last_success
-                .as_deref()
-                .filter(|_| show_success && rows > 0),
-        )
+        self.problems
+            .iter()
+            .enumerate()
+            .filter(move |(index, _)| !summarized || inspected == Some(*index))
+            .map(|(_, problem)| problem.message.as_str())
+            .chain(self.lines.iter().map(String::as_str))
+            .take(available)
+            .chain(
+                self.last_success
+                    .as_deref()
+                    .filter(|_| show_success && rows > 0),
+            )
     }
 }
 
@@ -61,6 +92,7 @@ pub(in crate::workspace) enum Command {
     Refresh,
     Browse,
     Actions,
+    NextProblem,
 }
 
 #[derive(Default)]
@@ -70,6 +102,7 @@ pub(in crate::workspace) struct InboxView {
     unread_only: bool,
     pinned: Option<EventId>,
     marked_last: bool,
+    inspected_problem: Option<usize>,
     hits: RefCell<HitTargets>,
     scroll: RefCell<ListScroll>,
 }
@@ -126,6 +159,11 @@ impl InboxView {
             KeyCode::Char('m') => Command::ToggleRead,
             KeyCode::Char('r') => Command::Refresh,
             KeyCode::Char('b') => Command::Browse,
+            KeyCode::Char('c') => Command::NextProblem,
+            KeyCode::Esc => {
+                self.inspected_problem = None;
+                return None;
+            }
             KeyCode::PageUp | KeyCode::PageDown => {
                 let next = self
                     .scroll
@@ -147,6 +185,15 @@ impl InboxView {
 
     pub(in crate::workspace) fn cancel_drag(&mut self) {
         self.scroll.get_mut().cancel_drag();
+    }
+
+    pub(super) fn next_problem(&mut self, count: usize) {
+        if count > 0 {
+            self.inspected_problem = Some(
+                self.inspected_problem
+                    .map_or(0, |index| (index + 1) % count),
+            );
+        }
     }
 
     pub(in crate::workspace) fn mouse(
@@ -269,16 +316,19 @@ impl InboxView {
 
         let status_budget = if self.rows.is_empty() {
             body.height
+        } else if !status.problems.is_empty() && body.height == 2 {
+            1
         } else {
             body.height.saturating_sub(2)
         };
         let status_cap = if area.height >= 18 { 6 } else { 3 };
-        let statuses = status.visible(status_budget.min(status_cap));
-        let mut status_height = 0;
-        for line in statuses {
-            draw_status_line(frame, line_at(body, status_height), line, &mut hits);
-            status_height += 1;
-        }
+        let status_height = self.draw_status(
+            frame,
+            body,
+            status_budget.min(status_cap),
+            status,
+            &mut hits,
+        );
         body = below_header(body, status_height);
 
         if body.width >= MIN_WIDTH_WITH_COVER
@@ -298,6 +348,44 @@ impl InboxView {
 
         self.draw_rows(frame, body, state, controls.focused, &mut hits);
         self.draw_footer(frame, footer, state, &mut hits);
+    }
+
+    fn draw_status(
+        &self,
+        frame: &mut Frame,
+        body: Rect,
+        rows: u16,
+        status: &Status,
+        hits: &mut HitTargets,
+    ) -> u16 {
+        let summarized = rows > 0 && status.summarize_problems(rows);
+        let inspected = self
+            .inspected_problem
+            .filter(|&index| index < status.problems.len());
+        let mut used = 0;
+        if summarized {
+            let heading = if status.limited {
+                "Limited coverage"
+            } else {
+                "Checks need attention"
+            };
+            let problem = inspected.map(|index| &status.problems[index]);
+            let title = match problem {
+                Some(problem) if rows == 1 => {
+                    let prefix = if status.limited { "Partial  " } else { "" };
+                    format!("{prefix}{} {}", problem.short_kind, problem.subject)
+                }
+                _ => heading.to_owned(),
+            };
+            draw_coverage_summary(frame, line_at(body, 0), title, problem.is_some(), hits);
+            used += 1;
+        }
+
+        for line in status.visible(rows - used, summarized, inspected) {
+            draw_status_line(frame, line_at(body, used), line, hits);
+            used += 1;
+        }
+        used
     }
 
     fn draw_rows(
@@ -412,6 +500,27 @@ impl InboxView {
             x += width + u16::from(!compact);
         }
     }
+}
+
+fn draw_coverage_summary(
+    frame: &mut Frame,
+    area: Rect,
+    title: String,
+    inspecting: bool,
+    hits: &mut HitTargets,
+) {
+    let label = if inspecting { " Next " } else { " Details " };
+    let width = label.len() as u16;
+    if area.width <= width {
+        frame.render_widget(Line::styled(title, theme::muted()), area);
+        return;
+    }
+
+    let button = Rect::new(area.right() - width, area.y, width, 1);
+    let text = Rect::new(area.x, area.y, area.width - width, 1);
+    frame.render_widget(Line::styled(title, theme::text().bold()), text);
+    frame.render_widget(Line::styled(label, theme::text().bg(theme::BUTTON)), button);
+    hits.commands.push((Command::NextProblem, button));
 }
 
 fn draw_status_line(frame: &mut Frame, area: Rect, message: &str, hits: &mut HitTargets) {

@@ -330,14 +330,17 @@ fn fetch_coverage_page(
 ) -> Option<CoverageResult> {
     if job.daily_fallback {
         let url = announcement_url(announcements, job.request.subject());
-        let reason = match legacy_request(http, url, last_start, announcements::parse_feed) {
-            Ok(_) => "Only daily announcements are available".into(),
-            Err(error) => format!(
-                "Full search unavailable. Daily announcements failed ({})",
-                error.message()
-            ),
-        };
-        return Some(CoverageResult::Limited { reason });
+        return Some(
+            match legacy_request(http, url, last_start, announcements::parse_feed) {
+                Ok(papers) => CoverageResult::Announcements(papers),
+                Err(error) => CoverageResult::Limited {
+                    reason: format!(
+                        "Full search unavailable. Daily announcements failed ({})",
+                        error.message()
+                    ),
+                },
+            },
+        );
     }
 
     match legacy_request(http, job.url(endpoint), last_start, parse_search_page) {
