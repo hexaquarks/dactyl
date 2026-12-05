@@ -29,8 +29,10 @@ const GROUP_HEADING_ROWS: u16 = 2;
 const GROUP_GAP: u16 = 1;
 const BRAND_ROWS: u16 = 2;
 const SUBJECT_INDENT_COLUMNS: usize = 5;
-// Keep the main destinations visible before spending rows on group headings.
-const MIN_GROUPED_HEIGHT: u16 = GROUP_HEADING_ROWS * 3 + GROUP_GAP * 2 + ROOTS.len() as u16 + 1;
+const FIRST_SUBJECT_ROWS: u16 = 2;
+// Reserve space for Following, its first wrapped subject, and Manage projects.
+const MIN_GROUPED_HEIGHT: u16 =
+    GROUP_HEADING_ROWS * 3 + GROUP_GAP * 2 + ROOTS.len() as u16 + 2 + FIRST_SUBJECT_ROWS;
 const ROOTS: [Entry; 3] = [
     Entry::Leaf(Destination::Saved),
     Entry::Leaf(Destination::ReadingQueue),

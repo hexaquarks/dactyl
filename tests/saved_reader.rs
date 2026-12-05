@@ -1441,7 +1441,9 @@ fn opening_a_dialog_during_a_scrollbar_drag_releases_the_dashboard() {
     );
     press(&mut workspace, KeyCode::Esc);
 
-    let sidebar_blank = Position::new(4, 13);
+    let sidebar = Rect::new(0, 0, 24, wide.height - 1);
+    let projects = label_in(&workspace, wide, sidebar, "PROJECTS");
+    let sidebar_blank = Position::new(projects.x, projects.y + 1);
     click(&mut workspace, wide, sidebar_blank);
     mouse(
         &mut workspace,
@@ -1743,7 +1745,12 @@ fn remove_from_library_confirms_the_selected_version_and_preserves_the_other_ver
         press(&mut workspace, KeyCode::Delete);
         let dialog = render(&workspace);
         assert!(dialog.contains("Remove from Library?"), "{dialog}");
-        assert!(dialog.contains("│ 2501.01234v2  Galaxy survey"));
+        assert!(dialog.contains("│ 2501.01234v2"), "{dialog}");
+        assert!(dialog.contains("│ Galaxy survey"), "{dialog}");
+        assert!(
+            dialog.contains("│ 0 active, 0 archived, 0 queue"),
+            "{dialog}"
+        );
         assert!(dialog.contains("› Cancel"));
 
         if cancel == KeyCode::Esc {
