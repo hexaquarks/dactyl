@@ -269,15 +269,15 @@ fn held_library_lock_leaves_create_and_add_retryable_and_safe_to_cancel() {
     app.press(KeyCode::Esc);
     app.wait("New project");
     app.press(KeyCode::Esc);
-    drop(lock);
+    lock.unlock().unwrap();
     assert!(app.store.load_projects().unwrap().records().is_empty());
 
     app.open_create_and_add("Kept draft");
-    let lock = app.lock_library();
+    lock.lock().unwrap();
     app.press(KeyCode::Enter);
     app.wait("Library is busy. Try again.");
     assert!(app.screen().contains("Kept draft"));
-    drop(lock);
+    lock.unlock().unwrap();
 
     app.press(KeyCode::Enter);
     app.wait("Added to Kept draft");
