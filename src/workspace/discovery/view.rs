@@ -88,12 +88,13 @@ pub(in crate::workspace) fn draw(
     frame: &mut Frame,
     area: Rect,
     discovery: &Discovery,
+    framed: bool,
     focused: bool,
     thumbnail_visible: bool,
     loading: &PdfLoading,
 ) {
     let pane = discovery.visible_pane();
-    let layout = FormLayout::new(area, pane);
+    let layout = FormLayout::new(area, pane, framed);
     let [categories, papers] = layout.content_areas(pane);
     let split = !categories.is_empty() && !papers.is_empty();
     let (back, action) = button_labels(discovery);
@@ -512,16 +513,38 @@ fn draw_results(
             .then(|| scope_paragraph(discovery, announcements));
         (scope, MAX_BROWSE_SCOPE_ROWS)
     };
-    let scope_rows = scope.as_ref().map_or(0, |scope| {
-        scope
-            .line_count(body.width)
-            .min(usize::from(max_scope_rows))
-            .min(usize::from(body.height.saturating_sub(1))) as u16
-    });
+    let scope_rows_at = |width: u16| {
+        scope.as_ref().map_or(0, |scope| {
+            scope
+                .line_count(width)
+                .min(usize::from(max_scope_rows))
+                .min(usize::from(body.height.saturating_sub(1))) as u16
+        })
+    };
+    let detail_scope_width = body.width.saturating_sub(DETAILS_WIDTH + DETAILS_GUTTER);
+    let has_papers =
+        matches!(&discovery.results, Results::Loaded { papers, .. } if !papers.is_empty());
+    let details_fit = has_papers
+        && discovery.findings.is_none()
+        && detail_scope_width >= MIN_PAPER_LIST_WIDTH
+        && body
+            .height
+            .saturating_sub(scope_rows_at(detail_scope_width))
+            >= MIN_DETAILS_ROWS;
+    let scope_width = if details_fit {
+        detail_scope_width
+    } else {
+        body.width
+    };
+    let scope_rows = scope_rows_at(scope_width);
 
     // Reserve scope and results space before adding a gap below the controls.
     let content = below_header(body, scope_rows);
-    let preview = PaperPreviewLayout::new(content);
+    let preview = if details_fit {
+        PaperPreviewLayout::Details { heading_row: None }
+    } else {
+        PaperPreviewLayout::inline(content)
+    };
     let reserved_rows = match &discovery.results {
         Results::Loaded { papers, .. } if !papers.is_empty() && discovery.findings.is_some() => {
             // Keep the Findings heading and its first line below a compact list.
@@ -535,14 +558,23 @@ fn draw_results(
     let controls_gap = u16::from(has_controls && content.height > reserved_rows);
     let scope_gap =
         u16::from(!editing && scope_rows > 0 && content.height > reserved_rows + controls_gap);
+    let scope_top = body.y + controls_gap;
     if let Some(scope) = scope {
         let scope_area = Rect {
+            width: scope_width,
             height: scope_rows,
-            ..below_header(body, controls_gap)
+            y: scope_top,
+            ..body
         };
         frame.render_widget(scope, scope_area);
     }
 
+    let preview = if details_fit {
+        let heading_row = (scope_rows > 0 && !editing).then_some(scope_top);
+        PaperPreviewLayout::Details { heading_row }
+    } else {
+        preview
+    };
     let body = below_header(content, controls_gap + scope_gap);
     if let Results::Loaded { papers, .. } = &discovery.results
         && !papers.is_empty()
@@ -953,18 +985,12 @@ fn paper_choice_list(focused: bool) -> List<'static> {
 }
 
 enum PaperPreviewLayout {
-    Details,
+    Details { heading_row: Option<u16> },
     Inline { thumbnail: bool, excerpt_rows: u16 },
 }
 
 impl PaperPreviewLayout {
-    fn new(area: Rect) -> Self {
-        if area.width >= MIN_PAPER_LIST_WIDTH + DETAILS_GUTTER + DETAILS_WIDTH
-            && area.height >= MIN_DETAILS_ROWS
-        {
-            return Self::Details;
-        }
-
+    fn inline(area: Rect) -> Self {
         let thumbnail = area.width
             >= MIN_COMPACT_LIST_WIDTH + COMPACT_GUTTER + COMPACT_THUMBNAIL_WIDTH
             && area.height >= COMPACT_PREVIEW_ROWS;
@@ -982,7 +1008,7 @@ impl PaperPreviewLayout {
 
     fn reserved_rows(&self) -> u16 {
         match *self {
-            Self::Details => MIN_DETAILS_ROWS,
+            Self::Details { .. } => MIN_DETAILS_ROWS,
             Self::Inline {
                 thumbnail,
                 excerpt_rows,
@@ -1005,27 +1031,32 @@ fn draw_paper_layout(
     paper: &Paper,
     preview: PaperPreviewLayout,
 ) -> (Rect, Option<[Rect; 2]>) {
-    let PaperPreviewLayout::Inline {
-        thumbnail,
-        excerpt_rows,
-    } = preview
-    else {
-        let [list, gutter, details] = Layout::horizontal([
-            Constraint::Min(MIN_PAPER_LIST_WIDTH),
-            Constraint::Length(DETAILS_GUTTER),
-            Constraint::Length(DETAILS_WIDTH),
-        ])
-        .areas(area);
-        let divider = Rect::new(gutter.x + gutter.width / 2, gutter.y, 1, gutter.height);
-        frame.render_widget(
-            Block::default()
-                .borders(Borders::LEFT)
-                .border_style(theme::muted()),
-            divider,
-        );
-        return (list, Some(draw_paper_details(frame, details, paper)));
+    let (thumbnail, excerpt_rows) = match preview {
+        PaperPreviewLayout::Details { heading_row } => {
+            let [list, gutter, mut details] = Layout::horizontal([
+                Constraint::Min(MIN_PAPER_LIST_WIDTH),
+                Constraint::Length(DETAILS_GUTTER),
+                Constraint::Length(DETAILS_WIDTH),
+            ])
+            .areas(area);
+            let divider = Rect::new(gutter.x + gutter.width / 2, gutter.y, 1, gutter.height);
+            frame.render_widget(
+                Block::default()
+                    .borders(Borders::LEFT)
+                    .border_style(theme::muted()),
+                divider,
+            );
+            if let Some(heading_row) = heading_row {
+                details.height = details.bottom() - heading_row;
+                details.y = heading_row;
+            }
+            return (list, Some(draw_paper_details(frame, details, paper)));
+        }
+        PaperPreviewLayout::Inline {
+            thumbnail,
+            excerpt_rows,
+        } => (thumbnail, excerpt_rows),
     };
-
     let results = if excerpt_rows > 0 {
         let [list, excerpt] =
             Layout::vertical([Constraint::Fill(1), Constraint::Length(excerpt_rows)]).areas(area);

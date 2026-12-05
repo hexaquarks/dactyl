@@ -28,6 +28,8 @@ const UPPER_PERCENT: u16 = 55;
 const STATUS_HEIGHT: u16 = 1;
 // Two borders, the Saved heading, and one row for the selected edition.
 const MIN_SAVED_HEIGHT_WITH_FEEDBACK: u16 = 4;
+const MIN_BROWSE_FRAME_ROWS: u16 = 16;
+const MIN_BROWSE_FRAME_COLUMNS: u16 = 18;
 
 #[derive(Default)]
 pub(super) struct WorkspaceLayout {
@@ -346,10 +348,18 @@ pub(super) fn draw(frame: &mut Frame, workspace: &Workspace) {
     );
     if workspace.browse.is_some() {
         workspace.dashboard.hide();
+        let focused = workspace.focus.get() == Focus::Content;
+        let framed = browse_has_frame(layout.paper);
+        let inner = if framed {
+            draw_pane_border(frame, layout.paper, focused)
+        } else {
+            layout.paper
+        };
         discovery::view::draw(
             frame,
-            layout.paper,
+            inner,
             &workspace.discovery,
+            framed,
             workspace.discovery_has_focus(),
             !workspace.overlay_open(),
             &workspace.pdf_loading,
@@ -407,6 +417,11 @@ pub(super) fn pane_content(area: Rect) -> Rect {
         return area;
     }
     Block::bordered().inner(area)
+}
+
+pub(super) fn browse_has_frame(area: Rect) -> bool {
+    // Keep search, results and their actions available in very small terminals.
+    area.height >= MIN_BROWSE_FRAME_ROWS && area.width >= MIN_BROWSE_FRAME_COLUMNS
 }
 
 fn draw_pane_border(frame: &mut Frame, area: Rect, focused: bool) -> Rect {

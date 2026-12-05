@@ -34,8 +34,9 @@ pub(super) struct FormLayout {
 }
 
 impl FormLayout {
-    pub(super) fn new(area: Rect, pane: Pane) -> Self {
-        let inner = area.inner(Margin::new(u16::from(area.width >= MIN_PADDED_WIDTH), 0));
+    pub(super) fn new(area: Rect, pane: Pane, framed: bool) -> Self {
+        let padding = u16::from(!framed && area.width >= MIN_PADDED_WIDTH);
+        let inner = area.inner(Margin::new(padding, 0));
         let min_help_height = match pane {
             Pane::Categories => MIN_SUBJECT_HELP_HEIGHT,
             Pane::Papers => MIN_HELP_HEIGHT,

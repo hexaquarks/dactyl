@@ -1132,7 +1132,10 @@ fn compact_search_distinguishes_favorites_with_the_same_subject_name() {
         type_text(&mut workspace, "a long query with a visible tail");
         let editing = render(&workspace, 28, 18);
         assert!(editing.contains("Machine Learning"), "{editing}");
-        assert!(screen_text(&editing).contains(group), "{editing}");
+        assert!(
+            screen_text(&editing.replace('│', "")).contains(group),
+            "{editing}"
+        );
         assert!(editing.contains("visible tail"), "{editing}");
         assert!(!editing.contains(code), "{editing}");
     }
@@ -1411,7 +1414,10 @@ fn wide_browse_fills_the_content_area_beside_the_sidebar() {
 
     assert!(sidebar.x < subjects.x);
     assert_eq!(browse.x, subjects.x);
-    assert_eq!(browse.y, buffer.area.y);
+    assert_eq!(browse.y, buffer.area.y + 1);
+    let border = Position::new(browse.x - 1, buffer.area.y);
+    assert_eq!(buffer[border].symbol(), "┌");
+    assert_eq!(buffer[border].fg, theme::ACCENT);
     assert_eq!(subjects.y, papers.y);
     assert!(subjects.x < papers.x && papers.x < preview.x);
     assert!(preview.x > buffer.area.width / 2);
@@ -1420,6 +1426,22 @@ fn wide_browse_fills_the_content_area_beside_the_sidebar() {
     assert_eq!(buffer[(preview.x, preview.y + 1)].symbol(), " ");
     assert_eq!(buffer[subjects].bg, theme::BACKGROUND);
     assert_eq!(buffer[papers].bg, theme::BACKGROUND);
+
+    prefix(&mut workspace, 'r');
+    terminal.draw(|frame| workspace.draw(frame)).unwrap();
+    let buffer = terminal.backend().buffer();
+    assert_eq!(buffer[border].fg, theme::DIVIDER);
+    let paper_id = workspace.selected_paper().unwrap().id.clone();
+    let top_edge = Position::new(papers.x, border.y);
+    assert!(send_mouse(
+        &mut workspace,
+        buffer.area,
+        top_edge,
+        LEFT_CLICK
+    ));
+    terminal.draw(|frame| workspace.draw(frame)).unwrap();
+    assert_eq!(terminal.backend().buffer()[border].fg, theme::ACCENT);
+    assert_eq!(workspace.selected_paper().unwrap().id, paper_id);
 }
 
 #[test]
@@ -1616,7 +1638,7 @@ fn discover_control_gaps_keep_the_first_records_and_preview_aligned() {
         assert!(first.y > scope.y, "{width} by {height}");
         if width == 132 {
             let preview = find_label(buffer, "Preview");
-            assert_eq!(preview.y, first.y);
+            assert_eq!(preview.y, scope.y);
             assert_eq!(buffer[(preview.x, feed.y + 1)].bg, theme::BACKGROUND);
         }
         if width == 80 {
@@ -2107,7 +2129,7 @@ fn an_active_query_has_a_standout_subject_heading_with_room_to_breathe() {
     assert!(parameter(&query, "search_query").starts_with("cat:cs.AI AND"));
     complete(&mut workspace, query, PAPERS);
 
-    for (width, height) in [(132, 32), (61, 23)] {
+    for (width, height) in [(132, 32), (61, 25)] {
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
         let heading = find_label_after_draw(&workspace, &mut terminal, "Artificial Intelligence");
         let buffer = terminal.backend().buffer();
