@@ -128,6 +128,16 @@ const BINDINGS: &[(&str, &str, &str)] = &[
     ("Notes", "Ctrl-x Shift+S", "Keep a copy after a save error"),
     ("Notes", "Ctrl+u / Ctrl+r", "Undo / redo"),
     ("Notes", "Esc", "Return from preview to editing"),
+    ("Notebook", "Ctrl-x a", "Actions for the reading pane"),
+    ("Notebook", "Ctrl-x o", "Open the notebook after appending"),
+    ("Notebook", "e / g", "Edit notebook / show Sources"),
+    (
+        "Notebook",
+        "Ctrl-x v / Ctrl+s",
+        "Switch preview / save or retry",
+    ),
+    ("Notebook", "Ctrl-x Shift+S", "Keep a recovery copy"),
+    ("Notebook", "Esc", "Save edits and return to the notebook"),
 ];
 
 #[derive(Default)]

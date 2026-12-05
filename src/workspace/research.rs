@@ -130,6 +130,27 @@ impl ResearchStore {
         Ok(self.read_and_recover()?.projects)
     }
 
+    pub(super) fn write_for_active_project<T>(
+        &self,
+        project: ProjectId,
+        write: impl FnOnce() -> io::Result<T>,
+    ) -> io::Result<T> {
+        let _lock = self.library.try_lock_writes()?;
+        let state = self.read_and_recover()?;
+        if !state
+            .projects
+            .get(project)
+            .is_some_and(|record| !record.is_archived())
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "This project is no longer available",
+            ));
+        }
+
+        write()
+    }
+
     pub fn apply_project(&self, command: ProjectCommand) -> io::Result<ProjectUpdate> {
         let _lock = self.library.lock_writes()?;
 

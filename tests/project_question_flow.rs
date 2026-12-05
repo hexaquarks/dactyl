@@ -26,6 +26,285 @@ const QUESTION: &str = "Did both studies use the same inference budget?";
 const WIDE: Rect = Rect::new(0, 0, 160, 44);
 
 #[test]
+fn reader_actions_capture_the_displayed_page_and_restore_the_reader_after_opening_notebook() {
+    let fixture = Fixture::new();
+    let mut workspace = fixture.workspace();
+    workspace.open(fixture.a.clone());
+    wait_for_page(&mut workspace, 2);
+    open_reader_action(&mut workspace, "Send this page to notebook");
+
+    wait_for_text(&mut workspace, "Excerpt from p. 2");
+    assert!(workspace.handle_paste("Both trials used the same budget.".into()));
+    key(&mut workspace, KeyCode::Tab);
+    key(&mut workspace, KeyCode::Enter);
+    key(&mut workspace, KeyCode::Enter);
+    wait_for_text(&mut workspace, "To Agent evaluations");
+    click(&mut workspace, "Append");
+    wait_for_text(&mut workspace, "Open notebook");
+    assert_eq!(workspace.active_document().unwrap().2.page, 2);
+
+    prefix(&mut workspace, 'o');
+    wait_for_text(&mut workspace, "Both trials used the same budget.");
+    let path = fixture
+        .library
+        .join("workspace/projects")
+        .join(fixture.project.to_string())
+        .join("notebook.md");
+    assert!(
+        fs::read_to_string(path)
+            .unwrap()
+            .contains("dactyl://arxiv/2610.90001/v1?p=2")
+    );
+    key(&mut workspace, KeyCode::Esc);
+    wait_for_page(&mut workspace, 2);
+    assert_eq!(workspace.active_document().unwrap().0.id, fixture.a.id);
+}
+
+#[test]
+fn paper_only_notebook_link_uses_the_saved_position_and_keeps_preview_offset() {
+    let fixture = Fixture::new();
+    let path = fixture
+        .library
+        .join("workspace/projects")
+        .join(fixture.project.to_string())
+        .join("notebook.md");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+
+    let mut markdown = String::from("# Beginning of notebook\n\n");
+    for index in 1..=48 {
+        markdown.push_str(&format!("Finding {index}\n\n"));
+    }
+    markdown.push_str("[Continue reading B](dactyl://arxiv/2610.90002/v1)\n");
+    fs::write(path, markdown).unwrap();
+
+    let mut workspace = fixture.workspace();
+    open_questions(&mut workspace);
+    click(&mut workspace, "Notebook");
+    wait_for_text(&mut workspace, "Beginning of notebook");
+    key(&mut workspace, KeyCode::End);
+    let scrolled = wait_for_text(&mut workspace, "Continue reading B");
+    assert!(!scrolled.contains("Beginning of notebook"));
+
+    click(&mut workspace, "Continue reading B");
+    wait_for_page(&mut workspace, 3);
+    assert_eq!(workspace.active_document().unwrap().0.id, fixture.b.id);
+    key(&mut workspace, KeyCode::Esc);
+
+    let restored = wait_for_text(&mut workspace, "Continue reading B");
+    assert!(!restored.contains("Beginning of notebook"));
+}
+
+#[test]
+fn question_to_notebook_uses_the_shared_reader_and_restores_its_sources() {
+    let fixture = Fixture::new();
+    fixture.seed_question_at(1);
+    let mut workspace = fixture.workspace();
+    open_questions(&mut workspace);
+
+    open_reader_action(&mut workspace, "Send to notebook");
+    key(&mut workspace, KeyCode::Enter);
+    key(&mut workspace, KeyCode::Enter);
+    wait_for_text(&mut workspace, "To Agent evaluations");
+    click(&mut workspace, "Append");
+    wait_for_text(&mut workspace, "Open notebook");
+    assert!(draw(&workspace, WIDE).contains(QUESTION));
+
+    let path = fixture
+        .library
+        .join("workspace/projects")
+        .join(fixture.project.to_string())
+        .join("notebook.md");
+    let captured = fs::read_to_string(&path).unwrap();
+    fs::write(
+        &path,
+        format!("[Another paper](dactyl://arxiv/2610.90002/v1)\n\n{captured}"),
+    )
+    .unwrap();
+    fixture.store.unlink_saved(&fixture.a.id).unwrap();
+
+    prefix(&mut workspace, 'o');
+    wait_for_text(&mut workspace, "e  Edit");
+    key(&mut workspace, KeyCode::Char('g'));
+    wait_for_text(&mut workspace, "2610.90001v1  p. 1");
+    key(&mut workspace, KeyCode::Down);
+    key(&mut workspace, KeyCode::Enter);
+    wait_for_page(&mut workspace, 1);
+    assert_eq!(workspace.active_document().unwrap().0.id, fixture.a.id);
+    assert!(draw(&workspace, WIDE).contains("Inference budget across agents"));
+
+    key(&mut workspace, KeyCode::Esc);
+    wait_for_text(&mut workspace, "2610.90001v1  p. 1");
+    key(&mut workspace, KeyCode::Enter);
+    wait_for_page(&mut workspace, 1);
+    assert_eq!(workspace.active_document().unwrap().0.id, fixture.a.id);
+    key(&mut workspace, KeyCode::Esc);
+    key(&mut workspace, KeyCode::Esc);
+    wait_for_text(&mut workspace, QUESTION);
+}
+
+#[test]
+fn same_edition_browse_detour_keeps_the_notebook_source_picker() {
+    let fixture = Fixture::new();
+    fixture.write_notebook("[Budget result](dactyl://arxiv/2610.90001/v1?p=2)");
+    let mut workspace = fixture.workspace();
+    open_notebook(&mut workspace);
+    wait_for_text(&mut workspace, "Budget result");
+    key(&mut workspace, KeyCode::Char('g'));
+    wait_for_text(&mut workspace, "2610.90001v1  p. 2");
+    key(&mut workspace, KeyCode::Enter);
+    wait_for_page(&mut workspace, 2);
+
+    open_browse_result(&mut workspace, &fixture.a);
+    wait_for_page(&mut workspace, 2);
+    key(&mut workspace, KeyCode::Esc);
+    wait_for_text(&mut workspace, "Subjects");
+    key(&mut workspace, KeyCode::Esc);
+    wait_for_page(&mut workspace, 2);
+
+    key(&mut workspace, KeyCode::Esc);
+    wait_for_text(&mut workspace, "2610.90001v1  p. 2");
+    key(&mut workspace, KeyCode::Esc);
+    wait_for_text(&mut workspace, "Budget result");
+}
+
+#[test]
+fn following_a_link_from_edit_preview_cannot_restore_stale_editable_text() {
+    let fixture = Fixture::new();
+    fixture.write_notebook("[Budget result](dactyl://arxiv/2610.90001/v1?p=2)");
+    let mut workspace = fixture.workspace();
+    open_notebook(&mut workspace);
+    wait_for_text(&mut workspace, "Budget result");
+    key(&mut workspace, KeyCode::Char('e'));
+    prefix(&mut workspace, 'v');
+    click(&mut workspace, "Budget result");
+    wait_for_page(&mut workspace, 2);
+
+    let external = "A newer finding was added while the source was open.";
+    fixture.write_notebook(external);
+    key(&mut workspace, KeyCode::Esc);
+    wait_for_text(&mut workspace, external);
+    key(&mut workspace, KeyCode::Esc);
+    wait_for_text(&mut workspace, "Agent evaluations / Papers");
+    assert_eq!(
+        fs::read_to_string(fixture.notebook_path()).unwrap(),
+        external
+    );
+}
+
+#[test]
+fn another_project_notebook_does_not_replace_the_sources_return_document() {
+    let fixture = Fixture::new();
+    fixture.write_notebook("[Budget result](dactyl://arxiv/2610.90001/v1?p=2)");
+    let other_project = "Replication group";
+    fixture
+        .store
+        .apply_project(ProjectCommand::Create {
+            name: other_project.into(),
+            papers: Vec::new(),
+        })
+        .unwrap();
+    let mut workspace = fixture.workspace();
+    open_notebook(&mut workspace);
+    click(&mut workspace, "Budget result");
+    wait_for_page(&mut workspace, 2);
+
+    start_notebook_excerpt(&mut workspace);
+    click(&mut workspace, other_project);
+    key(&mut workspace, KeyCode::Enter);
+    wait_for_text(&mut workspace, "To Replication group");
+    click(&mut workspace, "Append");
+    wait_for_text(&mut workspace, "Open notebook");
+    prefix(&mut workspace, 'o');
+    wait_for_text(&mut workspace, "Replication group / Notebook");
+    wait_for_text(&mut workspace, "Notes on a replication.");
+
+    key(&mut workspace, KeyCode::Esc);
+    wait_for_page(&mut workspace, 2);
+    key(&mut workspace, KeyCode::Esc);
+    let notebook = wait_for_text(&mut workspace, "Budget result");
+    assert!(
+        notebook.contains("Agent evaluations / Notebook"),
+        "{notebook}"
+    );
+    assert!(!notebook.contains("Notes on a replication."), "{notebook}");
+}
+
+#[test]
+fn opening_the_same_notebook_after_appending_returns_to_its_existing_view() {
+    let fixture = Fixture::new();
+    let mut workspace = append_from_notebook_source(&fixture);
+    prefix(&mut workspace, 'o');
+    wait_for_text(&mut workspace, "2610.90001v1  p. 2");
+
+    key(&mut workspace, KeyCode::Esc);
+    wait_for_text(&mut workspace, "Notes on a replication.");
+    key(&mut workspace, KeyCode::Esc);
+    wait_for_text(&mut workspace, "Agent evaluations / Papers");
+    assert!(workspace.active_document().is_none());
+}
+
+#[test]
+fn opening_the_appended_source_notebook_closes_the_shortcut_browse_visit() {
+    let fixture = Fixture::new();
+    let mut workspace = append_from_notebook_source(&fixture);
+    prefix(&mut workspace, 'n');
+    wait_for_text(&mut workspace, "Subjects");
+
+    prefix(&mut workspace, 'o');
+    wait_for_text(&mut workspace, "2610.90001v1  p. 2");
+    key(&mut workspace, KeyCode::Esc);
+    wait_for_text(&mut workspace, "Notes on a replication.");
+}
+
+fn append_from_notebook_source(fixture: &Fixture) -> Workspace {
+    fixture.write_notebook("[Budget result](dactyl://arxiv/2610.90001/v1?p=2)");
+    let mut workspace = fixture.workspace();
+    open_notebook(&mut workspace);
+    wait_for_text(&mut workspace, "Budget result");
+    key(&mut workspace, KeyCode::Char('g'));
+    wait_for_text(&mut workspace, "2610.90001v1  p. 2");
+    key(&mut workspace, KeyCode::Enter);
+    wait_for_page(&mut workspace, 2);
+
+    start_notebook_excerpt(&mut workspace);
+    key(&mut workspace, KeyCode::Enter);
+    wait_for_text(&mut workspace, "To Agent evaluations");
+    click(&mut workspace, "Append");
+    wait_for_text(&mut workspace, "Open notebook");
+    workspace
+}
+
+#[test]
+fn notebook_capture_rechecks_a_project_archived_while_preview_is_open() {
+    let fixture = Fixture::new();
+    let mut workspace = fixture.workspace();
+    workspace.open(fixture.a.clone());
+    wait_for_page(&mut workspace, 2);
+    start_notebook_excerpt(&mut workspace);
+    key(&mut workspace, KeyCode::Enter);
+    wait_for_text(&mut workspace, "To Agent evaluations");
+
+    fixture
+        .store
+        .apply_project(ProjectCommand::Archive(fixture.project))
+        .unwrap();
+    click(&mut workspace, "Append");
+    let failed = wait_for_text(&mut workspace, "This project is no longer available");
+    assert!(failed.contains("Notes on a replication."));
+    assert!(!fixture.notebook_path().exists());
+    key(&mut workspace, KeyCode::Esc);
+    wait_for_page(&mut workspace, 2);
+}
+
+fn start_notebook_excerpt(workspace: &mut Workspace) {
+    open_reader_action(workspace, "Send this page to notebook");
+    wait_for_text(workspace, "Excerpt from p. 2");
+    assert!(workspace.handle_paste("Notes on a replication.".into()));
+    key(workspace, KeyCode::Tab);
+    key(workspace, KeyCode::Enter);
+}
+
+#[test]
 fn capture_attach_open_both_sources_resolve_and_restart_through_the_workspace() {
     let fixture = Fixture::new();
     let mut workspace = fixture.workspace();
@@ -691,6 +970,19 @@ impl Fixture {
         Workspace::with_profile(self.library.clone(), self.cache.clone()).unwrap()
     }
 
+    fn notebook_path(&self) -> PathBuf {
+        self.library
+            .join("workspace/projects")
+            .join(self.project.to_string())
+            .join("notebook.md")
+    }
+
+    fn write_notebook(&self, markdown: &str) {
+        let path = self.notebook_path();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, markdown).unwrap();
+    }
+
     fn seed_question(&self) {
         self.seed_question_at(2);
     }
@@ -822,6 +1114,12 @@ fn open_questions(workspace: &mut Workspace) {
     key(workspace, KeyCode::Right);
     click(workspace, "Open questions");
     wait_for_text(workspace, "Agent evaluations / Open questions");
+}
+
+fn open_notebook(workspace: &mut Workspace) {
+    open_questions(workspace);
+    click(workspace, "Notebook");
+    wait_for_text(workspace, "Agent evaluations / Notebook");
 }
 
 fn prefix(workspace: &mut Workspace, command: char) {

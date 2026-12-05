@@ -29,6 +29,7 @@ pub enum QuestionAction {
     Resolve,
     Reopen,
     AddEvidence,
+    SendToNotebook,
 }
 
 impl QuestionAction {
@@ -40,6 +41,7 @@ impl QuestionAction {
             Self::Resolve => "Resolve…",
             Self::Reopen => "Reopen",
             Self::AddEvidence => "Add evidence",
+            Self::SendToNotebook => "Send to notebook…",
         }
     }
 }
@@ -51,6 +53,10 @@ pub enum QuestionEffect<K> {
         project: K,
         question: Uuid,
         paper: Paper,
+    },
+    SendToNotebook {
+        project: K,
+        question: ProjectQuestion,
     },
     OpenActions,
     BackFromEvidence,
@@ -143,6 +149,12 @@ impl<K: Copy + Eq> QuestionWorkspace<K> {
             QuestionAction::Resolve => Overlay::resolve(project, selected?),
             QuestionAction::Reopen => Overlay::reopen(project, selected?),
             QuestionAction::AddEvidence => Overlay::evidence_paper(project, selected?),
+            QuestionAction::SendToNotebook => {
+                return Some(QuestionEffect::SendToNotebook {
+                    project: project.id,
+                    question: selected?.clone(),
+                });
+            }
         };
 
         self.show_overlay(overlay);

@@ -76,10 +76,19 @@ impl Workspace {
     }
 
     pub(super) fn open_paper_source(&mut self, source: PaperSource, origin: ReaderOrigin) -> bool {
+        self.open_paper_source_from(source, |_| origin)
+    }
+
+    pub(super) fn open_paper_source_from(
+        &mut self,
+        source: PaperSource,
+        return_address: impl FnOnce(&mut Self) -> ReaderOrigin,
+    ) -> bool {
         if !self.prepare_paper_change() {
             return false;
         }
 
+        let origin = return_address(self);
         self.start_reader_instance(Reader::for_source(source), origin);
         true
     }
@@ -126,7 +135,12 @@ impl Workspace {
             .selected_question(&projects)
             .map(|question| question.id());
 
-        (selected, self.questions.actions(&projects))
+        let mut actions = self.questions.actions(&projects);
+        if selected.is_some() {
+            actions.push(QuestionAction::SendToNotebook);
+        }
+
+        (selected, actions)
     }
 
     pub(super) fn run_question_action(&mut self, action: QuestionAction, expected: Option<Uuid>) {
@@ -253,6 +267,9 @@ impl Workspace {
                         ReaderOrigin::ProjectQuestions(project),
                     );
                 }
+            }
+            Some(QuestionEffect::SendToNotebook { project, question }) => {
+                self.capture_question_to_notebook(project, &question);
             }
             Some(QuestionEffect::OpenActions) => self.open_actions(),
             Some(QuestionEffect::BackFromEvidence) => self.finish_evidence_page_choice(),

@@ -76,3 +76,18 @@ pub struct Paper {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub published_at: Option<OffsetDateTime>,
 }
+
+impl Paper {
+    pub(crate) fn with_exact_pdf_url(mut self) -> Self {
+        let pinned = Url::parse(&self.pdf_url)
+            .ok()
+            .map(|url| self.id.pin_arxiv_pdf_url(url))
+            .filter(|url| self.id.matches_pdf_url(url));
+
+        // A snapshot may carry an old URL. Its edition still supplies an exact arXiv URL.
+        self.pdf_url = pinned
+            .map(String::from)
+            .unwrap_or_else(|| format!("https://arxiv.org{}", self.id.pdf_path()));
+        self
+    }
+}

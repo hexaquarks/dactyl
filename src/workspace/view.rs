@@ -367,6 +367,9 @@ pub(super) fn draw(frame: &mut Frame, workspace: &Workspace) {
     }
     workspace.assistant.draw_provider_dialog(frame);
 
+    if let Some(capture) = &workspace.notebook.capture {
+        capture.draw(frame);
+    }
     if let Some(help) = &workspace.shortcuts {
         help.draw(frame);
     }
@@ -431,7 +434,14 @@ fn draw_paper(frame: &mut Frame, layout: &WorkspaceLayout, workspace: &Workspace
     }
 
     let inner = draw_pane_border(frame, area, focused);
-    if let Some(reader) = &workspace.reader {
+    if workspace.notebook_screen() {
+        workspace.dashboard.hide();
+        workspace.notebook.draw(frame, inner, focused, |id| {
+            workspace
+                .notebook_paper(id)
+                .map(|paper| paper.title.clone())
+        });
+    } else if let Some(reader) = &workspace.reader {
         workspace.dashboard.hide();
         let stacked_above_chat = !layout.chat.is_empty() && area.bottom() == layout.chat.y;
         reader.draw(
@@ -779,6 +789,17 @@ fn status_message(
     width_with_help: usize,
 ) -> StatusMessage {
     let mut message = StatusMessage::default();
+    if !workspace.overlay_open() && workspace.notebook.appended.is_some() {
+        if message.fits_action("Ctrl-x o", "Open notebook", width_with_help) {
+            message.add_action(StatusCommand::Prefix('o'), "Ctrl-x o", "Open notebook");
+        } else {
+            message.add_link(StatusCommand::Prefix('o'), "Open notebook");
+        }
+    }
+    if workspace.notebook_screen() {
+        return message;
+    }
+
     if workspace.evidence_target().is_some() && !workspace.overlay_open() {
         const ATTACH: &str = "Attach this page";
         const CANCEL: &str = "Cancel";

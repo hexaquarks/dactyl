@@ -1,0 +1,380 @@
+use std::{
+    collections::HashSet,
+    num::{NonZeroU32, NonZeroUsize},
+};
+
+use percent_encoding::{AsciiSet, CONTROLS, percent_decode_str, utf8_percent_encode};
+use pulldown_cmark::{Event, Parser, Tag, TagEnd};
+use time::Month;
+
+use crate::markdown;
+use crate::paper::PaperId;
+
+const SOURCE_PREFIX: &str = "dactyl://arxiv/";
+const PAGE_QUERY_PREFIX: &str = "?p=";
+// A validated identifier needs only its legacy archive slash escaped.
+const ID_PATH_ENCODING: &AsciiSet = &CONTROLS.add(b'/');
+
+const YEAR_DIGITS: usize = 2;
+const YEAR_MONTH_DIGITS: usize = 4;
+const LEGACY_SEQUENCE_DIGITS: usize = 3;
+const EARLY_MODERN_SEQUENCE_DIGITS: usize = 4;
+const CURRENT_SEQUENCE_DIGITS: usize = 5;
+const LEGACY_SUBJECT_LETTERS: usize = 2;
+
+// arXiv records the submission month as YYMM in both identifier formats.
+const FIRST_LEGACY_MONTH: &str = "9107";
+const LAST_LEGACY_MONTH: &str = "0703";
+const FIRST_MODERN_MONTH: &str = "0704";
+const FIRST_FIVE_DIGIT_MONTH: &str = "1501";
+
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub(super) struct SourceLink {
+    paper_id: PaperId,
+    page: Option<NonZeroUsize>,
+}
+
+impl SourceLink {
+    pub(super) fn new(paper_id: PaperId, page: Option<NonZeroUsize>) -> Option<Self> {
+        if !valid_arxiv_id(paper_id.arxiv_id()) {
+            return None;
+        }
+
+        Some(Self { paper_id, page })
+    }
+
+    pub(super) fn paper_id(&self) -> &PaperId {
+        &self.paper_id
+    }
+
+    pub(super) fn page(&self) -> Option<NonZeroUsize> {
+        self.page
+    }
+
+    pub(super) fn markdown_link(&self) -> String {
+        let mut label = format!("arXiv {}", self.paper_id);
+        if let Some(page) = self.page {
+            label.push_str(&format!(", p. {page}"));
+        }
+
+        format!("[{label}]({})", self.destination())
+    }
+
+    fn destination(&self) -> String {
+        let encoded_id = utf8_percent_encode(self.paper_id.arxiv_id(), ID_PATH_ENCODING);
+        let version = self.paper_id.version();
+        let mut destination = format!("{SOURCE_PREFIX}{encoded_id}/v{version}");
+        if let Some(page) = self.page {
+            destination.push_str(&format!("{PAGE_QUERY_PREFIX}{page}"));
+        }
+
+        destination
+    }
+
+    pub(super) fn parse_destination(destination: &str) -> Option<Self> {
+        let target = destination.strip_prefix(SOURCE_PREFIX)?;
+        let (edition, page) = match target.split_once(PAGE_QUERY_PREFIX) {
+            Some((edition, page)) => (edition, Some(page.parse::<NonZeroUsize>().ok()?)),
+            None => (target, None),
+        };
+
+        let (encoded_id, version) = edition.rsplit_once("/v")?;
+        let id = percent_decode_str(encoded_id).decode_utf8().ok()?;
+        let version = version.parse::<NonZeroU32>().ok()?;
+        let source = Self::new(PaperId::new(id.as_ref(), version), page)?;
+
+        // Require the written form so URL normalization can't admit alternate paths or queries.
+        if source.destination() != destination {
+            return None;
+        }
+
+        Some(source)
+    }
+}
+
+pub(super) fn extract(markdown: &str) -> Vec<SourceLink> {
+    let mut sources = Vec::new();
+    let mut seen = HashSet::new();
+    let mut image_depth = 0;
+
+    // Markdown can emit link events inside an image's alternate text.
+    for event in Parser::new_ext(markdown, markdown::parser_options()) {
+        match event {
+            Event::Start(Tag::Image { .. }) => image_depth += 1,
+            Event::End(TagEnd::Image) => image_depth -= 1,
+            Event::Start(Tag::Link { dest_url, .. }) if image_depth == 0 => {
+                if let Some(source) = SourceLink::parse_destination(&dest_url)
+                    && seen.insert(source.clone())
+                {
+                    sources.push(source);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    sources
+}
+
+fn valid_arxiv_id(id: &str) -> bool {
+    if let Some((archive, number)) = id.split_once('/') {
+        if !valid_archive(archive) || number.len() != YEAR_MONTH_DIGITS + LEGACY_SEQUENCE_DIGITS {
+            return false;
+        }
+
+        let Some(year_month) = number.get(..YEAR_MONTH_DIGITS) else {
+            return false;
+        };
+        let sequence = &number[YEAR_MONTH_DIGITS..];
+
+        // Legacy identifiers span the rollover from 1999 to 2000.
+        let legacy_month = year_month >= FIRST_LEGACY_MONTH || year_month <= LAST_LEGACY_MONTH;
+
+        return legacy_month && valid_year_month(year_month) && valid_sequence(sequence);
+    }
+
+    let Some((year_month, sequence)) = id.split_once('.') else {
+        return false;
+    };
+
+    if !valid_year_month(year_month) || year_month < FIRST_MODERN_MONTH {
+        return false;
+    }
+
+    let sequence_digits = if year_month < FIRST_FIVE_DIGIT_MONTH {
+        EARLY_MODERN_SEQUENCE_DIGITS
+    } else {
+        CURRENT_SEQUENCE_DIGITS
+    };
+
+    sequence.len() == sequence_digits && valid_sequence(sequence)
+}
+
+fn valid_archive(archive: &str) -> bool {
+    let name = if let Some((name, subject)) = archive.split_once('.') {
+        if subject.len() != LEGACY_SUBJECT_LETTERS
+            || !subject.bytes().all(|byte| byte.is_ascii_uppercase())
+        {
+            return false;
+        }
+
+        name
+    } else {
+        archive
+    };
+
+    name.split('-')
+        .all(|word| !word.is_empty() && word.bytes().all(|byte| byte.is_ascii_lowercase()))
+}
+
+fn valid_year_month(value: &str) -> bool {
+    if value.len() != YEAR_MONTH_DIGITS || !value.bytes().all(|byte| byte.is_ascii_digit()) {
+        return false;
+    }
+
+    let month = &value[YEAR_DIGITS..];
+    month
+        .parse::<u8>()
+        .is_ok_and(|month| Month::try_from(month).is_ok())
+}
+
+fn valid_sequence(value: &str) -> bool {
+    value.bytes().all(|byte| byte.is_ascii_digit()) && value.parse::<NonZeroU32>().is_ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::num::NonZeroU32;
+
+    use super::*;
+
+    fn paper(id: &str, version: u32) -> PaperId {
+        PaperId::new(id, NonZeroU32::new(version).unwrap())
+    }
+
+    fn source(id: &str, version: u32, page: Option<usize>) -> SourceLink {
+        SourceLink {
+            paper_id: paper(id, version),
+            page: page.map(|page| NonZeroUsize::new(page).unwrap()),
+        }
+    }
+
+    #[test]
+    fn writes_readable_links_that_round_trip_exact_editions_and_optional_pages() {
+        let cases = [
+            (
+                "2611.34934",
+                1,
+                Some(6),
+                "[arXiv 2611.34934v1, p. 6](dactyl://arxiv/2611.34934/v1?p=6)",
+            ),
+            (
+                "2611.34934",
+                2,
+                None,
+                "[arXiv 2611.34934v2](dactyl://arxiv/2611.34934/v2)",
+            ),
+            (
+                "hep-th/9901001",
+                3,
+                Some(9),
+                "[arXiv hep-th/9901001v3, p. 9](dactyl://arxiv/hep-th%2F9901001/v3?p=9)",
+            ),
+            (
+                "math.GT/0309136",
+                1,
+                None,
+                "[arXiv math.GT/0309136v1](dactyl://arxiv/math.GT%2F0309136/v1)",
+            ),
+            (
+                "0706.0001",
+                2,
+                Some(1),
+                "[arXiv 0706.0001v2, p. 1](dactyl://arxiv/0706.0001/v2?p=1)",
+            ),
+            (
+                "hep-th/0703001",
+                1,
+                None,
+                "[arXiv hep-th/0703001v1](dactyl://arxiv/hep-th%2F0703001/v1)",
+            ),
+            (
+                "0704.0001",
+                1,
+                None,
+                "[arXiv 0704.0001v1](dactyl://arxiv/0704.0001/v1)",
+            ),
+            (
+                "1412.0001",
+                1,
+                None,
+                "[arXiv 1412.0001v1](dactyl://arxiv/1412.0001/v1)",
+            ),
+            (
+                "1501.00001",
+                1,
+                None,
+                "[arXiv 1501.00001v1](dactyl://arxiv/1501.00001/v1)",
+            ),
+        ];
+
+        for (id, version, page, expected_markdown) in cases {
+            let expected = source(id, version, page);
+            let link = SourceLink::new(expected.paper_id.clone(), expected.page).unwrap();
+
+            assert_eq!(link.markdown_link(), expected_markdown);
+            assert_eq!(extract(expected_markdown), [expected]);
+        }
+    }
+
+    #[test]
+    fn finds_notebook_citations_in_first_appearance_order() {
+        let markdown = r#"
+[Older answer, p. 7][previous]
+[Older answer, p. 2](dactyl://arxiv/2610.90001/v1?p=2)
+[Same target and a different label](dactyl://arxiv/2610.90001/v1?p=7)
+
+| Finding |
+| ------- |
+| [A revised edition, p. 7](dactyl://arxiv/2610.90001/v2?p=7) |
+
+[Uncited answer](dactyl://arxiv/2610.90001/v1)
+<dactyl://arxiv/hep-th%2F9901001/v1?p=9>
+
+[previous]: dactyl://arxiv/2610.90001/v1?p=7 "Older answer"
+"#;
+
+        assert_eq!(
+            extract(markdown),
+            [
+                source("2610.90001", 1, Some(7)),
+                source("2610.90001", 1, Some(2)),
+                source("2610.90001", 2, Some(7)),
+                source("2610.90001", 1, None),
+                source("hep-th/9901001", 1, Some(9)),
+            ],
+        );
+    }
+
+    #[test]
+    fn ignores_markdown_that_does_not_create_a_source_link() {
+        let markdown = r#"
+Plain [p. 9] and [PDF p. 9]
+dactyl://arxiv/2611.34934/v1?p=9
+`[inline code](dactyl://arxiv/2611.34934/v1?p=9)`
+\[escaped](dactyl://arxiv/2611.34934/v1?p=9)
+$[math](dactyl://arxiv/2611.34934/v1?p=9)$
+![image](dactyl://arxiv/2611.34934/v1?p=9)
+![image [alt text](dactyl://arxiv/2611.34934/v1?p=9)](picture.png)
+<a href="dactyl://arxiv/2611.34934/v1?p=9">raw HTML</a>
+[Missing definition][missing]
+
+```md
+[fenced code](dactyl://arxiv/2611.34934/v1?p=9)
+```
+
+[Real link](dactyl://arxiv/2611.34934/v1?p=1)
+"#;
+
+        assert_eq!(extract(markdown), [source("2611.34934", 1, Some(1))]);
+    }
+
+    #[test]
+    fn rejects_invalid_notebook_destinations_written_by_external_editors() {
+        let invalid = [
+            "https://arxiv.org/abs/2611.34934v1",
+            "dactyl://example/2611.34934/v1",
+            "dactyl://arxiv.evil/2611.34934/v1",
+            "dactyl://arxiv@evil/2611.34934/v1",
+            "dactyl://arxiv:443/2611.34934/v1",
+            "dactyl://arxiv/2611.34934",
+            "dactyl://arxiv/2611.34934/v0",
+            "dactyl://arxiv/2611.34934/v4294967296",
+            "dactyl://arxiv/2611.34934/v01",
+            "dactyl://arxiv/2611.34934/v1?p=0",
+            "dactyl://arxiv/2611.34934/v1?p=-2",
+            "dactyl://arxiv/2611.34934/v1?p=18446744073709551616",
+            "dactyl://arxiv/2611.34934/v1?p=2&p=7",
+            "dactyl://arxiv/2611.34934/v1?p=2&extra=7",
+            "dactyl://arxiv/2611.34934/v1?p=",
+            "dactyl://arxiv/2611.34934/v1?",
+            "dactyl://arxiv/2611.34934/v1#p=2",
+            "dactyl://arxiv/2611.34934/v1?p=2#fragment",
+            "dactyl://arxiv/hep-th/9901001/v1",
+            "dactyl://arxiv/hep-th%252F9901001/v1",
+            "dactyl://arxiv/%2E%2E%2F2611.34934/v1",
+            "dactyl://arxiv/hep-th%5C9901001/v1",
+            "dactyl://arxiv/hep-th%ZZ9901001/v1",
+            "dactyl://arxiv/hep-th%2F9901001%2Fextra/v1",
+            "dactyl://arxiv/%FF/v1",
+            "dactyl://arxiv/hep-th%2F9901001%00/v1",
+            "dactyl://arxiv/2613.34934/v1",
+            "dactyl://arxiv/0703.0001/v1",
+            "dactyl://arxiv/0706.00001/v1",
+            "dactyl://arxiv/1501.0001/v1",
+            "dactyl://arxiv/hep-th%2F9106001/v1",
+            "dactyl://arxiv/hep-th%2F0704001/v1",
+            "dactyl://arxiv/some-paper/v1",
+        ];
+
+        for destination in invalid {
+            let markdown = format!("[External edit]({destination})");
+            assert!(extract(&markdown).is_empty(), "{markdown}");
+        }
+    }
+
+    #[test]
+    fn refuses_to_write_links_for_malformed_paper_ids() {
+        for id in [
+            "",
+            "some-paper",
+            "../2611.34934",
+            "hep-th%2F9901001",
+            "2611.34934v2",
+        ] {
+            assert!(SourceLink::new(paper(id, 1), None).is_none(), "{id}");
+        }
+
+        assert!(SourceLink::new(paper("2611.34934", 1), None).is_some());
+    }
+}

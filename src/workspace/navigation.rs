@@ -4,6 +4,7 @@ use crate::projects::ProjectId;
 
 use super::{
     Focus, Workspace, discovery, library,
+    notebook::Document as NotebookDocument,
     notes::Notes,
     pdf_loads::LoadMode,
     reader::Reader,
@@ -16,6 +17,18 @@ pub(super) enum ReaderOrigin {
     Browse(Box<BrowseOrigin>),
     ProjectPapers(ProjectId),
     ProjectQuestions(ProjectId),
+    ProjectNotebook(Box<NotebookSourceOrigin>),
+}
+
+pub(super) struct NotebookOrigin {
+    panes: PaneOrigin,
+    reader: Option<SuspendedReader>,
+}
+
+pub(super) struct NotebookSourceOrigin {
+    project: ProjectId,
+    document: NotebookDocument,
+    behind: Option<NotebookOrigin>,
 }
 
 pub(super) struct BrowseVisit {
@@ -41,6 +54,7 @@ enum ReopenedReader {
     ReadingQueue(PaperId),
     ProjectPapers(ProjectId),
     ProjectQuestions(ProjectId),
+    ProjectNotebook(Box<NotebookSourceOrigin>),
 }
 
 struct SuspendedReader {
@@ -60,6 +74,28 @@ struct PaneOrigin {
 }
 
 impl ReaderOrigin {
+    pub(super) fn notebook_source(&self) -> Option<&NotebookSourceOrigin> {
+        match self {
+            Self::ProjectNotebook(origin) => Some(origin),
+            Self::Browse(origin) => match &origin.reopened_reader {
+                Some(ReopenedReader::ProjectNotebook(origin)) => Some(origin),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    fn into_notebook_source(self) -> Option<Box<NotebookSourceOrigin>> {
+        match self {
+            Self::ProjectNotebook(origin) => Some(origin),
+            Self::Browse(origin) => match origin.reopened_reader {
+                Some(ReopenedReader::ProjectNotebook(origin)) => Some(origin),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     fn take_interrupted_reader(&mut self, id: &PaperId) -> Option<SuspendedReader> {
         let Self::Browse(origin) = self else {
             return None;
@@ -138,7 +174,8 @@ impl Workspace {
             | Destination::ReadingQueue
             | Destination::ManageProjects
             | Destination::ProjectPapers(_)
-            | Destination::ProjectQuestions(_) => None,
+            | Destination::ProjectQuestions(_)
+            | Destination::ProjectNotebook(_) => None,
         };
         self.discovery.open_scope(followed_subject);
         self.browse = Some(BrowseVisit {
@@ -171,25 +208,37 @@ impl Workspace {
     }
 
     pub(super) fn apply_sidebar_action(&mut self, action: Action) {
-        match action {
-            Action::Navigate(Destination::ReadingQueue) => {
+        let Action::Navigate(destination) = action;
+        if self.notebook_screen() {
+            if destination == self.destination {
+                self.focus_pane(Focus::Content);
+                return;
+            }
+            if !self.flush_notes_before_leaving() {
+                return;
+            }
+
+            self.notebook.close();
+            self.notebook_origin = None;
+        }
+
+        match destination {
+            Destination::ReadingQueue => {
                 self.show_reading_queue();
             }
-            Action::Navigate(Destination::Saved) => {
+            Destination::Saved => {
                 self.show_saved_papers();
             }
-            Action::Navigate(Destination::Browse) => {
-                self.show_browse(Destination::Browse, BrowseEntry::Destination);
-            }
-            Action::Navigate(destination @ Destination::Followed(_)) => {
+            Destination::Browse | Destination::Followed(_) => {
                 self.show_browse(destination, BrowseEntry::Destination);
             }
-            Action::Navigate(
-                destination @ (Destination::ManageProjects | Destination::ProjectPapers(_)),
-            ) => {
+            Destination::ManageProjects | Destination::ProjectPapers(_) => {
                 self.show_project_destination(destination);
             }
-            Action::Navigate(Destination::ProjectQuestions(id)) => self.show_question_project(id),
+            Destination::ProjectQuestions(id) => self.show_question_project(id),
+            Destination::ProjectNotebook(id) => {
+                self.show_project_notebook(id, false);
+            }
         }
     }
 
@@ -254,6 +303,12 @@ impl Workspace {
                 {
                     visit.behind.destination = Destination::ProjectQuestions(id);
                     (None, Some(ReopenedReader::ProjectQuestions(id)))
+                }
+                Some(ReaderOrigin::ProjectNotebook(origin))
+                    if visit.entry == BrowseEntry::Shortcut =>
+                {
+                    visit.behind.destination = Destination::ProjectNotebook(origin.project);
+                    (None, Some(ReopenedReader::ProjectNotebook(origin)))
                 }
                 _ => {
                     visit.behind = PaneOrigin::saved_list();
@@ -333,10 +388,14 @@ impl Workspace {
                     ReopenedReader::ReadingQueue(id) => ReaderOrigin::ReadingQueue(id),
                     ReopenedReader::ProjectPapers(id) => ReaderOrigin::ProjectPapers(id),
                     ReopenedReader::ProjectQuestions(id) => ReaderOrigin::ProjectQuestions(id),
+                    ReopenedReader::ProjectNotebook(origin) => {
+                        ReaderOrigin::ProjectNotebook(origin)
+                    }
                 });
                 self.restore_browse(*origin);
             }
             Some(ReaderOrigin::ProjectQuestions(id)) => self.show_question_project(id),
+            Some(ReaderOrigin::ProjectNotebook(origin)) => self.restore_notebook_source(*origin),
             Some(ReaderOrigin::ProjectPapers(id)) => {
                 self.destination = Destination::ProjectPapers(id);
                 self.focus_pane(Focus::Content);
@@ -345,6 +404,88 @@ impl Workspace {
             }
             None => self.restore_panes(PaneOrigin::saved_list()),
         }
+    }
+
+    pub(super) fn show_project_notebook(&mut self, id: ProjectId, remember_origin: bool) {
+        let Some(target) = self.notebook_target(id) else {
+            return;
+        };
+        if !self.flush_notes_before_leaving() || !self.notebook.open(target) {
+            return;
+        }
+
+        self.dismiss_browse();
+        self.notebook_origin = remember_origin.then(|| {
+            let panes = self.pane_origin();
+            let reader = self.reader.take().map(|reader| SuspendedReader {
+                reader,
+                viewport: self.graphics.get_mut().take_viewport(),
+                origin: self.reader_origin.take(),
+                notes: std::mem::take(&mut self.notes),
+            });
+
+            NotebookOrigin { panes, reader }
+        });
+        self.reader_origin = None;
+        self.notes.detach();
+        self.reset_reader();
+        self.destination = Destination::ProjectNotebook(id);
+        self.notebook.appended = None;
+        self.focus_pane(Focus::Content);
+    }
+
+    pub(super) fn close_notebook_destination(&mut self) {
+        self.notebook.close();
+        if let Some(origin) = self.notebook_origin.take() {
+            self.restore_panes(origin.panes);
+            if let Some(reader) = origin.reader {
+                self.resume_reader(reader);
+                self.load_reader_chat(false);
+            }
+        } else if let Destination::ProjectNotebook(id) = self.destination {
+            self.show_project_destination(Destination::ProjectPapers(id));
+        }
+    }
+
+    pub(super) fn leave_notebook_for_source(&mut self, project: ProjectId) -> ReaderOrigin {
+        let document = self.notebook.suspend();
+        ReaderOrigin::ProjectNotebook(Box::new(NotebookSourceOrigin {
+            project,
+            document,
+            behind: self.notebook_origin.take(),
+        }))
+    }
+
+    pub(super) fn return_to_citing_notebook(&mut self, project: ProjectId) -> bool {
+        let source = self
+            .reader_origin
+            .as_ref()
+            .and_then(ReaderOrigin::notebook_source);
+        if !source.is_some_and(|source| source.project == project) {
+            return false;
+        }
+        if !self.prepare_paper_change() {
+            return true;
+        }
+
+        self.dismiss_browse();
+        // The notebook is already behind this reader. Reuse it when the reader appends to it.
+        let origin = self
+            .reader_origin
+            .take()
+            .and_then(ReaderOrigin::into_notebook_source)
+            .expect("the cited notebook matches the capture destination");
+        self.reset_reader();
+        self.restore_notebook_source(*origin);
+        true
+    }
+
+    fn restore_notebook_source(&mut self, origin: NotebookSourceOrigin) {
+        self.destination = Destination::ProjectNotebook(origin.project);
+        self.notebook_origin = origin.behind;
+        self.notebook.appended = None;
+        self.notebook.resume(origin.document);
+        self.focus_pane(Focus::Content);
     }
 
     fn restore_browse(&mut self, origin: BrowseOrigin) {
