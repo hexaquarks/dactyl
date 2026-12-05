@@ -332,6 +332,65 @@ fn a_conflicting_edit_shows_the_current_question_and_keeps_the_users_draft() {
 }
 
 #[test]
+fn answering_a_rewritten_question_requires_review_before_saving_the_draft() {
+    use dactyl::workspace::questions::QuestionMutation;
+
+    let revised = "Which datasets were used for training?";
+    let draft = "Both studies used the same inference budget.";
+
+    for resolving in [true, false] {
+        let fixture = Fixture::new();
+        fixture.seed_question();
+        let mut workspace = fixture.workspace();
+        open_questions(&mut workspace);
+        if resolving {
+            key(&mut workspace, KeyCode::Char('r'));
+            wait_for_text(&mut workspace, "Resolve question");
+        } else {
+            prefix(&mut workspace, 'a');
+            click(&mut workspace, "Edit answer");
+        }
+        assert!(workspace.handle_paste(draft.into()));
+
+        let projects = fixture.store.load_projects().unwrap();
+        let question = &projects.get(fixture.project).unwrap().questions()[0];
+        fixture
+            .store
+            .apply_question(QuestionMutation::EditQuestion {
+                project: fixture.project,
+                question: question.id(),
+                original: QUESTION.into(),
+                text: revised.into(),
+            })
+            .unwrap();
+
+        key(&mut workspace, KeyCode::Tab);
+        key(&mut workspace, KeyCode::Enter);
+        let conflict = wait_for_text(&mut workspace, "Changed in another session.");
+        assert!(conflict.contains(revised), "{conflict}");
+        assert!(conflict.contains(draft), "{conflict}");
+        let submit = if resolving {
+            "Resolve revised"
+        } else {
+            "Replace answer"
+        };
+        assert!(conflict.contains(submit), "{conflict}");
+        let projects = fixture.store.load_projects().unwrap();
+        let question = &projects.get(fixture.project).unwrap().questions()[0];
+        assert_eq!(question.state(), QuestionState::Open);
+        assert_eq!(question.answer(), None);
+
+        key(&mut workspace, KeyCode::Tab);
+        key(&mut workspace, KeyCode::Enter);
+        fixture.wait_for_question(&mut workspace, |question| {
+            question.text() == revised
+                && question.answer() == Some(draft)
+                && (question.state() == QuestionState::Resolved) == resolving
+        });
+    }
+}
+
+#[test]
 fn compact_evidence_chooser_attaches_the_displayed_page_and_returns_to_detail() {
     let fixture = Fixture::new();
     fixture.seed_question();

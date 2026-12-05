@@ -224,6 +224,7 @@ impl<K: Copy + Eq> Overlay<K> {
             FormKind::Answer {
                 project: project.id,
                 question: question.id(),
+                question_text: question.text().to_owned(),
                 original: question.answer().map(str::to_owned),
                 purpose,
             },

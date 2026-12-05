@@ -35,12 +35,14 @@ pub enum QuestionMutation<K> {
     EditAnswer {
         project: K,
         question: Uuid,
+        question_text: String,
         original: Option<String>,
         answer: String,
     },
     Resolve {
         project: K,
         question: Uuid,
+        question_text: String,
         original: Option<String>,
         answer: String,
     },
@@ -135,14 +137,26 @@ impl<K: Copy> QuestionMutation<K> {
                     .map_err(|_| QuestionWriteError::BlankQuestion)
             }
             Self::EditAnswer {
-                original, answer, ..
+                question_text,
+                original,
+                answer,
+                ..
             } => {
+                if current.text() != question_text {
+                    return Err(QuestionWriteError::Changed);
+                }
                 check_answer(current, original, answer)?;
                 Ok(current.edit_answer(answer, now))
             }
             Self::Resolve {
-                original, answer, ..
+                question_text,
+                original,
+                answer,
+                ..
             } => {
+                if current.text() != question_text {
+                    return Err(QuestionWriteError::Changed);
+                }
                 if current.state() == QuestionState::Resolved {
                     return if current.answer() == nonblank(answer) {
                         Ok(false)

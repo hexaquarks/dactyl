@@ -6,9 +6,13 @@ use ratatui_textarea::{TextArea, WrapMode};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
-use super::super::{QuestionMutation, QuestionTarget};
+use super::super::{QuestionMutation, QuestionTarget, question_label};
 use super::{DialogHits, Overlay, OverlayResult, line, take_row};
-use crate::{paper_source::PaperSource, project_questions::ProjectQuestion, theme};
+use crate::{
+    paper_source::PaperSource,
+    project_questions::{ProjectQuestion, QuestionState},
+    theme,
+};
 
 pub(super) struct Form<K> {
     pub(super) title: &'static str,
@@ -43,6 +47,7 @@ pub(super) enum FormKind<K> {
     Answer {
         project: K,
         question: Uuid,
+        question_text: String,
         original: Option<String>,
         purpose: AnswerPurpose,
     },
@@ -99,16 +104,30 @@ impl<K: Copy + Eq> Form<K> {
             }
             FormKind::Answer {
                 question,
+                question_text,
                 original,
                 purpose,
                 ..
             } if *question == latest.id() => {
+                let rewritten = question_text != latest.text();
+                *question_text = latest.text().to_owned();
                 *original = latest.answer().map(str::to_owned);
-                if latest.state() == crate::project_questions::QuestionState::Resolved {
+                if latest.state() == QuestionState::Resolved {
                     *purpose = AnswerPurpose::Edit;
-                    self.submit_label = "Replace answer";
                 }
-                original.as_deref().unwrap_or("No answer")
+
+                self.context.truncate(1);
+                self.submit_label = match purpose {
+                    AnswerPurpose::Edit => "Replace answer",
+                    AnswerPurpose::Resolve if rewritten => "Resolve revised",
+                    AnswerPurpose::Resolve => self.submit_label,
+                };
+                if rewritten {
+                    question_text.as_str()
+                } else {
+                    self.context.push(question_label(latest));
+                    original.as_deref().unwrap_or("No answer")
+                }
             }
             FormKind::Confirm {
                 mutation:
@@ -322,18 +341,21 @@ impl<K: Copy + Eq> Form<K> {
             FormKind::Answer {
                 project,
                 question,
+                question_text,
                 original,
                 purpose,
             } => match purpose {
                 AnswerPurpose::Edit => QuestionMutation::EditAnswer {
                     project: *project,
                     question: *question,
+                    question_text: question_text.clone(),
                     original: original.clone(),
                     answer: text,
                 },
                 AnswerPurpose::Resolve => QuestionMutation::Resolve {
                     project: *project,
                     question: *question,
+                    question_text: question_text.clone(),
                     original: original.clone(),
                     answer: text,
                 },
