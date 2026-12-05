@@ -1418,7 +1418,16 @@ fn wide_browse_fills_the_content_area_beside_the_sidebar() {
     let border = Position::new(browse.x - 1, buffer.area.y);
     assert_eq!(buffer[border].symbol(), "┌");
     assert_eq!(buffer[border].fg, theme::ACCENT);
-    assert_eq!(subjects.y, papers.y);
+    let scope = find_label(buffer, "Astrophysics of Galaxies");
+    let first_paper = find_label(buffer, "Galaxies & their neighbors");
+    let first_category = find_label(buffer, "Computer Science");
+    assert_eq!(subjects.y, scope.y);
+    assert_eq!(subjects.y, preview.y);
+    assert_eq!(first_category.y, first_paper.y);
+    assert_eq!(
+        terminal.backend().to_string().matches("Subjects").count(),
+        1
+    );
     assert!(subjects.x < papers.x && papers.x < preview.x);
     assert!(preview.x > buffer.area.width / 2);
     assert_eq!(preview.x, pdf_page.x);
@@ -1553,6 +1562,53 @@ fn category_focus_uses_shading_and_one_expansion_marker() {
     let branch = find_label(buffer, "− Computer Science");
     assert_eq!(buffer[branch].bg, theme::SELECTION);
     assert!(buffer[branch].modifier.contains(Modifier::BOLD));
+}
+
+#[test]
+fn category_groups_have_blank_separators_and_compact_children() {
+    for (width, height) in [(132, 36), (55, 25)] {
+        let mut workspace = Workspace::default();
+        open_shortcut(&mut workspace);
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        assert!(mouse_at(
+            &mut workspace,
+            &mut terminal,
+            "Electrical",
+            LEFT_CLICK,
+        ));
+
+        let math = find_label_after_draw(&workspace, &mut terminal, "Mathematics");
+        let buffer = terminal.backend().buffer();
+        let cs = find_label(buffer, "Computer Science");
+        let economics = find_label(buffer, "Economics");
+        let systems = find_label(buffer, "Systems and");
+        let signal = find_label(buffer, "Signal Processing");
+        let has_continuation = !render(&workspace, width, height).contains("Systems and Control");
+
+        assert_eq!(economics.y, cs.y + 2);
+        assert_eq!(systems.y, signal.y + 1);
+        assert_eq!(math.y, systems.y + 2 + u16::from(has_continuation));
+        assert_eq!(buffer[signal].fg, theme::MUTED);
+        assert_eq!(buffer[cs].fg, theme::TEXT);
+
+        let gap = Position::new(cs.x, math.y - 1);
+        assert_eq!(buffer[gap].symbol(), " ");
+        assert_eq!(buffer[gap].bg, theme::BACKGROUND);
+        assert!(!send_mouse(&mut workspace, buffer.area, gap, LEFT_CLICK));
+        assert!(workspace.take_discovery_update().is_none());
+
+        let star = Position::new(signal.x - 3, signal.y);
+        assert!(send_mouse(&mut workspace, buffer.area, star, LEFT_CLICK));
+        terminal.draw(|frame| workspace.draw(frame)).unwrap();
+        assert_eq!(terminal.backend().buffer()[star].symbol(), "✭");
+        assert_eq!(terminal.backend().buffer()[star].fg, theme::ACCENT);
+
+        press(&mut workspace, KeyCode::Down);
+        let first_child = find_label_after_draw(&workspace, &mut terminal, "Audio and Speech");
+        let cell = &terminal.backend().buffer()[first_child];
+        assert_eq!(cell.fg, theme::ACCENT);
+        assert_eq!(cell.bg, theme::SELECTION);
+    }
 }
 
 #[test]
@@ -2019,6 +2075,10 @@ fn paper_selection_keeps_metadata_muted_and_separates_records_when_there_is_room
 
     let next = find_label(buffer, "Historical survey of galaxies");
     assert_eq!(next.y, authors.y + 2);
+    let first_date = find_label(buffer, "2025-01-03");
+    let second_date = find_label(buffer, "1999-01-05");
+    assert_eq!(first_date.x, second_date.x);
+    assert!(authors.x < first_date.x);
 
     let gap = Position::new(authors.x, authors.y + 1);
     assert_eq!(buffer[gap].bg, theme::BACKGROUND);
@@ -2050,6 +2110,8 @@ fn browse_result_background_extends_through_metadata_padding_and_the_scrollbar()
             .find(|&x| matches!(buffer[(x, first.y)].symbol(), "▐" | "▕"))
             .unwrap();
         let left = find_label(buffer, "Papers").x;
+        let date = find_label(buffer, "2025-01-03");
+        assert_eq!(date.x + "2025-01-03".len() as u16, track);
 
         for x in left..track {
             assert_eq!(buffer[(x, first.y)].bg, theme::SELECTION);
@@ -2932,7 +2994,7 @@ fn discover_star_click_and_wheel_keep_wrapped_subject_hit_targets_separate() {
         star, outline,
         "the tab marker is drawn before the row marker"
     );
-    assert_eq!(buffer[outline].fg, buffer[label].fg);
+    assert_eq!(buffer[outline].fg, theme::ACCENT);
     assert_eq!(buffer[outline].bg, buffer[label].bg);
     assert!(buffer[outline].modifier.contains(Modifier::BOLD));
     assert_eq!(find_label(buffer, "Artificial"), label);
@@ -3158,7 +3220,7 @@ fn paper_page_keys_advance_by_visible_wrapped_records_and_stop_at_both_ends() {
                 .find(|number| screen.contains(&format!("❯ Paper {number} ")))
                 .and_then(|selected| {
                     (selected..=PAPERS)
-                        .find(|number| !screen.contains(&format!("Author {number}  /")))
+                        .find(|number| !screen.contains(&format!("Author {number} ")))
                 })
                 .expect("the selected paper starts a viewport with more results below");
 

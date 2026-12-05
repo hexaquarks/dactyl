@@ -43,6 +43,7 @@ const CATEGORY_TAB_LABELS: [(CategoryList, &str); 2] = [
     (CategoryList::Favorites, "Favorites"),
 ];
 const PAPER_CURSOR_WIDTH: usize = 2;
+const PAPER_METADATA_GAP: usize = 2;
 const MIN_CATEGORY_BODY_ROWS: u16 = 3;
 const MIN_CATEGORY_ROWS_AFTER_GAP: u16 = 2;
 const LIST_TITLE_ROWS: usize = 2;
@@ -137,11 +138,18 @@ pub(in crate::workspace) fn draw(
         return;
     }
 
-    draw_tree(frame, categories, discovery, focused, &mut hits);
-    let thumbnail = draw_results(frame, papers, discovery, focused, &mut hits);
+    let results = draw_results(frame, papers, discovery, focused, &mut hits);
+    draw_tree(
+        frame,
+        categories,
+        discovery,
+        focused,
+        &mut hits,
+        results.column_rows,
+    );
     FormLayout::draw_buttons(frame, buttons, back, action, findings);
     if thumbnail_visible
-        && let Some([image, caption]) = thumbnail
+        && let Some([image, caption]) = results.thumbnail
         && let Some(paper) = discovery.selected_paper()
     {
         frame.render_widget(
@@ -201,12 +209,25 @@ fn button_labels(discovery: &Discovery) -> (Option<&'static str>, Option<&'stati
     (dismiss, None)
 }
 
+#[derive(Clone, Copy)]
+struct BrowseColumnRows {
+    heading: u16,
+    list_top: u16,
+}
+
+#[derive(Default)]
+struct DrawnResults {
+    thumbnail: Option<[Rect; 2]>,
+    column_rows: Option<BrowseColumnRows>,
+}
+
 fn draw_tree(
     frame: &mut Frame,
     area: Rect,
     discovery: &Discovery,
     focused: bool,
     hits: &mut HitAreas,
+    column_rows: Option<BrowseColumnRows>,
 ) {
     if area.is_empty() {
         return;
@@ -219,27 +240,32 @@ fn draw_tree(
         _ => &tree.filter,
     };
     let active = focused && discovery.pane == Pane::Categories && discovery.input.is_none();
-    let heading = Some(section_title(Pane::Categories));
-    let [mut body, field] = draw_heading(
-        frame,
-        area,
-        heading,
-        "Filter",
-        filter,
-        editing,
-        MIN_CATEGORY_BODY_ROWS,
-    );
-    hits.categories.field = field;
-
-    let before_tabs = body;
-    draw_category_tabs(frame, &mut body, tree.list, hits);
     let error = tree.favorites_error();
+    let mut body = if let Some(rows) = column_rows.filter(|_| error.is_none()) {
+        draw_aligned_tree_header(frame, area, rows, tree.list, filter, hits)
+    } else {
+        let heading = Some(section_title(Pane::Categories));
+        let [mut body, field] = draw_heading(
+            frame,
+            area,
+            heading,
+            "Filter",
+            filter,
+            editing,
+            MIN_CATEGORY_BODY_ROWS,
+        );
+        hits.categories.field = field;
 
-    let has_controls = !field.is_empty() || body != before_tabs;
-    let reserved_rows = MIN_CATEGORY_ROWS_AFTER_GAP + u16::from(error.is_some());
-    if has_controls && body.height > reserved_rows {
-        body = below_header(body, 1);
-    }
+        let before_tabs = body;
+        draw_category_tabs(frame, &mut body, tree.list, hits);
+        let has_controls = !field.is_empty() || body != before_tabs;
+        let reserved_rows = MIN_CATEGORY_ROWS_AFTER_GAP + u16::from(error.is_some());
+        if has_controls && body.height > reserved_rows {
+            body = below_header(body, 1);
+        }
+
+        body
+    };
 
     if let Some(error) = error {
         let [message, remaining] =
@@ -264,16 +290,19 @@ fn draw_tree(
 
     let anchor = tree.cursor.or(discovery.subject);
     let cursor = anchor.and_then(|index| visible.iter().position(|&node| node == index));
-    let items = |area| {
+    let items = |area: Rect| {
         visible
             .iter()
-            .map(|&index| {
+            .enumerate()
+            .map(|(position, &index)| {
+                let next_starts_group = tree.list == CategoryList::All
+                    && visible
+                        .get(position + 1)
+                        .is_some_and(|&next| tree.node(next).kind == Kind::Group);
+                let gap = u16::from(next_starts_group && area.height > 1);
                 let selected = active && tree.cursor == Some(index);
-                Choice::new(
-                    index,
-                    tree_item(discovery, index, filter, area, selected),
-                    0,
-                )
+                let lines = tree_item(discovery, index, filter, area, gap, selected);
+                Choice::new(index, ListItem::new(lines), gap)
             })
             .collect()
     };
@@ -299,6 +328,29 @@ fn draw_tree(
             hits.stars.push((star, index));
         }
     }
+}
+
+fn draw_aligned_tree_header(
+    frame: &mut Frame,
+    area: Rect,
+    rows: BrowseColumnRows,
+    list: CategoryList,
+    filter: &str,
+    hits: &mut HitAreas,
+) -> Rect {
+    let tabs_row = rows.heading.saturating_sub(2).max(area.y);
+    if !filter.is_empty() && tabs_row > area.y {
+        let field = Rect::new(area.x, tabs_row - 1, area.width, 1);
+        draw_input(frame, field, "Filter", filter, false);
+        hits.categories.field = field;
+    }
+
+    let mut tabs = Rect::new(area.x, tabs_row, area.width, rows.heading - tabs_row);
+    draw_category_tabs(frame, &mut tabs, list, hits);
+    let heading = Rect::new(area.x, rows.heading, area.width, 1);
+    frame.render_widget(section_title(Pane::Categories), heading);
+
+    below_header(area, rows.list_top - area.y)
 }
 
 fn draw_category_tabs(
@@ -379,20 +431,27 @@ fn tree_item(
     index: usize,
     filter: &str,
     area: Rect,
+    gap: u16,
     active: bool,
-) -> ListItem<'static> {
+) -> Vec<Line<'static>> {
     let tree = &discovery.tree;
     let node = tree.node(index);
+    let current = discovery.subject == Some(index);
+    let favorite = tree.is_favorite(index);
+    let child = tree.list == CategoryList::All && node.kind != Kind::Group;
     let style = if active {
         theme::dialog_title().add_modifier(Modifier::BOLD)
-    } else if discovery.subject == Some(index) {
+    } else if current {
         theme::dialog_title()
+    } else if child {
+        theme::dialog().fg(theme::MUTED)
     } else {
         theme::dialog()
     };
 
     let marker = match node.kind {
-        Kind::Subject => subject_star(tree.is_favorite(index)),
+        Kind::Subject if favorite && child => subject_star(true).patch_style(theme::dialog_title()),
+        Kind::Subject => subject_star(favorite),
         _ if !filter.trim().is_empty() || tree.is_expanded(index) => Span::raw("−"),
         _ => Span::raw("+"),
     };
@@ -414,16 +473,13 @@ fn tree_item(
     };
 
     let width = usize::from(area.width).saturating_sub(prefix_width);
-    if width == 0 {
-        return ListItem::new(first_line(String::new()));
-    }
-
     let name = if tree.list == CategoryList::Favorites {
         tree.subject_label(index)
     } else {
         node.name.into()
     };
-    let lines = wrapped_excerpt(&name, width, usize::from(area.height))
+    let max_rows = usize::from(area.height.saturating_sub(gap));
+    let mut lines = wrapped_excerpt(&name, width, max_rows)
         .into_iter()
         .enumerate()
         .map(|(row, name)| {
@@ -435,7 +491,14 @@ fn tree_item(
         })
         .collect::<Vec<_>>();
 
-    ListItem::new(lines)
+    if lines.is_empty() {
+        lines.push(first_line(String::new()));
+    }
+    if gap > 0 {
+        lines.push(Line::default());
+    }
+
+    lines
 }
 
 fn draw_results(
@@ -444,9 +507,9 @@ fn draw_results(
     discovery: &Discovery,
     focused: bool,
     hits: &mut HitAreas,
-) -> Option<[Rect; 2]> {
+) -> DrawnResults {
     if area.is_empty() {
-        return None;
+        return DrawnResults::default();
     }
 
     let editing = matches!(&discovery.input, Some(Input::Search(_)));
@@ -569,8 +632,8 @@ fn draw_results(
         frame.render_widget(scope, scope_area);
     }
 
+    let heading_row = (details_fit && scope_rows > 0 && !editing).then_some(scope_top);
     let preview = if details_fit {
-        let heading_row = (scope_rows > 0 && !editing).then_some(scope_top);
         PaperPreviewLayout::Details { heading_row }
     } else {
         preview
@@ -580,7 +643,17 @@ fn draw_results(
         && !papers.is_empty()
     {
         let focused = focused && discovery.pane == Pane::Papers && discovery.input.is_none();
-        return draw_papers(frame, body, discovery, papers, hits, preview, focused);
+        let thumbnail = draw_papers(frame, body, discovery, papers, hits, preview, focused);
+        let column_rows = heading_row
+            .filter(|_| discovery.input.is_none())
+            .map(|heading| BrowseColumnRows {
+                heading,
+                list_top: body.y,
+            });
+        return DrawnResults {
+            thumbnail,
+            column_rows,
+        };
     }
 
     match &discovery.results {
@@ -613,7 +686,7 @@ fn draw_results(
         }
     }
 
-    None
+    DrawnResults::default()
 }
 
 fn draw_scope_actions(
@@ -861,13 +934,13 @@ fn scope_paragraph(discovery: &Discovery, announcements: bool) -> Paragraph<'sta
         Feed::Popular => Some("Hugging Face monthly picks by votes (max 100)"),
         Feed::Hot => Some("Hugging Face weekly picks by votes/day (max 100)"),
     };
-    let line = if announcements {
-        Line::from(vec![
-            Span::raw(format!("{ANNOUNCEMENTS_SOURCE} / ")),
-            heading,
-        ])
-    } else if let Some(ranking) = ranking {
-        Line::from(vec![heading, Span::raw(format!(" / {ranking}"))])
+    let source = if announcements {
+        Some(ANNOUNCEMENTS_SOURCE)
+    } else {
+        ranking
+    };
+    let line = if let Some(source) = source {
+        Line::from(vec![heading, Span::raw(format!(" / {source}"))])
     } else {
         Line::from(heading)
     };
@@ -1187,7 +1260,7 @@ fn draw_choices<'a>(
         });
     frame.render_stateful_widget(list.items(items), body, &mut state);
 
-    // Paint the space between papers with the workspace background.
+    // Separators share the workspace background even next to a selected record.
     for gap in gaps {
         frame.render_widget(Block::default().style(theme::text()), gap);
     }
@@ -1222,24 +1295,7 @@ fn paper_item(
         .collect();
 
     if metadata_rows > 0 {
-        let authors = author_label(paper);
-        let details = match paper.published_at {
-            Some(published) => {
-                let date = published.date().to_string();
-                let separator = "  /  ";
-                let author_width = width.saturating_sub(date.len() + separator.len());
-                let authors = truncate(&authors, author_width);
-
-                if authors.is_empty() {
-                    date
-                } else {
-                    format!("{authors}{separator}{date}")
-                }
-            }
-            None => truncate(&authors, width),
-        };
-
-        lines.push(Line::styled(details, theme::muted()));
+        lines.push(paper_metadata(paper, width));
     }
 
     if gap > 0 {
@@ -1247,6 +1303,21 @@ fn paper_item(
     }
 
     ListItem::new(lines)
+}
+
+fn paper_metadata(paper: &Paper, width: usize) -> Line<'static> {
+    let authors = author_label(paper);
+    let date = paper
+        .published_at
+        .map(|published| published.date().to_string());
+    let Some(date) = date.filter(|date| date.len() <= width) else {
+        return Line::styled(truncate(&authors, width), theme::muted());
+    };
+
+    let leading_columns = width - date.len();
+    let authors = truncate(&authors, leading_columns.saturating_sub(PAPER_METADATA_GAP));
+    let padding = leading_columns - Span::raw(&authors).width();
+    Line::styled(format!("{authors}{:padding$}{date}", ""), theme::muted())
 }
 
 fn draw_preview(frame: &mut Frame, area: Rect, paper: &Paper) {
