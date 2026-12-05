@@ -3,7 +3,7 @@ use std::{collections::HashMap, io};
 use time::OffsetDateTime;
 
 use crate::{
-    library::{Library, ReadingPosition, SavedPaper},
+    library::{Library, ReadingPosition, SaveOutcome},
     paper::{Paper, PaperId},
     pdf::PdfCache,
 };
@@ -30,7 +30,7 @@ pub(super) enum QueueJob {
 
 pub(super) struct QueueReply {
     pub(super) job: QueueJob,
-    pub(super) saved: Option<SavedPaper>,
+    pub(super) saved: Option<SaveOutcome>,
     pub(super) result: io::Result<QueueSnapshot>,
 }
 
@@ -59,13 +59,8 @@ impl QueueJob {
                 ..
             } => {
                 let paper = (**paper).clone();
-                let result = if let Some(position) = initial_position {
-                    library
-                        .ensure_saved_at(paper, *position)
-                        .map(|outcome| outcome.record)
-                } else {
-                    library.ensure_saved(paper)
-                };
+                let position = initial_position.unwrap_or_default();
+                let result = library.ensure_saved_at(paper, position);
                 match result {
                     Ok(record) => Some(record),
                     Err(error) => {
@@ -118,7 +113,11 @@ impl QueueJob {
         }
 
         // Assign Add and Undo activation time after acquiring the library lock.
-        let update = store.apply_queue_with(|| self.command())?;
+        let update = if matches!(self, Self::Opened(..)) {
+            store.apply_queue(self.command())?
+        } else {
+            store.apply_queue_with(|| self.command())?
+        };
         Ok((update.queue, update.outcome))
     }
 

@@ -44,12 +44,24 @@ impl ResearchStore {
     }
 
     pub fn load_queue(&self) -> io::Result<ReadingQueue> {
+        // An untouched profile has no state to recover and needs no lock file.
+        if !self.directory.try_exists()? {
+            return Ok(ReadingQueue::default());
+        }
+
         let _lock = self.library.lock_writes()?;
 
         Ok(self.read_and_recover()?.queue)
     }
 
     pub fn apply_queue(&self, command: QueueCommand) -> io::Result<QueueUpdate> {
+        if matches!(command, QueueCommand::Opened { .. }) && !self.directory.try_exists()? {
+            return Ok(QueueUpdate {
+                queue: ReadingQueue::default(),
+                outcome: QueueOutcome::Unchanged,
+            });
+        }
+
         self.apply_queue_with(|| command)
     }
 

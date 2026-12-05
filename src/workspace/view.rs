@@ -631,6 +631,21 @@ impl StatusMessage {
             .push((start, self.line.width() as u16, command));
     }
 
+    fn fits_action(&self, binding: &str, label: &str, width: usize) -> bool {
+        let control = theme::shortcuts(&[(binding, label)]);
+        self.line.width() == 0 || self.line.width() + 2 + control.width() <= width
+    }
+
+    fn show_queue_feedback(&mut self, feedback: &str, can_open: bool, width: usize) {
+        self.separate();
+        self.line.push_span(feedback.to_owned());
+
+        let open_label = "Open queue";
+        if can_open && self.line.width() + 2 + open_label.len() <= width {
+            self.add_link(StatusCommand::OpenQueue, open_label);
+        }
+    }
+
     fn add_link(&mut self, command: StatusCommand, label: &'static str) {
         self.separate();
         let start = self.line.width() as u16;
@@ -655,20 +670,23 @@ fn status_message(
 ) -> StatusMessage {
     let mut message = StatusMessage::default();
     if workspace.browse.is_some() {
-        append_paper_actions(workspace, width_with_help, &mut message);
         if layout.browse_note_status.is_empty()
             && let Some(paper) = workspace.discovery.selected_paper()
         {
             if let Some(error) = workspace.dashboard.membership_error(&paper.id) {
                 message.show_error(error.to_owned());
+            } else if let Some(feedback) = workspace.dashboard.queue.add_notice(&paper.id) {
+                let can_open = workspace.dashboard.queue.contains(&paper.id);
+                message.show_queue_feedback(feedback, can_open, width_with_help);
             } else if let Some(status) = workspace.dashboard.browse_save_status(&paper.id) {
-                message.separate();
                 message
                     .line
                     .push_span(Span::styled(status, theme::pane_title(false)));
             }
         }
-        if workspace.browse_can_go_back() {
+
+        append_actions_control(workspace, width_with_help, &mut message);
+        if workspace.browse_can_go_back() && message.fits_action("Esc", "Back", width_with_help) {
             message.add_action(StatusCommand::Key(KeyCode::Esc), "Esc", "Back");
         }
         return message;
@@ -719,7 +737,19 @@ fn status_message(
         }
     }
 
-    append_paper_actions(workspace, width_with_help, &mut message);
+    append_actions_control(workspace, width_with_help, &mut message);
+    if !workspace.overlay_open()
+        && !workspace.on_reading_queue()
+        && let Some((paper, _)) = workspace.action_target()
+    {
+        if workspace.dashboard.queue.retry_opened(&paper.id).is_some() {
+            message.show_error("Could not record successful open".into());
+        }
+        if let Some(feedback) = workspace.dashboard.queue.add_notice(&paper.id) {
+            let can_open = workspace.dashboard.queue.contains(&paper.id);
+            message.show_queue_feedback(feedback, can_open, width_with_help);
+        }
+    }
 
     let in_library = workspace.focus.get() == Focus::Navigation
         || (workspace.focus.get() == Focus::Content && workspace.reader.is_none());
@@ -757,7 +787,7 @@ fn status_message(
     message
 }
 
-fn append_paper_actions(
+fn append_actions_control(
     workspace: &Workspace,
     width_with_help: usize,
     message: &mut StatusMessage,
@@ -765,28 +795,9 @@ fn append_paper_actions(
     if !workspace.overlay_open()
         && let Some((paper, source)) = workspace.action_target()
         && !workspace.available_actions(paper, source).is_empty()
+        && message.fits_action("Ctrl-x a", "Actions", width_with_help)
     {
-        let control = theme::shortcuts(&[("Ctrl-x a", "Actions")]);
-        if message.line.width() > 0 && message.line.width() + control.width() + 2 > width_with_help
-        {
-            return;
-        }
         message.add_action(StatusCommand::Prefix('a'), "Ctrl-x a", "Actions");
-        if workspace.dashboard.queue.retry_opened(&paper.id).is_some() {
-            message.separate();
-            message.line.push_span("Could not record successful open");
-        }
-        if !workspace.on_reading_queue()
-            && let Some(feedback) = workspace.dashboard.queue.add_notice(&paper.id)
-        {
-            message.separate();
-            message.line.push_span(feedback.to_owned());
-            if workspace.dashboard.queue.contains(&paper.id)
-                && message.line.width() + "  Open queue".len() <= width_with_help
-            {
-                message.add_link(StatusCommand::OpenQueue, "Open queue");
-            }
-        }
     }
 }
 

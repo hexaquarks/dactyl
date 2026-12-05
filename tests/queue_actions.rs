@@ -238,6 +238,51 @@ fn save_and_queue_failure_keeps_the_metadata_and_offers_retry_from_browse() {
     );
 }
 
+#[test]
+fn adding_two_editions_while_the_worker_is_blocked_keeps_both() {
+    let profile = tempfile::tempdir().unwrap();
+    let library_path = profile.path().join("library");
+    let pdf_path = profile.path().join("pdf");
+    let library = Library::new(library_path.clone());
+    let mut first = paper();
+    first.title = "First pending addition".into();
+    let mut second = paper();
+    second.id = PaperId::new("2611.34935", NonZeroU32::MIN);
+    second.title = "Second pending addition".into();
+    library
+        .save(first.clone(), ReadingPosition::default())
+        .unwrap();
+    library
+        .save(second.clone(), ReadingPosition::default())
+        .unwrap();
+
+    let mut workspace = Workspace::with_profile(library_path.clone(), pdf_path).unwrap();
+    wait(&mut workspace, "Second pending addition");
+    prefix(&mut workspace, 'p');
+
+    let lock = fs::File::options()
+        .write(true)
+        .open(library_path.join(".lock"))
+        .unwrap();
+    lock.lock().unwrap();
+    prefix(&mut workspace, 'a');
+    let menu = wait(&mut workspace, "Add to queue");
+    assert!(menu.contains("First pending addition"));
+    key(&mut workspace, KeyCode::Enter);
+
+    key(&mut workspace, KeyCode::Down);
+    prefix(&mut workspace, 'a');
+    let menu = wait(&mut workspace, "Add to queue");
+    assert!(menu.contains("Second pending addition"));
+    key(&mut workspace, KeyCode::Enter);
+    drop(lock);
+
+    wait(&mut workspace, "Added to reading queue");
+    let queue = ResearchStore::new(library_path).load_queue().unwrap();
+    let ids: Vec<_> = queue.up_next().iter().map(|entry| &entry.id).collect();
+    assert_eq!(ids, [&first.id, &second.id]);
+}
+
 fn paper() -> Paper {
     Paper {
         id: PaperId::new("2611.34934", NonZeroU32::MIN),

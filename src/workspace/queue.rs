@@ -1,4 +1,7 @@
-use std::{cell::RefCell, collections::HashMap};
+use std::{
+    cell::RefCell,
+    collections::{HashMap, HashSet},
+};
 
 use crossterm::event::{KeyCode, MouseEvent, MouseEventKind};
 use ratatui::{
@@ -10,7 +13,7 @@ use ratatui::{
 use time::OffsetDateTime;
 
 use crate::{
-    library::{SavedPaper, SavedPapers},
+    library::{SaveOutcome, SavedPaper, SavedPapers},
     math::render_prose,
     paper::PaperId,
     scrollbar::{ListRows, ListScroll, Scroll, clamp_selection},
@@ -47,8 +50,9 @@ pub(super) struct QueueView {
     retry: Option<QueueJob>,
     open_retries: HashMap<PaperId, OffsetDateTime>,
     notice: Option<String>,
-    add_notice: Option<(PaperId, String)>,
-    add_retry: Option<QueueJob>,
+    add_notice: Option<(PaperId, &'static str)>,
+    add_retries: HashMap<PaperId, (&'static str, QueueJob)>,
+    adding: HashSet<PaperId>,
     working: bool,
     loading: bool,
     geometry: RefCell<Geometry>,
@@ -123,6 +127,7 @@ impl QueueView {
     pub(super) fn begin(&mut self, job: &QueueJob) -> bool {
         match job {
             QueueJob::Opened(..) => true,
+            QueueJob::SaveAndAdd { paper, .. } => self.adding.insert(paper.id.clone()),
             QueueJob::Refresh if !self.loading => {
                 self.loading = true;
                 if matches!(self.retry, Some(QueueJob::Refresh)) {
@@ -141,16 +146,20 @@ impl QueueView {
         }
     }
 
-    pub(super) fn finish(&mut self, reply: QueueReply) -> Option<SavedPaper> {
-        if let Some(id) = reply.job.add_target().cloned() {
-            self.working = false;
-            self.add_retry = None;
-            self.add_notice = Some((id, self.finish_add(&reply).into()));
+    pub(super) fn finish(&mut self, reply: QueueReply) -> Option<SaveOutcome> {
+        let add = reply.job.add_target();
+        if let Some(id) = add {
+            self.adding.remove(id);
+            let feedback = add_feedback(&reply);
             if reply.result.is_err() {
-                self.add_retry = Some(reply.job.clone());
+                self.add_retries
+                    .insert(id.clone(), (feedback, reply.job.clone()));
+            } else {
+                self.add_retries.remove(id);
+                self.add_notice = Some((id.clone(), feedback));
             }
         }
-        let add = reply.job.add_target().is_some();
+        let is_add = add.is_some();
         let is_open = if let QueueJob::Opened(id, at) = &reply.job {
             if reply.result.is_err() {
                 let pending = self.open_retries.entry(id.clone()).or_insert(*at);
@@ -169,7 +178,7 @@ impl QueueView {
         let is_refresh = matches!(reply.job, QueueJob::Refresh);
         if is_refresh {
             self.loading = false;
-        } else if !is_open && !add {
+        } else if !is_open && !is_add {
             self.working = false;
             self.retry = None;
             self.notice = None;
@@ -178,7 +187,7 @@ impl QueueView {
         let snapshot = match reply.result {
             Ok(snapshot) => snapshot,
             Err(error) => {
-                if !is_open && !add {
+                if !is_open && !is_add {
                     self.notice = Some(match reply.job {
                         QueueJob::Refresh => format!("Could not load reading queue: {error}"),
                         _ => format!("Could not update reading queue: {error}"),
@@ -221,32 +230,24 @@ impl QueueView {
         reply.saved
     }
 
-    fn finish_add(&self, reply: &QueueReply) -> &'static str {
-        match &reply.result {
-            Ok(snapshot) if matches!(snapshot.outcome, QueueOutcome::Unchanged) => {
-                "In reading queue"
-            }
-            Ok(_) => "Added to reading queue",
-            Err(_) if reply.saved.is_some() => "Paper saved. Couldn’t add to queue. Retry.",
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                "Paper removed from Library. Retry."
-            }
-            Err(_) => "Could not save paper to Library. Retry.",
-        }
-    }
-
     pub(super) fn add_notice(&self, id: &PaperId) -> Option<&str> {
-        let in_queue = self.contains(id);
-        let can_retry = self
-            .add_retry
-            .as_ref()
-            .is_some_and(|job| job.add_target() == Some(id));
+        if self.adding.contains(id) {
+            return Some("Adding to reading queue…");
+        }
+
+        if let Some(&(feedback, _)) = self.add_retries.get(id) {
+            return Some(feedback);
+        }
+
+        if !self.contains(id) {
+            return None;
+        }
 
         self.add_notice
             .as_ref()
-            .filter(|(target, _)| target == id && (in_queue || can_retry))
-            .map(|(_, notice)| notice.as_str())
-            .or_else(|| in_queue.then_some("In reading queue"))
+            .filter(|(target, _)| target == id)
+            .map(|(_, notice)| *notice)
+            .or(Some("In reading queue"))
     }
 
     pub(super) fn retry_opened(&self, id: &PaperId) -> Option<QueueJob> {
@@ -256,10 +257,7 @@ impl QueueView {
     }
 
     pub(super) fn retry_add(&self, id: &PaperId) -> Option<QueueJob> {
-        self.add_retry
-            .as_ref()
-            .filter(|job| job.add_target() == Some(id))
-            .cloned()
+        self.add_retries.get(id).map(|(_, job)| job.clone())
     }
 
     pub(super) fn retry(&self) -> Option<QueueJob> {
@@ -531,6 +529,18 @@ impl QueueView {
         geometry
             .scroll
             .draw(frame, area, heights, window.start, focused);
+    }
+}
+
+fn add_feedback(reply: &QueueReply) -> &'static str {
+    match &reply.result {
+        Ok(snapshot) if matches!(snapshot.outcome, QueueOutcome::Unchanged) => "In reading queue",
+        Ok(_) => "Added to reading queue",
+        Err(_) if reply.saved.is_some() => "Paper saved. Couldn’t add to queue. Retry.",
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            "Paper removed from Library. Retry."
+        }
+        Err(_) => "Could not save paper to Library. Retry.",
     }
 }
 
