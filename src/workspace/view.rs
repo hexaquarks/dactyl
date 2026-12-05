@@ -333,12 +333,16 @@ pub(super) fn draw(frame: &mut Frame, workspace: &Workspace) {
         frame,
         layout.tree,
         &workspace.discovery.favorite_subjects(),
-        super::sidebar::Counts {
-            saved: workspace.dashboard.saved_count(),
-            inbox_unread: workspace.inbox.state.unread_count(),
+        super::sidebar::Presentation {
+            counts: super::sidebar::Counts {
+                saved: workspace.dashboard.saved_count(),
+                inbox_unread: workspace.inbox.state.unread_count(),
+                up_next: workspace.dashboard.queue.up_next_count(),
+            },
+            active: workspace.destination,
+            focused: workspace.focus.get() == Focus::Navigation,
+            allow_hover: !workspace.overlay_open(),
         },
-        workspace.destination,
-        workspace.focus.get() == Focus::Navigation,
     );
     if workspace.browse.is_some() {
         workspace.dashboard.hide();

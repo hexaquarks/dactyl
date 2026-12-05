@@ -4,12 +4,13 @@ use crossterm::event::{KeyCode, MouseEvent};
 use ratatui::{
     Frame,
     layout::{Position, Rect},
-    style::Style,
-    text::Line,
+    style::{Modifier, Style},
+    text::{Line, Span},
     widgets::Paragraph,
 };
 
 use crate::{
+    project_questions::QuestionState,
     projects::{ProjectId, Projects},
     scrollbar::{ListRows, ListScroll, Scroll, clamp_selection},
     taxonomy::Taxonomy,
@@ -17,22 +18,25 @@ use crate::{
 };
 
 use super::{
-    input::move_list_selection,
-    library::TITLE as SAVED_LABEL,
-    text::{truncate, wrapped_excerpt},
+    input::move_list_selection, library::TITLE as SAVED_LABEL, text::truncate_with_suffix,
     view::below_header,
 };
 
 const BROWSE_LABEL: &str = "Browse arXiv";
 const FOLLOWING_LABEL: &str = "Following";
+const PROJECT_PAPERS_LABEL: &str = "Papers";
+const SAVED_ICON: &str = "⚑";
+const ROOT_ICON_COLUMN: usize = 1;
+const ROOT_TITLE_COLUMN: usize = 4;
+const TREE_BRANCH_COLUMNS: usize = 3;
+const PROJECT_TOGGLE_COLUMNS: usize = 2;
+const SIDEBAR_TRUNCATION_SUFFIX: &str = "...";
 const GROUP_HEADING_ROWS: u16 = 2;
 const GROUP_GAP: u16 = 1;
 const BRAND_ROWS: u16 = 2;
-const SUBJECT_INDENT_COLUMNS: usize = 5;
-const FIRST_SUBJECT_ROWS: u16 = 2;
-// Reserve space for Following, its first wrapped subject, and Manage projects.
+const DESTINATION_ROWS: u16 = 2;
 const MIN_GROUPED_HEIGHT: u16 =
-    GROUP_HEADING_ROWS * 3 + GROUP_GAP * 2 + ROOTS.len() as u16 + 2 + FIRST_SUBJECT_ROWS;
+    GROUP_HEADING_ROWS * 3 + GROUP_GAP * 2 + DESTINATION_ROWS * (ROOTS.len() as u16 + 1);
 const ROOTS: [Entry; 4] = [
     Entry::Leaf(Destination::Saved),
     Entry::Leaf(Destination::ReadingQueue),
@@ -61,6 +65,40 @@ enum Entry {
     Project(ProjectId),
 }
 
+#[derive(Clone, Copy)]
+struct Hit {
+    entry: Entry,
+    bounds: Rect,
+    disclosure: Option<Position>,
+}
+
+struct TreeBranch {
+    last: bool,
+    ancestor_continues: Option<bool>,
+}
+
+struct ProjectEntry {
+    id: ProjectId,
+    name: String,
+    papers: usize,
+    open_questions: usize,
+}
+
+#[derive(Default)]
+pub(super) struct Counts {
+    pub saved: usize,
+    pub up_next: usize,
+    pub inbox_unread: usize,
+}
+
+#[derive(Default)]
+pub(super) struct Presentation {
+    pub counts: Counts,
+    pub active: Destination,
+    pub focused: bool,
+    pub allow_hover: bool,
+}
+
 impl Default for Entry {
     fn default() -> Self {
         Self::Leaf(Destination::Saved)
@@ -72,15 +110,10 @@ pub(super) struct Sidebar {
     selected: Entry,
     following_open: bool,
     expanded_projects: HashSet<ProjectId>,
-    active_projects: Vec<(ProjectId, String)>,
-    open_questions: Vec<(ProjectId, usize)>,
-    hits: RefCell<Vec<(Entry, Rect)>>,
+    active_projects: Vec<ProjectEntry>,
+    hits: RefCell<Vec<Hit>>,
     scroll: RefCell<ListScroll>,
-}
-
-pub(super) struct Counts {
-    pub saved: usize,
-    pub inbox_unread: usize,
+    pointer: Option<Position>,
 }
 
 pub(super) enum Action {
@@ -96,30 +129,26 @@ pub(super) struct Origin {
 
 impl Sidebar {
     pub(super) fn update_projects(&mut self, projects: &Projects) {
-        self.open_questions = projects
-            .records()
-            .iter()
-            .map(|project| {
-                let open = project
-                    .questions()
-                    .iter()
-                    .filter(|question| {
-                        question.state() == crate::project_questions::QuestionState::Open
-                    })
-                    .count();
-                (project.id(), open)
-            })
-            .collect();
         self.active_projects = projects
             .records()
             .iter()
             .filter(|project| !project.is_archived())
-            .map(|project| (project.id(), project.name().to_owned()))
+            .map(|project| ProjectEntry {
+                id: project.id(),
+                name: project.name().to_owned(),
+                papers: project.papers().len(),
+                open_questions: project
+                    .questions()
+                    .iter()
+                    .filter(|question| question.state() == QuestionState::Open)
+                    .count(),
+            })
             .collect();
+
         self.active_projects
-            .sort_by(|left, right| left.1.cmp(&right.1));
+            .sort_by(|left, right| left.name.cmp(&right.name));
         self.expanded_projects
-            .retain(|id| self.active_projects.iter().any(|(active, _)| active == id));
+            .retain(|id| self.active_projects.iter().any(|active| active.id == *id));
     }
 
     pub(super) fn origin(&self) -> Origin {
@@ -195,14 +224,16 @@ impl Sidebar {
     }
 
     pub(super) fn click(&mut self, point: Position, favorites: &[&'static str]) -> Option<Action> {
-        let &(entry, bounds) = self
+        let &Hit {
+            entry, disclosure, ..
+        } = self
             .hits
             .get_mut()
             .iter()
-            .find(|(_, area)| area.contains(point))?;
+            .find(|hit| hit.bounds.contains(point))?;
+
         if let Entry::Project(id) = entry
-            && point.y == bounds.y
-            && point.x <= bounds.x.saturating_add(1)
+            && disclosure == Some(point)
         {
             self.selected = entry;
             if !self.expanded_projects.remove(&id) {
@@ -231,6 +262,19 @@ impl Sidebar {
         self.scroll.get_mut().cancel_drag();
     }
 
+    pub(super) fn hover(&mut self, point: Option<Position>) -> bool {
+        let hits = self.hits.get_mut();
+        let entry_at = |position: Position| {
+            hits.iter()
+                .find(|hit| hit.bounds.contains(position))
+                .map(|hit| hit.entry)
+        };
+        let previous = self.pointer.and_then(entry_at);
+        self.pointer = point;
+
+        previous != point.and_then(entry_at)
+    }
+
     pub(super) fn scroll_mouse(&mut self, mouse: MouseEvent, favorites: &[&'static str]) -> bool {
         match self.scroll.get_mut().mouse(mouse) {
             Some(Scroll::To(window)) => {
@@ -250,9 +294,7 @@ impl Sidebar {
         frame: &mut Frame,
         area: Rect,
         favorites: &[&'static str],
-        counts: Counts,
-        active_destination: Destination,
-        focused: bool,
+        presentation: Presentation,
     ) {
         let mut scroll = self.scroll.borrow_mut();
         let mut hits = self.hits.borrow_mut();
@@ -264,63 +306,82 @@ impl Sidebar {
             return;
         }
 
-        let content = draw_brand(frame, area);
+        // If Following is available, leave room for its first child to appear.
+        let following_rows = if favorites.is_empty() {
+            0
+        } else {
+            2 * DESTINATION_ROWS
+        };
+        let grouped_height = MIN_GROUPED_HEIGHT + following_rows;
+        let content = draw_brand(frame, area, grouped_height);
         let entries = self.entries(favorites);
         let selected = self.selection_index(&entries);
+        let row_height = DESTINATION_ROWS.min(content.height);
 
-        let show_sections = content.height >= MIN_GROUPED_HEIGHT;
+        let show_sections = content.height >= grouped_height;
         let heading = |entry| section_heading(entry, show_sections);
-        let render_entries = |width| {
+        let rows = ListRows::new(
             entries
                 .iter()
-                .map(|&entry| entry.lines(width, usize::from(content.height), &counts, self))
-                .collect::<Vec<_>>()
-        };
-        let row_heights = |lines: &[Vec<Line<'_>>]| {
-            ListRows::new(
-                entries.iter().zip(lines).map(|(&entry, lines)| {
-                    lines.len() + usize::from(heading(entry).map_or(0, |(_, rows)| rows))
-                }),
-                content.height,
-            )
-        };
-
-        let mut lines = render_entries(content.width);
-        let mut rows = row_heights(&lines);
+                .map(|&entry| usize::from(row_height + heading(entry).map_or(0, |(_, rows)| rows))),
+            content.height,
+        );
         let body = rows.body(content);
-        if body != content {
-            lines = render_entries(body.width);
-            rows = row_heights(&lines);
-        }
 
         let window = scroll.visible(&rows, Some(selected));
         let mut y = body.y;
         for index in window.clone() {
-            if let Some((label, rows)) = heading(entries[index]) {
+            let entry = entries[index];
+            if let Some((label, rows)) = heading(entry) {
                 let top_gap = rows - GROUP_HEADING_ROWS;
                 let title = Rect::new(body.x, y + top_gap, body.width, 1);
                 frame.render_widget(Line::styled(label, theme::muted().bold()), title);
                 y += rows;
             }
 
-            let mut entry_lines = std::mem::take(&mut lines[index]);
-            let active = match entries[index] {
+            let bounds = Rect::new(body.x, y, body.width, row_height);
+            let active = match entry {
                 Entry::Project(id) => {
-                    matches!(active_destination, Destination::ProjectPapers(active) | Destination::ProjectQuestions(active) | Destination::ProjectNotebook(active) if id == active)
-                        && !self.expanded_projects.contains(&id)
+                    matches!(
+                        presentation.active,
+                        Destination::ProjectPapers(active)
+                            | Destination::ProjectQuestions(active)
+                            | Destination::ProjectNotebook(active)
+                            if id == active
+                    ) && !self.expanded_projects.contains(&id)
                 }
-                entry => entry == Entry::Leaf(active_destination),
+                entry => entry == Entry::Leaf(presentation.active),
             };
+            let selected = index == selected && presentation.focused;
+            let hovered = presentation.allow_hover
+                && self.pointer.is_some_and(|point| bounds.contains(point));
+            let mut lines = entry.lines(
+                usize::from(bounds.width),
+                &presentation.counts,
+                self,
+                favorites,
+                secondary_style(selected),
+            );
+            let disclosure = entry
+                .project_disclosure(self, usize::from(bounds.width))
+                .map(|glyph| (Position::new(bounds.right() - 1, bounds.y), glyph));
+            hits.push(Hit {
+                entry,
+                bounds,
+                disclosure: disclosure.map(|(point, _)| point),
+            });
+
             if active {
-                mark_active(&mut entry_lines);
+                draw_active_markers(frame, &mut lines[..usize::from(row_height)], bounds, area.x);
             }
 
-            let bounds = Rect::new(body.x, y, body.width, entry_lines.len() as u16);
-            frame.render_widget(
-                Paragraph::new(entry_lines).style(entry_style(index == selected, focused, active)),
-                bounds,
-            );
-            hits.push((entries[index], bounds));
+            let style = entry_style(selected, active, hovered);
+            frame.render_widget(Paragraph::new(Vec::from(lines)).style(style), bounds);
+            if let Some((point, glyph)) = disclosure {
+                let control = Rect::new(point.x, point.y, 1, 1);
+                frame.render_widget(Line::styled(glyph, style), control);
+            }
+
             y = bounds.bottom();
         }
 
@@ -342,7 +403,8 @@ impl Sidebar {
         }
 
         entries.push(Entry::Leaf(Destination::ManageProjects));
-        for &(id, _) in &self.active_projects {
+        for project in &self.active_projects {
+            let id = project.id;
             entries.push(Entry::Project(id));
             if self.expanded_projects.contains(&id) {
                 entries.push(Entry::Leaf(Destination::ProjectPapers(id)));
@@ -365,129 +427,223 @@ impl Sidebar {
                     .unwrap_or_default()
             })
     }
+
+    fn is_last_project(&self, id: ProjectId) -> bool {
+        self.active_projects
+            .last()
+            .is_some_and(|last| last.id == id)
+    }
 }
 
 impl Entry {
+    fn project_disclosure(self, sidebar: &Sidebar, width: usize) -> Option<&'static str> {
+        let Self::Project(id) = self else {
+            return None;
+        };
+
+        // Keep the trailing control clear of the tree guide when the row is clipped.
+        if width <= ROOT_TITLE_COLUMN + TREE_BRANCH_COLUMNS {
+            return None;
+        }
+
+        Some(if sidebar.expanded_projects.contains(&id) {
+            "▾"
+        } else {
+            "▸"
+        })
+    }
+
     fn lines(
         self,
-        width: u16,
-        height: usize,
+        width: usize,
         counts: &Counts,
         sidebar: &Sidebar,
-    ) -> Vec<Line<'static>> {
-        let width = usize::from(width);
-        let disclosure = |open| if open { "▾" } else { "▸" };
+        favorites: &[&'static str],
+        secondary: Style,
+    ) -> [Line<'static>; 2] {
+        let disclosure = |open| if open { "▼" } else { "▶" };
         match self {
-            Self::Leaf(Destination::Saved) => vec![saved_line(width, counts.saved)],
+            Self::Leaf(Destination::Saved) => destination_lines(
+                width,
+                Span::raw(SAVED_ICON),
+                SAVED_LABEL,
+                &paper_count(counts.saved),
+                secondary,
+            ),
             Self::Leaf(Destination::ReadingQueue) => {
-                vec![destination_line(width, "≡", super::queue::TITLE)]
+                let icon = Span::styled("≡", Style::new().bold());
+                destination_lines(
+                    width,
+                    icon,
+                    super::queue::TITLE,
+                    &format!("{} to read", counts.up_next),
+                    secondary,
+                )
             }
             Self::Leaf(Destination::Browse) => {
-                let label = if width >= BROWSE_LABEL.len() {
-                    BROWSE_LABEL
-                } else {
-                    "Browse"
-                };
-                vec![destination_line(width, "⌕", label)]
+                destination_lines(width, Span::raw("▦"), BROWSE_LABEL, "Topics", secondary)
             }
-            Self::Leaf(Destination::Inbox) => {
-                let title = super::inbox::view::TITLE;
-                let label = if counts.inbox_unread > 0 {
-                    format!("{title} {}", counts.inbox_unread)
-                } else {
-                    title.to_owned()
-                };
-                vec![destination_line(width, "◇", &label)]
+            Self::Following => {
+                let count = favorites.len();
+                let unit = if count == 1 { "subject" } else { "subjects" };
+                destination_lines(
+                    width,
+                    Span::raw(disclosure(sidebar.following_open)),
+                    FOLLOWING_LABEL,
+                    &format!("{count} {unit}"),
+                    secondary,
+                )
             }
-            Self::Following => vec![destination_line(
+            Self::Leaf(Destination::Inbox) => destination_lines(
                 width,
-                disclosure(sidebar.following_open),
-                FOLLOWING_LABEL,
-            )],
-            Self::Leaf(Destination::ManageProjects) => {
-                vec![destination_line(width, "≡", "Manage projects")]
-            }
+                Span::raw("◇"),
+                super::inbox::view::TITLE,
+                &format!("{} unread", counts.inbox_unread),
+                secondary,
+            ),
+            Self::Leaf(Destination::ManageProjects) => destination_lines(
+                width,
+                Span::raw("⚒"),
+                "Manage projects",
+                "Create or edit",
+                secondary,
+            ),
             Self::Project(id) => {
-                let name = sidebar
+                let project = sidebar
                     .active_projects
                     .iter()
-                    .find(|(project, _)| *project == id)
-                    .map(|(_, name)| name.as_str())
-                    .unwrap_or("Project");
-                let icon = disclosure(sidebar.expanded_projects.contains(&id));
-                vec![project_branch_line(width, icon, name)]
+                    .find(|project| project.id == id);
+                let (name, papers) = project.map_or(("Project", 0), |project| {
+                    (project.name.as_str(), project.papers)
+                });
+                TreeBranch::sibling(sidebar.is_last_project(id)).lines(
+                    width,
+                    name,
+                    &paper_count(papers),
+                    PROJECT_TOGGLE_COLUMNS,
+                    secondary,
+                )
             }
-            Self::Leaf(Destination::ProjectPapers(_)) => child_lines("Papers", width, height),
-            Self::Leaf(Destination::ProjectNotebook(_)) => child_lines("Notebook", width, height),
+            Self::Leaf(Destination::ProjectPapers(id)) => {
+                let branch = TreeBranch::project_child(sidebar, id, false);
+                branch.lines(width, PROJECT_PAPERS_LABEL, "Open papers", 0, secondary)
+            }
             Self::Leaf(Destination::ProjectQuestions(id)) => {
                 let count = sidebar
-                    .open_questions
+                    .active_projects
                     .iter()
-                    .find(|(project, _)| *project == id)
-                    .map_or(0, |(_, count)| *count);
-                child_lines(&format!("Open questions {count}"), width, height)
+                    .find(|project| project.id == id)
+                    .map_or(0, |project| project.open_questions);
+                let subtitle = format!("{count} open");
+                let branch = TreeBranch::project_child(sidebar, id, false);
+                branch.lines(width, "Open questions", &subtitle, 0, secondary)
+            }
+            Self::Leaf(Destination::ProjectNotebook(id)) => {
+                let branch = TreeBranch::project_child(sidebar, id, true);
+                branch.lines(width, "Notebook", "Read and edit", 0, secondary)
             }
             Self::Leaf(Destination::Followed(code)) => {
-                child_lines(&Taxonomy::bundled().subject_label(code), width, height)
+                let label = Taxonomy::bundled().subject_label(code);
+                TreeBranch::sibling(favorites.last() == Some(&code))
+                    .lines(width, &label, code, 0, secondary)
             }
         }
     }
 }
 
-fn project_branch_line(width: usize, icon: &str, name: &str) -> Line<'static> {
-    let prefix = if width >= 5 {
-        format!(" {icon}  ")
-    } else {
-        format!("{icon} ")
-    };
-    let name = truncate(name, width.saturating_sub(prefix.len() - icon.len() + 1));
-
-    Line::raw(format!("{prefix}{name}"))
-}
-
-fn saved_line(width: usize, count: usize) -> Line<'static> {
-    let count = count.to_string();
-    let label_width = width.saturating_sub(count.len() + 1);
-    let label = if label_width >= SAVED_LABEL.len() {
-        SAVED_LABEL
-    } else {
-        "Saved"
-    };
-
-    if label_width < label.len() {
-        return destination_line(width, "⌂", label);
+impl TreeBranch {
+    fn project_child(sidebar: &Sidebar, id: ProjectId, last: bool) -> Self {
+        Self {
+            last,
+            ancestor_continues: Some(!sidebar.is_last_project(id)),
+        }
     }
 
-    let title = destination_line(label_width, "⌂", label);
-    let padding = width - title.width() - count.len();
-    Line::raw(format!("{title}{:padding$}{count}", ""))
+    fn sibling(last: bool) -> Self {
+        Self {
+            last,
+            ancestor_continues: None,
+        }
+    }
+
+    fn lines(
+        &self,
+        width: usize,
+        title: &str,
+        subtitle: &str,
+        trailing_columns: usize,
+        secondary: Style,
+    ) -> [Line<'static>; 2] {
+        let (first, continuation) = self.prefixes();
+        let label_width = width.saturating_sub(Span::raw(&first).width());
+        let title = truncate_with_suffix(
+            title,
+            label_width.saturating_sub(trailing_columns),
+            SIDEBAR_TRUNCATION_SUFFIX,
+        );
+        let subtitle = truncate_with_suffix(subtitle, label_width, SIDEBAR_TRUNCATION_SUFFIX);
+
+        [
+            Line::from(vec![Span::styled(first, secondary), Span::raw(title)]),
+            Line::from(vec![
+                Span::styled(continuation, secondary),
+                Span::styled(subtitle, secondary),
+            ]),
+        ]
+    }
+
+    fn prefixes(&self) -> (String, String) {
+        // Each guide starts in the column occupied by its parent's title.
+        let mut prefix = " ".repeat(ROOT_TITLE_COLUMN);
+        if let Some(ancestor_continues) = self.ancestor_continues {
+            let rail = if ancestor_continues { "│" } else { "" };
+            prefix.push_str(&format!("{rail:<TREE_BRANCH_COLUMNS$}"));
+        }
+
+        let fork = if self.last { "└─" } else { "├─" };
+        let rail = if self.last { "" } else { "│" };
+        (
+            format!("{prefix}{fork:<TREE_BRANCH_COLUMNS$}"),
+            format!("{prefix}{rail:<TREE_BRANCH_COLUMNS$}"),
+        )
+    }
 }
 
-fn destination_line(width: usize, icon: &str, label: &str) -> Line<'static> {
-    let wide = format!(" {icon}  {label}");
-    let compact = format!("{icon} {label}");
-    let title = if Line::raw(&wide).width() <= width {
-        wide
-    } else if Line::raw(&compact).width() <= width {
-        compact
-    } else if width == 1 {
-        // At one column the initial still distinguishes the destinations.
-        label.chars().take(1).collect()
-    } else {
-        truncate(label, width)
-    };
-
-    Line::raw(title)
+fn paper_count(count: usize) -> String {
+    let unit = if count == 1 { "paper" } else { "papers" };
+    format!("{count} {unit}")
 }
 
-fn child_lines(label: &str, width: usize, height: usize) -> Vec<Line<'static>> {
-    let indent = width
-        .saturating_sub(BROWSE_LABEL.len())
-        .min(SUBJECT_INDENT_COLUMNS);
-    let rows = wrapped_excerpt(label, width - indent, height);
-    rows.into_iter()
-        .map(|line| Line::raw(format!("{:indent$}{line}", "")))
-        .collect()
+fn destination_lines(
+    width: usize,
+    icon: Span<'static>,
+    title: &str,
+    subtitle: &str,
+    secondary: Style,
+) -> [Line<'static>; 2] {
+    if width <= ROOT_ICON_COLUMN {
+        return [
+            Line::raw(title.chars().take(width).collect::<String>()),
+            Line::styled(
+                truncate_with_suffix(subtitle, width, SIDEBAR_TRUNCATION_SUFFIX),
+                secondary,
+            ),
+        ];
+    }
+
+    let label_width = width.saturating_sub(ROOT_TITLE_COLUMN);
+    let title = truncate_with_suffix(title, label_width, SIDEBAR_TRUNCATION_SUFFIX);
+    let subtitle = truncate_with_suffix(subtitle, label_width, SIDEBAR_TRUNCATION_SUFFIX);
+    let icon_gap = ROOT_TITLE_COLUMN - ROOT_ICON_COLUMN - icon.width();
+
+    [
+        Line::from(vec![
+            Span::raw(" ".repeat(ROOT_ICON_COLUMN)),
+            icon,
+            Span::raw(format!("{:icon_gap$}{title}", "")),
+        ]),
+        Line::styled(format!("{:ROOT_TITLE_COLUMN$}{subtitle}", ""), secondary),
+    ]
 }
 
 fn section_heading(entry: Entry, visible: bool) -> Option<(&'static str, u16)> {
@@ -505,16 +661,15 @@ fn section_heading(entry: Entry, visible: bool) -> Option<(&'static str, u16)> {
     }
 }
 
-fn draw_brand(frame: &mut Frame, mut area: Rect) -> Rect {
-    let extra = area.width.saturating_sub(SAVED_LABEL.len() as u16 + 2);
-    if extra > 0 {
+fn draw_brand(frame: &mut Frame, mut area: Rect, grouped_height: u16) -> Rect {
+    if area.width > 1 {
         area.x += 1;
         area.width -= 1;
     }
-    if extra > 1 {
+    if area.width > 1 {
         area.width -= 1;
     }
-    if area.height >= BRAND_ROWS + MIN_GROUPED_HEIGHT {
+    if area.height >= BRAND_ROWS + grouped_height {
         frame.render_widget(
             Line::styled(" dactyl", theme::pane_title(true).bold()),
             area,
@@ -525,23 +680,398 @@ fn draw_brand(frame: &mut Frame, mut area: Rect) -> Rect {
     area
 }
 
-fn mark_active(lines: &mut [Line<'static>]) {
-    let Some(first) = lines.first_mut() else {
-        return;
-    };
-    if let Some(span) = first.spans.first_mut()
-        && span.content.starts_with(' ')
-    {
-        span.content.to_mut().replace_range(..1, "▏");
+fn draw_active_markers(
+    frame: &mut Frame,
+    lines: &mut [Line<'static>],
+    bounds: Rect,
+    outside_x: u16,
+) {
+    // Keep the stripe in the title's column even if the subtitle has more spare space.
+    let inside = lines
+        .first()
+        .and_then(|line| line.spans.first())
+        .is_some_and(|span| span.content.starts_with(' '));
+
+    for (index, line) in lines.iter_mut().enumerate() {
+        if inside
+            && let Some(span) = line.spans.first_mut()
+            && span.content.starts_with(' ')
+        {
+            span.content.to_mut().replace_range(..1, "▏");
+        } else if !inside && bounds.x > outside_x {
+            let marker = Rect::new(bounds.x - 1, bounds.y + index as u16, 1, 1);
+            frame.render_widget(Line::styled("▏", theme::muted()), marker);
+        }
     }
 }
 
-fn entry_style(selected: bool, focused: bool, active: bool) -> Style {
-    if selected && focused {
+fn entry_style(selected: bool, active: bool, hovered: bool) -> Style {
+    if selected {
         Style::new().fg(theme::SELECTION).bg(theme::ACCENT).bold()
     } else if active {
         Style::new().fg(theme::TEXT).bg(theme::SELECTION).bold()
+    } else if hovered {
+        Style::new().fg(theme::TEXT).bg(theme::DIVIDER)
     } else {
         Style::new().fg(theme::TEXT)
+    }
+}
+
+fn secondary_style(selected: bool) -> Style {
+    let color = if selected {
+        theme::DIVIDER
+    } else {
+        theme::MUTED
+    };
+    Style::new().fg(color).remove_modifier(Modifier::BOLD)
+}
+#[cfg(test)]
+mod tests {
+    use ratatui::{Terminal, backend::TestBackend, buffer::Buffer};
+
+    use super::*;
+
+    const FAVORITES: &[&str] = &["astro-ph.IM", "cs.CL"];
+
+    #[test]
+    fn tree_columns_follow_parent_labels_and_only_disclosures_follow_the_right_edge() {
+        let mut projects = Projects::default();
+        let id = projects.create("Observational data").unwrap();
+        let mut sidebar = Sidebar {
+            following_open: true,
+            expanded_projects: HashSet::from([id]),
+            ..Sidebar::default()
+        };
+        sidebar.update_projects(&projects);
+
+        let mut previous_columns = None;
+        for width in [38, 24, 16] {
+            let buffer = draw(&sidebar, width, 34, FAVORITES);
+            let following = bounds(&sidebar, Entry::Following);
+            let subject = bounds(&sidebar, Entry::Leaf(Destination::Followed(FAVORITES[0])));
+            let project = bounds(&sidebar, Entry::Project(id));
+            let papers = bounds(&sidebar, Entry::Leaf(Destination::ProjectPapers(id)));
+
+            let following_icon = find_symbol(&buffer, following, "▼");
+            let following_label = find_symbol(&buffer, following, "F");
+            let subject_branch = find_symbol(&buffer, subject, "├");
+            let project_label = find_symbol(&buffer, project, "O");
+            let child_branch = find_symbol(&buffer, papers, "├");
+            assert_eq!(subject_branch.x, following_label.x);
+            assert_eq!(child_branch.x, project_label.x);
+            assert_eq!(buffer[(project.right() - 1, project.y)].symbol(), "▾");
+
+            let columns = (
+                following_icon.x,
+                following_label.x,
+                subject_branch.x,
+                project_label.x,
+                child_branch.x,
+            );
+            if let Some(previous) = previous_columns {
+                assert_eq!(columns, previous);
+            }
+            previous_columns = Some(columns);
+        }
+    }
+
+    #[test]
+    fn saved_papers_puts_edition_count_under_the_title() {
+        let sidebar = Sidebar::default();
+        let buffer = draw(&sidebar, 24, 28, &[]);
+        let saved = bounds(&sidebar, Entry::Leaf(Destination::Saved));
+        let title = find_symbol(&buffer, saved, "S");
+
+        assert_eq!(saved.height, 2);
+        assert_eq!(buffer[(title.x, title.y + 1)].symbol(), "0");
+        assert_ne!(buffer[(title.x, title.y + 1)].fg, buffer[title].fg);
+        assert_eq!(buffer[(saved.right() - 1, title.y + 1)].bg, theme::ACCENT);
+    }
+
+    #[test]
+    fn subject_codes_align_with_truncated_titles_and_only_nonfinal_rails_continue() {
+        let mut sidebar = Sidebar {
+            selected: Entry::Leaf(Destination::Followed(FAVORITES[0])),
+            following_open: true,
+            ..Sidebar::default()
+        };
+
+        let buffer = draw(&sidebar, 24, 28, FAVORITES);
+        let first = bounds(&sidebar, sidebar.selected);
+        let rail = first.x + ROOT_TITLE_COLUMN as u16;
+        let label = rail + TREE_BRANCH_COLUMNS as u16;
+
+        assert_eq!(buffer[(rail, first.y)].symbol(), "├");
+        assert_eq!(buffer[(rail + 1, first.y)].symbol(), "─");
+        assert_eq!(buffer[(label, first.y)].symbol(), "I");
+        for x in first.right() - 3..first.right() {
+            assert_eq!(buffer[(x, first.y)].symbol(), ".");
+        }
+        assert_eq!(buffer[(label, first.y + 1)].symbol(), "a");
+        assert_eq!(first.height, 2);
+
+        for y in first.y + 1..first.bottom() {
+            assert_eq!(buffer[(rail, y)].symbol(), "│");
+            assert_eq!(buffer[(first.right() - 1, y)].bg, theme::ACCENT);
+        }
+
+        let last_entry = Entry::Leaf(Destination::Followed(FAVORITES[1]));
+        let last = bounds(&sidebar, last_entry);
+        assert_eq!(buffer[(rail, last.y)].symbol(), "└");
+        assert_eq!(buffer[(rail, last.y + 1)].symbol(), " ");
+        assert_eq!(buffer[(label, last.y + 1)].symbol(), "c");
+
+        for y in [last.y, last.y + 1] {
+            assert!(matches!(
+                sidebar.click(Position::new(label, y), FAVORITES),
+                Some(Action::Navigate(Destination::Followed("cs.CL")))
+            ));
+        }
+    }
+
+    #[test]
+    fn nested_project_rails_stop_independently_and_disclosures_keep_their_hit_targets() {
+        let mut projects = Projects::default();
+        let first = projects.create("Observational data").unwrap();
+        let last = projects.create("Zeta").unwrap();
+        for width in [34, 24, 16] {
+            let mut sidebar = Sidebar {
+                selected: Entry::Project(first),
+                expanded_projects: HashSet::from([first, last]),
+                ..Sidebar::default()
+            };
+            sidebar.update_projects(&projects);
+
+            let height = 48;
+            let buffer = draw(&sidebar, width, height, &[]);
+            let first_project = bounds(&sidebar, Entry::Project(first));
+            let last_project = bounds(&sidebar, Entry::Project(last));
+            let first_papers = bounds(&sidebar, Entry::Leaf(Destination::ProjectPapers(first)));
+            let first_questions =
+                bounds(&sidebar, Entry::Leaf(Destination::ProjectQuestions(first)));
+            let first_notebook = bounds(&sidebar, Entry::Leaf(Destination::ProjectNotebook(first)));
+            let last_papers = bounds(&sidebar, Entry::Leaf(Destination::ProjectPapers(last)));
+            let last_notebook = bounds(&sidebar, Entry::Leaf(Destination::ProjectNotebook(last)));
+
+            if width == 34 {
+                let label: String = first_project
+                    .positions()
+                    .map(|point| buffer[point].symbol())
+                    .collect();
+                assert!(label.contains("Observational data"), "{label}");
+            }
+
+            let top = find_symbol(&buffer, first_project, "├");
+            let nested = find_symbol(&buffer, first_papers, "├");
+            assert!(nested.x > top.x);
+            for child in [first_papers, first_questions, first_notebook] {
+                for y in child.y..child.bottom() {
+                    assert_eq!(buffer[(top.x, y)].symbol(), "│");
+                }
+            }
+            assert_eq!(buffer[(nested.x, first_papers.y + 1)].symbol(), "│");
+            assert_eq!(buffer[(nested.x, first_questions.y)].symbol(), "├");
+            assert_eq!(buffer[(nested.x, first_questions.y + 1)].symbol(), "│");
+            assert_eq!(buffer[(nested.x, first_notebook.y)].symbol(), "└");
+            assert_eq!(buffer[(nested.x, first_notebook.y + 1)].symbol(), " ");
+
+            assert_eq!(buffer[(top.x, last_project.y)].symbol(), "└");
+            assert_eq!(buffer[(top.x, last_papers.y)].symbol(), " ");
+            assert_eq!(buffer[(top.x, last_papers.y + 1)].symbol(), " ");
+            assert_eq!(buffer[(nested.x, last_papers.y)].symbol(), "├");
+            assert_eq!(buffer[(nested.x, last_notebook.y)].symbol(), "└");
+
+            let disclosure = find_symbol(&buffer, first_project, "▾");
+            assert_eq!(disclosure.x, first_project.right() - 1);
+            assert!(sidebar.click(disclosure, &[]).is_none());
+            assert!(!sidebar.expanded_projects.contains(&first));
+            draw(&sidebar, width, height, &[]);
+            assert!(
+                !sidebar
+                    .hits
+                    .get_mut()
+                    .iter()
+                    .any(|hit| { hit.entry == Entry::Leaf(Destination::ProjectPapers(first)) })
+            );
+
+            sidebar.handle_key(KeyCode::Right, &[]);
+            sidebar.handle_key(KeyCode::Char('j'), &[]);
+            assert!(matches!(
+                sidebar.handle_key(KeyCode::Enter, &[]),
+                Some(Action::Navigate(Destination::ProjectPapers(id))) if id == first
+            ));
+            sidebar.handle_key(KeyCode::Char('k'), &[]);
+            assert!(sidebar.selected == Entry::Project(first));
+
+            draw(&sidebar, width, height, &[]);
+            let last_child = bounds(&sidebar, Entry::Leaf(Destination::ProjectPapers(last)));
+            let child_label = find_symbol(&buffer, last_child, "P");
+            for y in [child_label.y, child_label.y + 1] {
+                assert!(matches!(
+                    sidebar.click(Position::new(child_label.x, y), &[]),
+                    Some(Action::Navigate(Destination::ProjectPapers(id))) if id == last
+                ));
+            }
+            assert!(sidebar.expanded_projects.contains(&last));
+        }
+    }
+
+    #[test]
+    fn hover_shades_both_lines_without_moving_the_keyboard_selection() {
+        let mut sidebar = Sidebar {
+            following_open: true,
+            ..Sidebar::default()
+        };
+        draw(&sidebar, 24, 28, FAVORITES);
+        let hovered = bounds(&sidebar, Entry::Leaf(Destination::Followed(FAVORITES[0])));
+        assert!(sidebar.hover(Some(Position::new(hovered.x, hovered.y + 1))));
+        assert!(!sidebar.hover(Some(Position::new(hovered.x, hovered.y))));
+
+        let buffer = draw(&sidebar, 24, 28, FAVORITES);
+        for y in hovered.y..hovered.bottom() {
+            assert_eq!(buffer[(hovered.x, y)].bg, theme::DIVIDER);
+            assert_eq!(buffer[(hovered.right() - 1, y)].bg, theme::DIVIDER);
+        }
+        assert_eq!(
+            buffer[(hovered.x + ROOT_TITLE_COLUMN as u16, hovered.y + 1)].symbol(),
+            "│"
+        );
+        assert!(sidebar.saved_selected());
+        assert!(sidebar.hover(None));
+    }
+
+    #[test]
+    fn compact_subjects_keep_a_branch_when_the_code_fills_the_sidebar() {
+        let sidebar = Sidebar {
+            following_open: true,
+            ..Sidebar::default()
+        };
+        let buffer = draw(&sidebar, 11, 15, FAVORITES);
+        let first = bounds(&sidebar, Entry::Leaf(Destination::Followed(FAVORITES[0])));
+        let last = bounds(&sidebar, Entry::Leaf(Destination::Followed(FAVORITES[1])));
+        let rail = first.x + ROOT_TITLE_COLUMN as u16;
+        assert_eq!(buffer[(rail, first.y)].symbol(), "├");
+        assert_eq!(buffer[(rail, first.y + 1)].symbol(), "│");
+        assert_eq!(buffer[(rail, last.y)].symbol(), "└");
+        assert_eq!(buffer[(rail, last.y + 1)].symbol(), " ");
+    }
+
+    #[test]
+    fn one_visible_line_keeps_the_selected_destination_reachable() {
+        let mut sidebar = Sidebar::default();
+        for _ in 0..ROOTS.len() {
+            sidebar.handle_key(KeyCode::Char('j'), &[]);
+        }
+
+        let buffer = draw(&sidebar, 24, 1, &[]);
+        let destination = Entry::Leaf(Destination::ManageProjects);
+        let row = bounds(&sidebar, destination);
+        assert_eq!(row.height, 1);
+        assert_eq!(sidebar.hits.borrow().len(), 1);
+        assert_eq!(buffer[(row.right() - 1, row.y)].bg, theme::ACCENT);
+        assert!(matches!(
+            sidebar.click(Position::new(row.x, row.y), &[]),
+            Some(Action::Navigate(Destination::ManageProjects))
+        ));
+    }
+
+    #[test]
+    fn compact_projects_keep_their_guide_and_active_mark_when_the_control_cannot_fit() {
+        let mut projects = Projects::default();
+        let id = projects.create("Replication").unwrap();
+        let mut sidebar = Sidebar::default();
+        sidebar.update_projects(&projects);
+        sidebar.selected = Entry::Project(id);
+
+        let mut terminal = Terminal::new(TestBackend::new(8, 13)).unwrap();
+        terminal
+            .draw(|frame| {
+                sidebar.draw(
+                    frame,
+                    frame.area(),
+                    &[],
+                    Presentation {
+                        active: Destination::ProjectPapers(id),
+                        ..Presentation::default()
+                    },
+                );
+            })
+            .unwrap();
+        let project = bounds(&sidebar, Entry::Project(id));
+        let buffer = terminal.backend().buffer();
+        assert_eq!(buffer[(project.x, project.y)].symbol(), "▏");
+        assert_eq!(buffer[(project.right() - 1, project.y)].symbol(), "─");
+        assert!(matches!(
+            sidebar.click(Position::new(project.right() - 1, project.y), &[]),
+            Some(Action::Navigate(Destination::ProjectPapers(clicked))) if clicked == id
+        ));
+        assert!(!sidebar.expanded_projects.contains(&id));
+    }
+
+    #[test]
+    fn active_project_marker_stays_out_of_the_final_branch_column() {
+        let mut projects = Projects::default();
+        let id = projects.create("Observational data").unwrap();
+        let mut sidebar = Sidebar::default();
+        sidebar.update_projects(&projects);
+
+        let mut terminal = Terminal::new(TestBackend::new(24, 28)).unwrap();
+        terminal
+            .draw(|frame| {
+                sidebar.draw(
+                    frame,
+                    frame.area(),
+                    &[],
+                    Presentation {
+                        active: Destination::ProjectPapers(id),
+                        ..Presentation::default()
+                    },
+                );
+            })
+            .unwrap();
+
+        let project = bounds(&sidebar, Entry::Project(id));
+        let buffer = terminal.backend().buffer();
+        let rail = project.x + ROOT_TITLE_COLUMN as u16;
+        assert_eq!(buffer[(rail, project.y)].symbol(), "└");
+        assert_eq!(buffer[(rail, project.y + 1)].symbol(), " ");
+        for y in project.y..project.bottom() {
+            assert_eq!(buffer[(project.x, y)].symbol(), "▏");
+        }
+    }
+
+    fn draw(sidebar: &Sidebar, width: u16, height: u16, favorites: &[&'static str]) -> Buffer {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal
+            .draw(|frame| {
+                sidebar.draw(
+                    frame,
+                    frame.area(),
+                    favorites,
+                    Presentation {
+                        focused: true,
+                        allow_hover: true,
+                        ..Presentation::default()
+                    },
+                );
+            })
+            .unwrap();
+        terminal.backend().buffer().clone()
+    }
+
+    fn bounds(sidebar: &Sidebar, target: Entry) -> Rect {
+        sidebar
+            .hits
+            .borrow()
+            .iter()
+            .find(|hit| hit.entry == target)
+            .unwrap()
+            .bounds
+    }
+
+    fn find_symbol(buffer: &Buffer, area: Rect, symbol: &str) -> Position {
+        area.positions()
+            .find(|&position| buffer[position].symbol() == symbol)
+            .unwrap_or_else(|| panic!("Missing {symbol:?} in {area:?}: {buffer:?}"))
     }
 }

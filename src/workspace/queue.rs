@@ -72,6 +72,10 @@ pub(super) enum Action {
 }
 
 impl QueueView {
+    pub(super) fn up_next_count(&self) -> usize {
+        self.queue.up_next().len()
+    }
+
     pub(super) fn selected_id(&self) -> Option<&PaperId> {
         self.paper_ids.get(self.selected)
     }

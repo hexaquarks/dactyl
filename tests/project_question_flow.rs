@@ -23,6 +23,7 @@ const CASE_TIMEOUT: Duration = Duration::from_secs(5);
 const PROFILE_PDF: &[u8] = include_bytes!("fixtures/physical-pages.pdf");
 const PROJECT: &str = "Agent evaluations";
 const QUESTION: &str = "Did both studies use the same inference budget?";
+const SIDEBAR_WIDTH: usize = 32;
 const WIDE: Rect = Rect::new(0, 0, 160, 44);
 
 #[test]
@@ -367,7 +368,7 @@ fn capture_attach_open_both_sources_resolve_and_restart_through_the_workspace() 
     wait_for_text(&mut workspace, "No open questions.");
     key(&mut workspace, KeyCode::Char('f'));
     wait_for_text(&mut workspace, "Reopen");
-    assert!(draw(&workspace, WIDE).contains("Open questions 0"));
+    assert!(draw(&workspace, WIDE).contains("0 open"));
     key(&mut workspace, KeyCode::Char('r'));
     fixture.wait_for_question(&mut workspace, |question| {
         question.state() == QuestionState::Open
@@ -955,6 +956,11 @@ impl Fixture {
             })
             .unwrap()
             .id;
+        fs::write(
+            library.join("workspace/pane-sizes.json"),
+            format!(r#"{{"sidebar":{SIDEBAR_WIDTH}}}"#),
+        )
+        .unwrap();
 
         Self {
             _profile: profile,

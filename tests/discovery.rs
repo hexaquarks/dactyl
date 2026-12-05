@@ -2284,7 +2284,7 @@ fn following_uses_live_favorites_and_opens_unfiltered_papers_after_restart() {
         assert!(mouse_at(
             &mut workspace,
             &mut terminal,
-            "Galaxies",
+            "astro-ph.GA",
             LEFT_CLICK,
         ));
 
@@ -2317,7 +2317,7 @@ fn following_uses_live_favorites_and_opens_unfiltered_papers_after_restart() {
         assert!(mouse_at(
             &mut restarted,
             &mut terminal,
-            "Galaxies",
+            "astro-ph.GA",
             LEFT_CLICK,
         ));
         let restored = restarted.take_discovery_update().unwrap();
