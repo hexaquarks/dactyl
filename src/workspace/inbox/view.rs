@@ -38,6 +38,8 @@ pub(in crate::workspace) struct Status {
     pub lines: Vec<String>,
     pub(super) problems: Vec<CoverageProblem>,
     pub(super) limited: bool,
+    pub(super) offline: Option<&'static str>,
+    pub(super) checking: Option<String>,
     pub last_success: Option<String>,
 }
 
@@ -51,7 +53,8 @@ impl Status {
     fn summarize_problems(&self, rows: u16) -> bool {
         let available =
             usize::from(rows).saturating_sub(usize::from(rows > 1 && self.last_success.is_some()));
-        self.problems.len() > 1 && self.problems.len() + self.lines.len() > available
+        let needed = self.problems.len() + self.lines.len() + usize::from(self.checking.is_some());
+        self.problems.len() > 1 && needed > available
     }
 
     fn visible(
@@ -61,12 +64,17 @@ impl Status {
         inspected: Option<usize>,
     ) -> impl Iterator<Item = &str> {
         let rows = usize::from(rows);
+        let checking_line = self
+            .checking
+            .as_deref()
+            .filter(|_| !summarized || inspected.is_none());
         let other_status = if summarized {
             inspected.is_some()
         } else {
             !self.problems.is_empty() || !self.lines.is_empty()
         };
-        let show_success = self.last_success.is_some() && (rows > 1 || !other_status);
+        let show_success =
+            self.last_success.is_some() && (rows > 1 || (!other_status && checking_line.is_none()));
         let available = rows.saturating_sub(usize::from(show_success));
 
         self.problems
@@ -74,6 +82,7 @@ impl Status {
             .enumerate()
             .filter(move |(index, _)| !summarized || inspected == Some(*index))
             .map(|(_, problem)| problem.message.as_str())
+            .chain(checking_line)
             .chain(self.lines.iter().map(String::as_str))
             .take(available)
             .chain(
@@ -364,10 +373,11 @@ impl InboxView {
             .filter(|&index| index < status.problems.len());
         let mut used = 0;
         if summarized {
-            let heading = if status.limited {
-                "Limited coverage"
-            } else {
-                "Checks need attention"
+            let heading = match (status.limited, status.offline) {
+                (true, Some(_)) => "Limited coverage / Offline",
+                (true, None) => "Limited coverage",
+                (false, Some(label)) => label,
+                (false, None) => "Checks need attention",
             };
             let problem = inspected.map(|index| &status.problems[index]);
             let title = match problem {
@@ -375,7 +385,14 @@ impl InboxView {
                     let prefix = if status.limited { "Partial  " } else { "" };
                     format!("{prefix}{} {}", problem.short_kind, problem.subject)
                 }
-                _ => heading.to_owned(),
+                Some(_) => match &status.checking {
+                    Some(checking) => {
+                        let progress = checking.strip_suffix(" subjects").unwrap_or(checking);
+                        format!("{heading}  {progress}")
+                    }
+                    None => heading.to_owned(),
+                },
+                None => heading.to_owned(),
             };
             draw_coverage_summary(frame, line_at(body, 0), title, problem.is_some(), hits);
             used += 1;

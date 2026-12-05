@@ -313,6 +313,26 @@ fn another_subjects_success_does_not_clear_a_coverage_write_failure() {
     assert!(after.contains("Inbox is busy"), "{after}");
 
     press(&mut workspace, KeyCode::Char('r'), KeyModifiers::NONE);
+    let partial = next_request(&mut workspace);
+    assert_eq!(partial.subject(), "astro-ph.GA");
+    let other = next_request(&mut workspace);
+    assert!(workspace.finish_inbox_coverage(CoverageCompletion {
+        request: partial,
+        result: CoverageResult::Announcements(Vec::new()),
+    }));
+    assert!(workspace.finish_inbox_coverage(CoverageCompletion {
+        request: other,
+        result: CoverageResult::Complete(Vec::new()),
+    }));
+    wait(&mut workspace, |workspace| {
+        let screen = render(workspace, 160, 44);
+        screen.contains("Limited coverage for astro-ph.GA") && !screen.contains("Checking")
+    });
+    let partial = render(&workspace, 160, 44);
+    assert!(partial.contains("Inbox is busy"), "{partial}");
+    assert_eq!(store.load().unwrap().checkpoint("astro-ph.GA"), previous);
+
+    press(&mut workspace, KeyCode::Char('r'), KeyModifiers::NONE);
     let retry = next_request(&mut workspace);
     assert_eq!(retry.subject(), "astro-ph.GA");
     assert!(workspace.finish_inbox_coverage(CoverageCompletion {
@@ -395,8 +415,27 @@ fn restart_during_offline_retry_keeps_cached_results_and_checkpoint() {
     let library = profile.path().join("library");
     let pdf = profile.path().join("pdf");
     seed(&library);
+    fs::write(
+        library.join("workspace/discover-favorites.json"),
+        r#"["astro-ph.GA","cs.AI"]"#,
+    )
+    .unwrap();
     let store = InboxStore::new(&library);
     let previous = store.load().unwrap().checkpoint("astro-ph.GA");
+    store
+        .update(|state| {
+            let checked_at = previous.unwrap();
+            state.follow("cs.AI", checked_at - Span::days(1));
+            let request = state.refresh_request("cs.AI", checked_at).unwrap();
+            state.apply(
+                CoverageCompletion {
+                    request,
+                    result: CoverageResult::Complete(Vec::new()),
+                },
+                checked_at,
+            )
+        })
+        .unwrap();
 
     let mut workspace = Workspace::with_profile(library.clone(), pdf.clone()).unwrap();
     open_inbox(&mut workspace);
@@ -419,11 +458,13 @@ fn restart_during_offline_retry_keeps_cached_results_and_checkpoint() {
     });
     assert!(workspace.take_inbox_request().is_none());
     press(&mut workspace, KeyCode::Char('r'), KeyModifiers::NONE);
-    let request = next_request(&mut workspace);
-    assert!(workspace.finish_inbox_coverage(CoverageCompletion {
-        request,
-        result: CoverageResult::Offline("Connection refused".into()),
-    }));
+    for _ in 0..2 {
+        let request = next_request(&mut workspace);
+        assert!(workspace.finish_inbox_coverage(CoverageCompletion {
+            request,
+            result: CoverageResult::Offline("Connection refused".into()),
+        }));
+    }
 
     let offline = render(&workspace, 55, 13);
     assert!(
@@ -528,6 +569,17 @@ fn overlapping_refreshes_show_mixed_results_and_only_commit_complete_coverage() 
     let second = render(&workspace, 36, 7);
     assert!(second.contains("Partial  Limited cs.LG"), "{second}");
 
+    press(&mut workspace, KeyCode::Char('r'), KeyModifiers::NONE);
+    let _held = next_request(&mut workspace);
+    let retrying = render(&workspace, 55, 13);
+    assert!(retrying.contains("Checking 1 of 3"), "{retrying}");
+    assert!(
+        retrying.contains("Limited coverage for cs.LG"),
+        "{retrying}"
+    );
+    assert!(retrying.contains("Last success"), "{retrying}");
+    assert!(retrying.contains("❯ Read  Galaxies"), "{retrying}");
+
     let persisted = store.load().unwrap();
     assert!(persisted.checkpoint("astro-ph.GA") > previous);
     assert_eq!(persisted.checkpoint("cs.AI"), None);
@@ -553,6 +605,11 @@ fn following_a_subject_queues_a_baseline_before_the_reader_visits_the_inbox() {
     }));
     press(&mut workspace, KeyCode::Esc, KeyModifiers::NONE);
     open_inbox(&mut workspace);
+    let retry = next_request(&mut workspace);
+    assert!(workspace.finish_inbox_coverage(CoverageCompletion {
+        request: retry,
+        result: CoverageResult::Offline("Connection refused".into()),
+    }));
     wait(&mut workspace, |workspace| {
         render(workspace, 36, 7).contains("Waiting for first check")
     });

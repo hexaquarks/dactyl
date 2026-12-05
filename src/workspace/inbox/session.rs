@@ -36,6 +36,7 @@ pub(in crate::workspace) struct Inbox {
     canceled: VecDeque<CoverageRequest>,
     running: BTreeMap<String, CoverageRequest>,
     problems: BTreeMap<String, RefreshStatus>,
+    write_failures: BTreeMap<String, String>,
     storage_error: Option<String>,
     retriable_edits: VecDeque<Edit>,
 }
@@ -115,7 +116,8 @@ impl Inbox {
     }
 
     pub fn next_problem(&mut self) {
-        self.view.next_problem(self.problems.len());
+        self.view
+            .next_problem(self.problems.len() + self.write_failures.len());
     }
 
     fn submit_edit(&mut self, edit: Edit) {
@@ -158,9 +160,9 @@ impl Inbox {
             let observed_at = OffsetDateTime::now_utc();
 
             if !self.submit(Work::Apply(completion, observed_at)) {
-                self.complete_request(
+                self.fail_write(
                     &request,
-                    RefreshStatus::Failed("Inbox worker stopped before saving coverage".into()),
+                    "Inbox worker stopped before saving coverage".into(),
                 );
             }
         } else {
@@ -228,10 +230,7 @@ impl Inbox {
                     self.replace_state(state);
                 }
                 Err(error) => {
-                    self.complete_request(
-                        &request,
-                        RefreshStatus::Failed(format!("Could not save coverage. {error}")),
-                    );
+                    self.fail_write(&request, format!("Could not save coverage. {error}"));
                 }
             },
         }
@@ -287,6 +286,8 @@ impl Inbox {
             .retain(|subject, _| state.follows.contains_key(subject));
         self.problems
             .retain(|subject, _| state.follows.contains_key(subject));
+        self.write_failures
+            .retain(|subject, _| state.follows.contains_key(subject));
         self.state = state;
         self.view.update(&self.state);
         if self.retriable_edits.is_empty() {
@@ -339,17 +340,33 @@ impl Inbox {
             .is_some_and(|active| active.same_check(request))
     }
 
-    fn complete_request(&mut self, request: &CoverageRequest, status: RefreshStatus) {
+    fn finish_request(&mut self, request: &CoverageRequest) -> bool {
         if !self.is_running(request) {
-            return;
+            return false;
         }
 
         self.running.remove(request.subject());
         self.batch
             .insert(request.subject().to_owned(), OffsetDateTime::now_utc());
+        true
+    }
+
+    fn fail_write(&mut self, request: &CoverageRequest, reason: String) {
+        if self.finish_request(request) {
+            self.write_failures
+                .insert(request.subject().to_owned(), reason);
+        }
+    }
+
+    fn complete_request(&mut self, request: &CoverageRequest, status: RefreshStatus) {
+        if !self.finish_request(request) {
+            return;
+        }
+
         match status {
             RefreshStatus::Complete | RefreshStatus::Stale => {
                 self.problems.remove(request.subject());
+                self.write_failures.remove(request.subject());
             }
             failure => {
                 self.problems.insert(request.subject().to_owned(), failure);
@@ -380,11 +397,13 @@ impl Inbox {
             status.push(error.clone());
         }
 
-        if !self.running.is_empty() {
+        let checking = if !self.running.is_empty() {
             let batch_total = self.batch.len();
             let checking = batch_total.saturating_sub(self.running.len()) + 1;
-            status.push(format!("Checking {checking} of {batch_total} subjects"));
-        }
+            Some(format!("Checking {checking} of {batch_total} subjects"))
+        } else {
+            self.refresh_pending.map(|_| "Preparing check".into())
+        };
 
         let pending = self
             .state
@@ -401,7 +420,16 @@ impl Inbox {
         }
 
         let mut limited = false;
-        let mut problems = Vec::new();
+        let mut offline = None;
+        let mut problems: Vec<_> = self
+            .write_failures
+            .iter()
+            .map(|(subject, reason)| CoverageProblem {
+                subject: subject.clone(),
+                message: format!("Check failed for {subject}. {reason}"),
+                short_kind: "Failed",
+            })
+            .collect();
         for (subject, problem) in &self.problems {
             let (kind, short_kind, reason) = match problem {
                 RefreshStatus::Limited(reason) => {
@@ -410,9 +438,11 @@ impl Inbox {
                 }
                 RefreshStatus::Failed(reason) => ("Check failed", "Failed", reason),
                 RefreshStatus::Offline(reason) if self.state.events().is_empty() => {
+                    offline = Some("Offline");
                     ("Offline", "Offline", reason)
                 }
                 RefreshStatus::Offline(reason) => {
+                    offline = Some("Offline, showing cached papers");
                     ("Offline, showing cached papers", "Offline", reason)
                 }
                 _ => unreachable!("only failures are kept as problems"),
@@ -460,6 +490,8 @@ impl Inbox {
             lines: status,
             problems,
             limited,
+            offline,
+            checking,
             last_success,
         }
     }
