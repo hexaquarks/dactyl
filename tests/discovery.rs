@@ -1454,6 +1454,30 @@ fn wide_browse_fills_the_content_area_beside_the_sidebar() {
 }
 
 #[test]
+fn aligned_browse_headings_keep_their_spacer_when_details_just_fit() {
+    let mut workspace = Workspace::default();
+    let request = browse_galaxies(&mut workspace);
+    workspace.finish_discovery(Completion {
+        generation: request.generation,
+        result: Ok(FeedResults::Announcements(parse_feed(PAPERS).unwrap())),
+    });
+
+    for height in [27, 28] {
+        let mut terminal = Terminal::new(TestBackend::new(160, height)).unwrap();
+        let preview = find_label_after_draw(&workspace, &mut terminal, "Preview");
+        let buffer = terminal.backend().buffer();
+        let subjects = find_label(buffer, "Subjects");
+        let scope = find_label(buffer, "Astrophysics of Galaxies");
+        let paper = find_label(buffer, "Galaxies & their neighbors");
+
+        assert_eq!(preview.y, subjects.y);
+        assert_eq!(scope.y, subjects.y);
+        assert_eq!(paper.y, subjects.y + 2, "160 by {height}");
+        assert_eq!(buffer[(paper.x, paper.y - 1)].symbol(), " ");
+    }
+}
+
+#[test]
 fn browse_split_uses_content_width_and_height_after_sidebar_and_status() {
     let mut workspace = Workspace::default();
     let request = browse_galaxies(&mut workspace);

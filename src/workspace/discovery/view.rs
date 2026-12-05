@@ -46,6 +46,8 @@ const PAPER_CURSOR_WIDTH: usize = 2;
 const PAPER_METADATA_GAP: usize = 2;
 const MIN_CATEGORY_BODY_ROWS: u16 = 3;
 const MIN_CATEGORY_ROWS_AFTER_GAP: u16 = 2;
+// Keep a row available below the tab bar.
+const MIN_CATEGORY_TAB_ROWS: u16 = 2;
 const LIST_TITLE_ROWS: usize = 2;
 const LIST_TITLE_ROWS_WITH_DETAILS: usize = 4;
 const MIN_COMPACT_PAPER_LIST_ROWS: u16 = 2 * (LIST_TITLE_ROWS as u16 + 1);
@@ -338,7 +340,10 @@ fn draw_aligned_tree_header(
     filter: &str,
     hits: &mut HitAreas,
 ) -> Rect {
-    let tabs_row = rows.heading.saturating_sub(2).max(area.y);
+    let tabs_row = rows
+        .heading
+        .saturating_sub(MIN_CATEGORY_TAB_ROWS)
+        .max(area.y);
     if !filter.is_empty() && tabs_row > area.y {
         let field = Rect::new(area.x, tabs_row - 1, area.width, 1);
         draw_input(frame, field, "Filter", filter, false);
@@ -364,7 +369,7 @@ fn draw_category_tabs(
     let all_width = Line::raw(all).width() as u16;
     let favorites_width = Line::raw(favorites).width() as u16;
     let label_width = all_width + favorites_width + gap;
-    if body.height < 2 || body.width < label_width {
+    if body.height < MIN_CATEGORY_TAB_ROWS || body.width < label_width {
         return;
     }
 
@@ -619,8 +624,11 @@ fn draw_results(
     };
     let has_controls = !field.is_empty() || !hits.papers.feed.is_empty();
     let controls_gap = u16::from(has_controls && content.height > reserved_rows);
-    let scope_gap =
-        u16::from(!editing && scope_rows > 0 && content.height > reserved_rows + controls_gap);
+    let has_scope_heading = !editing && scope_rows > 0;
+    // The details pane starts at the scope heading, so this gap only costs the lists a row.
+    let scope_gap = u16::from(
+        has_scope_heading && (details_fit || content.height > reserved_rows + controls_gap),
+    );
     let scope_top = body.y + controls_gap;
     if let Some(scope) = scope {
         let scope_area = Rect {
@@ -632,7 +640,7 @@ fn draw_results(
         frame.render_widget(scope, scope_area);
     }
 
-    let heading_row = (details_fit && scope_rows > 0 && !editing).then_some(scope_top);
+    let heading_row = (details_fit && has_scope_heading).then_some(scope_top);
     let preview = if details_fit {
         PaperPreviewLayout::Details { heading_row }
     } else {
