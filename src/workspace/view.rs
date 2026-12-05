@@ -16,6 +16,7 @@ use super::{
     keybindings::Prefix,
     pane_navigation::{MIN_CHAT_HEIGHT, MIN_CHAT_WIDTH, MIN_PANE_WIDTH, clamp_split_size},
     paper_side,
+    text::trailing_excerpt,
 };
 
 const MULTIPANE_WIDTH: u16 = 100;
@@ -24,6 +25,8 @@ const SIDEBAR_WIDTH: u16 = 24;
 const CHAT_PERCENT: u16 = 38;
 const UPPER_PERCENT: u16 = 55;
 const STATUS_HEIGHT: u16 = 1;
+// Two borders, the Saved heading, and one row for the selected edition.
+const MIN_SAVED_HEIGHT_WITH_FEEDBACK: u16 = 4;
 
 #[derive(Default)]
 pub(super) struct WorkspaceLayout {
@@ -34,7 +37,13 @@ pub(super) struct WorkspaceLayout {
     browse_note_retry: Rect,
     saved_queue_feedback: Rect,
     saved_queue_open: Rect,
+    saved_project_feedback: Option<SavedProjectFeedback>,
     status: Rect,
+}
+
+struct SavedProjectFeedback {
+    area: Rect,
+    paragraph: Paragraph<'static>,
 }
 
 impl Workspace {
@@ -49,10 +58,13 @@ impl Workspace {
         {
             layout.reserve_browse_note_recovery();
         }
-        if area.width < MULTIPANE_WIDTH
-            && let Some((feedback, can_open)) = saved_queue_feedback(self)
-        {
-            layout.reserve_saved_queue_feedback(feedback, can_open);
+        if area.width < MULTIPANE_WIDTH {
+            if let Some((feedback, can_open)) = saved_queue_feedback(self) {
+                layout.reserve_saved_queue_feedback(feedback, can_open);
+            }
+            if let Some(feedback) = saved_project_feedback(self) {
+                layout.reserve_saved_project_feedback(feedback);
+            }
         }
 
         if self.browse.is_none()
@@ -231,6 +243,46 @@ impl WorkspaceLayout {
         }
     }
 
+    fn reserve_saved_project_feedback(&mut self, feedback: &str) {
+        let width = self.paper.width.saturating_sub(1);
+        let available_rows = usize::from(
+            self.paper
+                .height
+                .saturating_sub(MIN_SAVED_HEIGHT_WITH_FEEDBACK),
+        );
+        if width <= 1 || available_rows == 0 {
+            return;
+        }
+
+        // Leave one column for the omission marker if the full destination cannot fit.
+        let wrap_width = usize::from(width - 1);
+        let mut rows = textwrap::wrap(feedback, wrap_width);
+        let omitted = rows.len().saturating_sub(available_rows);
+        if omitted > 0 {
+            if available_rows == 1 {
+                let suffix = trailing_excerpt(feedback, wrap_width);
+                rows = vec![format!("…{suffix}").into()];
+            } else {
+                rows.drain(1..=omitted);
+                rows[0] = format!("{}…", rows[0]).into();
+                if available_rows == 2 {
+                    rows[1] = trailing_excerpt(feedback, wrap_width).into();
+                }
+            }
+        }
+
+        let height = rows.len() as u16;
+        let lines: Vec<_> = rows
+            .into_iter()
+            .map(|row| Line::raw(row.into_owned()))
+            .collect();
+        self.paper.height -= height;
+        self.saved_project_feedback = Some(SavedProjectFeedback {
+            area: Rect::new(self.paper.x + 1, self.paper.bottom(), width, height),
+            paragraph: Paragraph::new(lines).style(theme::muted().bg(theme::ELEVATED)),
+        });
+    }
+
     pub(super) fn pane(&self, focus: Focus) -> Rect {
         match focus {
             Focus::Navigation => self.tree,
@@ -299,6 +351,9 @@ pub(super) fn draw(frame: &mut Frame, workspace: &Workspace) {
         draw_right_pane(frame, &layout, workspace);
     }
     draw_saved_queue_feedback(frame, &layout, workspace);
+    if let Some(feedback) = &layout.saved_project_feedback {
+        frame.render_widget(&feedback.paragraph, feedback.area);
+    }
     draw_status_bar(frame, &layout, workspace);
 
     if workspace.focus.get() == Focus::Assistant
@@ -317,6 +372,9 @@ pub(super) fn draw(frame: &mut Frame, workspace: &Workspace) {
     if let Some(menu) = &workspace.actions {
         menu.draw(frame);
     }
+    workspace
+        .project_ui
+        .draw_dialog(frame, workspace.dashboard.saved());
     if let Some(dialog) = &workspace.confirmation {
         dialog.draw(frame);
     }
@@ -382,6 +440,9 @@ fn draw_paper(frame: &mut Frame, layout: &WorkspaceLayout, workspace: &Workspace
             .dashboard
             .queue
             .draw(frame, inner, &workspace.dashboard, focused);
+    } else if workspace.project_screen() {
+        workspace.dashboard.hide();
+        workspace.draw_project_screen(frame, inner);
     } else {
         workspace.dashboard.draw(
             frame,
@@ -728,6 +789,7 @@ fn status_message(
         if workspace.browse_can_go_back() && message.fits_action("Esc", "Back", width_with_help) {
             message.add_action(StatusCommand::Key(KeyCode::Esc), "Esc", "Back");
         }
+        append_project_feedback(workspace, width_with_help, &mut message);
         return message;
     }
 
@@ -823,9 +885,25 @@ fn status_message(
         message.show_error(error);
     } else if !retry && workspace.dashboard.pane_save_failed {
         message.show_error("Could not save pane sizes".into());
+    } else if layout.saved_project_feedback.is_none() {
+        append_project_feedback(workspace, width_with_help, &mut message);
     }
 
     message
+}
+
+fn append_project_feedback(workspace: &Workspace, width: usize, message: &mut StatusMessage) {
+    let Some(feedback) = workspace.project_ui.feedback() else {
+        return;
+    };
+    let remaining = width.saturating_sub(message.line.width() + 2);
+    if remaining > 0 {
+        message.separate();
+        message.line.push_span(Span::styled(
+            super::text::truncate(feedback, remaining),
+            theme::muted(),
+        ));
+    }
 }
 
 fn append_actions_control(
@@ -901,6 +979,17 @@ fn saved_queue_feedback(workspace: &Workspace) -> Option<(&str, bool)> {
     };
     let queue = &workspace.dashboard.queue;
     Some((queue.add_notice(&paper.id)?, queue.contains(&paper.id)))
+}
+
+fn saved_project_feedback(workspace: &Workspace) -> Option<&str> {
+    if workspace.overlay_open() {
+        return None;
+    }
+
+    let (_, Source::Saved) = workspace.action_target()? else {
+        return None;
+    };
+    workspace.project_ui.feedback()
 }
 
 fn draw_saved_queue_feedback(frame: &mut Frame, layout: &WorkspaceLayout, workspace: &Workspace) {

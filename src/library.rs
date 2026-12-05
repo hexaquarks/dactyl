@@ -186,12 +186,30 @@ impl Library {
 
     fn save_record(
         &self,
+        paper: Paper,
+        position: ReadingPosition,
+        mode: SaveMode,
+    ) -> io::Result<SaveOutcome> {
+        let _lock = self.lock_writes()?;
+        self.save_record_locked(paper, position, mode)
+    }
+
+    /// Use this when a research-state transaction already holds the library write lock.
+    pub(crate) fn ensure_saved_locked(
+        &self,
+        paper: Paper,
+        position: ReadingPosition,
+    ) -> io::Result<SaveOutcome> {
+        self.save_record_locked(paper, position, SaveMode::Ensure)
+    }
+
+    fn save_record_locked(
+        &self,
         mut paper: Paper,
         position: ReadingPosition,
         mode: SaveMode,
     ) -> io::Result<SaveOutcome> {
         let path = self.path(&paper.id)?;
-        let _lock = self.lock_writes()?;
         let existing = read_optional_record(&path)?;
         let created = existing.is_none();
 
@@ -296,17 +314,33 @@ impl Library {
     }
 
     pub(crate) fn lock_writes(&self) -> io::Result<fs::File> {
-        fs::create_dir_all(&self.directory)?;
-        let lock = fs::File::options()
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(self.directory.join(".lock"))?;
+        let lock = self.open_write_lock()?;
 
         // Atomic replacements keep readers safe. This lock also protects a writer's read and merge.
         lock.lock()?;
 
         Ok(lock)
+    }
+
+    pub(crate) fn try_lock_writes(&self) -> io::Result<fs::File> {
+        let lock = self.open_write_lock()?;
+        lock.try_lock().map_err(|error| match error {
+            fs::TryLockError::WouldBlock => {
+                io::Error::new(io::ErrorKind::WouldBlock, "Library is busy. Try again.")
+            }
+            fs::TryLockError::Error(error) => error,
+        })?;
+
+        Ok(lock)
+    }
+
+    fn open_write_lock(&self) -> io::Result<fs::File> {
+        fs::create_dir_all(&self.directory)?;
+        fs::File::options()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(self.directory.join(".lock"))
     }
 
     fn write_record(&self, path: &Path, record: &SavedPaper) -> io::Result<()> {

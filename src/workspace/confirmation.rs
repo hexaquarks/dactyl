@@ -6,6 +6,7 @@ use ratatui::{
     widgets::{Block, BorderType, Borders, Clear, Paragraph, Wrap},
 };
 
+use super::research::SavedMemberships;
 use crate::math::render_prose;
 use crate::paper::{Paper, PaperId};
 use crate::theme;
@@ -21,7 +22,7 @@ const CANCEL_LABEL: &str = "Cancel";
 
 pub(super) enum ConfirmedAction {
     Quit,
-    Remove(PaperId),
+    Remove(PaperId, SavedMemberships),
 }
 
 pub(super) struct Confirmation {
@@ -60,8 +61,10 @@ impl FormLayout {
             height,
         );
         let inner = area.inner(FORM_MARGIN);
+        let compact_footer = inner.height < FOOTER_HEIGHT + BODY_SPACING_ROWS + 1;
+        let footer = if compact_footer { 1 } else { FOOTER_HEIGHT };
         let body = Rect {
-            height: inner.height.saturating_sub(FOOTER_HEIGHT),
+            height: inner.height.saturating_sub(footer),
             ..inner
         };
 
@@ -79,7 +82,7 @@ impl FormLayout {
             Rect::new(submit_x, body.bottom(), action_width, button_height),
         ];
 
-        let help = if inner.height >= FOOTER_HEIGHT {
+        let help = if !compact_footer {
             Rect::new(inner.x, inner.bottom() - 1, inner.width, 1)
         } else {
             Rect::default()
@@ -105,12 +108,20 @@ impl Confirmation {
         }
     }
 
-    pub(super) fn remove(paper: &Paper) -> Self {
+    pub(super) fn remove(paper: &Paper, memberships: SavedMemberships) -> Self {
+        let finished = if memberships.finished {
+            "\nFinished status cleared"
+        } else {
+            ""
+        };
         Self {
-            action: ConfirmedAction::Remove(paper.id.clone()),
+            action: ConfirmedAction::Remove(paper.id.clone(), memberships),
             message: format!(
-                "{}  {}\n\nAny reading queue entry or Finished status for this edition will be cleared.\n\nThe PDF, notes, and chat are kept.",
+                "{}\nMemberships removed\n{} active, {} archived, {} queue{finished}\n\n{}\n\nThe PDF, notes, and chat are kept.",
                 paper.id,
+                memberships.projects.active,
+                memberships.projects.archived,
+                usize::from(memberships.queued),
                 render_prose(&paper.title)
             ),
             submit_focused: false,
@@ -125,7 +136,7 @@ impl Confirmation {
     fn labels(&self) -> (&'static str, &'static str) {
         match self.action {
             ConfirmedAction::Quit => (" Quit Dactyl? ", "Quit & discard"),
-            ConfirmedAction::Remove(_) => (" Remove from Library? ", "Remove"),
+            ConfirmedAction::Remove(..) => (" Remove from Library? ", "Remove"),
         }
     }
 

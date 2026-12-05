@@ -44,7 +44,7 @@ const COMPACT_HEIGHT: u16 = 3;
 const MIN_PREVIEW_BODY_HEIGHT: u16 = 2 * COMPACT_HEIGHT + 1;
 
 #[derive(Default)]
-pub(super) struct Browser {
+pub(in crate::workspace) struct Browser {
     rows: Vec<SearchRow>,
     indices: Vec<usize>,
     ids: Arc<[PaperId]>,
@@ -120,13 +120,25 @@ impl Browser {
     }
 
     pub(super) fn refresh(&mut self, saved: &SavedPapers) {
+        self.refresh_scoped(saved, None);
+    }
+
+    pub(in crate::workspace) fn refresh_project(
+        &mut self,
+        saved: &SavedPapers,
+        members: &[PaperId],
+    ) {
+        self.refresh_scoped(saved, Some(members));
+    }
+
+    fn refresh_scoped(&mut self, saved: &SavedPapers, members: Option<&[PaperId]>) {
         let mut seen = HashSet::new();
         let mut subjects = BTreeSet::new();
         self.rows.clear();
 
         for (index, entry) in saved.entries().iter().enumerate() {
             let paper = &entry.paper;
-            if seen.insert(&paper.id) {
+            if members.is_none_or(|scope| scope.contains(&paper.id)) && seen.insert(&paper.id) {
                 subjects.extend(categories(paper));
                 self.rows.push(SearchRow::new(index, paper));
             }
@@ -166,12 +178,12 @@ impl Browser {
         self.clear_hits();
     }
 
-    pub(super) fn selected<'a>(&self, saved: &'a SavedPapers) -> Option<&'a Paper> {
+    pub(in crate::workspace) fn selected<'a>(&self, saved: &'a SavedPapers) -> Option<&'a Paper> {
         let index = *self.indices.get(self.selected)?;
         Some(&saved.entries()[index].paper)
     }
 
-    pub(super) fn handle_key(&mut self, key: KeyCode) {
+    pub(in crate::workspace) fn handle_key(&mut self, key: KeyCode) {
         self.selected = move_list_selection(
             key,
             self.selected,
@@ -180,7 +192,7 @@ impl Browser {
         );
     }
 
-    pub(super) fn select_at(&mut self, point: Position) {
+    pub(in crate::workspace) fn select_at(&mut self, point: Position) {
         for &(area, index) in self.hits.get_mut().iter() {
             if area.contains(point) {
                 self.selected = index;
@@ -193,7 +205,7 @@ impl Browser {
         self.scroll.get_mut().cancel_drag();
     }
 
-    pub(super) fn scroll_mouse(&mut self, mouse: MouseEvent) -> bool {
+    pub(in crate::workspace) fn scroll_mouse(&mut self, mouse: MouseEvent) -> bool {
         match self.scroll.get_mut().mouse(mouse) {
             Some(Scroll::To(window)) => self.selected = clamp_selection(self.selected, &window),
             Some(Scroll::Consumed) => {}
@@ -203,14 +215,14 @@ impl Browser {
         true
     }
 
-    pub(super) fn clear_hits(&self) {
+    pub(in crate::workspace) fn clear_hits(&self) {
         self.hits.borrow_mut().clear();
         let mut scroll = self.scroll.borrow_mut();
         scroll.clear_geometry();
         scroll.cancel_drag();
     }
 
-    pub(super) fn draw(
+    pub(in crate::workspace) fn draw(
         &self,
         frame: &mut Frame,
         area: Rect,

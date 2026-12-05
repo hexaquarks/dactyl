@@ -7,10 +7,12 @@ use crate::conversation_storage::{CompletedTurn, ConversationStorage};
 use crate::library::{Library, ReadingPosition, SaveOutcome, SavedPaper, SavedPapers};
 use crate::paper::{Paper, PaperId};
 use crate::pdf::PdfCache;
+use crate::projects::{ProjectCommand, Projects};
 
 use super::pane_sizes::{PaneSizeSave, PaneSizes};
+use super::projects::ProjectWrite;
 use super::queue_worker::{QueueJob, QueuePdfChecks, QueueReply};
-use super::research::ResearchStore;
+use super::research::{ResearchStore, SavedMemberships};
 
 pub(super) struct LibraryWorker {
     pub(super) pane_save: PaneSizeSave,
@@ -21,13 +23,15 @@ pub(super) struct LibraryWorker {
 
 pub(super) enum Request {
     Load,
+    LoadProjects,
+    WriteProject(ProjectWrite),
     Save {
         paper: Paper,
         /// None creates membership while preserving an existing position.
         position: Option<ReadingPosition>,
     },
     EnsureSavedAt(Paper, ReadingPosition),
-    Remove(PaperId),
+    Remove(PaperId, SavedMemberships),
     CheckCachedPdf(PaperId, PathBuf),
     UpdatePosition(PaperId, ReadingPosition),
     AdvancePosition(SavedPaper, ReadingPosition),
@@ -40,6 +44,7 @@ pub(super) enum Request {
 
 pub(super) enum Reply {
     Loaded(io::Result<SavedPapers>),
+    Project(ProjectReply),
     PaneSizesSaved(io::Result<()>),
     Saved(PaperId, io::Result<SaveOutcome>),
     CachedPdfChecked(PaperId, bool),
@@ -51,6 +56,16 @@ pub(super) enum Reply {
     PositionAdvanced(PaperId, SavedPaper),
     ChatLoaded(PaperId, io::Result<Vec<CompletedTurn>>),
     ChatCheckpointed(PaperId, io::Result<usize>),
+}
+
+pub(super) enum ProjectReply {
+    Loaded(io::Result<Projects>),
+    Written(Result<(Projects, String), ProjectWriteFailure>),
+}
+
+pub(super) struct ProjectWriteFailure {
+    pub(super) error: io::Error,
+    pub(super) saved_source: bool,
 }
 
 impl LibraryWorker {
@@ -109,6 +124,11 @@ fn run(
     for request in requests {
         let reply = match request {
             Request::Load => Reply::Loaded(library.load()),
+            Request::LoadProjects => Reply::Project(ProjectReply::Loaded(research.load_projects())),
+            Request::WriteProject(write) => {
+                let result = apply_project(write, &research, &replies);
+                Reply::Project(ProjectReply::Written(result))
+            }
             Request::Save { paper, position } => {
                 let id = paper.id.clone();
                 let result = match position {
@@ -122,19 +142,20 @@ fn run(
                 let id = paper.id.clone();
                 Reply::Saved(id, library.ensure_saved_at(paper, initial_position))
             }
-            Request::Remove(id) => {
-                let reply = match research.unlink_saved(&id) {
+            Request::Remove(id, expected) => {
+                let reply = match research.unlink_saved_if_current(&id, expected) {
                     Ok(_) => Reply::Removed(id),
                     Err(error) => Reply::RemovalFailed(id, error, library.load()),
                 };
                 let _ = replies.send(reply);
-                queue_reply(
+                let _ = replies.send(queue_reply(
                     QueueJob::Refresh,
                     &library,
                     &research,
                     &cache,
                     &mut queue_pdf_checks,
-                )
+                ));
+                Reply::Project(ProjectReply::Loaded(research.load_projects()))
             }
             Request::Queue(job) => {
                 queue_reply(job, &library, &research, &cache, &mut queue_pdf_checks)
@@ -188,6 +209,47 @@ fn queue_reply(
     checks: &mut QueuePdfChecks,
 ) -> Reply {
     Reply::Queue(Box::new(job.run(library, research, cache, checks)))
+}
+
+fn apply_project(
+    write: ProjectWrite,
+    research: &ResearchStore,
+    replies: &Sender<Reply>,
+) -> Result<(Projects, String), ProjectWriteFailure> {
+    let action = match &write.command {
+        ProjectCommand::Create { papers, .. } if papers.is_empty() => "Created",
+        ProjectCommand::Create { .. } | ProjectCommand::Add { .. } => "Added to",
+        ProjectCommand::Rename { .. } => "Renamed to",
+        ProjectCommand::Archive(_) => "Archived",
+        ProjectCommand::Restore(_) => "Restored",
+        ProjectCommand::Remove { .. } => "Removed from",
+    };
+    let source = write
+        .ensure_saved
+        .map(|source| (source.paper, source.position));
+    let mut source_outcome = None;
+    let result = research.try_apply_project_with_source(write.command, source, |saved| {
+        source_outcome = Some(saved);
+    });
+
+    // A successful library save survives a failed project write.
+    let saved_source = source_outcome.is_some();
+    if let Some(saved) = source_outcome {
+        let _ = replies.send(Reply::Saved(saved.record.paper.id.clone(), Ok(saved)));
+    }
+
+    let update = result.map_err(|error| ProjectWriteFailure {
+        error,
+        saved_source,
+    })?;
+    let name = update
+        .projects
+        .get(update.id)
+        .expect("updated project")
+        .name();
+    let message = format!("{action} {name}");
+
+    Ok((update.projects, message))
 }
 
 fn checkpoint_chat(
@@ -289,6 +351,43 @@ mod tests {
         assert_eq!(retried.position, resume);
         assert_eq!(other_client.load().unwrap().entries(), &[retried]);
         assert_eq!(fs::read(note_path).unwrap(), persisted_note);
+    }
+
+    #[test]
+    fn stale_unsaved_create_failure_does_not_save_the_source_edition() {
+        let profile = tempfile::tempdir().unwrap();
+        let library_path = profile.path().join("library");
+        let store = ResearchStore::new(library_path.clone());
+        let paper = fixture_paper();
+        let id = paper.id.clone();
+        store
+            .apply_project(ProjectCommand::Create {
+                name: "Agent evaluations".into(),
+                papers: Vec::new(),
+            })
+            .unwrap();
+
+        let worker = start_worker(&library_path);
+        worker
+            .requests
+            .send(Request::WriteProject(ProjectWrite {
+                command: ProjectCommand::Create {
+                    name: "Agent evaluations".into(),
+                    papers: vec![id.clone()],
+                },
+                ensure_saved: Some(Box::new(super::super::projects::ProjectSourceSave {
+                    paper,
+                    position: ReadingPosition::default(),
+                })),
+            }))
+            .unwrap();
+
+        let reply = worker.replies.recv_timeout(REPLY_TIMEOUT).unwrap();
+        assert!(matches!(
+            reply,
+            Reply::Project(ProjectReply::Written(Err(_)))
+        ));
+        assert!(!Library::new(library_path).is_saved(&id).unwrap());
     }
 
     fn start_worker(path: &Path) -> LibraryWorker {

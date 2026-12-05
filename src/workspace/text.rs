@@ -1,4 +1,5 @@
 use ratatui::{style::Style, text::Span};
+use unicode_segmentation::UnicodeSegmentation;
 
 pub(super) fn wrapped_excerpt<'a>(
     text: &str,
@@ -31,6 +32,31 @@ pub(super) fn truncate(text: &str, width: usize) -> String {
     with_ellipsis(text, width)
 }
 
+pub(super) fn trailing_excerpt(text: &str, width: usize) -> &str {
+    let text = text.trim_end();
+    let mut start = text.len();
+    let mut remaining = width;
+    for (index, grapheme) in text.grapheme_indices(true).rev() {
+        let columns = Span::raw(grapheme).width();
+        let Some(next) = remaining.checked_sub(columns) else {
+            break;
+        };
+
+        start = index;
+        remaining = next;
+    }
+
+    let suffix = &text[start..];
+    if start == 0 || text[..start].ends_with(char::is_whitespace) {
+        return suffix.trim_start();
+    }
+
+    // Prefer whole words. If the last word cannot fit, keep its complete graphemes.
+    suffix
+        .split_once(char::is_whitespace)
+        .map_or(suffix, |(_, words)| words.trim_start())
+}
+
 fn with_ellipsis(text: &str, width: usize) -> String {
     if width == 0 {
         return String::new();
@@ -53,11 +79,21 @@ fn with_ellipsis(text: &str, width: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{truncate, wrapped_excerpt};
+    use super::{trailing_excerpt, truncate, wrapped_excerpt};
 
     #[test]
     fn excerpts_use_the_last_available_column_for_the_ellipsis() {
         assert_eq!(wrapped_excerpt("abcdefghijk", 6, 1), ["abcde…"]);
         assert_eq!(truncate("銀河研究", 5), "銀河…");
+    }
+
+    #[test]
+    fn trailing_excerpts_keep_whole_words_and_respect_terminal_columns() {
+        assert_eq!(
+            trailing_excerpt("evidence for North cohort", 16),
+            "for North cohort"
+        );
+        assert_eq!(trailing_excerpt("budget e\u{0301}x", 2), "e\u{0301}x");
+        assert_eq!(trailing_excerpt("budget 銀河研究", 5), "研究");
     }
 }

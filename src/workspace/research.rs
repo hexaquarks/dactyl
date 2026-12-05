@@ -7,8 +7,9 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tempfile::NamedTempFile;
 
-use crate::library::{Library, SavedPaper};
-use crate::paper::PaperId;
+use crate::library::{Library, ReadingPosition, SaveOutcome, SavedPaper};
+use crate::paper::{Paper, PaperId};
+use crate::projects::{ProjectCommand, ProjectId, ProjectMemberships, Projects};
 
 pub use queue::{
     MoveDirection, QueueCommand, QueueOutcome, QueueUndo, QueuedPaper, ReadingQueue, StartedPaper,
@@ -28,9 +29,36 @@ pub struct QueueUpdate {
     pub outcome: QueueOutcome,
 }
 
+#[derive(Debug)]
+pub struct ProjectUpdate {
+    pub id: ProjectId,
+    pub projects: Projects,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SavedMemberships {
+    pub projects: ProjectMemberships,
+    pub queued: bool,
+    pub finished: bool,
+}
+
+impl SavedMemberships {
+    pub(super) fn count(id: &PaperId, projects: &Projects, queue: &ReadingQueue) -> Self {
+        let queued = queue.reading().iter().any(|entry| entry.id == *id)
+            || queue.up_next().iter().any(|entry| entry.id == *id);
+        Self {
+            projects: projects.memberships(id),
+            queued,
+            finished: queue.is_finished(id),
+        }
+    }
+}
+
 #[derive(Default, Deserialize, Serialize)]
 struct ResearchState {
     queue: ReadingQueue,
+    #[serde(default)]
+    projects: Projects,
 }
 
 impl ResearchStore {
@@ -91,9 +119,96 @@ impl ResearchStore {
         })
     }
 
+    pub fn load_projects(&self) -> io::Result<Projects> {
+        if !self.directory.try_exists()? {
+            return Ok(Projects::default());
+        }
+
+        let _lock = self.library.lock_writes()?;
+
+        Ok(self.read_and_recover()?.projects)
+    }
+
+    pub fn apply_project(&self, command: ProjectCommand) -> io::Result<ProjectUpdate> {
+        let _lock = self.library.lock_writes()?;
+
+        self.apply_project_locked(command, None, |_| {})
+    }
+
+    pub(super) fn try_apply_project_with_source(
+        &self,
+        command: ProjectCommand,
+        source: Option<(Paper, ReadingPosition)>,
+        on_saved: impl FnOnce(SaveOutcome),
+    ) -> io::Result<ProjectUpdate> {
+        // A busy library leaves the form available for an explicit retry.
+        let _lock = self.library.try_lock_writes()?;
+
+        self.apply_project_locked(command, source, on_saved)
+    }
+
+    fn apply_project_locked(
+        &self,
+        command: ProjectCommand,
+        source: Option<(Paper, ReadingPosition)>,
+        on_saved: impl FnOnce(SaveOutcome),
+    ) -> io::Result<ProjectUpdate> {
+        let mut state = self.read_and_recover()?;
+        let source_id = source.as_ref().map(|(paper, _)| &paper.id);
+        if source_id.is_some_and(|id| !command.saved_editions().contains(id)) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Source edition is not selected",
+            ));
+        }
+        for id in command.saved_editions() {
+            if Some(id) != source_id && !self.library.is_saved(id)? {
+                return Err(io::Error::new(
+                    io::ErrorKind::NotFound,
+                    format!("{id} is no longer saved. Refresh and select an edition."),
+                ));
+            }
+        }
+
+        // Validate against the latest project state before saving unsaved source metadata.
+        let id = state.projects.apply(command).map_err(io::Error::other)?;
+        if let Some((paper, position)) = source {
+            on_saved(self.library.ensure_saved_locked(paper, position)?);
+        }
+        self.write_state(&state)?;
+
+        Ok(ProjectUpdate {
+            id,
+            projects: state.projects,
+        })
+    }
+
     pub fn unlink_saved(&self, id: &PaperId) -> io::Result<ReadingQueue> {
+        self.unlink_saved_with_counts(id, None)
+    }
+
+    pub fn unlink_saved_if_current(
+        &self,
+        id: &PaperId,
+        expected: SavedMemberships,
+    ) -> io::Result<ReadingQueue> {
+        self.unlink_saved_with_counts(id, Some(expected))
+    }
+
+    fn unlink_saved_with_counts(
+        &self,
+        id: &PaperId,
+        expected: Option<SavedMemberships>,
+    ) -> io::Result<ReadingQueue> {
         let _lock = self.library.lock_writes()?;
         let mut state = self.read_and_recover()?;
+        if let Some(expected) = expected
+            && expected != SavedMemberships::count(id, &state.projects, &state.queue)
+        {
+            return Err(io::Error::other(
+                "Memberships changed. Review removal again.",
+            ));
+        }
 
         fs::create_dir_all(&self.directory)?;
         let journal = self.directory.join(UNLINK_JOURNAL);
@@ -116,7 +231,12 @@ impl ResearchStore {
 
     // Hold the library lock through recovery, membership checks and replacement.
     fn read_and_recover(&self) -> io::Result<ResearchState> {
-        let mut state = read_optional_json(&self.directory.join(STATE_FILE))?.unwrap_or_default();
+        let mut state: ResearchState =
+            read_optional_json(&self.directory.join(STATE_FILE))?.unwrap_or_default();
+        state
+            .projects
+            .validate()
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
         let pending: Option<SavedPaper> = read_optional_json(&self.directory.join(UNLINK_JOURNAL))?;
 
         if let Some(record) = pending {
@@ -134,7 +254,9 @@ impl ResearchStore {
         id: &PaperId,
         library_record_removed: bool,
     ) -> io::Result<()> {
-        if state.queue.unlink(id, library_record_removed) {
+        let queue_changed = state.queue.unlink(id, library_record_removed);
+        let projects_changed = state.projects.remove_saved_edition(id);
+        if queue_changed || projects_changed {
             self.write_state(state)?;
         }
 

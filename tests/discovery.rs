@@ -2497,7 +2497,10 @@ fn switching_to_following_and_back_restores_the_active_browse_search() {
         type_text(&mut workspace, " draft");
         prefix(&mut workspace, 'r');
         render(&workspace, width, height);
-        press(&mut workspace, KeyCode::End);
+        press(&mut workspace, KeyCode::Home);
+        for _ in 0..3 {
+            press(&mut workspace, KeyCode::Down);
+        }
         press(&mut workspace, KeyCode::Enter);
         press(&mut workspace, KeyCode::Down);
         press(&mut workspace, KeyCode::Enter);
@@ -2561,7 +2564,10 @@ fn switching_between_browse_saved_and_following_preserves_the_general_result() {
 
         prefix(&mut workspace, 'r');
         render(&workspace, width, height);
-        press(&mut workspace, KeyCode::End);
+        press(&mut workspace, KeyCode::Home);
+        for _ in 0..3 {
+            press(&mut workspace, KeyCode::Down);
+        }
         press(&mut workspace, KeyCode::Enter);
         press(&mut workspace, KeyCode::Down);
         press(&mut workspace, KeyCode::Enter);
@@ -2606,7 +2612,11 @@ fn switching_between_browse_saved_and_following_preserves_the_general_result() {
 
         prefix(&mut workspace, 'r');
         render(&workspace, width, height);
-        press(&mut workspace, KeyCode::End);
+        press(&mut workspace, KeyCode::Home);
+        for _ in 0..3 {
+            press(&mut workspace, KeyCode::Down);
+        }
+        press(&mut workspace, KeyCode::Down);
         press(&mut workspace, KeyCode::Enter);
         let reopened = workspace.take_discovery_update().unwrap();
         assert_eq!(parameter(&reopened, "search_query"), "cat:astro-ph.GA");
