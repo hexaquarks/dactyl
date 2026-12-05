@@ -370,7 +370,7 @@ impl Workspace {
         }
         let assistant_changed = self.poll_assistant();
         let notes_changed = self.notes.poll(now);
-        let notebook_changed = self.notebook.poll();
+        let notebook_changed = self.notebook.poll(now);
         self.ensure_noted_paper();
         let thinking_changed = self.assistant.advance_thinking(now) && self.chat_feedback_visible();
         let findings_changed = self.discovery.poll_findings(now);

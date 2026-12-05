@@ -3,12 +3,14 @@ use std::io;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
+use std::time::Instant;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::{
     Frame,
     layout::{Position, Rect},
     text::Line,
+    widgets::{Paragraph, Wrap},
 };
 use ratatui_textarea::{CursorMove, TextArea};
 use uuid::Uuid;
@@ -22,7 +24,9 @@ use super::{
     notebook_capture::{Capture, Target},
     notebook_sources::{self, SourceLink},
     notebook_store as store,
-    notes::{Preview, clipboard_markdown, draw_editor, editor_widget},
+    notes::{
+        AUTOSAVE_DELAY, Preview, clipboard_markdown, draw_editor, editor_widget, feedback_rows,
+    },
     research::ResearchStore,
     text::truncate,
     view::below_header,
@@ -32,7 +36,7 @@ use super::{
 pub(super) struct Notebook {
     library: Option<PathBuf>,
     document: Option<Document>,
-    job: Option<Receiver<Outcome>>,
+    job: Option<Job>,
     visible: bool,
     pub(super) capture: Option<Capture>,
     pub(super) appended: Option<Target>,
@@ -51,6 +55,7 @@ pub(super) struct Document {
     feedback: Option<String>,
     failed: bool,
     recovered: bool,
+    autosave_at: Option<Instant>,
     preview: RefCell<Preview>,
     sources: Option<Sources>,
 }
@@ -75,6 +80,24 @@ enum Control {
     Preview,
     Save,
     Recover,
+}
+
+struct Job {
+    receiver: Receiver<Outcome>,
+    kind: JobKind,
+}
+
+enum JobKind {
+    Load,
+    Blocking,
+    Autosave { next: Option<SaveIntent> },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SaveIntent {
+    Autosave,
+    Save,
+    Exit,
 }
 
 enum Outcome {
@@ -138,9 +161,7 @@ impl Notebook {
             doc.target = target;
             doc.sources = None;
             if !self.visible && doc.edit.is_none() && self.job.is_none() {
-                doc.loaded = false;
-                let path = doc.path.clone();
-                self.load(path);
+                self.load();
             }
             self.visible = true;
             return true;
@@ -152,7 +173,7 @@ impl Notebook {
 
         let path = store::path(library, target.id);
         self.document = Some(Document {
-            path: path.clone(),
+            path,
             target,
             baseline: None,
             edit: None,
@@ -163,19 +184,34 @@ impl Notebook {
             feedback: None,
             failed: false,
             recovered: false,
+            autosave_at: None,
             preview: RefCell::new(Preview::with_links(|link| {
                 SourceLink::parse_destination(link).is_some()
             })),
             sources: None,
         });
         self.visible = true;
-        self.load(path);
+        self.load();
 
         true
     }
 
-    fn load(&mut self, path: PathBuf) {
-        self.start(move || Outcome::Loaded(store::load(&path)));
+    fn load(&mut self) {
+        let doc = self
+            .document
+            .as_mut()
+            .expect("only an open notebook can load");
+        debug_assert!(doc.edit.is_none());
+        doc.loaded = false;
+        doc.feedback = None;
+        let path = doc.path.clone();
+        self.start(JobKind::Load, move || Outcome::Loaded(store::load(&path)));
+    }
+
+    fn editor_blocked(&self) -> bool {
+        self.job
+            .as_ref()
+            .is_some_and(|job| !matches!(job.kind, JobKind::Autosave { .. }))
     }
 
     pub(super) fn suspend(&mut self) -> Document {
@@ -186,17 +222,15 @@ impl Notebook {
             .expect("the notebook opened the source")
     }
 
-    pub(super) fn resume(&mut self, mut document: Document) {
+    pub(super) fn resume(&mut self, document: Document) {
         // The source reader may have appended a finding while this notebook was suspended.
-        document.loaded = false;
-        let path = document.path.clone();
         self.document = Some(document);
         self.visible = true;
-        self.load(path);
+        self.load();
     }
 
     pub(super) fn keyboard(&mut self, key: KeyEvent) -> Navigation {
-        if self.job.is_some() && self.document.as_ref().is_some_and(|doc| doc.edit.is_some()) {
+        if self.editor_blocked() && self.document.as_ref().is_some_and(|doc| doc.edit.is_some()) {
             return Navigation::Stay;
         }
 
@@ -206,10 +240,9 @@ impl Notebook {
 
         if key.modifiers == KeyModifiers::CONTROL && key.code == KeyCode::Char('s') {
             if doc.loaded {
-                self.save(false);
+                self.save(SaveIntent::Save);
             } else if self.job.is_none() {
-                let path = doc.path.clone();
-                self.load(path);
+                self.load();
             }
 
             return Navigation::Stay;
@@ -219,7 +252,7 @@ impl Notebook {
         }
         if key.code == KeyCode::Esc && key.modifiers == KeyModifiers::NONE {
             if doc.edit.is_some() {
-                self.save(true);
+                self.save(SaveIntent::Exit);
                 return Navigation::Stay;
             }
             if !doc.loaded && self.capture.is_none() {
@@ -253,7 +286,7 @@ impl Notebook {
             } else if doc.edit_preview {
                 doc.preview.get_mut().handle_key(key);
             } else if doc.typing && editor.get_mut().input(key) {
-                doc.recovered = false;
+                doc.record_edit();
             }
 
             return Navigation::Stay;
@@ -267,8 +300,7 @@ impl Notebook {
             KeyCode::Enter if doc.loaded && doc.is_empty() => doc.begin_edit(),
             KeyCode::Char('g') if doc.loaded => doc.open_sources(),
             KeyCode::Char('r') if !doc.loaded && self.job.is_none() => {
-                let path = doc.path.clone();
-                self.load(path);
+                self.load();
             }
             _ => doc.preview.get_mut().handle_key(key),
         }
@@ -280,7 +312,7 @@ impl Notebook {
         if let Some(capture) = &mut self.capture {
             return capture.paste(text);
         }
-        if self.job.is_some() || !self.visible {
+        if self.editor_blocked() || !self.visible {
             return false;
         }
 
@@ -295,7 +327,7 @@ impl Notebook {
             return false;
         };
         if editor.get_mut().insert_str(clipboard_markdown(text)) {
-            doc.recovered = false;
+            doc.record_edit();
             return true;
         }
 
@@ -313,7 +345,7 @@ impl Notebook {
     }
 
     pub(super) fn toggle_preview(&mut self) {
-        if self.job.is_some() {
+        if self.editor_blocked() {
             return;
         }
         if let Some(doc) = self.document.as_mut().filter(|doc| doc.edit.is_some()) {
@@ -337,7 +369,9 @@ impl Notebook {
         let path = doc.path.clone();
         let text = doc.text();
 
-        self.start(move || Outcome::Recovered(store::recover(&path, &text)));
+        self.start(JobKind::Blocking, move || {
+            Outcome::Recovered(store::recover(&path, &text))
+        });
     }
 
     pub(super) fn ready_to_leave(&mut self) -> bool {
@@ -346,7 +380,7 @@ impl Notebook {
         }
         if self.document.as_ref().is_some_and(Document::dirty) {
             self.visible = true;
-            self.save(true);
+            self.save(SaveIntent::Exit);
             return false;
         }
 
@@ -363,10 +397,11 @@ impl Notebook {
     }
 
     pub(super) fn finish(&mut self) -> io::Result<()> {
-        if let Some(receiver) = &self.job {
-            let outcome = receiver.recv().map_err(io::Error::other)?;
-            self.job = None;
-            self.apply(outcome);
+        if let Some(job) = self.job.take() {
+            if matches!(job.kind, JobKind::Load) {
+                return Ok(());
+            }
+            self.apply(job.receiver.recv().map_err(io::Error::other)?);
         }
         let Some(doc) = self.document.as_ref().filter(|doc| doc.dirty()) else {
             return Ok(());
@@ -384,28 +419,44 @@ impl Notebook {
         Ok(())
     }
 
-    fn save(&mut self, exit: bool) {
-        if self.job.is_some() {
+    fn save(&mut self, intent: SaveIntent) {
+        if let Some(job) = &mut self.job {
+            // Apply explicit saves or Back to the latest draft after the autosave snapshot lands.
+            if let JobKind::Autosave { next } = &mut job.kind
+                && *next != Some(SaveIntent::Exit)
+                && intent != SaveIntent::Autosave
+            {
+                *next = Some(intent);
+            }
             return;
         }
         let Some(doc) = self.document.as_mut().filter(|doc| doc.edit.is_some()) else {
             return;
         };
+        let exit = intent == SaveIntent::Exit;
+        doc.autosave_at = None;
         if exit && doc.recovered {
             doc.finish_edit();
-            let path = doc.path.clone();
-            self.load(path);
+            self.load();
             return;
         }
-        if exit && !doc.dirty() {
-            doc.finish_edit();
+        if intent != SaveIntent::Save && !doc.dirty() {
+            if exit {
+                doc.finish_edit();
+            }
             return;
         }
+
         let baseline = doc.baseline.clone();
         let text = doc.text();
         let path = doc.path.clone();
+        let kind = if intent == SaveIntent::Autosave {
+            JobKind::Autosave { next: None }
+        } else {
+            JobKind::Blocking
+        };
 
-        self.start(move || {
+        self.start(kind, move || {
             let result = store::save(&path, baseline.as_deref(), &text);
             Outcome::Saved { text, exit, result }
         });
@@ -428,7 +479,7 @@ impl Notebook {
             .filter(|doc| doc.target.id == target.id && doc.dirty())
             .map(|doc| (doc.text(), doc.baseline.clone()));
 
-        self.start(move || {
+        self.start(JobKind::Blocking, move || {
             // Hold the shared project lock through the notebook write so Archive cannot race it.
             let result = research.write_for_active_project(target.id, || {
                 let Some((text, baseline)) = &draft else {
@@ -452,7 +503,7 @@ impl Notebook {
         });
     }
 
-    fn start(&mut self, run: impl FnOnce() -> Outcome + Send + 'static) {
+    fn start(&mut self, kind: JobKind, run: impl FnOnce() -> Outcome + Send + 'static) {
         let (sender, receiver) = mpsc::channel();
         let worker = thread::Builder::new()
             .name("project-notebook".into())
@@ -461,16 +512,25 @@ impl Notebook {
             });
 
         match worker {
-            Ok(_) => self.job = Some(receiver),
+            Ok(_) => self.job = Some(Job { receiver, kind }),
             Err(error) => self.report_worker_error(error.to_string()),
         }
     }
 
-    pub(super) fn poll(&mut self) -> bool {
+    pub(super) fn poll(&mut self, now: Instant) -> bool {
         let Some(job) = &self.job else {
+            if self
+                .document
+                .as_ref()
+                .and_then(|doc| doc.autosave_at)
+                .is_some_and(|deadline| now >= deadline)
+            {
+                self.save(SaveIntent::Autosave);
+                return true;
+            }
             return false;
         };
-        let outcome = match job.try_recv() {
+        let outcome = match job.receiver.try_recv() {
             Ok(outcome) => outcome,
             Err(TryRecvError::Empty) => return false,
             Err(TryRecvError::Disconnected) => {
@@ -480,8 +540,12 @@ impl Notebook {
             }
         };
 
-        self.job = None;
+        let job = self.job.take().expect("the worker reported an outcome");
+        let saved = matches!(outcome, Outcome::Saved { result: Ok(()), .. });
         self.apply(outcome);
+        if saved && let JobKind::Autosave { next: Some(intent) } = job.kind {
+            self.save(intent);
+        }
         true
     }
 
@@ -546,6 +610,7 @@ impl Notebook {
             doc.failed = false;
             doc.recovered = false;
             doc.feedback = None;
+            doc.autosave_at = None;
             doc.sync_preview();
         }
 
@@ -593,10 +658,10 @@ impl Notebook {
             return;
         }
 
-        let buttons = doc.buttons(self.job.is_some());
+        let buttons = doc.buttons(self.editor_blocked());
         let footer = Rect::new(body.x, body.bottom() - 1, body.width, 1);
         body.height -= 1;
-        let selected = (doc.edit.is_some() && !doc.typing && self.job.is_none())
+        let selected = (doc.edit.is_some() && !doc.typing && !self.editor_blocked())
             .then_some(doc.selected_control);
         draw_controls(frame, footer, &buttons, &mut controls, selected);
 
@@ -608,11 +673,19 @@ impl Notebook {
             } else {
                 theme::text()
             };
+            let reserved = u16::from(doc.loaded);
+            let rows = feedback_rows(message, body.width).min(body.height.saturating_sub(reserved));
+            let text = Paragraph::new(message.as_str())
+                .style(style)
+                .wrap(Wrap { trim: true });
             frame.render_widget(
-                Line::styled(truncate(message, body.width.into()), style),
-                Rect { height: 1, ..body },
+                text,
+                Rect {
+                    height: rows,
+                    ..body
+                },
             );
-            body = below_header(body, 1);
+            body = below_header(body, rows);
         }
         if !doc.loaded || body.is_empty() {
             return;
@@ -706,7 +779,7 @@ impl Notebook {
         match control {
             Control::Key(key) => return self.keyboard(key.into()),
             Control::Preview => self.toggle_preview(),
-            Control::Save => self.save(false),
+            Control::Save => self.save(SaveIntent::Save),
             Control::Recover => self.recover(),
         }
 
@@ -740,10 +813,19 @@ impl Document {
         self.recovered = false;
     }
 
+    fn record_edit(&mut self) {
+        if self.recovered {
+            self.feedback = None;
+            self.recovered = false;
+        }
+        self.autosave_at = Some(Instant::now() + AUTOSAVE_DELAY);
+    }
+
     fn finish_edit(&mut self) {
         self.edit = None;
         self.edit_preview = false;
         self.typing = false;
+        self.autosave_at = None;
         self.sync_preview();
     }
 
@@ -854,6 +936,7 @@ impl Document {
     fn fail(&mut self, message: String) {
         self.feedback = Some(message);
         self.failed = true;
+        self.autosave_at = None;
         if self.edit.is_some() {
             self.edit_preview = false;
             self.typing = true;
@@ -887,9 +970,22 @@ impl Document {
                 result: Err(error), ..
             } => self.fail(format!("Could not save. {error}")),
             Outcome::Recovered(Ok(path)) => {
-                self.feedback = Some(format!("Draft kept at {}", path.display()));
+                let file = path.file_name().expect("recovery copy has a filename");
+                let location = if path.parent() == self.path.parent() {
+                    "Beside notebook.md".into()
+                } else {
+                    format!(
+                        "In {}",
+                        path.parent()
+                            .expect("recovery copy has a directory")
+                            .display()
+                    )
+                };
+
+                self.feedback = Some(format!("Draft kept as {}\n{location}", file.display()));
                 self.failed = false;
                 self.recovered = true;
+                self.autosave_at = None;
             }
             Outcome::Recovered(Err(error)) => {
                 self.fail(format!("Could not keep a recovery copy. {error}"))
@@ -1038,5 +1134,58 @@ fn draw_controls(
         frame.render_widget(line, bounds);
         hits.push((bounds, code));
         column += width.saturating_add(2);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{fs, time::Duration};
+
+    use tempfile::TempDir;
+
+    use crate::projects::{ProjectCommand, Projects};
+
+    use super::*;
+
+    #[test]
+    fn typing_and_escape_during_autosave_commit_the_newest_draft() {
+        let library = TempDir::new().unwrap();
+        let project = Projects::default()
+            .apply(ProjectCommand::Create {
+                name: "Notebook fixture".into(),
+                papers: Vec::new(),
+            })
+            .unwrap();
+        let path = store::path(library.path(), project);
+        let mut notebook = Notebook::in_profile(library.path().to_path_buf());
+        assert!(notebook.open(Target {
+            id: project,
+            name: "Notebook fixture".into()
+        }));
+        finish_job(&mut notebook);
+        notebook.keyboard(KeyCode::Char('e').into());
+        assert!(notebook.paste("First draft."));
+
+        let deadline = notebook.document.as_ref().unwrap().autosave_at.unwrap();
+        assert!(!notebook.poll(deadline - Duration::from_nanos(1)));
+        assert!(notebook.poll(deadline));
+        assert!(notebook.paste(" New text during autosave."));
+        notebook.keyboard(KeyCode::Esc.into());
+        finish_job(&mut notebook);
+
+        assert!(!notebook.is_editing());
+        assert_eq!(
+            fs::read_to_string(path).unwrap(),
+            "First draft. New text during autosave."
+        );
+    }
+
+    fn finish_job(notebook: &mut Notebook) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while notebook.job.is_some() {
+            assert!(Instant::now() < deadline, "notebook worker did not finish");
+            notebook.poll(Instant::now());
+            thread::sleep(Duration::from_millis(5));
+        }
     }
 }

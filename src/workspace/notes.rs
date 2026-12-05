@@ -21,7 +21,7 @@ use crate::theme;
 
 use super::view::{below_header, draw_empty_state};
 
-const AUTOSAVE_DELAY: Duration = Duration::from_millis(350);
+pub(super) const AUTOSAVE_DELAY: Duration = Duration::from_millis(350);
 const SIDECAR_EXTENSION: &str = "notes.md";
 const WRITE_LOCK_FILE: &str = ".notes.lock";
 const RECOVERY_FILE_PREFIX: &str = ".dactyl-notes-";

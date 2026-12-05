@@ -108,12 +108,193 @@ fn notebook_conflict_keeps_editor_focus_and_recovers_local_bytes() {
         fs::read_to_string(copy.path()).unwrap(),
         "Local draft continued Original"
     );
+    let compact = screen_at(&workspace, 55, 13);
+    assert!(
+        compact.contains(copy.file_name().to_str().unwrap()),
+        "{compact}"
+    );
+    assert!(compact.contains("Beside notebook.md"), "{compact}");
 
     press(&mut workspace, KeyCode::Esc);
     wait_for(&mut workspace, |workspace| {
         screen(workspace).contains("External result")
     });
     assert_eq!(fs::read_to_string(path).unwrap(), "External result");
+}
+
+#[test]
+fn notebook_autosaves_the_latest_keyboard_and_paste_edits_without_leaving_the_editor() {
+    let profile = Profile::new();
+    let project = profile.create_notebook_project();
+    let path = profile.notebook_path(project);
+    let mut workspace = profile.workspace();
+    open_notebook(&mut workspace);
+    wait_for(&mut workspace, |workspace| {
+        screen(workspace).contains("Write first note")
+    });
+    press(&mut workspace, KeyCode::Char('e'));
+
+    assert!(workspace.handle_paste("A finding".into()));
+    press(&mut workspace, KeyCode::Char('!'));
+    wait_for(&mut workspace, |_| {
+        fs::read_to_string(&path)
+            .as_deref()
+            .is_ok_and(|text| text == "A finding!")
+    });
+    wait_for(&mut workspace, |workspace| {
+        screen(workspace).contains("Save")
+    });
+    assert!(workspace.handle_paste(" More detail.".into()));
+    wait_for(&mut workspace, |_| {
+        fs::read_to_string(&path)
+            .as_deref()
+            .is_ok_and(|text| text == "A finding! More detail.")
+    });
+}
+
+#[test]
+fn a_held_notebook_autosave_can_be_retried_without_overwriting_an_external_edit() {
+    let profile = Profile::new();
+    let project = profile.create_notebook_project();
+    let path = profile.notebook_path(project);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, "Original").unwrap();
+    let lock = fs::File::create(path.with_file_name(".notebook.lock")).unwrap();
+    lock.try_lock().unwrap();
+    let mut workspace = profile.workspace();
+    open_notebook(&mut workspace);
+    wait_for(&mut workspace, |workspace| {
+        screen(workspace).contains("Original")
+    });
+    press(&mut workspace, KeyCode::Char('e'));
+    assert!(workspace.handle_paste("Local draft ".into()));
+
+    wait_for(&mut workspace, |workspace| {
+        screen(workspace).contains("notebook is locked by another process")
+    });
+    assert_eq!(fs::read_to_string(&path).unwrap(), "Original");
+    fs::write(&path, "External").unwrap();
+    lock.unlock().unwrap();
+    click_label(&mut workspace, "Retry");
+    wait_for(&mut workspace, |workspace| {
+        screen(workspace).contains("notebook changed on disk")
+    });
+    assert!(screen(&workspace).contains("Local draft Original"));
+    assert_eq!(fs::read_to_string(path).unwrap(), "External");
+}
+
+#[cfg(unix)]
+#[test]
+fn delayed_notebook_recovery_never_reopens_the_editor_against_old_bytes() {
+    use std::io::Write;
+    use std::process::Command;
+
+    let (_profile, mut workspace, path, copy) = recovered_notebook();
+    let external = "A newer version from the other session.";
+    fs::remove_file(&path).unwrap();
+    assert!(
+        Command::new("mkfifo")
+            .arg(&path)
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    let (opened, reader) = mpsc::channel();
+    let fifo = path.clone();
+    let writer = thread::spawn(move || {
+        opened
+            .send(fs::OpenOptions::new().write(true).open(fifo))
+            .unwrap();
+    });
+    press(&mut workspace, KeyCode::Esc);
+    let mut fifo = reader.recv_timeout(TIMEOUT).unwrap().unwrap();
+
+    for _ in 0..3 {
+        press(&mut workspace, KeyCode::Char('e'));
+        press_control(&mut workspace, 's');
+    }
+    let during_reload = screen(&workspace);
+    let replacement = path.with_extension("external");
+    fs::write(&replacement, external).unwrap();
+    fs::rename(replacement, &path).unwrap();
+    fifo.write_all(external.as_bytes()).unwrap();
+    drop(fifo);
+    writer.join().unwrap();
+
+    assert!(
+        during_reload.contains("Loading notebook"),
+        "{during_reload}"
+    );
+    wait_for(&mut workspace, |workspace| {
+        screen(workspace).contains(external)
+    });
+    press(&mut workspace, KeyCode::Char('e'));
+    assert!(workspace.handle_paste("Reviewed ".into()));
+    press_control(&mut workspace, 's');
+    wait_for(&mut workspace, |_| {
+        fs::read_to_string(&path).unwrap() == format!("Reviewed {external}")
+    });
+    assert_eq!(fs::read_to_string(copy).unwrap(), "Local draft Original");
+}
+
+#[test]
+fn failed_notebook_recovery_reload_offers_retry_and_keeps_the_copy() {
+    let (_profile, mut workspace, path, copy) = recovered_notebook();
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(&path).unwrap();
+    press(&mut workspace, KeyCode::Esc);
+    wait_for(&mut workspace, |workspace| {
+        screen(workspace).contains("Could not load notebook")
+    });
+    press(&mut workspace, KeyCode::Char('e'));
+    assert!(!workspace.handle_paste("Do not use the stale editor ".into()));
+
+    fs::remove_dir(&path).unwrap();
+    fs::write(&path, "External after Retry").unwrap();
+    press(&mut workspace, KeyCode::Char('r'));
+    wait_for(&mut workspace, |workspace| {
+        screen(workspace).contains("External after Retry")
+    });
+    assert_eq!(fs::read_to_string(copy).unwrap(), "Local draft Original");
+}
+
+fn recovered_notebook() -> (Profile, Workspace, PathBuf, PathBuf) {
+    let profile = Profile::new();
+    let project = profile.create_notebook_project();
+    let path = profile.notebook_path(project);
+    let directory = path.parent().unwrap();
+    fs::create_dir_all(directory).unwrap();
+    fs::write(&path, "Original").unwrap();
+    let mut workspace = profile.workspace();
+    open_notebook(&mut workspace);
+    wait_for(&mut workspace, |workspace| {
+        screen(workspace).contains("Original")
+    });
+    press(&mut workspace, KeyCode::Char('e'));
+    assert!(workspace.handle_paste("Local draft ".into()));
+    fs::write(&path, "External").unwrap();
+    press_control(&mut workspace, 's');
+    wait_for(&mut workspace, |workspace| {
+        screen(workspace).contains("notebook changed on disk")
+    });
+    prefix(&mut workspace, 'S');
+    wait_for(&mut workspace, |workspace| {
+        screen(workspace).contains("Draft kept")
+    });
+    let copy = fs::read_dir(directory)
+        .unwrap()
+        .map(Result::unwrap)
+        .find(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".dactyl-notebook-")
+        })
+        .unwrap()
+        .path();
+
+    (profile, workspace, path, copy)
 }
 
 #[test]
