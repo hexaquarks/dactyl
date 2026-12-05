@@ -10,7 +10,7 @@ use dactyl::{
     arxiv::{Completion, FeedResults},
     library::{Library, ReadingPosition},
     paper::{Paper, PaperId},
-    projects::ProjectCommand,
+    projects::{ProjectCommand, Projects},
     workspace::{
         Workspace,
         research::{QueueCommand, ResearchStore},
@@ -569,15 +569,12 @@ fn retrying_a_stale_destination_requires_selecting_another_project() {
     app.press(KeyCode::Enter);
     let screen = app.screen();
     assert!(screen.contains("Project is archived."), "{screen}");
-    assert!(
-        app.store
-            .load_projects()
-            .unwrap()
-            .get(second)
-            .unwrap()
-            .papers()
-            .is_empty()
-    );
+
+    // Inspect the atomic snapshot without competing for the lock before the next input.
+    let state_path = app._profile.path().join("library/workspace/research.json");
+    let state: serde_json::Value = serde_json::from_slice(&fs::read(state_path).unwrap()).unwrap();
+    let projects: Projects = serde_json::from_value(state["projects"].clone()).unwrap();
+    assert!(projects.get(second).unwrap().papers().is_empty());
 
     app.press(KeyCode::Home);
     app.press(KeyCode::Enter);
