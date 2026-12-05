@@ -230,7 +230,7 @@ fn manager_keeps_the_retry_control_and_wheel_moves_the_drawn_list() {
     projects.create("Agent evaluations").unwrap();
     let second = projects.create("Replication").unwrap();
     ui.replace(projects);
-    assert!(ui.is_loaded());
+    assert!(ui.can_add_to_project());
 
     let mut terminal = Terminal::new(TestBackend::new(55, 13)).unwrap();
     terminal
@@ -297,7 +297,6 @@ fn add_picker_drops_editions_that_disappear_from_saved() {
 
 #[test]
 fn pending_restore_cannot_open_an_unrelated_project_dialog() {
-    let saved = SavedPapers::default();
     let mut projects = Projects::default();
     let restored = projects.create("Replication").unwrap();
     projects.archive(restored).unwrap();
@@ -308,6 +307,8 @@ fn pending_restore_cannot_open_an_unrelated_project_dialog() {
         ui.choose_option(ProjectOption::Restore(restored)),
         Some(ProjectAction::Submit(_))
     ));
+    assert!(ui.options().is_empty());
+    assert!(ui.choose_option(ProjectOption::Restore(restored)).is_none());
     ui.show_destinations(
         paper("Source paper", NonZeroU32::MIN),
         false,

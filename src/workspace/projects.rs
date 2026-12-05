@@ -123,6 +123,10 @@ impl ProjectUi {
     }
 
     pub(super) fn options(&self) -> Vec<ProjectOption> {
+        if self.pending {
+            return Vec::new();
+        }
+
         let rows = self.manager_rows();
         let Some(&id) = self.manager_cursor().selected(&rows) else {
             return Vec::new();
@@ -136,6 +140,10 @@ impl ProjectUi {
     }
 
     pub(super) fn choose_option(&mut self, option: ProjectOption) -> Option<ProjectAction> {
+        if self.pending {
+            return None;
+        }
+
         match option {
             ProjectOption::Rename(id) => {
                 let project = self.projects.get(id)?;
