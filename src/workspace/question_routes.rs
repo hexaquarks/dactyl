@@ -205,6 +205,12 @@ impl Workspace {
         self.reader.as_ref().and_then(Reader::evidence_target)
     }
 
+    pub(super) fn finish_evidence_page_choice(&mut self) {
+        if let Some(target) = self.evidence_target() {
+            self.show_question_project(target.project);
+        }
+    }
+
     pub(super) fn begin_evidence_attachment(&mut self) -> bool {
         let Some(target) = self.evidence_target() else {
             return false;
@@ -249,7 +255,7 @@ impl Workspace {
                 }
             }
             Some(QuestionEffect::OpenActions) => self.open_actions(),
-            Some(QuestionEffect::BackFromEvidence) => self.return_from_paper(),
+            Some(QuestionEffect::BackFromEvidence) => self.finish_evidence_page_choice(),
             None => {}
         }
     }

@@ -86,7 +86,9 @@ impl Workspace {
                 }
                 ProjectReply::QuestionWritten(Err(error)) => {
                     self.questions.write_failed(error.to_string());
-                    self.refresh_projects();
+                    if error.kind() != ErrorKind::WouldBlock {
+                        self.refresh_projects();
+                    }
                 }
                 ProjectReply::Loaded(Ok(projects)) => self.project_ui.replace(projects),
                 ProjectReply::Loaded(Err(error)) => self.project_ui.load_failed(error.to_string()),

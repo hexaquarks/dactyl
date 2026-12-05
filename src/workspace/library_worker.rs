@@ -220,7 +220,7 @@ fn queue_reply(
 
 fn write_question(research: &ResearchStore, mutation: QuestionMutation<ProjectId>) -> ProjectReply {
     let question = mutation.question_id();
-    let result = research.apply_question(mutation);
+    let result = research.try_apply_question(mutation);
     let changed = result
         .as_ref()
         .err()

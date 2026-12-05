@@ -189,6 +189,22 @@ impl ResearchStore {
         mutation: QuestionMutation<ProjectId>,
     ) -> io::Result<ProjectUpdate> {
         let _lock = self.library.lock_writes()?;
+        self.apply_question_locked(mutation)
+    }
+
+    pub(super) fn try_apply_question(
+        &self,
+        mutation: QuestionMutation<ProjectId>,
+    ) -> io::Result<ProjectUpdate> {
+        let _lock = self.library.try_lock_writes()?;
+
+        self.apply_question_locked(mutation)
+    }
+
+    fn apply_question_locked(
+        &self,
+        mutation: QuestionMutation<ProjectId>,
+    ) -> io::Result<ProjectUpdate> {
         let mut state = self.read_and_recover()?;
         let (id, changed) = state.projects.apply_question(&mutation)?;
 

@@ -623,6 +623,7 @@ impl Workspace {
             Some(view::StatusCommand::AttachEvidence) => {
                 self.begin_evidence_attachment();
             }
+            Some(view::StatusCommand::CancelEvidence) => self.finish_evidence_page_choice(),
             Some(view::StatusCommand::Key(key)) if self.browse.is_some() => {
                 self.handle_browse_key(KeyEvent::from(key));
             }

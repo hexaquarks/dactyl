@@ -297,10 +297,6 @@ impl Workspace {
     }
 
     pub(super) fn return_from_paper(&mut self) {
-        if let Some(target) = self.evidence_target() {
-            self.show_question_project(target.project);
-            return;
-        }
         // A Browse shortcut that reselected the same paper shares the live reader.
         let keep_reader = matches!(
             self.reader_origin.as_ref(),

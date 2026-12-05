@@ -197,8 +197,8 @@ def launch(binary, profile, rows=17, columns=108, herdr=False, shim=None, reply=
         terminal.wait(PROBE)
         terminal.send(reply)
 
-        # The compact Library starts with the collection folded.
-        start = terminal.wait(lambda data: b"Following" in data and FRAME_END in data)
+        # A new profile can have no followed subjects and still render the sidebar.
+        start = terminal.wait(lambda data: b"Browse arXiv" in data and FRAME_END in data)
         assert PROBE not in start
 
         terminal.send(FOCUS_PDF + b"\r")
@@ -432,6 +432,7 @@ def test_question_capture_keeps_the_presented_page_during_a_pending_turn(binary,
         terminal.wait(lambda data: FRAME_END in data)
         terminal.send(b"\r")
         wait_for_file(state)
+        terminal.wait(b"Actions")
         terminal.quit()
 
     projects = json.loads(state.read_text())["projects"]

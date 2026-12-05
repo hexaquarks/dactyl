@@ -596,6 +596,7 @@ pub(super) fn draw_empty_state(frame: &mut Frame, area: Rect, message: &str) {
 pub(super) enum StatusCommand {
     Prefix(char),
     AttachEvidence,
+    CancelEvidence,
     Key(KeyCode),
     RetryNoteMembership,
     OpenQueue,
@@ -781,7 +782,7 @@ fn status_message(
         const ATTACH: &str = "Attach this page";
         const CANCEL: &str = "Cancel";
         let ready = workspace.active_document().is_some();
-        let cancel = StatusCommand::Key(KeyCode::Esc);
+        let cancel = StatusCommand::CancelEvidence;
         let with_shortcuts = theme::shortcuts(&[("a", ATTACH), ("Esc", CANCEL)]);
 
         if ready && with_shortcuts.width() > width_with_help {

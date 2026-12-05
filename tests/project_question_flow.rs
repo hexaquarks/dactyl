@@ -13,7 +13,7 @@ use dactyl::{
     library::{Library, ReadingPosition},
     paper::{Paper, PaperId},
     project_questions::QuestionState,
-    projects::{ProjectCommand, ProjectId},
+    projects::{ProjectCommand, ProjectId, Projects},
     workspace::{Workspace, research::ResearchStore},
 };
 use ratatui::{Terminal, backend::TestBackend, layout::Rect, text::Line};
@@ -466,6 +466,67 @@ fn choosing_an_evidence_page_preserves_its_target_through_a_browse_detour() {
 }
 
 #[test]
+fn reopening_the_evidence_edition_through_browse_preserves_each_back_stop() {
+    let fixture = Fixture::new();
+    fixture.seed_question();
+    let mut workspace = fixture.workspace();
+    open_questions(&mut workspace);
+    begin_choosing_evidence(&mut workspace);
+    wait_for_text(&mut workspace, "Attach this page");
+
+    open_browse_result(&mut workspace, &fixture.b);
+    wait_for_text(&mut workspace, "Attach this page");
+    key(&mut workspace, KeyCode::Esc);
+    assert!(!wait_for_text(&mut workspace, "Subjects").contains("Attach this page"));
+    key(&mut workspace, KeyCode::Esc);
+    wait_for_text(&mut workspace, "Attach this page");
+
+    click(&mut workspace, "Cancel");
+    wait_for_text(&mut workspace, QUESTION);
+    assert!(workspace.active_document().is_none());
+}
+
+#[test]
+fn held_profile_lock_leaves_question_save_cancelable_and_retryable() {
+    let fixture = Fixture::new();
+    let mut workspace = fixture.workspace();
+    open_questions(&mut workspace);
+    key(&mut workspace, KeyCode::Char('n'));
+    wait_for_text(&mut workspace, "Save question");
+    assert!(workspace.handle_paste("Draft behind the lock".into()));
+    key(&mut workspace, KeyCode::Tab);
+    let lock = fs::File::open(fixture.library.join(".lock")).unwrap();
+    lock.lock().unwrap();
+    key(&mut workspace, KeyCode::Enter);
+    let message = wait_for_text(&mut workspace, "Library is busy. Try again.");
+    assert!(message.contains("Draft behind the lock"));
+    key(&mut workspace, KeyCode::Esc);
+    wait_for_text(&mut workspace, "No open questions.");
+    lock.unlock().unwrap();
+    assert!(
+        fixture
+            .store
+            .load_projects()
+            .unwrap()
+            .get(fixture.project)
+            .unwrap()
+            .questions()
+            .is_empty()
+    );
+
+    key(&mut workspace, KeyCode::Char('n'));
+    assert!(workspace.handle_paste("Keep this retry".into()));
+    key(&mut workspace, KeyCode::Tab);
+    lock.lock().unwrap();
+    key(&mut workspace, KeyCode::Enter);
+    let message = wait_for_text(&mut workspace, "Library is busy. Try again.");
+    assert!(message.contains("Keep this retry"));
+    lock.unlock().unwrap();
+    key(&mut workspace, KeyCode::Enter);
+    fixture.wait_for_question(&mut workspace, |record| record.text() == "Keep this retry");
+}
+
+#[test]
 fn out_of_range_page_never_opens_the_last_page_as_a_substitute() {
     let fixture = Fixture::new();
     fixture.seed_question_at(4);
@@ -573,11 +634,20 @@ impl Fixture {
         workspace: &mut Workspace,
         condition: impl Fn(&dactyl::project_questions::ProjectQuestion) -> bool,
     ) {
+        #[derive(serde::Deserialize)]
+        struct ResearchSnapshot {
+            projects: Projects,
+        }
+
+        let path = self.library.join("workspace/research.json");
         let deadline = Instant::now() + CASE_TIMEOUT;
         loop {
             workspace.poll();
-            let state = self.store.load_projects().unwrap();
+            // Read the atomic snapshot without contending with the worker's try-lock.
+            let state: ResearchSnapshot =
+                serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
             if state
+                .projects
                 .get(self.project)
                 .unwrap()
                 .questions()
