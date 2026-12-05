@@ -16,6 +16,7 @@ use super::{
     keybindings::Prefix,
     pane_navigation::{MIN_CHAT_HEIGHT, MIN_CHAT_WIDTH, MIN_PANE_WIDTH, clamp_split_size},
     paper_side,
+    text::trailing_excerpt,
 };
 
 const MULTIPANE_WIDTH: u16 = 100;
@@ -254,15 +255,19 @@ impl WorkspaceLayout {
         }
 
         // Leave one column for the omission marker if the full destination cannot fit.
-        let mut rows = textwrap::wrap(feedback, usize::from(width - 1));
+        let wrap_width = usize::from(width - 1);
+        let mut rows = textwrap::wrap(feedback, wrap_width);
         let omitted = rows.len().saturating_sub(available_rows);
         if omitted > 0 {
             if available_rows == 1 {
-                rows.drain(..omitted);
-                rows[0] = format!("…{}", rows[0]).into();
+                let suffix = trailing_excerpt(feedback, wrap_width);
+                rows = vec![format!("…{suffix}").into()];
             } else {
                 rows.drain(1..=omitted);
                 rows[0] = format!("{}…", rows[0]).into();
+                if available_rows == 2 {
+                    rows[1] = trailing_excerpt(feedback, wrap_width).into();
+                }
             }
         }
 

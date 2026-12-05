@@ -24,6 +24,11 @@ const SCREEN_WAIT: Duration = Duration::from_secs(5);
 const POLL_INTERVAL: Duration = Duration::from_millis(5);
 const WIDTH: u16 = 120;
 const HEIGHT: u16 = 30;
+const LONG_PROJECT_PREFIX: &str = concat!(
+    "Replication of inference budgets and evaluation protocols for autonomous research agents ",
+    "in multilingual benchmark settings with incomplete evidence for"
+);
+const PROJECT_COHORTS: [&str; 2] = ["North cohort", "South cohort"];
 
 #[test]
 fn create_add_unlink_archive_and_restore_keep_saved_paper_and_other_project() {
@@ -160,12 +165,8 @@ fn compact_saved_shows_what_distinguishes_long_project_names() {
     app.click("Budget Study", 25);
     app.terminal.backend_mut().resize(55, 13);
 
-    let prefix = concat!(
-        "Replication of inference budgets and evaluation protocols for autonomous research agents ",
-        "in multilingual benchmark settings with incomplete evidence for"
-    );
-    for cohort in ["North cohort", "South cohort"] {
-        let name = format!("{prefix} {cohort}");
+    for cohort in PROJECT_COHORTS {
+        let name = format!("{LONG_PROJECT_PREFIX} {cohort}");
         app.open_create_and_add(&name);
         app.press(KeyCode::Enter);
         app.wait_until(cohort, |screen| {
@@ -180,6 +181,13 @@ fn compact_saved_shows_what_distinguishes_long_project_names() {
             footer.contains("Actions") && footer.contains("Open"),
             "{screen}"
         );
+
+        app.terminal.backend_mut().resize(36, 7);
+        let tiny = app.screen();
+        assert!(tiny.contains(cohort), "{tiny}");
+        assert!(tiny.contains("2611.34934v1"), "{tiny}");
+        app.terminal.backend_mut().resize(55, 13);
+        app.wait(cohort);
     }
 
     app.click("Actions", 0);
@@ -187,6 +195,40 @@ fn compact_saved_shows_what_distinguishes_long_project_names() {
     app.press(KeyCode::Esc);
     app.click("Open", 0);
     app.wait("Page 9 / 9");
+}
+
+#[test]
+fn tiny_saved_keeps_both_distinct_cohorts_visible_after_direct_add() {
+    let mut app = Fixture::new();
+    app.wait("Budget Study");
+    app.click("Budget Study", 25);
+    app.terminal.backend_mut().resize(36, 7);
+
+    for cohort in PROJECT_COHORTS {
+        app.open_create_and_add(&format!("{LONG_PROJECT_PREFIX} {cohort}"));
+        app.press(KeyCode::Enter);
+        app.wait("Added to Replication");
+
+        let screen = app.screen();
+        assert!(screen.contains(cohort), "{screen}");
+        assert!(screen.contains("2611.34934v1"), "{screen}");
+        app.click("Actions", 0);
+        app.wait("Add to project");
+        app.press(KeyCode::Esc);
+        app.click("Open", 0);
+        app.wait("Page 9 / 9");
+        app.press(KeyCode::Esc);
+        app.wait_until(
+            "Saved row and controls after returning from the reader",
+            |screen| {
+                screen.contains("2611.34934v1")
+                    && screen
+                        .lines()
+                        .last()
+                        .is_some_and(|footer| footer.contains("Open") && footer.contains("Actions"))
+            },
+        );
+    }
 }
 
 #[test]
@@ -901,6 +943,7 @@ impl Fixture {
     fn open_create_and_add(&mut self, name: &str) {
         self.actions();
         self.click("Add to project", 0);
+        self.press(KeyCode::End);
         self.click("New project", 0);
         self.wait("Project name");
         assert!(self.workspace.handle_paste(name.into()));
