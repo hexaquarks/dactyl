@@ -1,4 +1,4 @@
-use std::{cell::RefCell, collections::HashSet, env};
+use std::{cell::RefCell, collections::HashSet};
 
 use crossterm::event::{KeyCode, MouseEvent};
 use ratatui::{
@@ -20,6 +20,7 @@ use crate::{
 use super::{
     input::{is_list_navigation, move_list_selection},
     library::TITLE as SAVED_LABEL,
+    terminal_icons::ghostty_icons_available,
     text::truncate_with_suffix,
     view::below_header,
 };
@@ -135,20 +136,8 @@ impl SidebarIcons {
         projects: "⚒",
     };
 
-    fn for_terminal(program: &str, term: &str, inherited_ghostty: bool) -> Self {
-        let ghostty_term = term == "xterm-ghostty";
-        // A multiplexer can report its own identity while Ghostty draws the glyphs.
-        let in_ghostty = match program {
-            "ghostty" => true,
-            "herdr" | "tmux" => ghostty_term || inherited_ghostty,
-            "" => {
-                let multiplexer_term = term.starts_with("tmux") || term.starts_with("screen");
-                ghostty_term || (multiplexer_term && inherited_ghostty)
-            }
-            _ => false,
-        };
-
-        if in_ghostty {
+    fn for_ghostty(available: bool) -> Self {
+        if available {
             Self::GHOSTTY
         } else {
             Self::PORTABLE
@@ -158,11 +147,7 @@ impl SidebarIcons {
 
 impl Default for SidebarIcons {
     fn default() -> Self {
-        let program = env::var("TERM_PROGRAM").unwrap_or_default();
-        let term = env::var("TERM").unwrap_or_default();
-        let inherited_ghostty = env::var_os("GHOSTTY_RESOURCES_DIR").is_some();
-
-        Self::for_terminal(&program, &term, inherited_ghostty)
+        Self::for_ghostty(ghostty_icons_available())
     }
 }
 
@@ -902,7 +887,12 @@ mod tests {
             ("tmux", "tmux-256color", true),
             ("", "screen-256color", true),
         ] {
-            let icons = SidebarIcons::for_terminal(program, term, inherited_ghostty);
+            let available = crate::workspace::terminal_icons::supports_ghostty_icons(
+                program,
+                term,
+                inherited_ghostty,
+            );
+            let icons = SidebarIcons::for_ghostty(available);
             assert_eq!(
                 icons.following,
                 SidebarIcons::GHOSTTY.following,
@@ -920,7 +910,12 @@ mod tests {
             ("", "xterm-kitty", true),
             ("tmux", "tmux-256color", false),
         ] {
-            let icons = SidebarIcons::for_terminal(program, term, inherited_ghostty);
+            let available = crate::workspace::terminal_icons::supports_ghostty_icons(
+                program,
+                term,
+                inherited_ghostty,
+            );
+            let icons = SidebarIcons::for_ghostty(available);
             assert_eq!(
                 icons.following,
                 SidebarIcons::PORTABLE.following,

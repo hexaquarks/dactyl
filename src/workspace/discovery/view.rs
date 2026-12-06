@@ -17,6 +17,7 @@ use crate::{
     theme,
     workspace::{
         pdf_loading::{PdfLoading, Surface},
+        terminal_icons::ghostty_icons_available,
         text::{truncate, wrapped_excerpt},
         view::{below_header, draw_empty_state},
     },
@@ -43,6 +44,10 @@ const CATEGORY_TAB_LABELS: [(CategoryList, &str); 2] = [
 const PAPER_CURSOR_WIDTH: usize = 2;
 const PAPER_SELECTION_BAR: &str = "▌";
 const PAPER_METADATA_GAP: usize = 2;
+// Ghostty bundles these Font Awesome tag, text document and image symbols.
+const SUBJECTS_ICON: &str = "";
+const RESULTS_ICON: &str = "";
+const PREVIEW_ICON: &str = "";
 const MIN_CATEGORY_BODY_ROWS: u16 = 3;
 const MIN_CATEGORY_ROWS_AFTER_GAP: u16 = 2;
 // Keep a row available below the tab bar.
@@ -256,7 +261,7 @@ fn draw_tree(
     let mut body = if let Some(rows) = column_rows.filter(|_| error.is_none()) {
         draw_aligned_tree_header(frame, area, rows, tree.list, filter, hits)
     } else {
-        let heading = Some(section_title(Pane::Categories));
+        let heading = Some(subjects_heading(area.width));
         let [mut body, field] = draw_heading(
             frame,
             area,
@@ -366,7 +371,7 @@ fn draw_aligned_tree_header(
     let mut tabs = Rect::new(area.x, tabs_row, area.width, rows.heading - tabs_row);
     draw_category_tabs(frame, &mut tabs, list, hits);
     let heading = Rect::new(area.x, rows.heading, area.width, 1);
-    frame.render_widget(section_title(Pane::Categories), heading);
+    frame.render_widget(subjects_heading(heading.width), heading);
 
     below_header(area, rows.list_top - area.y)
 }
@@ -594,15 +599,15 @@ fn draw_results(
             scope
         };
 
-        (Some(scope_text_paragraph(Line::raw(text))), body.height)
+        (Some(Line::raw(text)), body.height)
     } else {
-        let scope = (show_scope || show_announcement_scope)
-            .then(|| scope_paragraph(discovery, announcements));
+        let scope =
+            (show_scope || show_announcement_scope).then(|| scope_line(discovery, announcements));
         (scope, MAX_BROWSE_SCOPE_ROWS)
     };
     let scope_rows_at = |width: u16| {
         scope.as_ref().map_or(0, |scope| {
-            scope
+            scope_text_paragraph(scope.clone())
                 .line_count(width)
                 .min(usize::from(max_scope_rows))
                 .min(usize::from(body.height.saturating_sub(1))) as u16
@@ -675,7 +680,12 @@ fn draw_results(
             y: scope_top,
             ..body
         };
-        frame.render_widget(scope, scope_area);
+        let scope = if has_scope_heading {
+            with_heading_icon(scope, RESULTS_ICON, scope_width, ghostty_icons_available())
+        } else {
+            scope
+        };
+        frame.render_widget(scope_text_paragraph(scope), scope_area);
     }
 
     let heading_row = (details_fit && has_scope_heading).then_some(scope_top);
@@ -776,8 +786,36 @@ fn draw_scope_actions(
 fn section_title(pane: Pane) -> Line<'static> {
     Line::from(Span::styled(
         pane.label(),
-        theme::muted().add_modifier(Modifier::BOLD),
+        theme::text().add_modifier(Modifier::BOLD),
     ))
+}
+
+fn subjects_heading(width: u16) -> Line<'static> {
+    with_heading_icon(
+        section_title(Pane::Categories),
+        SUBJECTS_ICON,
+        width,
+        ghostty_icons_available(),
+    )
+}
+
+fn with_heading_icon(
+    mut heading: Line<'static>,
+    glyph: &'static str,
+    width: u16,
+    icons_available: bool,
+) -> Line<'static> {
+    if !icons_available {
+        return heading;
+    }
+
+    let icon = Span::styled(format!("{glyph} "), Style::new().fg(theme::TEXT));
+    // Keep the full heading on its current row, including any feed attribution.
+    if heading.width() + icon.width() <= usize::from(width) {
+        heading.spans.insert(0, icon);
+    }
+
+    heading
 }
 
 fn papers_heading(discovery: &Discovery, width: u16) -> Line<'static> {
@@ -973,7 +1011,7 @@ fn scope_label(discovery: &Discovery) -> Cow<'static, str> {
     )
 }
 
-fn scope_paragraph(discovery: &Discovery, announcements: bool) -> Paragraph<'static> {
+fn scope_line(discovery: &Discovery, announcements: bool) -> Line<'static> {
     let scope = scope_label(discovery);
     let heading_style = Style::new().fg(theme::ACCENT).add_modifier(Modifier::BOLD);
     let heading = Span::styled(scope, heading_style);
@@ -987,13 +1025,11 @@ fn scope_paragraph(discovery: &Discovery, announcements: bool) -> Paragraph<'sta
     } else {
         ranking
     };
-    let line = if let Some(source) = source {
+    if let Some(source) = source {
         Line::from(vec![heading, Span::raw(format!(" / {source}"))])
     } else {
         Line::from(heading)
-    };
-
-    scope_text_paragraph(line)
+    }
 }
 
 fn scope_text_paragraph(line: Line<'static>) -> Paragraph<'static> {
@@ -1207,10 +1243,14 @@ fn draw_paper_details(frame: &mut Frame, area: Rect, paper: &Paper) -> [Rect; 2]
         Constraint::Min(0),
     ])
     .areas(area);
-    frame.render_widget(
-        Line::styled("Preview", theme::muted().add_modifier(Modifier::BOLD)),
-        heading,
+    let heading_line = Line::styled("Preview", theme::muted().add_modifier(Modifier::BOLD));
+    let heading_line = with_heading_icon(
+        heading_line,
+        PREVIEW_ICON,
+        heading.width,
+        ghostty_icons_available(),
     );
+    frame.render_widget(heading_line, heading);
 
     let title = title.into_iter().map(Line::raw).collect::<Vec<_>>();
     frame.render_widget(
@@ -1634,5 +1674,32 @@ fn author_label(paper: &Paper) -> String {
         [author] => author.clone(),
         [first, second] => format!("{first}, {second}"),
         [first, ..] => format!("{first} et al."),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn heading_icons_use_one_cell_and_preserve_the_label_when_they_do_not_fit() {
+        let heading = Line::raw("Preview");
+        let label_width = heading.width() as u16;
+        for glyph in [SUBJECTS_ICON, RESULTS_ICON, PREVIEW_ICON] {
+            assert_eq!(Span::raw(glyph).width(), 1);
+            assert_eq!(
+                with_heading_icon(heading.clone(), glyph, label_width, true),
+                heading,
+            );
+            assert_eq!(
+                with_heading_icon(heading.clone(), glyph, label_width + 2, false),
+                heading,
+            );
+
+            let decorated = with_heading_icon(heading.clone(), glyph, label_width + 2, true);
+            assert_eq!(decorated.width(), heading.width() + 2);
+            assert_eq!(decorated.spans[0].style.fg, Some(theme::TEXT));
+            assert_eq!(decorated.spans[1], heading.spans[0]);
+        }
     }
 }
