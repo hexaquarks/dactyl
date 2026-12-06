@@ -616,7 +616,7 @@ fn selecting_an_open_library_paper_returns_to_its_discover_result() {
     press(&mut workspace, KeyCode::Esc);
     let results = render(&workspace, 120, 26);
     assert!(
-        results.contains("❯ Historical survey of galaxies"),
+        results.contains("▌ Historical survey of galaxies"),
         "{results}"
     );
 }
@@ -1038,7 +1038,7 @@ fn papers_show_the_current_position_and_keep_two_records_visible_at_55_columns()
     press(&mut workspace, KeyCode::Down);
     let second = render(&workspace, 100, 28);
     assert!(second.contains("Papers  2 of 2"), "{second}");
-    assert!(second.contains("❯ Historical survey of"), "{second}");
+    assert!(second.contains("▌ Historical survey of"), "{second}");
     assert_eq!(
         workspace.selected_paper().unwrap().id.to_string(),
         "astro-ph/9901234v2"
@@ -1168,7 +1168,7 @@ fn assert_short_paper_hints(width: u16, height: u16) {
 
     let screen = render(&workspace, width, height);
     let labels = screen_text(&screen);
-    assert!(screen.contains("❯ Galaxies & their neighbors"), "{screen}");
+    assert!(screen.contains("▌ Galaxies & their neighbors"), "{screen}");
     assert!(labels.contains("a Abstract"), "{screen}");
     assert!(labels.contains("Enter Open"), "{screen}");
     assert!(labels.contains("Subjects"), "{screen}");
@@ -1180,7 +1180,7 @@ fn assert_short_paper_hints(width: u16, height: u16) {
 
     press(&mut workspace, KeyCode::Esc);
     assert_eq!(workspace.selected_paper().unwrap().id, paper_id);
-    assert!(render(&workspace, width, height).contains("❯ Galaxies & their neighbors"));
+    assert!(render(&workspace, width, height).contains("▌ Galaxies & their neighbors"));
 }
 
 #[test]
@@ -1198,7 +1198,7 @@ fn compact_abstract_scrolls_and_returns_to_the_same_result() {
     let papers = render(&workspace, 55, 15);
     assert!(screen_text(&papers).contains("a Abstract"), "{papers}");
     assert!(
-        papers.contains("❯ Historical survey of galaxies"),
+        papers.contains("▌ Historical survey of galaxies"),
         "{papers}"
     );
 
@@ -1237,7 +1237,7 @@ fn compact_abstract_scrolls_and_returns_to_the_same_result() {
     let papers = render(&workspace, 55, 15);
     assert!(papers.contains("Papers  2 of 2"), "{papers}");
     assert!(
-        papers.contains("❯ Historical survey of galaxies"),
+        papers.contains("▌ Historical survey of galaxies"),
         "{papers}"
     );
     assert!(!papers.contains(ending), "{papers}");
@@ -1292,7 +1292,7 @@ fn expanded_abstract_page_keys_scroll_wrapped_text_without_changing_papers() {
         press(&mut workspace, KeyCode::Esc);
         let papers = render(&workspace, width, height);
         assert!(
-            papers.contains("❯ Historical survey of galaxies"),
+            papers.contains("▌ Historical survey of galaxies"),
             "{papers}"
         );
         assert_eq!(workspace.selected_paper().unwrap().id, selected);
@@ -1411,9 +1411,9 @@ fn wide_browse_fills_the_content_area_beside_the_sidebar() {
     let buffer = terminal.backend().buffer();
     let sidebar = find_label(buffer, "Saved papers");
     let browse = find_label(buffer, "Browse arXiv");
-    let subjects = find_label(buffer, "Subjects");
-    let papers = find_label(buffer, "Papers  1 of 2");
-    let preview = find_label(buffer, "Preview");
+    let subjects = find_label(buffer, "⊞ Subjects");
+    let papers = find_label(buffer, "≡ Papers  1 of 2");
+    let preview = find_label(buffer, "◫ Preview");
     let pdf_page = find_label(buffer, "PDF page 1");
 
     assert!(sidebar.x < subjects.x);
@@ -1424,7 +1424,7 @@ fn wide_browse_fills_the_content_area_beside_the_sidebar() {
     assert_eq!(buffer[border].fg, theme::ACCENT);
     assert_eq!(buffer[(browse.x, browse.y - 1)].symbol(), " ");
     assert_eq!(buffer[(browse.x - 1, browse.y)].symbol(), " ");
-    let scope = find_label(buffer, "Astrophysics of Galaxies");
+    let scope = find_label(buffer, "≡ Astrophysics of Galaxies");
     let first_paper = find_label(buffer, "Galaxies & their neighbors");
     let first_category = find_label(buffer, "Computer Science");
     assert_eq!(subjects.y, scope.y);
@@ -1439,6 +1439,10 @@ fn wide_browse_fills_the_content_area_beside_the_sidebar() {
     assert_eq!(preview.x, pdf_page.x);
     assert_eq!(buffer[preview].bg, theme::BACKGROUND);
     assert_eq!(buffer[(preview.x, preview.y + 1)].symbol(), " ");
+    for divider in [papers.x - 1, preview.x - 2] {
+        assert_eq!(buffer[(divider, subjects.y)].symbol(), "│");
+        assert_eq!(buffer[(divider, subjects.y)].fg, theme::DIVIDER);
+    }
     assert_eq!(buffer[subjects].bg, theme::BACKGROUND);
     assert_eq!(buffer[papers].bg, theme::BACKGROUND);
 
@@ -1659,7 +1663,7 @@ fn browse_split_uses_content_width_and_height_after_sidebar_and_status() {
         LEFT_CLICK
     ));
     let papers = render(&workspace, 55, 15);
-    assert!(papers.contains("❯ Galaxies & their neighbors"), "{papers}");
+    assert!(papers.contains("▌ Galaxies & their neighbors"), "{papers}");
 }
 
 #[test]
@@ -1755,7 +1759,7 @@ fn category_groups_have_blank_separators_and_compact_children() {
 
         let gap = Position::new(cs.x, math.y - 1);
         assert_eq!(buffer[gap].symbol(), " ");
-        assert_eq!(buffer[gap].bg, theme::DIALOG_BACKGROUND);
+        assert_eq!(buffer[gap].bg, theme::BROWSE_SURFACE);
         assert!(!send_mouse(&mut workspace, buffer.area, gap, LEFT_CLICK));
         assert!(workspace.take_discovery_update().is_none());
 
@@ -1791,7 +1795,7 @@ fn subjects_background_fills_the_list_through_its_last_visible_row() {
                 let expected = if y == first.y && x < scrollbar_column {
                     theme::SELECTION
                 } else {
-                    theme::DIALOG_BACKGROUND
+                    theme::BROWSE_SURFACE
                 };
                 assert_eq!(
                     buffer[(x, y)].bg,
@@ -1875,7 +1879,7 @@ fn wrapped_subject_continuation_aligns_and_clicks_the_same_subject() {
     terminal.draw(|frame| workspace.draw(frame)).unwrap();
     let buffer = terminal.backend().buffer();
     assert_eq!(buffer[continuation].fg, theme::ACCENT);
-    assert_eq!(buffer[continuation].bg, theme::DIALOG_BACKGROUND);
+    assert_eq!(buffer[continuation].bg, theme::BROWSE_SURFACE);
 
     press(&mut workspace, KeyCode::Tab);
     terminal.draw(|frame| workspace.draw(frame)).unwrap();
@@ -1940,7 +1944,7 @@ fn discover_control_gaps_keep_the_first_records_and_preview_aligned() {
         }
         if width == 80 {
             let caption = find_label(buffer, "PDF page 1");
-            assert_eq!(buffer[(caption.x, first.y)].bg, theme::SELECTION);
+            assert_eq!(buffer[(caption.x, first.y)].bg, theme::BROWSE_SURFACE);
             assert_eq!(buffer[(caption.x, feed.y + 1)].bg, theme::BACKGROUND);
         }
 
@@ -2177,7 +2181,7 @@ fn wide_picker_click_on_a_wrapped_title_previews_before_opening() {
     let picker = render(&workspace, 128, 38);
     assert!(picker.contains("Papers  2 of 2"), "{picker}");
     assert!(
-        picker.contains("❯ Historical survey of galaxies"),
+        picker.contains("▌ Historical survey of galaxies"),
         "{picker}"
     );
     assert!(picker.contains("An earlier study of galaxy"), "{picker}");
@@ -2309,6 +2313,61 @@ fn find_label(buffer: &Buffer, label: &str) -> Position {
 }
 
 #[test]
+fn compact_result_count_fits_beside_the_inline_findings_button() {
+    let mut workspace = Workspace::default();
+    let request = browse_galaxies(&mut workspace);
+    complete_numbered_results(&mut workspace, request, 25, 0);
+    for _ in 1..10 {
+        press(&mut workspace, KeyCode::Down);
+    }
+
+    let mut terminal = Terminal::new(TestBackend::new(28, 13)).unwrap();
+    let count = find_label_after_draw(&workspace, &mut terminal, "Papers  10 of 25");
+    let buffer = terminal.backend().buffer();
+    let findings = find_label(buffer, "Findings");
+    assert_eq!(count.y, findings.y);
+    assert!(findings.x >= count.x + "Papers  10 of 25".len() as u16);
+}
+
+#[test]
+fn selected_paper_bar_covers_only_visible_record_rows_after_wheeling() {
+    let mut workspace = Workspace::default();
+    let request = browse_galaxies(&mut workspace);
+    complete_numbered_results(&mut workspace, request, 18, 18);
+    let selected = workspace.selected_paper().unwrap().id.clone();
+    let mut terminal = Terminal::new(TestBackend::new(131, 33)).unwrap();
+
+    let title = find_label_after_draw(&workspace, &mut terminal, "Paper 1 measures");
+    let authors = find_label(terminal.backend().buffer(), "Author 1");
+    let author_row = authors.y;
+    let marker = title.x - 2;
+    assert!(title.y + 1 < authors.y);
+    for y in title.y..=authors.y {
+        let cell = &terminal.backend().buffer()[(marker, y)];
+        assert_eq!(cell.symbol(), "▌");
+        assert_eq!(cell.fg, theme::ACCENT);
+    }
+
+    let area = terminal.backend().buffer().area;
+    assert!(send_mouse(
+        &mut workspace,
+        area,
+        title,
+        MouseEventKind::ScrollDown
+    ));
+    terminal.draw(|frame| workspace.draw(frame)).unwrap();
+
+    let buffer = terminal.backend().buffer();
+    let authors = find_label(buffer, "Author 1");
+    assert_eq!(authors.y + 1, author_row);
+    assert_eq!(buffer[(marker, title.y)].symbol(), "▌");
+    assert_eq!(buffer[(marker, authors.y)].symbol(), "▌");
+    assert_eq!(buffer[(marker, authors.y + 1)].symbol(), " ");
+    assert_eq!(buffer[(marker, authors.y + 2)].symbol(), " ");
+    assert_eq!(workspace.selected_paper().unwrap().id, selected);
+}
+
+#[test]
 fn paper_selection_keeps_metadata_muted_and_separates_records_when_there_is_room() {
     let mut workspace = Workspace::default();
     let request = browse_galaxies(&mut workspace);
@@ -2325,7 +2384,7 @@ fn paper_selection_keeps_metadata_muted_and_separates_records_when_there_is_room
     let authors = find_label(buffer, "Ana Example");
     let metadata = &buffer[authors];
     assert_eq!(metadata.bg, theme::SELECTION);
-    assert_eq!(metadata.fg, theme::MUTED);
+    assert_eq!(metadata.fg, theme::BROWSE_METADATA);
     assert!(!metadata.modifier.contains(Modifier::BOLD));
 
     let next = find_label(buffer, "Historical survey of galaxies");
@@ -2364,7 +2423,7 @@ fn browse_result_background_extends_through_metadata_padding_and_the_scrollbar()
         let track = (first.x..buffer.area.right())
             .find(|&x| matches!(buffer[(x, first.y)].symbol(), "▐" | "▕"))
             .unwrap();
-        let left = find_label(buffer, "Papers").x;
+        let left = find_label(buffer, "≡ Papers").x;
         let date = find_label(buffer, "2025-01-03");
         assert_eq!(date.x + "2025-01-03".len() as u16, track);
 
@@ -2372,10 +2431,10 @@ fn browse_result_background_extends_through_metadata_padding_and_the_scrollbar()
             assert_eq!(buffer[(x, first.y)].bg, theme::SELECTION);
             assert_eq!(buffer[(x, first.y + 1)].bg, theme::BACKGROUND);
             assert_eq!(buffer[(x, first.y + 1)].symbol(), " ");
-            assert_eq!(buffer[(x, second.y - 1)].bg, theme::DIALOG_BACKGROUND);
-            assert_eq!(buffer[(x, second.y)].bg, theme::DIALOG_BACKGROUND);
+            assert_eq!(buffer[(x, second.y - 1)].bg, theme::BROWSE_SURFACE);
+            assert_eq!(buffer[(x, second.y)].bg, theme::BROWSE_SURFACE);
         }
-        assert_eq!(buffer[(track, first.y)].bg, theme::DIALOG_BACKGROUND);
+        assert_eq!(buffer[(track, first.y)].bg, theme::BROWSE_SURFACE);
 
         let right_padding = Position::new(track - 1, second.y);
         assert!(send_mouse(
@@ -2387,10 +2446,10 @@ fn browse_result_background_extends_through_metadata_padding_and_the_scrollbar()
         terminal.draw(|frame| workspace.draw(frame)).unwrap();
         let buffer = terminal.backend().buffer();
         for x in left..track {
-            assert_eq!(buffer[(x, first.y)].bg, theme::DIALOG_BACKGROUND);
+            assert_eq!(buffer[(x, first.y)].bg, theme::BROWSE_SURFACE);
             assert_eq!(buffer[(x, second.y)].bg, theme::SELECTION);
         }
-        assert_eq!(buffer[(left, second.y - 1)].symbol(), "❯");
+        assert_eq!(buffer[(left, second.y - 1)].symbol(), "▌");
 
         press(&mut workspace, KeyCode::Up);
         assert_eq!(
@@ -2408,14 +2467,14 @@ fn browse_keeps_selection_visible_when_subjects_have_focus() {
 
     let mut terminal = Terminal::new(TestBackend::new(132, 32)).unwrap();
     let title = find_label_after_draw(&workspace, &mut terminal, "Galaxies & their neighbors");
-    let heading = find_label(terminal.backend().buffer(), "Papers");
+    let marker = title.x - 2;
 
     press(&mut workspace, KeyCode::Tab);
     terminal.draw(|frame| workspace.draw(frame)).unwrap();
     let buffer = terminal.backend().buffer();
 
-    assert_eq!(buffer[(heading.x, title.y)].symbol(), " ");
-    assert_eq!(buffer[(heading.x, title.y)].bg, theme::SELECTION);
+    assert_eq!(buffer[(marker, title.y)].symbol(), "▌");
+    assert_eq!(buffer[(marker, title.y)].bg, theme::SELECTION);
     assert_eq!(buffer[title].bg, theme::SELECTION);
     assert_eq!(buffer[title].fg, theme::TEXT);
     assert_eq!(find_label(buffer, "Galaxies & their neighbors"), title);
@@ -2494,7 +2553,7 @@ fn resizing_discover_keeps_the_cached_page_beside_the_selected_title_at_80_colum
     let compact = render(&workspace, 80, 24);
     assert!(compact.contains("Papers  1 of 2"), "{compact}");
     assert!(
-        compact.contains("❯ Galaxies & their neighbors"),
+        compact.contains("▌ Galaxies & their neighbors"),
         "{compact}"
     );
     assert!(
@@ -2754,7 +2813,7 @@ fn favorites_inset_keeps_wrapped_subjects_and_star_clicks_aligned() {
         press(&mut workspace, KeyCode::Char('v'));
         let name = find_label_after_draw(&workspace, &mut terminal, "Artificial");
         let buffer = terminal.backend().buffer();
-        let left = find_label(buffer, "Subjects").x;
+        let left = find_label(buffer, "⊞ Subjects").x;
         let star = Position::new(name.x - 3, name.y);
         let continuation = find_label(buffer, "Intelligence");
 
@@ -2775,7 +2834,7 @@ fn favorites_inset_keeps_wrapped_subjects_and_star_clicks_aligned() {
         if shows_both_panes {
             terminal.draw(|frame| workspace.draw(frame)).unwrap();
             let buffer = terminal.backend().buffer();
-            assert_eq!(buffer[star].bg, theme::DIALOG_BACKGROUND);
+            assert_eq!(buffer[star].bg, theme::BROWSE_SURFACE);
             assert!(buffer[star].modifier.contains(Modifier::BOLD));
         }
 
@@ -3488,7 +3547,7 @@ fn paper_page_keys_advance_by_visible_wrapped_records_and_stop_at_both_ends() {
         let mut screen = render(&workspace, width, height);
         for _ in 0..2 {
             let first_unseen = (1..=PAPERS)
-                .find(|number| screen.contains(&format!("❯ Paper {number} ")))
+                .find(|number| screen.contains(&format!("▌ Paper {number} ")))
                 .and_then(|selected| {
                     (selected..=PAPERS)
                         .find(|number| !screen.contains(&format!("Author {number} ")))
@@ -3498,7 +3557,7 @@ fn paper_page_keys_advance_by_visible_wrapped_records_and_stop_at_both_ends() {
             press(&mut workspace, KeyCode::PageDown);
             screen = render(&workspace, width, height);
             assert!(
-                screen.contains(&format!("❯ Paper {first_unseen} ")),
+                screen.contains(&format!("▌ Paper {first_unseen} ")),
                 "{screen}"
             );
         }
@@ -3510,13 +3569,13 @@ fn paper_page_keys_advance_by_visible_wrapped_records_and_stop_at_both_ends() {
 
         press(&mut workspace, KeyCode::PageUp);
         let previous = render(&workspace, width, height);
-        assert!(!previous.contains("❯ Paper 26 "), "{previous}");
+        assert!(!previous.contains("▌ Paper 26 "), "{previous}");
 
         press(&mut workspace, KeyCode::Home);
         let first = render(&workspace, width, height);
         press(&mut workspace, KeyCode::PageUp);
         assert_eq!(render(&workspace, width, height), first);
-        assert!(first.contains("❯ Paper 1 "), "{first}");
+        assert!(first.contains("▌ Paper 1 "), "{first}");
         assert!(workspace.take_discovery_update().is_none());
     }
 }
@@ -3617,7 +3676,7 @@ fn wheel_scrolls_wrapped_results_without_changing_the_selected_paper() {
         terminal.draw(|frame| workspace.draw(frame)).unwrap();
     }
     let scrolled = terminal.backend().to_string();
-    assert!(!scrolled.contains("❯ Paper 1 "), "{scrolled}");
+    assert!(!scrolled.contains("▌ Paper 1 "), "{scrolled}");
     assert_eq!(workspace.selected_paper().unwrap().id, selected);
     assert!(workspace.take_discovery_update().is_none());
     assert!(workspace.active_document().is_none());
@@ -3628,7 +3687,7 @@ fn wheel_scrolls_wrapped_results_without_changing_the_selected_paper() {
     press(&mut workspace, KeyCode::Char('j'));
     terminal.draw(|frame| workspace.draw(frame)).unwrap();
     let revealed = terminal.backend().to_string();
-    assert!(revealed.contains("❯ Paper 2 "), "{revealed}");
+    assert!(revealed.contains("▌ Paper 2 "), "{revealed}");
     assert_ne!(workspace.selected_paper().unwrap().id, selected);
 }
 

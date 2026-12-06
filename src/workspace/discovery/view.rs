@@ -2,12 +2,10 @@ use std::borrow::Cow;
 
 use ratatui::{
     Frame,
-    layout::{Constraint, Layout, Rect},
+    layout::{Constraint, Layout, Rect, Size},
     style::{Modifier, Style},
     text::{Line, Span},
-    widgets::{
-        Block, Borders, HighlightSpacing, List, ListItem, ListState, Padding, Paragraph, Wrap,
-    },
+    widgets::{Block, Borders, List, ListItem, ListState, Padding, Paragraph, Wrap},
 };
 
 use crate::{
@@ -43,7 +41,11 @@ const CATEGORY_TAB_LABELS: [(CategoryList, &str); 2] = [
     (CategoryList::Favorites, "Favorites"),
 ];
 const PAPER_CURSOR_WIDTH: usize = 2;
+const PAPER_SELECTION_BAR: &str = "▌";
 const PAPER_METADATA_GAP: usize = 2;
+const SUBJECTS_ICON: &str = "⊞";
+const PAPERS_ICON: &str = "≡";
+const PREVIEW_ICON: &str = "◫";
 const MIN_CATEGORY_BODY_ROWS: u16 = 3;
 const MIN_CATEGORY_ROWS_AFTER_GAP: u16 = 2;
 // Keep a row available below the tab bar.
@@ -63,7 +65,13 @@ const MIN_DETAILS_ROWS: u16 = 16;
 const ALIGNED_HEADING_ROWS: u16 = 1;
 const ALIGNED_HEADING_GAP: u16 = 1;
 const MAX_THUMBNAIL_ROWS: u16 = 10;
+const MAX_DETAILS_THUMBNAIL_ROWS: u16 = 12;
+const MIN_DETAILS_ABSTRACT_ROWS: u16 = 2;
 const COMPACT_THUMBNAIL_WIDTH: u16 = 16;
+pub(super) const COMPACT_THUMBNAIL_BOUNDS: Size =
+    Size::new(COMPACT_THUMBNAIL_WIDTH, MAX_THUMBNAIL_ROWS);
+pub(super) const DETAILS_THUMBNAIL_BOUNDS: Size =
+    Size::new(DETAILS_WIDTH, MAX_DETAILS_THUMBNAIL_ROWS);
 const MIN_COMPACT_LIST_WIDTH: u16 = 28;
 const COMPACT_GUTTER: u16 = 1;
 pub(super) const MIN_INLINE_PREVIEW_COLUMNS: u16 =
@@ -154,13 +162,26 @@ pub(in crate::workspace) fn draw(
         &mut hits,
         results.column_rows,
     );
+    if split {
+        let top = results
+            .column_rows
+            .map_or(categories.y, |rows| rows.heading);
+        let gutter = Rect::new(
+            categories.right(),
+            top,
+            papers.x - categories.right(),
+            categories.bottom() - top,
+        );
+        draw_vertical_divider(frame, gutter);
+    }
+
     FormLayout::draw_buttons(frame, buttons, back, action, findings);
     if thumbnail_visible
         && let Some([image, caption]) = results.thumbnail
         && let Some(paper) = discovery.selected_paper()
     {
         frame.render_widget(
-            Block::default().style(theme::dialog().bg(theme::SELECTION)),
+            Block::default().style(Style::new().bg(theme::BROWSE_SURFACE)),
             image,
         );
         let label = match preview.draw(frame, image, paper) {
@@ -251,7 +272,7 @@ fn draw_tree(
     let mut body = if let Some(rows) = column_rows.filter(|_| error.is_none()) {
         draw_aligned_tree_header(frame, area, rows, tree.list, filter, hits)
     } else {
-        let heading = Some(section_title(Pane::Categories));
+        let heading = Some(subjects_heading(area.width));
         let [mut body, field] = draw_heading(
             frame,
             area,
@@ -361,7 +382,7 @@ fn draw_aligned_tree_header(
     let mut tabs = Rect::new(area.x, tabs_row, area.width, rows.heading - tabs_row);
     draw_category_tabs(frame, &mut tabs, list, hits);
     let heading = Rect::new(area.x, rows.heading, area.width, 1);
-    frame.render_widget(section_title(Pane::Categories), heading);
+    frame.render_widget(subjects_heading(area.width), heading);
 
     below_header(area, rows.list_top - area.y)
 }
@@ -453,17 +474,19 @@ fn tree_item(
     let favorite = tree.is_favorite(index);
     let child = tree.list == CategoryList::All && node.kind != Kind::Group;
     let style = if active {
-        theme::dialog_title().add_modifier(Modifier::BOLD)
+        Style::new().fg(theme::ACCENT).add_modifier(Modifier::BOLD)
     } else if current {
-        theme::dialog_title()
+        Style::new().fg(theme::ACCENT)
     } else if child {
-        theme::dialog().fg(theme::MUTED)
+        theme::muted()
     } else {
-        theme::dialog()
+        Style::new().fg(theme::TEXT)
     };
 
     let marker = match node.kind {
-        Kind::Subject if favorite && child => subject_star(true).patch_style(theme::dialog_title()),
+        Kind::Subject if favorite && child => {
+            subject_star(true).patch_style(Style::new().fg(theme::ACCENT))
+        }
         Kind::Subject if child && !active && !current => {
             subject_star(false).patch_style(Style::new().fg(theme::TEXT))
         }
@@ -542,11 +565,28 @@ fn draw_results(
         }
     );
     let heading = if announcements && area.height == 2 {
-        Some(Line::styled(ANNOUNCEMENTS_SOURCE, theme::muted()))
+        Line::styled(ANNOUNCEMENTS_SOURCE, theme::muted())
     } else {
-        Some(papers_heading(discovery, area.width))
+        papers_heading(discovery, area.width)
     };
-    let heading_width = heading.as_ref().map_or(0, Line::width);
+    let inline_button = hits.inline_button();
+    let heading_right = if inline_button.y == area.y && !inline_button.is_empty() {
+        inline_button.x
+    } else {
+        area.right()
+    };
+    let heading_area = Rect::new(area.x, area.y, heading_right.saturating_sub(area.x), 1);
+    let scope_reset = if discovery.input.is_none() && discovery.subject.is_some() && area.height > 1
+    {
+        scope_reset_control(heading_area, heading.width())
+    } else {
+        None
+    };
+    let heading_width = scope_reset
+        .as_ref()
+        .map_or(heading_area.width, |(control, _)| {
+            control.x - area.x - FEED_CONTROL_GAP
+        });
     let (prompt, wrapped_scope) = if editing {
         search_prompt(discovery, area)
     } else {
@@ -555,15 +595,20 @@ fn draw_results(
     let [body, field] = draw_heading(
         frame,
         area,
-        heading,
+        Some(with_heading_icon(heading, PAPERS_ICON, heading_width)),
         &prompt,
         query,
         editing,
         MIN_ROWS_WITH_FEED_CONTROLS,
     );
     hits.papers.field = field;
+    if let Some((control, label)) = scope_reset {
+        hits.global = control;
+        frame.render_widget(label, control);
+    }
+
     if discovery.input.is_none() {
-        draw_scope_actions(frame, area, field, discovery, heading_width, hits);
+        draw_clear_query(frame, field, discovery, hits);
     }
 
     let has_findings_room = discovery.findings.is_none()
@@ -587,15 +632,15 @@ fn draw_results(
             scope
         };
 
-        (Some(scope_text_paragraph(Line::raw(text))), body.height)
+        (Some(Line::raw(text)), body.height)
     } else {
-        let scope = (show_scope || show_announcement_scope)
-            .then(|| scope_paragraph(discovery, announcements));
+        let scope =
+            (show_scope || show_announcement_scope).then(|| scope_line(discovery, announcements));
         (scope, MAX_BROWSE_SCOPE_ROWS)
     };
     let scope_rows_at = |width: u16| {
         scope.as_ref().map_or(0, |scope| {
-            scope
+            scope_text_paragraph(scope.clone())
                 .line_count(width)
                 .min(usize::from(max_scope_rows))
                 .min(usize::from(body.height.saturating_sub(1))) as u16
@@ -668,7 +713,12 @@ fn draw_results(
             y: scope_top,
             ..body
         };
-        frame.render_widget(scope, scope_area);
+        let scope = if has_scope_heading {
+            with_heading_icon(scope, PAPERS_ICON, scope_width)
+        } else {
+            scope
+        };
+        frame.render_widget(scope_text_paragraph(scope), scope_area);
     }
 
     let heading_row = (details_fit && has_scope_heading).then_some(scope_top);
@@ -730,31 +780,18 @@ fn draw_results(
     }
 }
 
-fn draw_scope_actions(
-    frame: &mut Frame,
-    area: Rect,
-    field: Rect,
-    discovery: &Discovery,
-    heading_width: usize,
-    hits: &mut HitAreas,
-) {
-    if discovery.subject.is_some() && area.height > 1 {
-        let inline_button = hits.inline_button();
-        let right = if inline_button.y == area.y && !inline_button.is_empty() {
-            inline_button.x
-        } else {
-            area.right()
-        };
-        let global = feed_control(Some("g"), "All arXiv");
-        let width = global.width() as u16;
-        if usize::from(right.saturating_sub(area.x))
-            >= heading_width + usize::from(width) + usize::from(FEED_CONTROL_GAP)
-        {
-            hits.global = Rect::new(right - width, area.y, width, 1);
-            frame.render_widget(global, hits.global);
-        }
+fn scope_reset_control(area: Rect, heading_width: usize) -> Option<(Rect, Line<'static>)> {
+    let label = feed_control(Some("g"), "All arXiv");
+    let width = label.width() as u16;
+    if usize::from(area.width) < heading_width + usize::from(width + FEED_CONTROL_GAP) {
+        return None;
     }
 
+    let control = Rect::new(area.right() - width, area.y, width, 1);
+    Some((control, label))
+}
+
+fn draw_clear_query(frame: &mut Frame, field: Rect, discovery: &Discovery, hits: &mut HitAreas) {
     if !discovery.text.is_empty() && !field.is_empty() {
         let clear = feed_control(Some("x"), "Clear");
         let width = clear.width() as u16;
@@ -766,15 +803,30 @@ fn draw_scope_actions(
     }
 }
 
-fn section_title(pane: Pane) -> Line<'static> {
-    Line::from(Span::styled(
-        pane.label(),
-        theme::text().add_modifier(Modifier::BOLD),
-    ))
+fn with_heading_icon(mut heading: Line<'static>, icon: &'static str, width: u16) -> Line<'static> {
+    let icon = Span::styled(format!("{icon} "), theme::muted());
+    // At tight widths, keep the labels and scope attribution on their existing rows.
+    if heading.width() + icon.width() <= usize::from(width) {
+        heading.spans.insert(0, icon);
+    }
+
+    heading
+}
+
+fn section_title(label: &'static str) -> Line<'static> {
+    Line::styled(label, theme::muted().add_modifier(Modifier::BOLD))
+}
+
+fn subjects_heading(width: u16) -> Line<'static> {
+    with_heading_icon(
+        section_title(Pane::Categories.label()),
+        SUBJECTS_ICON,
+        width,
+    )
 }
 
 fn papers_heading(discovery: &Discovery, width: u16) -> Line<'static> {
-    let mut heading = section_title(Pane::Papers);
+    let mut heading = section_title(Pane::Papers.label());
     let Results::Loaded { papers, .. } = &discovery.results else {
         return heading;
     };
@@ -966,7 +1018,7 @@ fn scope_label(discovery: &Discovery) -> Cow<'static, str> {
     )
 }
 
-fn scope_paragraph(discovery: &Discovery, announcements: bool) -> Paragraph<'static> {
+fn scope_line(discovery: &Discovery, announcements: bool) -> Line<'static> {
     let scope = scope_label(discovery);
     let heading_style = Style::new().fg(theme::ACCENT).add_modifier(Modifier::BOLD);
     let heading = Span::styled(scope, heading_style);
@@ -980,13 +1032,11 @@ fn scope_paragraph(discovery: &Discovery, announcements: bool) -> Paragraph<'sta
     } else {
         ranking
     };
-    let line = if let Some(source) = source {
+    if let Some(source) = source {
         Line::from(vec![heading, Span::raw(format!(" / {source}"))])
     } else {
         Line::from(heading)
-    };
-
-    scope_text_paragraph(line)
+    }
 }
 
 fn scope_text_paragraph(line: Line<'static>) -> Paragraph<'static> {
@@ -1029,10 +1079,10 @@ fn draw_papers(
             .iter()
             .enumerate()
             .map(|(index, paper)| {
-                let selected = focused && index == discovery.result_cursor;
+                let selected = index == discovery.result_cursor;
                 Choice::new(
                     index,
-                    paper_item(paper, area, gap, title_limit, selected),
+                    paper_item(paper, area, gap, title_limit, selected, focused),
                     gap,
                 )
             })
@@ -1061,13 +1111,7 @@ fn findings_layout(frame: &mut Frame, area: Rect) -> [Rect; 2] {
         ])
         .areas(area);
 
-        let divider = Rect::new(gutter.x + gutter.width / 2, gutter.y, 1, gutter.height);
-        frame.render_widget(
-            Block::default()
-                .borders(Borders::LEFT)
-                .border_style(theme::muted()),
-            divider,
-        );
+        draw_vertical_divider(frame, gutter);
         return [list, findings];
     }
 
@@ -1077,21 +1121,18 @@ fn findings_layout(frame: &mut Frame, area: Rect) -> [Rect; 2] {
     Layout::vertical([Constraint::Length(list_rows), Constraint::Fill(1)]).areas(area)
 }
 
-fn paper_choice_list(focused: bool) -> List<'static> {
-    let marker = if focused {
-        Line::styled(
-            format!("{} ", theme::LIST_POINTER),
-            Style::new().fg(theme::ACCENT).add_modifier(Modifier::BOLD),
-        )
-    } else {
-        // Reserve the same marker columns while switching panes.
-        Line::raw(" ".repeat(PAPER_CURSOR_WIDTH))
-    };
+fn draw_vertical_divider(frame: &mut Frame, gutter: Rect) {
+    if gutter.is_empty() {
+        return;
+    }
 
-    List::default()
-        .highlight_spacing(HighlightSpacing::Always)
-        .highlight_symbol(marker)
-        .highlight_style(Style::new().bg(theme::SELECTION))
+    let divider = Rect::new(gutter.x + gutter.width / 2, gutter.y, 1, gutter.height);
+    frame.render_widget(
+        Block::default()
+            .borders(Borders::LEFT)
+            .border_style(Style::new().fg(theme::DIVIDER)),
+        divider,
+    );
 }
 
 enum PaperPreviewLayout {
@@ -1142,23 +1183,20 @@ fn draw_paper_layout(
 ) -> (Rect, Option<[Rect; 2]>) {
     let (thumbnail, excerpt_rows) = match preview {
         PaperPreviewLayout::Details { heading_row } => {
-            let [list, gutter, mut details] = Layout::horizontal([
+            let [list, mut gutter, mut details] = Layout::horizontal([
                 Constraint::Min(MIN_PAPER_LIST_WIDTH),
                 Constraint::Length(DETAILS_GUTTER),
                 Constraint::Length(DETAILS_WIDTH),
             ])
             .areas(area);
-            let divider = Rect::new(gutter.x + gutter.width / 2, gutter.y, 1, gutter.height);
-            frame.render_widget(
-                Block::default()
-                    .borders(Borders::LEFT)
-                    .border_style(theme::muted()),
-                divider,
-            );
             if let Some(heading_row) = heading_row {
                 details.height = details.bottom() - heading_row;
                 details.y = heading_row;
+                gutter.height = details.height;
+                gutter.y = heading_row;
             }
+            draw_vertical_divider(frame, gutter);
+
             return (list, Some(draw_paper_details(frame, details, paper)));
         }
         PaperPreviewLayout::Inline {
@@ -1179,12 +1217,14 @@ fn draw_paper_layout(
         return (results, None);
     }
 
-    let [list, _, preview] = Layout::horizontal([
+    let [list, gutter, preview] = Layout::horizontal([
         Constraint::Fill(1),
         Constraint::Length(COMPACT_GUTTER),
         Constraint::Length(COMPACT_THUMBNAIL_WIDTH),
     ])
     .areas(results);
+    draw_vertical_divider(frame, gutter);
+
     let [image, caption, _] = Layout::vertical([
         Constraint::Length(MAX_THUMBNAIL_ROWS),
         Constraint::Length(THUMBNAIL_CAPTION_ROWS),
@@ -1201,25 +1241,36 @@ fn draw_paper_details(frame: &mut Frame, area: Rect, paper: &Paper) -> [Rect; 2]
         usize::from(area.width),
         MAX_DETAILS_TITLE_ROWS,
     );
-    let image_rows = (area.height / 2).min(MAX_THUMBNAIL_ROWS);
+    let heading_rows = 1;
+    let heading_gap = 1;
+    let title_rows = title.len() as u16;
+    let text_rows = heading_rows + heading_gap + THUMBNAIL_CAPTION_ROWS + title_rows;
+    let base_image_rows = (area.height / 2).min(MAX_THUMBNAIL_ROWS);
+    let image_rows = area
+        .height
+        .saturating_sub(text_rows + MIN_DETAILS_ABSTRACT_ROWS)
+        .min(MAX_DETAILS_THUMBNAIL_ROWS)
+        .max(base_image_rows);
+    // Spend the row on the abstract when the larger page uses the remaining space.
+    let caption_gap = u16::from(area.height > text_rows + image_rows + MIN_DETAILS_ABSTRACT_ROWS);
     let [heading, _, image, caption, _, title_area, abstract_area] = Layout::vertical([
-        Constraint::Length(1),
-        Constraint::Length(1),
+        Constraint::Length(heading_rows),
+        Constraint::Length(heading_gap),
         Constraint::Length(image_rows),
         Constraint::Length(THUMBNAIL_CAPTION_ROWS),
-        Constraint::Length(1),
-        Constraint::Length(title.len() as u16),
+        Constraint::Length(caption_gap),
+        Constraint::Length(title_rows),
         Constraint::Min(0),
     ])
     .areas(area);
     frame.render_widget(
-        Line::styled("Preview", theme::muted().add_modifier(Modifier::BOLD)),
+        with_heading_icon(section_title("Preview"), PREVIEW_ICON, heading.width),
         heading,
     );
 
     let title = title.into_iter().map(Line::raw).collect::<Vec<_>>();
     frame.render_widget(
-        Paragraph::new(title).style(theme::dialog().add_modifier(Modifier::BOLD)),
+        Paragraph::new(title).style(Style::new().fg(theme::TEXT).add_modifier(Modifier::BOLD)),
         title_area,
     );
     if !paper.summary.is_empty() {
@@ -1260,18 +1311,14 @@ fn draw_choices<'a>(
         return;
     }
 
-    frame.render_widget(Block::default().style(theme::dialog()), area);
-    let (list, gap_style): (List<'a>, Style) = match pane {
-        Pane::Categories => {
-            let highlight = if focused {
-                Style::new().bg(theme::SELECTION)
-            } else {
-                Style::default()
-            };
-            (List::default().highlight_style(highlight), theme::dialog())
-        }
-        Pane::Papers => (paper_choice_list(focused), theme::text()),
+    let surface = theme::text().bg(theme::BROWSE_SURFACE);
+    frame.render_widget(Block::default().style(surface), area);
+    let (highlight, gap_style) = match pane {
+        Pane::Categories if !focused => (Style::default(), surface),
+        Pane::Categories => (Style::new().bg(theme::SELECTION), surface),
+        Pane::Papers => (Style::new().bg(theme::SELECTION), theme::text()),
     };
+    let list = List::default().highlight_style(highlight);
 
     let mut body = area;
     if pane == Pane::Categories && area.width > SUBJECT_SCROLLBAR_COLUMNS {
@@ -1354,7 +1401,8 @@ fn paper_item(
     area: Rect,
     gap: u16,
     title_limit: usize,
-    active: bool,
+    selected: bool,
+    focused: bool,
 ) -> Vec<Line<'static>> {
     let width = usize::from(area.width).saturating_sub(PAPER_CURSOR_WIDTH);
     let available_rows = usize::from(area.height);
@@ -1362,18 +1410,28 @@ fn paper_item(
     let title_rows = available_rows
         .saturating_sub(metadata_rows)
         .min(title_limit);
-    let title_style = if active {
-        Style::new().fg(theme::ACCENT).add_modifier(Modifier::BOLD)
+    let title_style = if selected && focused {
+        Style::new().fg(theme::TEXT).add_modifier(Modifier::BOLD)
     } else {
         Style::default()
     };
+    // Give every content row the same prefix so clipped records keep the selection bar.
+    let prefix = if selected {
+        Span::styled(
+            format!("{PAPER_SELECTION_BAR} "),
+            Style::new().fg(theme::ACCENT),
+        )
+    } else {
+        Span::raw(" ".repeat(PAPER_CURSOR_WIDTH))
+    };
+    let content_line = |content| Line::from(vec![prefix.clone(), content]);
     let mut lines: Vec<_> = wrapped_excerpt(&render_prose(&paper.title), width, title_rows)
         .into_iter()
-        .map(|title| Line::styled(title, title_style))
+        .map(|title| content_line(Span::styled(title, title_style)))
         .collect();
 
     if metadata_rows > 0 {
-        lines.push(paper_metadata(paper, width));
+        lines.push(content_line(paper_metadata(paper, width)));
     }
 
     if gap > 0 {
@@ -1383,19 +1441,20 @@ fn paper_item(
     lines
 }
 
-fn paper_metadata(paper: &Paper, width: usize) -> Line<'static> {
+fn paper_metadata(paper: &Paper, width: usize) -> Span<'static> {
+    let style = Style::new().fg(theme::BROWSE_METADATA);
     let authors = author_label(paper);
     let date = paper
         .published_at
         .map(|published| published.date().to_string());
     let Some(date) = date.filter(|date| date.len() <= width) else {
-        return Line::styled(truncate(&authors, width), theme::muted());
+        return Span::styled(truncate(&authors, width), style);
     };
 
     let leading_columns = width - date.len();
     let authors = truncate(&authors, leading_columns.saturating_sub(PAPER_METADATA_GAP));
     let padding = leading_columns - Span::raw(&authors).width();
-    Line::styled(format!("{authors}{:padding$}{date}", ""), theme::muted())
+    Span::styled(format!("{authors}{:padding$}{date}", ""), style)
 }
 
 fn draw_preview(frame: &mut Frame, area: Rect, paper: &Paper) {

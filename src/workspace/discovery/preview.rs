@@ -22,6 +22,8 @@ use crate::{
     pdf::{PdfCache, PreviewPdf},
 };
 
+use super::view::{COMPACT_THUMBNAIL_BOUNDS, DETAILS_THUMBNAIL_BOUNDS};
+
 const SELECTION_SETTLE_TIME: Duration = Duration::from_millis(220);
 const CACHED_PREVIEWS: NonZeroUsize = NonZeroUsize::new(8).unwrap();
 
@@ -39,7 +41,7 @@ struct Request {
 
 struct Job {
     key: Key,
-    result: Receiver<io::Result<Thumbnail>>,
+    result: Receiver<io::Result<Vec<Thumbnail>>>,
     cancelled: Arc<AtomicBool>,
     worker: Option<JoinHandle<()>>,
 }
@@ -55,7 +57,7 @@ pub(in crate::workspace) struct Preview {
     renderer: ThumbnailRenderer,
     desired: Option<Request>,
     job: Option<Job>,
-    cached: LruCache<Key, Option<Thumbnail>>,
+    cached: LruCache<Key, Option<Vec<Thumbnail>>>,
     retired: Vec<NonZeroU32>,
 }
 
@@ -118,7 +120,11 @@ impl Preview {
         }
 
         match self.cached.get_mut(&key) {
-            Some(Some(thumbnail)) => {
+            Some(Some(thumbnails)) => {
+                let thumbnail = thumbnails
+                    .iter_mut()
+                    .find(|page| page.matches_bounds(bounds.as_size()))
+                    .expect("thumbnail key matches the drawn bounds");
                 thumbnail.draw(frame, bounds);
                 Status::Ready
             }
@@ -135,10 +141,10 @@ impl Preview {
 
     fn thumbnail_key(&self, paper: &PaperId, bounds: Size) -> Key {
         // Resizing can change only the margins around an already uploaded page.
-        for (key, thumbnail) in &self.cached {
+        for (key, thumbnails) in &self.cached {
             if key.paper == *paper
-                && let Some(thumbnail) = thumbnail
-                && thumbnail.matches_bounds(bounds)
+                && let Some(thumbnails) = thumbnails
+                && thumbnails.iter().any(|page| page.matches_bounds(bounds))
             {
                 return key.clone();
             }
@@ -203,11 +209,10 @@ impl Preview {
         selected || !self.retired.is_empty()
     }
 
-    fn cache(&mut self, key: Key, thumbnail: Option<Thumbnail>) {
-        if let Some((_, Some(evicted))) = self.cached.push(key, thumbnail)
-            && let Some(id) = evicted.uploaded_id()
-        {
-            self.retired.push(id);
+    fn cache(&mut self, key: Key, thumbnails: Option<Vec<Thumbnail>>) {
+        if let Some((_, Some(evicted))) = self.cached.push(key, thumbnails) {
+            self.retired
+                .extend(evicted.iter().filter_map(Thumbnail::uploaded_id));
         }
     }
 
@@ -228,7 +233,9 @@ impl Preview {
         self.retired.extend(
             self.cached
                 .iter()
-                .filter_map(|(_, cached)| cached.as_ref().and_then(Thumbnail::uploaded_id)),
+                .filter_map(|(_, cached)| cached.as_ref())
+                .flatten()
+                .filter_map(Thumbnail::uploaded_id),
         );
         self.cached.clear();
 
@@ -283,18 +290,30 @@ fn load_thumbnail(
     key: Key,
     url: &str,
     cancelled: &AtomicBool,
-) -> io::Result<Thumbnail> {
+) -> io::Result<Vec<Thumbnail>> {
     let pdf = cache.preview_pdf(&key.paper, url, cancelled)?;
-    let thumbnail = if matches!(&pdf, PreviewPdf::Cached(_)) {
+    let cached_image = if matches!(&pdf, PreviewPdf::Cached(_)) {
         let revision = PdfRevision::read(pdf.path())?;
         let image = cache.thumbnail_path(&key.paper, revision.bytes)?;
-        renderer.render_cached(pdf.path(), &image, revision, key.bounds, cancelled)?
+        Some((image, revision))
     } else {
-        renderer.render(pdf.path(), key.bounds, cancelled)?
+        None
     };
+    let cached_image = cached_image
+        .as_ref()
+        .map(|(image, revision)| (image.as_path(), *revision));
+
+    // Prepare both common sizes from one raster so resizing can keep the page visible.
+    let sizes = [
+        key.bounds,
+        COMPACT_THUMBNAIL_BOUNDS,
+        DETAILS_THUMBNAIL_BOUNDS,
+    ];
+    let thumbnails = renderer.render_sizes(pdf.path(), cached_image, sizes, cancelled)?;
+
     if !cancelled.load(Ordering::Relaxed) {
         cache.keep_preview(key.paper, pdf);
     }
 
-    Ok(thumbnail)
+    Ok(thumbnails)
 }
