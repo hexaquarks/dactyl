@@ -1411,9 +1411,9 @@ fn wide_browse_fills_the_content_area_beside_the_sidebar() {
     let buffer = terminal.backend().buffer();
     let sidebar = find_label(buffer, "Saved papers");
     let browse = find_label(buffer, "Browse arXiv");
-    let subjects = find_label(buffer, "⊞ Subjects");
-    let papers = find_label(buffer, "≡ Papers  1 of 2");
-    let preview = find_label(buffer, "◫ Preview");
+    let subjects = find_label(buffer, "Subjects");
+    let papers = find_label(buffer, "Papers  1 of 2");
+    let preview = find_label(buffer, "Preview");
     let pdf_page = find_label(buffer, "PDF page 1");
 
     assert!(sidebar.x < subjects.x);
@@ -1424,7 +1424,7 @@ fn wide_browse_fills_the_content_area_beside_the_sidebar() {
     assert_eq!(buffer[border].fg, theme::ACCENT);
     assert_eq!(buffer[(browse.x, browse.y - 1)].symbol(), " ");
     assert_eq!(buffer[(browse.x - 1, browse.y)].symbol(), " ");
-    let scope = find_label(buffer, "≡ Astrophysics of Galaxies");
+    let scope = find_label(buffer, "Astrophysics of Galaxies");
     let first_paper = find_label(buffer, "Galaxies & their neighbors");
     let first_category = find_label(buffer, "Computer Science");
     assert_eq!(subjects.y, scope.y);
@@ -1439,9 +1439,10 @@ fn wide_browse_fills_the_content_area_beside_the_sidebar() {
     assert_eq!(preview.x, pdf_page.x);
     assert_eq!(buffer[preview].bg, theme::BACKGROUND);
     assert_eq!(buffer[(preview.x, preview.y + 1)].symbol(), " ");
-    for divider in [papers.x - 1, preview.x - 2] {
-        assert_eq!(buffer[(divider, subjects.y)].symbol(), "│");
-        assert_eq!(buffer[(divider, subjects.y)].fg, theme::DIVIDER);
+    for gutter in [papers.x - 1, preview.x - 2] {
+        for y in subjects.y..=pdf_page.y {
+            assert_eq!(buffer[(gutter, y)].symbol(), " ");
+        }
     }
     assert_eq!(buffer[subjects].bg, theme::BACKGROUND);
     assert_eq!(buffer[papers].bg, theme::BACKGROUND);
@@ -2423,7 +2424,7 @@ fn browse_result_background_extends_through_metadata_padding_and_the_scrollbar()
         let track = (first.x..buffer.area.right())
             .find(|&x| matches!(buffer[(x, first.y)].symbol(), "▐" | "▕"))
             .unwrap();
-        let left = find_label(buffer, "≡ Papers").x;
+        let left = find_label(buffer, "Papers").x;
         let date = find_label(buffer, "2025-01-03");
         assert_eq!(date.x + "2025-01-03".len() as u16, track);
 
@@ -2813,7 +2814,7 @@ fn favorites_inset_keeps_wrapped_subjects_and_star_clicks_aligned() {
         press(&mut workspace, KeyCode::Char('v'));
         let name = find_label_after_draw(&workspace, &mut terminal, "Artificial");
         let buffer = terminal.backend().buffer();
-        let left = find_label(buffer, "⊞ Subjects").x;
+        let left = find_label(buffer, "Subjects").x;
         let star = Position::new(name.x - 3, name.y);
         let continuation = find_label(buffer, "Intelligence");
 
