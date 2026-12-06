@@ -74,14 +74,27 @@ impl ThumbnailRenderer {
         }
     }
 
-    pub(crate) fn render(
+    pub(crate) fn render_sizes(
         &self,
-        path: &Path,
-        bounds: Size,
+        pdf: &Path,
+        cached: Option<(&Path, PdfRevision)>,
+        sizes: impl IntoIterator<Item = Size>,
         cancelled: &AtomicBool,
-    ) -> io::Result<Thumbnail> {
-        let raster = first_page(path, cancelled)?;
-        self.prepare(&raster, bounds)
+    ) -> io::Result<Vec<Thumbnail>> {
+        let raster = match cached {
+            Some((image, revision)) => cached_raster(pdf, image, revision, cancelled)?,
+            None => first_page(pdf, cancelled)?,
+        };
+
+        let mut thumbnails: Vec<Thumbnail> = Vec::new();
+        for bounds in sizes {
+            raster::check_cancelled(cancelled)?;
+            if !thumbnails.iter().any(|page| page.matches_bounds(bounds)) {
+                thumbnails.push(self.prepare(&raster, bounds)?);
+            }
+        }
+
+        Ok(thumbnails)
     }
 
     pub(crate) fn render_cached(
@@ -92,20 +105,7 @@ impl ThumbnailRenderer {
         bounds: Size,
         cancelled: &AtomicBool,
     ) -> io::Result<Thumbnail> {
-        raster::check_cancelled(cancelled)?;
-        revision.check(pdf)?;
-        let raster = match read_cached_image(cached_image, revision) {
-            Some(raster) => raster,
-            None => {
-                let raster = first_page(pdf, cancelled)?;
-                let _ = write_cached_image(cached_image, &raster, pdf, revision);
-                raster
-            }
-        };
-
-        raster::check_cancelled(cancelled)?;
-        revision.check(pdf)?;
-
+        let raster = cached_raster(pdf, cached_image, revision, cancelled)?;
         self.prepare(&raster, bounds)
     }
 
@@ -148,6 +148,29 @@ impl ThumbnailRenderer {
 
         Ok(())
     }
+}
+
+fn cached_raster(
+    pdf: &Path,
+    image: &Path,
+    revision: PdfRevision,
+    cancelled: &AtomicBool,
+) -> io::Result<DynamicImage> {
+    raster::check_cancelled(cancelled)?;
+    revision.check(pdf)?;
+    let raster = match read_cached_image(image, revision) {
+        Some(raster) => raster,
+        None => {
+            let raster = first_page(pdf, cancelled)?;
+            let _ = write_cached_image(image, &raster, pdf, revision);
+            raster
+        }
+    };
+
+    raster::check_cancelled(cancelled)?;
+    revision.check(pdf)?;
+
+    Ok(raster)
 }
 
 fn first_page(path: &Path, cancelled: &AtomicBool) -> io::Result<DynamicImage> {

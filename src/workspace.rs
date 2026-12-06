@@ -27,6 +27,7 @@ mod reader;
 pub mod research;
 mod shortcut_help;
 mod sidebar;
+mod terminal_icons;
 mod text;
 mod view;
 
