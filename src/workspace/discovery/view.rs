@@ -127,7 +127,7 @@ pub(in crate::workspace) fn draw(
         buttons[2] = Rect::default();
     }
     let help = help_line(discovery, layout.help_width(), split);
-    let toggle = layout.toggle_area(!split && discovery.input.is_none() && back.is_none());
+    let toggle = layout.toggle_area(!split && discovery.input.is_none() && back.is_none(), pane);
     layout.draw(frame, toggle, pane, help);
 
     let mut hits = discovery.hits.borrow_mut();
@@ -769,7 +769,7 @@ fn draw_scope_actions(
 fn section_title(pane: Pane) -> Line<'static> {
     Line::from(Span::styled(
         pane.label(),
-        theme::muted().add_modifier(Modifier::BOLD),
+        theme::text().add_modifier(Modifier::BOLD),
     ))
 }
 

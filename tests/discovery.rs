@@ -1460,6 +1460,35 @@ fn wide_browse_fills_the_content_area_beside_the_sidebar() {
 }
 
 #[test]
+fn narrow_browse_keeps_subjects_visible_and_clickable_while_papers_load() {
+    let profile = tempfile::tempdir().unwrap();
+    let mut workspace =
+        Workspace::with_profile(profile.path().join("library"), profile.path().join("pdf"))
+            .unwrap();
+    let request = browse_galaxies(&mut workspace);
+    let mut terminal = Terminal::new(TestBackend::new(20, 12)).unwrap();
+
+    find_label_after_draw(&workspace, &mut terminal, "Loading papers…");
+    assert!(mouse_at(
+        &mut workspace,
+        &mut terminal,
+        "Subjects",
+        LEFT_CLICK
+    ));
+    find_label_after_draw(&workspace, &mut terminal, "Subjects");
+    assert!(mouse_at(
+        &mut workspace,
+        &mut terminal,
+        "Papers",
+        LEFT_CLICK
+    ));
+    find_label_after_draw(&workspace, &mut terminal, "Loading papers…");
+
+    complete(&mut workspace, request, PAPERS);
+    find_label_after_draw(&workspace, &mut terminal, "Subjects");
+}
+
+#[test]
 fn choosing_a_subject_keeps_the_tree_in_place_while_papers_load_and_finish() {
     for (width, height, split, aligns_headings) in [
         (160, 44, true, true),
@@ -1517,6 +1546,7 @@ fn choosing_a_subject_keeps_the_tree_in_place_while_papers_load_and_finish() {
                 terminal.draw(|frame| workspace.draw(frame)).unwrap();
             }
             let loading = tree_positions(&terminal);
+            assert_eq!(terminal.backend().buffer()[loading[0]].fg, theme::TEXT);
 
             let loaded_papers = matches!(
                 &result,

@@ -27,6 +27,8 @@ const BUTTON_PADDING: u16 = 4;
 const BACK_WIDTH: u16 = 12;
 const FINDINGS_BUTTON_WIDTH: u16 = 15;
 const TOGGLE_WIDTH: u16 = 12;
+const BROWSE_TITLE: &str = "Browse arXiv";
+const TITLE_TOGGLE_GAP: u16 = 1;
 const ABSTRACT_WIDTH: u16 = 12;
 const MIN_PADDED_WIDTH: u16 = 24;
 // Preserve the result details and thumbnail budget in short Browse panes.
@@ -86,20 +88,34 @@ impl FormLayout {
     }
 
     pub(super) fn draw(&self, frame: &mut Frame, toggle: Rect, pane: Pane, help: Line<'_>) {
-        frame.render_widget(
-            Line::styled("Browse arXiv", theme::pane_title(true)),
-            self.heading,
-        );
+        if toggle.is_empty() || toggle.x > self.heading.x {
+            frame.render_widget(
+                Line::styled(BROWSE_TITLE, theme::pane_title(true)),
+                self.heading,
+            );
+        }
         draw_button(frame, toggle, pane.other().label(), false);
         frame.render_widget(Paragraph::new(help), self.help);
     }
 
-    pub(super) fn toggle_area(&self, visible: bool) -> Rect {
-        if !visible || self.heading.width < TOGGLE_WIDTH * 2 {
+    pub(super) fn toggle_area(&self, visible: bool, pane: Pane) -> Rect {
+        if !visible || self.heading.is_empty() {
             return Rect::default();
         }
 
-        button_from_right(self.heading, self.heading.right(), TOGGLE_WIDTH)
+        let label_width = Line::raw(pane.other().label()).width() as u16;
+        let title_width = Line::raw(BROWSE_TITLE).width() as u16;
+        let remaining = self
+            .heading
+            .width
+            .saturating_sub(title_width + TITLE_TOGGLE_GAP);
+        if remaining < label_width {
+            // The pane switch is the only action in this row.
+            return self.heading;
+        }
+
+        let width = TOGGLE_WIDTH.min(remaining);
+        button_from_right(self.heading, self.heading.right(), width)
     }
 
     pub(super) fn button_areas(
