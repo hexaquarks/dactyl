@@ -27,7 +27,7 @@ use super::{
 const BROWSE_LABEL: &str = "Browse arXiv";
 const FOLLOWING_LABEL: &str = "Following";
 const PROJECT_PAPERS_LABEL: &str = "Papers";
-const ROOT_ICON_COLUMN: usize = 2;
+const ROOT_ICON_COLUMN: usize = 1;
 const ROOT_TITLE_COLUMN: usize = 4;
 const TREE_BRANCH_COLUMNS: usize = 3;
 const DISCLOSURE_COLUMNS: usize = 2;
@@ -715,7 +715,7 @@ fn destination_lines(
     subtitle: &str,
     secondary: Style,
 ) -> [Line<'static>; 2] {
-    if width <= ROOT_ICON_COLUMN {
+    if width <= ROOT_ICON_COLUMN + 1 {
         let padding = usize::from(width > 1);
         let label_width = width.saturating_sub(padding);
         let title = title.chars().take(label_width).collect::<String>();
@@ -730,12 +730,13 @@ fn destination_lines(
     let label_width = width.saturating_sub(ROOT_TITLE_COLUMN);
     let title = truncate_with_suffix(title, label_width, SIDEBAR_TRUNCATION_SUFFIX);
     let subtitle = truncate_with_suffix(subtitle, label_width, SIDEBAR_TRUNCATION_SUFFIX);
+    let icon_gap = ROOT_TITLE_COLUMN - ROOT_ICON_COLUMN - 1;
 
     [
         Line::from(vec![
             Span::raw(" ".repeat(ROOT_ICON_COLUMN)),
             Span::styled(icon, Style::new().bold()),
-            Span::raw(format!(" {title}")),
+            Span::raw(format!("{:icon_gap$}{title}", "")),
         ]),
         Line::styled(format!("{:ROOT_TITLE_COLUMN$}{subtitle}", ""), secondary),
     ]
@@ -850,7 +851,7 @@ mod tests {
             let subject_branch = find_symbol(&buffer, subject, "├");
             let project_label = find_symbol(&buffer, project, "O");
             let child_branch = find_symbol(&buffer, papers, "├");
-            assert_eq!(following_label.x, following_icon.x + 2);
+            assert_eq!(following_label.x, following_icon.x + 3);
             assert_eq!(buffer[(following.right() - 1, following.y)].symbol(), "▾");
             assert_eq!(subject_branch.x, following_label.x);
             assert_eq!(child_branch.x, project_label.x);

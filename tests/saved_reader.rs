@@ -1526,18 +1526,26 @@ fn library_navigation_uses_equal_icon_space_for_sidebar_labels() {
     terminal.draw(|frame| workspace.draw(frame)).unwrap();
     let buffer = terminal.backend().buffer();
 
+    let saved_title = label_in(&workspace, screen, sidebar, "Saved papers");
+    let icon_column = saved_title.x - 3;
+
     for (label, icons) in [
         ("Saved papers", ["⚑", "⚑"]),
+        ("Reading queue", ["≡", "≡"]),
         ("Browse arXiv", ["⚲", ""]),
         ("What's new", ["✦", ""]),
         ("Following", ["◉", "󰈈"]),
         ("Manage projects", ["⚒", ""]),
     ] {
         let label_point = label_in(&workspace, screen, sidebar, label);
-        let icon = buffer[(label_point.x - 2, label_point.y)].symbol();
+        let icon = buffer[(icon_column, label_point.y)].symbol();
         assert!(icons.contains(&icon), "Unexpected {label} icon {icon:?}");
         assert_eq!(ratatui::text::Span::raw(icon).width(), 1);
-        assert_eq!(buffer[(label_point.x - 1, label_point.y)].symbol(), " ");
+
+        assert_eq!(label_point.x, icon_column + 3);
+        for column in icon_column + 1..label_point.x {
+            assert_eq!(buffer[(column, label_point.y)].symbol(), " ");
+        }
     }
 }
 
