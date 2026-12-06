@@ -1,4 +1,4 @@
-use std::{cell::RefCell, collections::HashSet};
+use std::{cell::RefCell, collections::HashSet, env};
 
 use crossterm::event::{KeyCode, MouseEvent};
 use ratatui::{
@@ -27,11 +27,10 @@ use super::{
 const BROWSE_LABEL: &str = "Browse arXiv";
 const FOLLOWING_LABEL: &str = "Following";
 const PROJECT_PAPERS_LABEL: &str = "Papers";
-const SAVED_ICON: &str = "⚑";
 const ROOT_ICON_COLUMN: usize = 1;
 const ROOT_TITLE_COLUMN: usize = 4;
 const TREE_BRANCH_COLUMNS: usize = 3;
-const PROJECT_TOGGLE_COLUMNS: usize = 2;
+const DISCLOSURE_COLUMNS: usize = 2;
 const SIDEBAR_TRUNCATION_SUFFIX: &str = "...";
 const GROUP_HEADING_ROWS: u16 = 2;
 const GROUP_GAP: u16 = 1;
@@ -107,8 +106,69 @@ impl Default for Entry {
     }
 }
 
+struct SidebarIcons {
+    saved: &'static str,
+    queue: &'static str,
+    browse: &'static str,
+    inbox: &'static str,
+    following: &'static str,
+    projects: &'static str,
+}
+
+impl SidebarIcons {
+    // Ghostty bundles these monochrome symbols.
+    const GHOSTTY: Self = Self {
+        saved: "",
+        queue: "",
+        browse: "",
+        inbox: "",
+        following: "󰈈",
+        projects: "",
+    };
+
+    const PORTABLE: Self = Self {
+        saved: "⚑",
+        queue: "≡",
+        browse: "⚲",
+        inbox: "✦",
+        following: "◉",
+        projects: "⚒",
+    };
+
+    fn for_terminal(program: &str, term: &str, inherited_ghostty: bool) -> Self {
+        let ghostty_term = term == "xterm-ghostty";
+        // A multiplexer can report its own identity while Ghostty draws the glyphs.
+        let in_ghostty = match program {
+            "ghostty" => true,
+            "herdr" | "tmux" => ghostty_term || inherited_ghostty,
+            "" => {
+                let multiplexer_term = term.starts_with("tmux") || term.starts_with("screen");
+                ghostty_term || (multiplexer_term && inherited_ghostty)
+            }
+            _ => false,
+        };
+
+        if in_ghostty {
+            Self::GHOSTTY
+        } else {
+            Self::PORTABLE
+        }
+    }
+}
+
+impl Default for SidebarIcons {
+    fn default() -> Self {
+        let program = env::var("TERM_PROGRAM").unwrap_or_default();
+        let term = env::var("TERM").unwrap_or_default();
+        let inherited_ghostty = env::var_os("GHOSTTY_RESOURCES_DIR").is_some();
+
+        Self::for_terminal(&program, &term, inherited_ghostty)
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Sidebar {
+    icons: SidebarIcons,
     selected: Entry,
     following_open: bool,
     expanded_projects: HashSet<ProjectId>,
@@ -389,17 +449,17 @@ impl Sidebar {
             let selected = index == selected && presentation.focused;
             let hovered = presentation.allow_hover
                 && self.pointer.is_some_and(|point| bounds.contains(point));
+            let width = usize::from(bounds.width);
+            let expander = entry.disclosure(self, width);
             let lines = entry.lines(
-                usize::from(bounds.width),
+                width,
                 &presentation.counts,
                 self,
                 favorites,
-                secondary_style(selected),
+                secondary_style(selected && active),
             );
             let disclosure = if first_entry_line == 0 {
-                entry
-                    .project_disclosure(self, usize::from(bounds.width))
-                    .map(|glyph| (Position::new(bounds.right() - 1, bounds.y), glyph))
+                expander.map(|glyph| (Position::new(bounds.right() - 1, bounds.y), glyph))
             } else {
                 None
             };
@@ -409,17 +469,17 @@ impl Sidebar {
                 disclosure: disclosure.map(|(point, _)| point),
             });
 
-            let mut visible_lines = lines
+            let visible_lines = lines
                 .into_iter()
                 .skip(first_entry_line)
                 .take(usize::from(bounds.height))
                 .collect::<Vec<_>>();
-            if active {
-                draw_active_markers(frame, &mut visible_lines, bounds, area.x);
-            }
 
             let style = entry_style(selected, active, hovered);
             frame.render_widget(Paragraph::new(visible_lines).style(style), bounds);
+            if selected || active {
+                draw_selection_rail(frame, bounds, area.x, active);
+            }
             if let Some((point, glyph)) = disclosure {
                 let control = Rect::new(point.x, point.y, 1, 1);
                 frame.render_widget(Line::styled(glyph, style), control);
@@ -477,21 +537,20 @@ impl Sidebar {
 }
 
 impl Entry {
-    fn project_disclosure(self, sidebar: &Sidebar, width: usize) -> Option<&'static str> {
-        let Self::Project(id) = self else {
-            return None;
+    fn disclosure(self, sidebar: &Sidebar, width: usize) -> Option<&'static str> {
+        let following_min_width = ROOT_TITLE_COLUMN + FOLLOWING_LABEL.len() + DISCLOSURE_COLUMNS;
+        let project_guide_end = ROOT_TITLE_COLUMN + TREE_BRANCH_COLUMNS;
+
+        let open = match self {
+            // Both rows remain toggle targets when there is only room for the label.
+            Self::Following if width >= following_min_width => sidebar.following_open,
+            Self::Project(id) if width > project_guide_end => {
+                sidebar.expanded_projects.contains(&id)
+            }
+            _ => return None,
         };
 
-        // Keep the trailing control clear of the tree guide when the row is clipped.
-        if width <= ROOT_TITLE_COLUMN + TREE_BRANCH_COLUMNS {
-            return None;
-        }
-
-        Some(if sidebar.expanded_projects.contains(&id) {
-            "▾"
-        } else {
-            "▸"
-        })
+        Some(if open { "▾" } else { "▸" })
     }
 
     fn lines(
@@ -502,34 +561,34 @@ impl Entry {
         favorites: &[&'static str],
         secondary: Style,
     ) -> [Line<'static>; 2] {
-        let disclosure = |open| if open { "▼" } else { "▶" };
         match self {
             Self::Leaf(Destination::Saved) => destination_lines(
                 width,
-                Span::raw(SAVED_ICON),
+                sidebar.icons.saved,
                 SAVED_LABEL,
                 &paper_count(counts.saved),
                 secondary,
             ),
-            Self::Leaf(Destination::ReadingQueue) => {
-                let icon = Span::styled("≡", Style::new().bold());
-                destination_lines(
-                    width,
-                    icon,
-                    super::queue::TITLE,
-                    &format!("{} to read", counts.up_next),
-                    secondary,
-                )
-            }
-            Self::Leaf(Destination::Browse) => {
-                destination_lines(width, Span::raw("▦"), BROWSE_LABEL, "Topics", secondary)
-            }
+            Self::Leaf(Destination::ReadingQueue) => destination_lines(
+                width,
+                sidebar.icons.queue,
+                super::queue::TITLE,
+                &format!("{} to read", counts.up_next),
+                secondary,
+            ),
+            Self::Leaf(Destination::Browse) => destination_lines(
+                width,
+                sidebar.icons.browse,
+                BROWSE_LABEL,
+                "Topics",
+                secondary,
+            ),
             Self::Following => {
                 let count = favorites.len();
                 let unit = if count == 1 { "subject" } else { "subjects" };
                 destination_lines(
                     width,
-                    Span::raw(disclosure(sidebar.following_open)),
+                    sidebar.icons.following,
                     FOLLOWING_LABEL,
                     &format!("{count} {unit}"),
                     secondary,
@@ -537,14 +596,14 @@ impl Entry {
             }
             Self::Leaf(Destination::Inbox) => destination_lines(
                 width,
-                Span::raw("◇"),
+                sidebar.icons.inbox,
                 super::inbox::view::TITLE,
                 &format!("{} unread", counts.inbox_unread),
                 secondary,
             ),
             Self::Leaf(Destination::ManageProjects) => destination_lines(
                 width,
-                Span::raw("⚒"),
+                sidebar.icons.projects,
                 "Manage projects",
                 "Create or edit",
                 secondary,
@@ -561,7 +620,7 @@ impl Entry {
                     width,
                     name,
                     &paper_count(papers),
-                    PROJECT_TOGGLE_COLUMNS,
+                    DISCLOSURE_COLUMNS,
                     secondary,
                 )
             }
@@ -657,30 +716,32 @@ fn paper_count(count: usize) -> String {
 
 fn destination_lines(
     width: usize,
-    icon: Span<'static>,
+    icon: &'static str,
     title: &str,
     subtitle: &str,
     secondary: Style,
 ) -> [Line<'static>; 2] {
-    if width <= ROOT_ICON_COLUMN {
+    if width <= ROOT_ICON_COLUMN + 1 {
+        let padding = usize::from(width > 1);
+        let label_width = width.saturating_sub(padding);
+        let title = title.chars().take(label_width).collect::<String>();
+        let subtitle = truncate_with_suffix(subtitle, label_width, SIDEBAR_TRUNCATION_SUFFIX);
+
         return [
-            Line::raw(title.chars().take(width).collect::<String>()),
-            Line::styled(
-                truncate_with_suffix(subtitle, width, SIDEBAR_TRUNCATION_SUFFIX),
-                secondary,
-            ),
+            Line::raw(format!("{:padding$}{title}", "")),
+            Line::styled(format!("{:padding$}{subtitle}", ""), secondary),
         ];
     }
 
     let label_width = width.saturating_sub(ROOT_TITLE_COLUMN);
     let title = truncate_with_suffix(title, label_width, SIDEBAR_TRUNCATION_SUFFIX);
     let subtitle = truncate_with_suffix(subtitle, label_width, SIDEBAR_TRUNCATION_SUFFIX);
-    let icon_gap = ROOT_TITLE_COLUMN - ROOT_ICON_COLUMN - icon.width();
+    let icon_gap = ROOT_TITLE_COLUMN - ROOT_ICON_COLUMN - 1;
 
     [
         Line::from(vec![
             Span::raw(" ".repeat(ROOT_ICON_COLUMN)),
-            icon,
+            Span::styled(icon, Style::new().bold()),
             Span::raw(format!("{:icon_gap$}{title}", "")),
         ]),
         Line::styled(format!("{:ROOT_TITLE_COLUMN$}{subtitle}", ""), secondary),
@@ -721,51 +782,49 @@ fn draw_brand(frame: &mut Frame, mut area: Rect, grouped_height: u16) -> Rect {
     area
 }
 
-fn draw_active_markers(
-    frame: &mut Frame,
-    lines: &mut [Line<'static>],
-    bounds: Rect,
-    outside_x: u16,
-) {
-    // Keep the stripe in the title's column even if the subtitle has more spare space.
-    let inside = lines
-        .first()
-        .and_then(|line| line.spans.first())
-        .is_some_and(|span| span.content.starts_with(' '));
+fn draw_selection_rail(frame: &mut Frame, bounds: Rect, sidebar_left: u16, active: bool) {
+    let column = if bounds.width > 1 {
+        bounds.x
+    } else if bounds.x > sidebar_left {
+        // The text needs the only content column in an extremely narrow sidebar.
+        bounds.x - 1
+    } else {
+        return;
+    };
 
-    for (index, line) in lines.iter_mut().enumerate() {
-        if inside
-            && let Some(span) = line.spans.first_mut()
-            && span.content.starts_with(' ')
-        {
-            span.content.to_mut().replace_range(..1, "▏");
-        } else if !inside && bounds.x > outside_x {
-            let marker = Rect::new(bounds.x - 1, bounds.y + index as u16, 1, 1);
-            frame.render_widget(Line::styled("▏", theme::muted()), marker);
-        }
+    let color = if active { theme::ACCENT } else { theme::MUTED };
+    for row in bounds.y..bounds.bottom() {
+        frame.buffer_mut()[(column, row)]
+            .set_symbol("▏")
+            .set_fg(color);
     }
 }
 
 fn entry_style(selected: bool, active: bool, hovered: bool) -> Style {
-    if selected {
-        Style::new().fg(theme::SELECTION).bg(theme::ACCENT).bold()
+    let text = Style::new().fg(theme::TEXT);
+
+    if selected && active {
+        text.bg(theme::DIVIDER).bold()
+    } else if selected {
+        text.bg(theme::ELEVATED).bold()
     } else if active {
-        Style::new().fg(theme::TEXT).bg(theme::SELECTION).bold()
+        text.bg(theme::SELECTION).bold()
     } else if hovered {
-        Style::new().fg(theme::TEXT).bg(theme::DIVIDER)
+        text.bg(theme::DIVIDER)
     } else {
-        Style::new().fg(theme::TEXT)
+        text
     }
 }
 
-fn secondary_style(selected: bool) -> Style {
-    let color = if selected {
-        theme::DIVIDER
+fn secondary_style(selected_destination: bool) -> Style {
+    let color = if selected_destination {
+        theme::TEXT
     } else {
         theme::MUTED
     };
     Style::new().fg(color).remove_modifier(Modifier::BOLD)
 }
+
 #[cfg(test)]
 mod tests {
     use ratatui::{Terminal, backend::TestBackend, buffer::Buffer};
@@ -786,18 +845,20 @@ mod tests {
         sidebar.update_projects(&projects);
 
         let mut previous_columns = None;
-        for width in [38, 24, 16] {
+        for width in [38, 24, 17] {
             let buffer = draw(&sidebar, width, 34, FAVORITES);
             let following = bounds(&sidebar, Entry::Following);
             let subject = bounds(&sidebar, Entry::Leaf(Destination::Followed(FAVORITES[0])));
             let project = bounds(&sidebar, Entry::Project(id));
             let papers = bounds(&sidebar, Entry::Leaf(Destination::ProjectPapers(id)));
 
-            let following_icon = find_symbol(&buffer, following, "▼");
+            let following_icon = find_symbol(&buffer, following, sidebar.icons.following);
             let following_label = find_symbol(&buffer, following, "F");
             let subject_branch = find_symbol(&buffer, subject, "├");
             let project_label = find_symbol(&buffer, project, "O");
             let child_branch = find_symbol(&buffer, papers, "├");
+            assert_eq!(following_label.x, following_icon.x + 3);
+            assert_eq!(buffer[(following.right() - 1, following.y)].symbol(), "▾");
             assert_eq!(subject_branch.x, following_label.x);
             assert_eq!(child_branch.x, project_label.x);
             assert_eq!(buffer[(project.right() - 1, project.y)].symbol(), "▾");
@@ -814,6 +875,98 @@ mod tests {
             }
             previous_columns = Some(columns);
         }
+    }
+
+    #[test]
+    fn both_terminal_icon_sets_use_one_cell_per_glyph() {
+        for icons in [SidebarIcons::GHOSTTY, SidebarIcons::PORTABLE] {
+            for glyph in [
+                icons.saved,
+                icons.queue,
+                icons.browse,
+                icons.inbox,
+                icons.following,
+                icons.projects,
+            ] {
+                assert_eq!(Span::raw(glyph).width(), 1, "{glyph:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn ghostty_symbols_are_used_directly_and_through_multiplexers() {
+        for (program, term, inherited_ghostty) in [
+            ("ghostty", "xterm-256color", false),
+            ("", "xterm-ghostty", false),
+            ("herdr", "xterm-256color", true),
+            ("tmux", "tmux-256color", true),
+            ("", "screen-256color", true),
+        ] {
+            let icons = SidebarIcons::for_terminal(program, term, inherited_ghostty);
+            assert_eq!(
+                icons.following,
+                SidebarIcons::GHOSTTY.following,
+                "{program}/{term}"
+            );
+        }
+    }
+
+    #[test]
+    fn explicit_alternate_terminals_ignore_inherited_ghostty_resources() {
+        for (program, term, inherited_ghostty) in [
+            ("Apple_Terminal", "xterm-ghostty", true),
+            ("iTerm.app", "xterm-256color", true),
+            ("WezTerm", "wezterm", true),
+            ("", "xterm-kitty", true),
+            ("tmux", "tmux-256color", false),
+        ] {
+            let icons = SidebarIcons::for_terminal(program, term, inherited_ghostty);
+            assert_eq!(
+                icons.following,
+                SidebarIcons::PORTABLE.following,
+                "{program}/{term}"
+            );
+        }
+    }
+
+    #[test]
+    fn following_toggles_from_both_rows_and_keeps_focus_distinct_from_the_destination() {
+        let mut sidebar = Sidebar::default();
+        let buffer = draw(&sidebar, 24, 28, FAVORITES);
+        let following = bounds(&sidebar, Entry::Following);
+        let title = find_symbol(&buffer, following, "F");
+        let expander = Position::new(following.right() - 1, following.y);
+        assert_eq!(buffer[expander].symbol(), "▸");
+
+        assert!(sidebar.click(title, FAVORITES).is_none());
+        assert!(sidebar.following_open);
+
+        let buffer = draw(&sidebar, 24, 28, FAVORITES);
+        let saved = bounds(&sidebar, Entry::Leaf(Destination::Saved));
+        assert_eq!(buffer[expander].symbol(), "▾");
+        for (row, marker, shade) in [
+            (saved, theme::ACCENT, theme::SELECTION),
+            (following, theme::MUTED, theme::ELEVATED),
+        ] {
+            assert_eq!(row.height, DESTINATION_ROWS);
+            for y in row.y..row.bottom() {
+                assert_eq!(buffer[(row.x, y)].symbol(), "▏");
+                assert_eq!(buffer[(row.x, y)].fg, marker);
+                assert_eq!(buffer[(row.right() - 1, y)].bg, shade);
+            }
+        }
+
+        let subtitle = Position::new(title.x, title.y + 1);
+        assert!(sidebar.click(subtitle, FAVORITES).is_none());
+        assert!(!sidebar.following_open);
+
+        draw(&sidebar, 24, 28, FAVORITES);
+        assert!(sidebar.click(expander, FAVORITES).is_none());
+        assert!(sidebar.following_open);
+        assert!(sidebar.handle_key(KeyCode::Left, FAVORITES).is_none());
+        assert!(!sidebar.following_open);
+        assert!(sidebar.handle_key(KeyCode::Enter, FAVORITES).is_none());
+        assert!(sidebar.following_open);
     }
 
     #[test]
@@ -879,8 +1032,13 @@ mod tests {
 
         assert_eq!(saved.height, 2);
         assert_eq!(buffer[(title.x, title.y + 1)].symbol(), "0");
-        assert_ne!(buffer[(title.x, title.y + 1)].fg, buffer[title].fg);
-        assert_eq!(buffer[(saved.right() - 1, title.y + 1)].bg, theme::ACCENT);
+        assert!(buffer[title].modifier.contains(Modifier::BOLD));
+        assert!(
+            !buffer[(title.x, title.y + 1)]
+                .modifier
+                .contains(Modifier::BOLD)
+        );
+        assert_eq!(buffer[(saved.right() - 1, title.y + 1)].bg, theme::DIVIDER);
     }
 
     #[test]
@@ -907,7 +1065,7 @@ mod tests {
 
         for y in first.y + 1..first.bottom() {
             assert_eq!(buffer[(rail, y)].symbol(), "│");
-            assert_eq!(buffer[(first.right() - 1, y)].bg, theme::ACCENT);
+            assert_eq!(buffer[(first.right() - 1, y)].bg, theme::ELEVATED);
         }
 
         let last_entry = Entry::Leaf(Destination::Followed(FAVORITES[1]));
@@ -1063,7 +1221,8 @@ mod tests {
         let row = bounds(&sidebar, destination);
         assert_eq!(row.height, 1);
         assert_eq!(sidebar.hits.borrow().len(), 1);
-        assert_eq!(buffer[(row.right() - 1, row.y)].bg, theme::ACCENT);
+        assert_eq!(buffer[(row.right() - 1, row.y)].bg, theme::ELEVATED);
+        assert_eq!(buffer[(row.x, row.y)].symbol(), "▏");
         assert!(matches!(
             sidebar.click(Position::new(row.x, row.y), &[]),
             Some(Action::Navigate(Destination::ManageProjects))

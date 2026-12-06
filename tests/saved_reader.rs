@@ -1526,15 +1526,26 @@ fn library_navigation_uses_equal_icon_space_for_sidebar_labels() {
     terminal.draw(|frame| workspace.draw(frame)).unwrap();
     let buffer = terminal.backend().buffer();
 
-    for (icon, label) in [
-        ("⚑", "Saved papers"),
-        ("▦", "Browse arXiv"),
-        ("◇", "What's new"),
-        ("▶", "Following"),
+    let saved_title = label_in(&workspace, screen, sidebar, "Saved papers");
+    let icon_column = saved_title.x - 3;
+
+    for (label, icons) in [
+        ("Saved papers", ["⚑", ""]),
+        ("Reading queue", ["≡", ""]),
+        ("Browse arXiv", ["⚲", ""]),
+        ("What's new", ["✦", ""]),
+        ("Following", ["◉", "󰈈"]),
+        ("Manage projects", ["⚒", ""]),
     ] {
-        assert_eq!(ratatui::text::Span::raw(icon).width(), 1);
         let label_point = label_in(&workspace, screen, sidebar, label);
-        assert_eq!(buffer[(label_point.x - 3, label_point.y)].symbol(), icon);
+        let icon = buffer[(icon_column, label_point.y)].symbol();
+        assert!(icons.contains(&icon), "Unexpected {label} icon {icon:?}");
+        assert_eq!(ratatui::text::Span::raw(icon).width(), 1);
+
+        assert_eq!(label_point.x, icon_column + 3);
+        for column in icon_column + 1..label_point.x {
+            assert_eq!(buffer[(column, label_point.y)].symbol(), " ");
+        }
     }
 }
 
@@ -1637,17 +1648,23 @@ fn short_sidebar_expansion_leaves_room_for_the_first_subject() {
         press(&mut workspace, KeyCode::Tab);
 
         let screen = Rect::new(0, 0, width, height);
-        let (saved, collapsed, expanded, subject) = if width == 12 {
-            ("⚑", "▶", "▼", "└─")
+        let (saved, following, subject) = if width == 12 {
+            let narrow = render_at(&workspace, width, height);
+            let eye = if narrow.contains("󰈈") {
+                "󰈈"
+            } else {
+                "◉"
+            };
+            let saved = if narrow.contains("") { "" } else { "⚑" };
+            (saved, eye, "└─")
         } else {
-            ("Saved", "Following", "Following", "astro-ph.GA")
+            ("Saved", "Following", "astro-ph.GA")
         };
-        let following = label_in(&workspace, screen, screen, collapsed);
+        let following = label_in(&workspace, screen, screen, following);
         click(&mut workspace, screen, following);
 
         let visible = render_at(&workspace, width, screen.height);
         assert!(visible.contains(saved), "{visible}");
-        assert!(visible.contains(expanded), "{visible}");
         let first_subject = label_in(&workspace, screen, screen, subject);
         click(&mut workspace, screen, first_subject);
 
