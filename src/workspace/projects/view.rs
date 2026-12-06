@@ -11,7 +11,7 @@ use crate::{library::SavedPapers, theme};
 
 use super::ProjectUi;
 
-pub(super) const CONTROL_GAP: u16 = 2;
+const CONTROL_GAP: u16 = 2;
 
 #[derive(Default)]
 pub(super) struct ManagerControls(RefCell<Vec<(Rect, KeyCode)>>);

@@ -18,16 +18,12 @@ use crate::{
     },
 };
 
-use super::{
-    ProjectAction,
-    view::{CONTROL_GAP, ManagerControls},
-};
+use super::ProjectAction;
 
 #[derive(Default)]
 pub(in crate::workspace) struct ProjectPapers {
     project: Option<ProjectId>,
     browser: Browser,
-    controls: ManagerControls,
 }
 
 impl Workspace {
@@ -228,10 +224,6 @@ impl Workspace {
         if self.project_papers.browser.scroll_mouse(mouse) {
             return true;
         }
-        if let Some(key) = self.project_papers.controls.key(mouse) {
-            self.handle_project_key(key);
-            return true;
-        }
         match mouse.kind {
             MouseEventKind::Down(MouseButton::Left) => self.project_papers.browser.select_at(point),
             _ => return false,
@@ -279,19 +271,12 @@ impl Workspace {
                     " Papers".into()
                 };
                 frame.render_widget(Line::styled(title, title_style), heading);
-                let open_label = self
-                    .selected_project_paper()
-                    .map(|paper| self.dashboard.open_label(&paper.id));
-                self.project_papers
-                    .draw_controls(frame, body, open_label.as_deref());
-
-                let list = below_header(body, 1);
-                if open_label.is_some() {
+                if self.selected_project_paper().is_some() {
                     let mut thumbnails = self.dashboard.thumbnails.borrow_mut();
                     let previews = (!self.overlay_open()).then_some(&mut *thumbnails);
                     self.project_papers.browser.draw(
                         frame,
-                        list,
+                        body,
                         &self.dashboard,
                         focused,
                         previews,
@@ -300,47 +285,11 @@ impl Workspace {
                 } else {
                     frame.render_widget(
                         Line::styled("No papers in this project", theme::muted()),
-                        list,
+                        body,
                     );
                 }
             }
             _ => {}
-        }
-    }
-}
-
-impl ProjectPapers {
-    fn draw_controls(&self, frame: &mut Frame, body: Rect, open_label: Option<&str>) {
-        let line = Rect {
-            height: body.height.min(1),
-            ..body
-        };
-        if let Some(open_label) = open_label {
-            let labels_width = open_label.len() + "Add papers".len() + "Remove".len();
-            let use_compact_labels =
-                labels_width + 2 * usize::from(CONTROL_GAP) > usize::from(line.width);
-            let (open_label, add_label) = if use_compact_labels {
-                let verb = open_label.split_whitespace().next().unwrap_or(open_label);
-                (verb, "Add")
-            } else {
-                (open_label, "Add papers")
-            };
-
-            self.controls.draw(
-                frame,
-                line,
-                &[
-                    ("Enter", open_label, KeyCode::Enter),
-                    ("a", add_label, KeyCode::Char('a')),
-                    ("Del", "Remove", KeyCode::Delete),
-                ],
-            );
-        } else {
-            self.controls.draw(
-                frame,
-                line,
-                &[("a", "Browse saved papers", KeyCode::Char('a'))],
-            );
         }
     }
 }

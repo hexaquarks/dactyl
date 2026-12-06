@@ -14,6 +14,7 @@ use crate::workspace::{
     actions::{Command, Source},
     keybindings::Prefix,
     navigation::ReaderOrigin,
+    sidebar::Destination,
     text::{trailing_excerpt, wrapped_excerpt},
 };
 
@@ -23,7 +24,7 @@ const MIN_ROWS_WITH_RULE: u16 = 14;
 const MIN_PANE_ROWS: u16 = 2;
 const SAVED_SCOPE_ROWS: u16 = 3;
 const MIN_QUEUE_BODY_ROWS: u16 = 4;
-const SAVED_FOOTER_ROWS: usize = 2;
+const PAPER_LIST_FOOTER_ROWS: usize = 2;
 
 #[derive(Clone, Copy)]
 pub(in crate::workspace) enum StatusCommand {
@@ -258,6 +259,9 @@ pub(super) fn place(workspace: &Workspace, layout: &mut WorkspaceLayout) {
     };
     let content = if framed { pane_content(pane) } else { pane };
     let saved = workspace.saved_landing();
+    let project_papers = workspace.project_screen()
+        && matches!(workspace.destination, Destination::ProjectPapers(_));
+    let paper_list = saved || project_papers;
     let min_body_rows = if saved && workspace.dashboard.scope_visible() {
         SAVED_SCOPE_ROWS
     } else if workspace.on_reading_queue() {
@@ -280,8 +284,8 @@ pub(super) fn place(workspace: &Workspace, layout: &mut WorkspaceLayout) {
         u16::from(use_padding) * theme::PANEL_PADDING,
         0,
     ));
-    let max_rows = if saved {
-        available.min(SAVED_FOOTER_ROWS)
+    let max_rows = if paper_list {
+        available.min(PAPER_LIST_FOOTER_ROWS)
     } else {
         available.min(1)
     };
@@ -289,10 +293,13 @@ pub(super) fn place(workspace: &Workspace, layout: &mut WorkspaceLayout) {
     if saved {
         saved_controls(workspace, &mut footer, content);
     } else {
+        if project_papers {
+            project_paper_controls(workspace, &mut footer);
+        }
         route_controls(workspace, layout, &mut footer);
     }
 
-    let draw_rule = saved && content.height >= MIN_ROWS_WITH_RULE;
+    let draw_rule = paper_list && content.height >= MIN_ROWS_WITH_RULE;
     footer.place(pane, content, draw_rule);
     layout.footer = footer;
 }
@@ -366,6 +373,24 @@ fn saved_controls(workspace: &Workspace, footer: &mut PaneFooter, content: Rect)
     }
     if dashboard.pane_save_failed {
         footer.notice("Could not save pane sizes", true);
+    }
+}
+
+fn project_paper_controls(workspace: &Workspace, footer: &mut PaneFooter) {
+    let add_papers = StatusCommand::Key(KeyCode::Char('a'));
+    if let Some(paper) = workspace.selected_project_paper() {
+        let open_label = workspace.dashboard.open_label(&paper.id);
+        footer.shortcut(StatusCommand::Key(KeyCode::Enter), "Enter", &open_label);
+        footer.shortcut(add_papers, "a", "Add papers");
+        footer.shortcut(StatusCommand::Key(KeyCode::Delete), "Del", "Remove");
+    } else if let Destination::ProjectPapers(id) = workspace.destination
+        && workspace
+            .project_ui
+            .projects()
+            .get(id)
+            .is_some_and(|project| !project.is_archived())
+    {
+        footer.shortcut(add_papers, "a", "Browse saved papers");
     }
 }
 

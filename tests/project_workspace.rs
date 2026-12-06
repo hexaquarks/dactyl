@@ -64,6 +64,28 @@ fn project_papers_show_reading_status_and_resume_from_the_card_list() {
         screen.contains("Add papers") && screen.contains("Remove"),
         "{screen}"
     );
+    let card_row = screen
+        .lines()
+        .position(|line| line.contains("Last read p. 9"))
+        .unwrap();
+    let status_row = screen.lines().count() - 1;
+    for label in [
+        "Resume p. 9",
+        "Add papers",
+        "Remove",
+        "Actions",
+        "Open queue",
+    ] {
+        let shortcut_row = screen
+            .lines()
+            .position(|line| line.contains(label))
+            .unwrap();
+        assert!(
+            card_row < shortcut_row && shortcut_row < status_row,
+            "{label}: {screen}"
+        );
+    }
+
     app.click("Resume p. 9", 0);
     app.wait("Page 9 / 9");
     app.press(KeyCode::Esc);

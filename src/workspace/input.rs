@@ -694,6 +694,10 @@ impl Workspace {
             Some(view::StatusCommand::Key(key)) if self.browse.is_some() => {
                 self.handle_browse_key(KeyEvent::from(key));
             }
+            Some(view::StatusCommand::Key(key)) if self.project_screen() => {
+                self.focus_pane(Focus::Content);
+                self.handle_project_key(KeyEvent::from(key));
+            }
             Some(view::StatusCommand::Key(key)) => self.handle_pane_key(KeyEvent::from(key)),
             None => return false,
         }
