@@ -554,7 +554,8 @@ impl Workspace {
             }
             return true;
         }
-        if self.inbox_screen() && self.handle_inbox_mouse(mouse, view::pane_content(layout.paper)) {
+        if self.inbox_screen() && self.handle_inbox_mouse(mouse, view::inbox_content(layout.paper))
+        {
             return true;
         }
         if self.on_reading_queue() && !layout.paper.is_empty() && self.dashboard.queue.scroll(mouse)

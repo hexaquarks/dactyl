@@ -243,7 +243,7 @@ fn returning_from_browse_restores_the_existing_assistant_draft() {
     press(&mut workspace, KeyCode::Esc);
 
     let assistant = render(&workspace, 55);
-    assert!(assistant.contains("AI Chat | Notes"), "{assistant}");
+    assert!(assistant.contains("AI Chat  |  Notes"), "{assistant}");
     assert!(assistant.contains("Existing question"), "{assistant}");
     assert!(requests.try_recv().is_err());
 }

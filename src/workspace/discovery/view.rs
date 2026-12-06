@@ -58,11 +58,14 @@ const MAX_EXCERPT_ROWS: u16 = 6;
 const DETAILS_WIDTH: u16 = 32;
 const DETAILS_GUTTER: u16 = 3;
 const MIN_PAPER_LIST_WIDTH: u16 = 39;
+pub(super) const MIN_DETAILS_COLUMNS: u16 = MIN_PAPER_LIST_WIDTH + DETAILS_GUTTER + DETAILS_WIDTH;
 const MIN_DETAILS_ROWS: u16 = 16;
 const MAX_THUMBNAIL_ROWS: u16 = 10;
 const COMPACT_THUMBNAIL_WIDTH: u16 = 16;
 const MIN_COMPACT_LIST_WIDTH: u16 = 28;
 const COMPACT_GUTTER: u16 = 1;
+pub(super) const MIN_INLINE_PREVIEW_COLUMNS: u16 =
+    MIN_COMPACT_LIST_WIDTH + COMPACT_GUTTER + COMPACT_THUMBNAIL_WIDTH;
 const THUMBNAIL_CAPTION_ROWS: u16 = 1;
 const COMPACT_PREVIEW_ROWS: u16 = MAX_THUMBNAIL_ROWS + THUMBNAIL_CAPTION_ROWS;
 const MAX_DETAILS_TITLE_ROWS: usize = 3;
@@ -82,7 +85,7 @@ const INLINE_FINDINGS_WIDTH: u16 = 13;
 const MIN_INLINE_FINDINGS_COLUMNS: u16 = 32;
 const SHORT_FINDINGS_WIDTH: u16 = 10;
 const MIN_SHORT_FINDINGS_COLUMNS: u16 = 26;
-const MIN_FINDINGS_COLUMNS: u16 = 70;
+pub(super) const MIN_FINDINGS_COLUMNS: u16 = 70;
 const FINDINGS_LIST_WIDTH: u16 = 30;
 const MIN_FINDINGS_LIST_ROWS: u16 = 3;
 const MIN_COMPACT_FINDINGS_ROWS_WITH_FILTERS: u16 = 15;
@@ -600,7 +603,7 @@ fn draw_results(
         matches!(&discovery.results, Results::Loaded { papers, .. } if !papers.is_empty());
     let details_fit = has_papers
         && discovery.findings.is_none()
-        && detail_scope_width >= MIN_PAPER_LIST_WIDTH
+        && body.width >= MIN_DETAILS_COLUMNS
         && body
             .height
             .saturating_sub(scope_rows_at(detail_scope_width))
@@ -1074,9 +1077,8 @@ enum PaperPreviewLayout {
 
 impl PaperPreviewLayout {
     fn inline(area: Rect) -> Self {
-        let thumbnail = area.width
-            >= MIN_COMPACT_LIST_WIDTH + COMPACT_GUTTER + COMPACT_THUMBNAIL_WIDTH
-            && area.height >= COMPACT_PREVIEW_ROWS;
+        let thumbnail =
+            area.width >= MIN_INLINE_PREVIEW_COLUMNS && area.height >= COMPACT_PREVIEW_ROWS;
 
         // Give the abstract up to a quarter of the body when the page still fits beside the list.
         let excerpt_rows = (area.height / 4).clamp(MIN_EXCERPT_ROWS, MAX_EXCERPT_ROWS);

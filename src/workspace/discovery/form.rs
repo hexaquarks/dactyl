@@ -8,7 +8,10 @@ use ratatui::{
 
 use crate::theme;
 
-use super::Pane;
+use super::{
+    Pane,
+    view::{MIN_DETAILS_COLUMNS, MIN_FINDINGS_COLUMNS, MIN_INLINE_PREVIEW_COLUMNS},
+};
 
 const LIST_WIDTH: u16 = 24;
 pub(super) const SUBJECT_SCROLLBAR_COLUMNS: u16 = 1;
@@ -26,6 +29,8 @@ const FINDINGS_BUTTON_WIDTH: u16 = 15;
 const TOGGLE_WIDTH: u16 = 12;
 const ABSTRACT_WIDTH: u16 = 12;
 const MIN_PADDED_WIDTH: u16 = 24;
+// Preserve the result details and thumbnail budget in short Browse panes.
+const MIN_INSET_BROWSE_HEIGHT: u16 = 27;
 
 pub(super) struct FormLayout {
     pub(super) body: Rect,
@@ -36,8 +41,12 @@ pub(super) struct FormLayout {
 
 impl FormLayout {
     pub(super) fn new(area: Rect, pane: Pane, framed: bool) -> Self {
-        let padding = u16::from(!framed && area.width >= MIN_PADDED_WIDTH);
-        let inner = area.inner(Margin::new(padding, 0));
+        let inset = if framed {
+            framed_inset(area)
+        } else {
+            Margin::new(u16::from(area.width >= MIN_PADDED_WIDTH), 0)
+        };
+        let inner = area.inner(inset);
         let min_help_height = match pane {
             Pane::Categories => MIN_SUBJECT_HELP_HEIGHT,
             Pane::Papers => MIN_HELP_HEIGHT,
@@ -163,6 +172,33 @@ impl FormLayout {
     pub(super) fn help_width(&self) -> usize {
         usize::from(self.help.width)
     }
+}
+
+fn framed_inset(area: Rect) -> Margin {
+    if area.height < MIN_INSET_BROWSE_HEIGHT {
+        return Margin::new(0, 0);
+    }
+
+    // Keep the richest layout that already fits beside the subject column.
+    let subjects_width = if area.width >= MIN_SPLIT_WIDTH {
+        LIST_WIDTH + SPLIT_GAP
+    } else {
+        0
+    };
+    let minimum_width = [
+        MIN_SPLIT_WIDTH,
+        subjects_width + MIN_INLINE_PREVIEW_COLUMNS,
+        subjects_width + MIN_DETAILS_COLUMNS,
+        subjects_width + MIN_FINDINGS_COLUMNS,
+    ]
+    .into_iter()
+    .filter(|&width| area.width >= width)
+    .max()
+    .unwrap_or_default();
+
+    let mut inset = theme::pane_inset(area);
+    inset.horizontal = inset.horizontal.min((area.width - minimum_width) / 2);
+    inset
 }
 
 fn button_from_right(row: Rect, right: u16, width: u16) -> Rect {

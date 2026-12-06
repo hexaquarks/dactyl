@@ -47,15 +47,19 @@ pub fn pane_title(focused: bool) -> Style {
 }
 
 const KEYCAP_PADDING: &str = " ";
-const MIN_PADDED_PAPER_SIDE_WIDTH: u16 = 38;
-const MIN_PADDED_PAPER_SIDE_HEIGHT: u16 = 15;
+const MIN_PADDED_PANE_WIDTH: u16 = 38;
+const MIN_PADDED_PANE_HEIGHT: u16 = 15;
+
+pub(crate) fn pane_inset(area: Rect) -> Margin {
+    if area.width >= MIN_PADDED_PANE_WIDTH && area.height >= MIN_PADDED_PANE_HEIGHT {
+        Margin::new(PANEL_PADDING, 1)
+    } else {
+        Margin::new(0, 0)
+    }
+}
 
 pub(crate) fn paper_side_content(area: Rect) -> Rect {
-    if area.height >= MIN_PADDED_PAPER_SIDE_HEIGHT && area.width >= MIN_PADDED_PAPER_SIDE_WIDTH {
-        area.inner(Margin::new(PANEL_PADDING, 1))
-    } else {
-        area
-    }
+    area.inner(pane_inset(area))
 }
 
 pub fn keycap(key: &str) -> Span<'static> {

@@ -1414,10 +1414,12 @@ fn wide_browse_fills_the_content_area_beside_the_sidebar() {
 
     assert!(sidebar.x < subjects.x);
     assert_eq!(browse.x, subjects.x);
-    assert_eq!(browse.y, buffer.area.y + 1);
-    let border = Position::new(browse.x - 1, buffer.area.y);
+    assert_eq!(browse.y, buffer.area.y + 2);
+    let border = Position::new(browse.x - 1 - theme::PANEL_PADDING, buffer.area.y);
     assert_eq!(buffer[border].symbol(), "┌");
     assert_eq!(buffer[border].fg, theme::ACCENT);
+    assert_eq!(buffer[(browse.x, browse.y - 1)].symbol(), " ");
+    assert_eq!(buffer[(browse.x - 1, browse.y)].symbol(), " ");
     let scope = find_label(buffer, "Astrophysics of Galaxies");
     let first_paper = find_label(buffer, "Galaxies & their neighbors");
     let first_category = find_label(buffer, "Computer Science");
@@ -2363,6 +2365,15 @@ fn resizing_discover_keeps_the_cached_page_beside_the_selected_title_at_80_colum
         short.contains("PDF page 1") && short.contains(['▀', '▄']),
         "{short}"
     );
+
+    // Keep the existing inline preview when the frame only has room for a small inset.
+    for width in [47, 49, 100, 102] {
+        let tight = render(&workspace, width, 32);
+        assert!(
+            tight.contains("PDF page 1") && tight.contains(['▀', '▄']),
+            "{width} columns:\n{tight}"
+        );
+    }
 
     wait_for_thumbnail(&mut workspace, 132, 28);
     let wide = render(&workspace, 132, 28);

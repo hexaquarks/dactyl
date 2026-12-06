@@ -27,6 +27,25 @@ pub(super) const BROWSE_CURRENT: &str = "Browse current papers";
 const COVER_WIDTH: u16 = 20;
 const MIN_WIDTH_WITH_COVER: u16 = 78;
 const MIN_HEIGHT_WITH_COVER: u16 = 8;
+const MAX_STATUS_ROWS: u16 = 6;
+const MIN_FULL_STATUS_HEIGHT: u16 = 18;
+const SPACED_HEADER_ROWS: u16 = 2;
+
+pub(in crate::workspace) fn inset_content(inner: Rect) -> Rect {
+    let mut inset = theme::pane_inset(inner);
+    if inner.width >= MIN_WIDTH_WITH_COVER {
+        inset.horizontal = inset
+            .horizontal
+            .min((inner.width - MIN_WIDTH_WITH_COVER) / 2);
+    }
+
+    // Keep the full status and cover budget when a pane is just tall enough.
+    if inner.height.saturating_sub(2 * inset.vertical) < MIN_FULL_STATUS_HEIGHT {
+        inset.vertical = 0;
+    }
+
+    inner.inner(inset)
+}
 
 pub(in crate::workspace) struct Controls {
     pub focused: bool,
@@ -306,7 +325,11 @@ impl InboxView {
             }
         }
 
-        let header_height = if area.height >= 7 { 2 } else { 1 };
+        let header_height = if area.height >= 7 {
+            SPACED_HEADER_ROWS
+        } else {
+            1
+        };
         let mut body = below_header(area, header_height);
         let footer_height = u16::from(body.height >= 2);
         let footer = Rect::new(
@@ -344,7 +367,11 @@ impl InboxView {
         } else {
             body.height.saturating_sub(2)
         };
-        let status_cap = if area.height >= 18 { 6 } else { 3 };
+        let status_cap = if area.height >= MIN_FULL_STATUS_HEIGHT {
+            MAX_STATUS_ROWS
+        } else {
+            3
+        };
         let status_height = self.draw_status(
             frame,
             body,

@@ -129,8 +129,8 @@ fn reopening_the_paper_preserves_its_notes_chat_draft_and_split() {
         assert_mode_header(&notes, "Notes");
         assert!(workspace.handle_paste("# Observation\n".into()));
 
-        let (chat_title_column, chat_title_row) = label_location(&chat, "AI Chat | Notes");
-        let (notes_title_column, notes_title_row) = label_location(&notes, "AI Chat | Notes");
+        let (chat_title_column, chat_title_row) = label_location(&chat, "AI Chat  |  Notes");
+        let (notes_title_column, notes_title_row) = label_location(&notes, "AI Chat  |  Notes");
         assert_eq!(
             (chat_title_column, chat_title_row),
             (notes_title_column, notes_title_row)
@@ -207,7 +207,19 @@ fn the_segments_stay_clickable_at_the_minimum_pane_width() {
     assert_mode_header(&notes, "Notes");
     assert!(!text(&notes).contains("Ctrl-x m"));
 
-    prefix(&mut workspace, 'm');
+    let (start, row) = label_location(&notes, " | ");
+    for column in start..start + 3 {
+        let click = MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        };
+        assert!(workspace.handle_mouse(click, notes.area));
+        assert_mode_header(&draw(&workspace, COLUMNS, ROWS), "Notes");
+    }
+
+    click_label(&mut workspace, &notes, "AI Chat");
     assert_mode_header(&draw(&workspace, COLUMNS, ROWS), "AI Chat");
 }
 
@@ -238,8 +250,16 @@ fn paper_modes_share_the_header_and_preserve_drafts_and_preview_scroll() {
             assert_shaded_switch(&chat, "Notes");
             assert_shaded_switch(&notes, "AI Chat");
         }
-        assert_eq!(text(&chat).contains("PDF 2"), width >= 36);
-        assert_eq!(text(&notes).contains("PDF 2"), width >= 36);
+        assert_eq!(
+            text(&chat).contains("PDF 2"),
+            width >= 36,
+            "{width}x{height}"
+        );
+        assert_eq!(
+            text(&notes).contains("PDF 2"),
+            width >= 36,
+            "{width}x{height}"
+        );
 
         let mut markdown = String::from("# Observations\n\n");
 
@@ -294,7 +314,7 @@ fn assert_same_notes_viewport(actual: &Buffer, expected: &Buffer, header: (u16, 
 fn assert_mode_header(screen: &Buffer, active: &str) -> (u16, u16) {
     use dactyl::theme::{ACCENT, BACKGROUND, TEXT};
 
-    let title = "AI Chat | Notes";
+    let title = "AI Chat  |  Notes";
     let screenshot = text(screen);
     assert_eq!(screenshot.matches(title).count(), 1, "{screenshot}");
     let (column, row) = label_location(screen, title);
@@ -788,7 +808,8 @@ fn paper_heading_centers_wrapped_lines_and_keeps_controls_on_one_row() {
         assert!(left_padding.abs_diff(right_padding) <= 1, "{line:?}");
     }
 
-    let controls = paper_row(3);
+    assert!(paper_row(3).trim().is_empty());
+    let controls = paper_row(4);
     for expected in ["Page 1 / 2", "%", "Save"] {
         assert!(controls.contains(expected), "{controls}");
     }
@@ -823,6 +844,34 @@ fn narrow_reader_preserves_zoom_and_the_save_target_before_padding() {
     wait_for_worker(&mut workspace, |workspace| {
         text(&draw(workspace, columns + 1, ROWS)).contains("Saved")
     });
+}
+
+#[test]
+fn roomy_reader_separates_the_title_controls_and_raster() {
+    let profile = tempfile::tempdir().unwrap();
+    let title = "Coastal survey";
+    let mut workspace = offline_workspace_with_title(profile.path(), title);
+    let white = ratatui::style::Color::Rgb(255, 255, 255);
+
+    for (width, height) in [(COLUMNS, ROWS), (COMPACT_COLUMNS, 32)] {
+        let paper_left = if width == COLUMNS { SIDEBAR_WIDTH } else { 0 };
+        let raster_column = paper_left + 1;
+
+        wait_for_worker(&mut workspace, |workspace| {
+            let screen = draw(workspace, width, height);
+            (1..height).any(|row| screen[(raster_column, row)].bg == white)
+        });
+
+        let screen = draw(&workspace, width, height);
+        let (_, title_row) = label_location(&screen, title);
+        let (_, controls_row) = label_location(&screen, "Page 1 / 2");
+        let first_pdf_row = (1..height)
+            .find(|&row| screen[(raster_column, row)].bg == white)
+            .expect("fixture PDF has a white page margin");
+
+        assert_eq!(controls_row, title_row + 2);
+        assert_eq!(first_pdf_row, controls_row + 2);
+    }
 }
 
 #[test]
@@ -1101,7 +1150,7 @@ fn browse_replaces_the_reader_and_the_sidebar_can_open_saved_directly() {
         let browse = text(&draw(&workspace, width, height));
         assert!(browse.contains("Browse arXiv"), "{browse}");
         assert!(!browse.contains("Unsent question"), "{browse}");
-        assert!(!browse.contains("AI Chat | Notes"), "{browse}");
+        assert!(!browse.contains("AI Chat  |  Notes"), "{browse}");
         assert!(!browse.contains("Cancel"), "{browse}");
 
         press(&mut workspace, KeyCode::Tab);

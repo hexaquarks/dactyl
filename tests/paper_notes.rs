@@ -798,7 +798,7 @@ fn preview_preserves_bytes_caret_and_undo_without_interpreting_pdf_citations() {
 
     prefix(&mut workspace, 'v');
     let chat = screen(&workspace);
-    assert!(chat.contains("AI Chat | Notes"));
+    assert!(chat.contains("AI Chat  |  Notes"));
     assert!(chat.contains("Ctrl-x m  Notes"));
     assert!(!chat.contains("Ctrl-x m  AI Chat"));
     toggle_notes(&mut workspace);

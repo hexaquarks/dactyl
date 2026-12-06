@@ -400,7 +400,12 @@ impl QueueView {
         }
 
         frame.render_widget(Line::styled(TITLE, theme::pane_title(focused).bold()), area);
-        let content = below_header(area, HEADING_ROWS);
+        let heading_rows = if area.height > HEADING_ROWS {
+            HEADING_ROWS
+        } else {
+            1
+        };
+        let content = below_header(area, heading_rows);
         let notice = self.notice.as_deref().or_else(|| {
             (!self.open_retries.is_empty()).then_some("Could not record successful open")
         });
@@ -591,11 +596,12 @@ impl Geometry {
 }
 
 fn footer_areas(content: Rect, notice: Option<&str>) -> (Rect, Rect, Rect) {
+    let footer_rows = u16::from(content.height >= 2);
     let footer = Rect::new(
         content.x,
-        content.bottom().saturating_sub(1),
+        content.bottom() - footer_rows,
         content.width,
-        content.height.min(1),
+        footer_rows,
     );
     let notice_rows = u16::from(notice.is_some() && content.height >= 3);
     let list = Rect {
