@@ -1526,15 +1526,18 @@ fn library_navigation_uses_equal_icon_space_for_sidebar_labels() {
     terminal.draw(|frame| workspace.draw(frame)).unwrap();
     let buffer = terminal.backend().buffer();
 
-    for (icon, label) in [
-        ("⚑", "Saved papers"),
-        ("⌕", "Browse arXiv"),
-        ("▤", "What's new"),
-        ("◉", "Following"),
+    for (label, icons) in [
+        ("Saved papers", ["⚑", "⚑"]),
+        ("Browse arXiv", ["⌕", ""]),
+        ("What's new", ["▤", ""]),
+        ("Following", ["◉", "󰈈"]),
+        ("Manage projects", ["⚒", ""]),
     ] {
-        assert_eq!(ratatui::text::Span::raw(icon).width(), 1);
         let label_point = label_in(&workspace, screen, sidebar, label);
-        assert_eq!(buffer[(label_point.x - 2, label_point.y)].symbol(), icon);
+        let icon = buffer[(label_point.x - 2, label_point.y)].symbol();
+        assert!(icons.contains(&icon), "Unexpected {label} icon {icon:?}");
+        assert_eq!(ratatui::text::Span::raw(icon).width(), 1);
+        assert_eq!(buffer[(label_point.x - 1, label_point.y)].symbol(), " ");
     }
 }
 
@@ -1638,7 +1641,13 @@ fn short_sidebar_expansion_leaves_room_for_the_first_subject() {
 
         let screen = Rect::new(0, 0, width, height);
         let (saved, following, subject) = if width == 12 {
-            ("⚑", "◉", "└─")
+            let narrow = render_at(&workspace, width, height);
+            let eye = if narrow.contains("󰈈") {
+                "󰈈"
+            } else {
+                "◉"
+            };
+            ("⚑", eye, "└─")
         } else {
             ("Saved", "Following", "astro-ph.GA")
         };

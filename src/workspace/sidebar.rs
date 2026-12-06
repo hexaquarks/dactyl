@@ -1,4 +1,4 @@
-use std::{cell::RefCell, collections::HashSet};
+use std::{cell::RefCell, collections::HashSet, env};
 
 use crossterm::event::{KeyCode, MouseEvent};
 use ratatui::{
@@ -106,8 +106,48 @@ impl Default for Entry {
     }
 }
 
+struct SidebarIcons {
+    browse: &'static str,
+    inbox: &'static str,
+    following: &'static str,
+    projects: &'static str,
+}
+
+impl SidebarIcons {
+    // Ghostty bundles these monochrome search, bell, eye and folder symbols.
+    const GHOSTTY: Self = Self {
+        browse: "",
+        inbox: "",
+        following: "󰈈",
+        projects: "",
+    };
+
+    const PORTABLE: Self = Self {
+        browse: "⌕",
+        inbox: "▤",
+        following: "◉",
+        projects: "⚒",
+    };
+}
+
+impl Default for SidebarIcons {
+    fn default() -> Self {
+        // The resources variable is inherited when Ghostty hosts a multiplexer.
+        let in_ghostty = env::var_os("GHOSTTY_RESOURCES_DIR").is_some()
+            || env::var("TERM_PROGRAM").is_ok_and(|program| program == "ghostty")
+            || env::var("TERM").is_ok_and(|term| term == "xterm-ghostty");
+
+        if in_ghostty {
+            Self::GHOSTTY
+        } else {
+            Self::PORTABLE
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Sidebar {
+    icons: SidebarIcons,
     selected: Entry,
     following_open: bool,
     expanded_projects: HashSet<ProjectId>,
@@ -515,15 +555,19 @@ impl Entry {
                 &format!("{} to read", counts.up_next),
                 secondary,
             ),
-            Self::Leaf(Destination::Browse) => {
-                destination_lines(width, "⌕", BROWSE_LABEL, "Topics", secondary)
-            }
+            Self::Leaf(Destination::Browse) => destination_lines(
+                width,
+                sidebar.icons.browse,
+                BROWSE_LABEL,
+                "Topics",
+                secondary,
+            ),
             Self::Following => {
                 let count = favorites.len();
                 let unit = if count == 1 { "subject" } else { "subjects" };
                 destination_lines(
                     width,
-                    "◉",
+                    sidebar.icons.following,
                     FOLLOWING_LABEL,
                     &format!("{count} {unit}"),
                     secondary,
@@ -531,14 +575,18 @@ impl Entry {
             }
             Self::Leaf(Destination::Inbox) => destination_lines(
                 width,
-                "▤",
+                sidebar.icons.inbox,
                 super::inbox::view::TITLE,
                 &format!("{} unread", counts.inbox_unread),
                 secondary,
             ),
-            Self::Leaf(Destination::ManageProjects) => {
-                destination_lines(width, "⊞", "Manage projects", "Create or edit", secondary)
-            }
+            Self::Leaf(Destination::ManageProjects) => destination_lines(
+                width,
+                sidebar.icons.projects,
+                "Manage projects",
+                "Create or edit",
+                secondary,
+            ),
             Self::Project(id) => {
                 let project = sidebar
                     .active_projects
@@ -782,7 +830,7 @@ mod tests {
             let project = bounds(&sidebar, Entry::Project(id));
             let papers = bounds(&sidebar, Entry::Leaf(Destination::ProjectPapers(id)));
 
-            let following_icon = find_symbol(&buffer, following, "◉");
+            let following_icon = find_symbol(&buffer, following, sidebar.icons.following);
             let following_label = find_symbol(&buffer, following, "F");
             let subject_branch = find_symbol(&buffer, subject, "├");
             let project_label = find_symbol(&buffer, project, "O");
@@ -804,6 +852,15 @@ mod tests {
                 assert_eq!(columns, previous);
             }
             previous_columns = Some(columns);
+        }
+    }
+
+    #[test]
+    fn both_terminal_icon_sets_use_one_cell_per_glyph() {
+        for icons in [SidebarIcons::GHOSTTY, SidebarIcons::PORTABLE] {
+            for glyph in [icons.browse, icons.inbox, icons.following, icons.projects] {
+                assert_eq!(Span::raw(glyph).width(), 1, "{glyph:?}");
+            }
         }
     }
 
