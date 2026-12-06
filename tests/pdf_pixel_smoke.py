@@ -48,8 +48,8 @@ SECOND_SAVED_TITLE = "Field survey comparison"
 PAGE_ONE = ("red", "green", "violet")
 PAGE_TWO = ("violet", "red", "green")
 # Ignore the chrome and neighboring panels. Bounds are fractions of the fixed native viewport.
-SAVED_TOP = (0.22, 0.07, 0.48, 0.20)
-SAVED_BOTTOM = (0.22, 0.17, 0.48, 0.31)
+SAVED_TOP = (0.22, 0.13, 0.48, 0.29)
+SAVED_BOTTOM = (0.22, 0.33, 0.48, 0.49)
 BROWSE = (0.64, 0.15, 0.98, 0.62)
 READER = (0.19, 0.10, 0.65, 0.67)
 
