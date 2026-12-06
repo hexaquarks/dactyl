@@ -35,7 +35,7 @@ fn navigation_enter_opens_browse_in_place_of_saved_papers() {
     let navigation = render(&workspace, WIDE_COLUMNS, TALL_ROWS);
     assert!(navigation.contains("Browse arXiv"), "{navigation}");
     assert!(navigation.contains("No saved papers"), "{navigation}");
-    assert!(navigation.contains("Shortcuts"), "{navigation}");
+    assert!(navigation.contains("Settings"), "{navigation}");
 
     press(&mut workspace, KeyCode::Enter);
     let browse = render(&workspace, WIDE_COLUMNS, TALL_ROWS);

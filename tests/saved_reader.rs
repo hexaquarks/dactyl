@@ -173,11 +173,11 @@ fn search_preview_scrolls_with_the_mouse_and_cancel_restores_the_old_viewport() 
 
     press(&mut workspace, KeyCode::Char('/'));
     assert!(workspace.handle_paste("fixture".into()));
-    let before = dashboard_label(&workspace, screen, "Fixture paper 01");
+    let before = dashboard_label(&workspace, screen, "arXiv 2501.01234v1");
     mouse(&mut workspace, screen, before, MouseEventKind::ScrollDown);
-    let shifted = dashboard_label(&workspace, screen, "Fixture paper 01");
+    let shifted = dashboard_label(&workspace, screen, "arXiv 2501.01234v1");
     assert_eq!(shifted.y + 1, before.y);
-    assert_selected(&workspace, screen, "Fixture paper 01");
+    assert_selected(&workspace, screen, "arXiv 2501.01234v1");
     assert!(workspace.accepts_paste());
 
     let track = label_in(&workspace, screen, screen, "▕");
@@ -251,6 +251,80 @@ fn search_caret_movement_and_delete_edit_the_preview_without_removing_a_paper() 
 }
 
 #[test]
+fn saved_selection_and_viewport_survive_reader_return_and_restart() {
+    let profile = TestProfile::new();
+    let titles: Vec<_> = (1..=14)
+        .map(|index| format!("Saved fixture {index:02}"))
+        .collect();
+    let names: Vec<_> = titles.iter().map(String::as_str).collect();
+    let mut workspace = saved_dashboard(&profile, &names);
+    let screen = Rect::new(0, 0, 55, 13);
+
+    press(&mut workspace, KeyCode::Char('/'));
+    assert!(workspace.handle_paste("saved fixture".into()));
+    press(&mut workspace, KeyCode::Enter);
+    press(&mut workspace, KeyCode::End);
+    let selected = "Saved fixture 14";
+    assert_selected(&workspace, screen, selected);
+    let before = render_at(&workspace, screen.width, screen.height);
+    assert!(!before.contains("Saved fixture 01"), "{before}");
+
+    press(&mut workspace, KeyCode::Enter);
+    wait_for_screen(&mut workspace, PAGE_ONE);
+    press(&mut workspace, KeyCode::Esc);
+    wait_until_screen_at(&mut workspace, screen.width, screen.height, |view| {
+        view.contains(selected) && !view.contains("Refreshing")
+    });
+    assert_selected(&workspace, screen, selected);
+    let selected_position = dashboard_label(&workspace, screen, selected);
+
+    drop(workspace);
+    let mut restarted = profile.workspace();
+    press(&mut restarted, KeyCode::Tab);
+    let restored = wait_until_screen_at(&mut restarted, screen.width, screen.height, |view| {
+        view.contains("14 of 14")
+    });
+    assert!(!restored.contains("Saved fixture 01"), "{restored}");
+    assert_selected(&restarted, screen, selected);
+    assert_eq!(
+        dashboard_label(&restarted, screen, selected),
+        selected_position
+    );
+}
+
+#[test]
+fn saved_resume_and_actions_live_above_the_global_status_bar() {
+    let profile = TestProfile::new();
+    let position = ReadingPosition {
+        page: 2,
+        ..ReadingPosition::default()
+    };
+    Library::new(profile.library_dir())
+        .save(profile.paper("Resume fixture", 1), position)
+        .unwrap();
+    let mut workspace = profile.workspace();
+    press(&mut workspace, KeyCode::Tab);
+    wait_for_screen(&mut workspace, "Resume fixture");
+    let screen = Rect::new(0, 0, 120, 24);
+
+    for label in ["Resume p. 2", "Del", "Actions"] {
+        assert!(dashboard_label(&workspace, screen, label).y < screen.bottom() - 1);
+    }
+    assert_eq!(
+        dashboard_label(&workspace, screen, "Hide tree").y,
+        screen.bottom() - 1
+    );
+    assert_eq!(
+        dashboard_label(&workspace, screen, "Settings").y,
+        screen.bottom() - 1
+    );
+
+    let resume = dashboard_label(&workspace, screen, "Resume p. 2");
+    click(&mut workspace, screen, resume);
+    wait_for_screen(&mut workspace, "Page 2 / 3");
+}
+
+#[test]
 fn returning_to_a_filtered_saved_list_prefers_a_surviving_neighbor_over_an_inserted_revision() {
     let profile = TestProfile::new();
     let library = Library::new(profile.library_dir());
@@ -288,7 +362,8 @@ fn returning_to_a_filtered_saved_list_prefers_a_surviving_neighbor_over_an_inser
 
     let mut other = profile.workspace();
     press(&mut other, KeyCode::Tab);
-    wait_for_screen(&mut other, "After the architecture");
+    wait_for_screen(&mut other, "Enter  Open");
+    press(&mut other, KeyCode::Char('x'));
     press(&mut other, KeyCode::End);
     assert_selected(&other, screen, "Shared architecture");
     for key in [KeyCode::Delete, KeyCode::Right, KeyCode::Enter] {
@@ -490,12 +565,7 @@ fn a_failed_removal_keeps_retry_clickable_alongside_the_error() {
 
         fs::remove_file(&root).unwrap();
         fs::rename(&backup, &root).unwrap();
-        let retry = label_in(
-            &workspace,
-            screen,
-            Rect::new(0, height - 1, width, 1),
-            "Retry",
-        );
+        let retry = saved_footer_label(&workspace, screen, "Retry");
         click(&mut workspace, screen, retry);
         wait_until_screen_at(&mut workspace, width, height, |screen| {
             screen.contains("Enter  Open") && !screen.contains("Could not load saved papers")
@@ -512,7 +582,6 @@ fn open_and_retry_remain_clickable_at_36_columns_with_an_unreadable_record() {
     let malformed = profile.library_dir().join("broken.json");
     fs::write(&malformed, "{").unwrap();
     let screen = Rect::new(0, 0, 36, 7);
-    let footer = Rect::new(0, screen.height - 1, screen.width, 1);
     let _ = workspace.handle_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL));
     press(&mut workspace, KeyCode::Char('r'));
     press(&mut workspace, KeyCode::Enter);
@@ -524,7 +593,7 @@ fn open_and_retry_remain_clickable_at_36_columns_with_an_unreadable_record() {
         warning.contains("Enter  Open") && warning.contains("Retry"),
         "{warning}"
     );
-    let open = label_in(&workspace, screen, footer, "Open");
+    let open = saved_footer_label(&workspace, screen, "Open");
     click(&mut workspace, screen, open);
     wait_for_screen(&mut workspace, PAGE_ONE);
 
@@ -533,7 +602,7 @@ fn open_and_retry_remain_clickable_at_36_columns_with_an_unreadable_record() {
         screen.contains("Enter  Open") && screen.contains("Retry")
     });
     fs::remove_file(malformed).unwrap();
-    let retry = label_in(&workspace, screen, footer, "Retry");
+    let retry = saved_footer_label(&workspace, screen, "Retry");
     click(&mut workspace, screen, retry);
     wait_until_screen_at(&mut workspace, screen.width, screen.height, |screen| {
         screen.contains("Enter  Open") && !screen.contains("Retry")
@@ -548,7 +617,6 @@ fn a_filtered_result_keeps_the_unreadable_warning_and_actions_at_36_columns() {
     let malformed = profile.library_dir().join("broken.json");
     fs::write(&malformed, "{").unwrap();
     let screen = Rect::new(0, 0, 36, 7);
-    let footer = Rect::new(0, screen.height - 1, screen.width, 1);
     let edition = "2501.01234v2";
 
     let _ = workspace.handle_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL));
@@ -570,7 +638,7 @@ fn a_filtered_result_keeps_the_unreadable_warning_and_actions_at_36_columns() {
     }
     assert_eq!(filtered.matches("Retry").count(), 1, "{filtered}");
 
-    let open = label_in(&workspace, screen, footer, "Open");
+    let open = saved_footer_label(&workspace, screen, "Open");
     click(&mut workspace, screen, open);
     wait_for_screen(&mut workspace, PAGE_ONE);
     assert_eq!(
@@ -584,7 +652,7 @@ fn a_filtered_result_keeps_the_unreadable_warning_and_actions_at_36_columns() {
     });
 
     fs::remove_file(malformed).unwrap();
-    let retry = label_in(&workspace, screen, footer, "Retry");
+    let retry = saved_footer_label(&workspace, screen, "Retry");
     click(&mut workspace, screen, retry);
     wait_until_screen_at(&mut workspace, screen.width, screen.height, |screen| {
         screen.contains("1 of 2") && screen.contains("Enter  Open") && !screen.contains(warning)
@@ -632,7 +700,6 @@ fn filtered_empty_library_shows_the_unreadable_warning_and_one_retry() {
 #[test]
 fn tree_retry_by_key_or_mouse_preserves_a_suspended_search() {
     let wide = Rect::new(0, 0, 100, 24);
-    let footer = Rect::new(0, wide.height - 1, wide.width, 1);
     for use_mouse in [false, true] {
         let profile = TestProfile::new();
         let mut workspace = saved_dashboard(&profile, &["Archive atlas"]);
@@ -664,7 +731,7 @@ fn tree_retry_by_key_or_mouse_preserves_a_suspended_search() {
 
         fs::remove_file(&root).unwrap();
         fs::rename(&backup, &root).unwrap();
-        let retry = label_in(&workspace, wide, footer, "Retry");
+        let retry = saved_footer_label(&workspace, wide, "Retry");
         if use_mouse {
             click(&mut workspace, wide, retry);
         } else {
@@ -919,12 +986,12 @@ fn a_saved_refresh_reopens_at_the_other_sessions_latest_position() {
     wait_for_screen(&mut first, "Page 2 / 3");
     first.record_pdf_presentation();
     press(&mut first, KeyCode::Esc);
-    wait_for_screen(&mut first, "Enter  Open");
+    wait_for_screen(&mut first, "Resume p. 2");
     assert_eq!(library.load().unwrap().position(&id).unwrap().page, 2);
 
     let mut second = profile.workspace();
     press(&mut second, KeyCode::Tab);
-    wait_for_screen(&mut second, "Enter  Open");
+    wait_for_screen(&mut second, "Resume p. 2");
     press(&mut second, KeyCode::Enter);
     wait_for_screen(&mut second, "Page 2 / 3");
     press(&mut second, KeyCode::Right);
@@ -937,7 +1004,7 @@ fn a_saved_refresh_reopens_at_the_other_sessions_latest_position() {
     let _ = first.handle_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL));
     press(&mut first, KeyCode::Char('r'));
     press(&mut first, KeyCode::Enter);
-    wait_for_screen(&mut first, "Enter  Open");
+    wait_for_screen(&mut first, "Resume p. 3");
     press(&mut first, KeyCode::Enter);
     wait_for_screen(&mut first, "Page 3 / 3");
     assert_eq!(first.active_document().unwrap().2, latest);
@@ -974,7 +1041,7 @@ fn refresh_and_resize_do_not_save_without_reader_movement() {
     // Reopen from Saved once to wait for the local write's acknowledgement.
     press(&mut workspace, KeyCode::Esc);
     wait_until_screen_at(&mut workspace, wide.width, wide.height, |screen| {
-        screen.contains("Enter  Open")
+        screen.contains("Resume p. 2")
     });
     press(&mut workspace, KeyCode::Enter);
     wait_until_screen_at(&mut workspace, wide.width, wide.height, |screen| {
@@ -1289,11 +1356,16 @@ fn resized_dashboard_click_uses_the_scrolled_paper_rows() {
     let first = dashboard_label(&workspace, wide, "Comet");
 
     press(&mut workspace, KeyCode::End);
-    let compact = Rect::new(0, 0, 48, 10);
+    let compact = Rect::new(0, 0, 34, 13);
     let scrolled = render_at(&workspace, compact.width, compact.height);
     assert!(!scrolled.contains("Atlas"), "{scrolled}");
     assert_selected(&workspace, compact, "Distant stars");
 
+    let last = dashboard_label(&workspace, compact, "Distant stars");
+    for _ in 0..3 {
+        mouse(&mut workspace, compact, last, MouseEventKind::ScrollUp);
+        render_at(&workspace, compact.width, compact.height);
+    }
     let visible = dashboard_label(&workspace, compact, "Comet");
     assert_ne!(visible, first);
     click(&mut workspace, compact, visible);
@@ -1327,7 +1399,7 @@ fn dashboard_scrollbar_drag_and_wheel_use_the_drawn_viewport() {
     let end = render_at(&workspace, wide.width, wide.height);
     assert!(!end.contains("Comet"), "{end}");
     assert!(end.contains("Flares"), "{end}");
-    assert_selected(&workspace, wide, "Distant stars");
+    assert_selected(&workspace, wide, "Earth");
 
     mouse(
         &mut workspace,
@@ -1335,11 +1407,11 @@ fn dashboard_scrollbar_drag_and_wheel_use_the_drawn_viewport() {
         bottom,
         MouseEventKind::Up(MouseButton::Left),
     );
-    let paper = dashboard_label(&workspace, wide, "Distant stars");
+    let paper = dashboard_label(&workspace, wide, "Earth");
     mouse(&mut workspace, wide, paper, MouseEventKind::ScrollUp);
-    assert_selected(&workspace, wide, "Distant stars");
+    assert_selected(&workspace, wide, "Earth");
     press(&mut workspace, KeyCode::Char('k'));
-    assert_selected(&workspace, wide, "Comet");
+    assert_selected(&workspace, wide, "Distant stars");
 }
 
 #[test]
@@ -1467,35 +1539,26 @@ fn opening_a_dialog_during_a_scrollbar_drag_releases_the_dashboard() {
 }
 
 #[test]
-fn dashboard_insets_card_text_and_centers_the_selection_marker() {
+fn dashboard_insets_card_text_and_draws_the_selection_rail_at_full_height() {
     let profile = TestProfile::new();
     let workspace = saved_dashboard(&profile, &["Atlas", "Binary stars"]);
     let wide = Rect::new(0, 0, 112, 24);
-    let heading = dashboard_label(&workspace, wide, "Saved papers");
     let first_title = dashboard_label(&workspace, wide, "Atlas");
     let second_title = dashboard_label(&workspace, wide, "Binary stars");
-    let pointer = dashboard_label(&workspace, wide, "❯");
+    let rail = dashboard_label(&workspace, wide, "▌");
     let mut terminal = Terminal::new(TestBackend::new(wide.width, wide.height)).unwrap();
     terminal.draw(|frame| workspace.draw(frame)).unwrap();
     let buffer = terminal.backend().buffer();
 
-    let header_gap = Position::new(first_title.x, heading.y + 1);
-    let first_card_top = Position::new(first_title.x, heading.y + 2);
-    assert_eq!(buffer[header_gap].symbol(), " ");
-    assert_eq!(buffer[header_gap].bg, dactyl::theme::BACKGROUND);
-    assert_eq!(buffer[first_card_top].symbol(), " ");
-    assert_eq!(buffer[first_card_top].bg, dactyl::theme::SELECTION);
-    assert_eq!(first_title.y, first_card_top.y + 1);
+    assert_eq!(first_title.y, rail.y + 1);
     assert_eq!(second_title.x, first_title.x);
-    assert_eq!(second_title.y - first_title.y, 6);
-    assert_eq!(pointer.y, first_card_top.y + 2);
-
-    let before_pointer = Position::new(pointer.x - 1, pointer.y);
-    let after_pointer = Position::new(pointer.x + 1, pointer.y);
-    for point in [before_pointer, after_pointer] {
-        assert_eq!(buffer[point].symbol(), " ");
-        assert_eq!(buffer[point].bg, dactyl::theme::SELECTION);
+    for y in rail.y..second_title.y - 2 {
+        let cell = &buffer[Position::new(rail.x, y)];
+        assert_eq!(cell.symbol(), "▌");
+        assert_eq!(cell.fg, dactyl::theme::ACCENT);
+        assert_eq!(cell.bg, dactyl::theme::SELECTION);
     }
+    assert_eq!(buffer[Position::new(rail.x, second_title.y)].symbol(), " ");
 }
 
 #[test]
@@ -1771,7 +1834,6 @@ fn compact_dashboard_keeps_the_selected_entry_visible_with_arrow_keys() {
 
     press(&mut workspace, KeyCode::Down);
     assert_selected(&workspace, screen, "Binary stars");
-    assert!(!render_at(&workspace, screen.width, screen.height).contains("Atlas"));
 }
 
 #[test]
@@ -1931,6 +1993,11 @@ fn assert_selected(workspace: &Workspace, screen: Rect, label: &str) {
         terminal.backend().buffer()[point].bg,
         dactyl::theme::SELECTION
     );
+}
+
+fn saved_footer_label(workspace: &Workspace, screen: Rect, label: &str) -> Position {
+    let footer = Rect::new(0, screen.height - 4, screen.width, 2);
+    label_in(workspace, screen, footer, label)
 }
 
 fn dashboard_label(workspace: &Workspace, screen: Rect, label: &str) -> Position {

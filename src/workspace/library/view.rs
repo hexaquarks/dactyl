@@ -2,13 +2,13 @@ use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::{
     Frame,
     layout::{Margin, Rect},
-    text::Line,
+    text::{Line, Span},
     widgets::Paragraph,
 };
 
 use crate::{taxonomy::Taxonomy, theme};
 
-use super::{Dashboard, Field, Filters, TITLE};
+use super::{Dashboard, Field, Filters, TITLE, browser::Cards};
 use crate::workspace::{
     pdf_loading::PdfLoading,
     text::wrapped_excerpt,
@@ -29,10 +29,11 @@ impl Dashboard {
         area: Rect,
         focused: bool,
         previews_visible: bool,
+        warning_in_footer: bool,
         loading: &PdfLoading,
     ) {
         self.controls.borrow_mut().clear();
-        let content = self.draw_heading(frame, area, focused);
+        let content = self.draw_heading(frame, area);
 
         if let Some(Field::Subject(picker)) = &self.field {
             self.browser.clear_hits();
@@ -41,7 +42,6 @@ impl Dashboard {
         }
 
         let warning = self.load_warning();
-        let warning_in_status = self.compact_load_warning(area).is_some();
         let mut body = self.draw_filters(frame, content, focused && previews_visible);
         let has_results = self.browser.counts().0 > 0;
 
@@ -52,7 +52,7 @@ impl Dashboard {
                 && let Some(warning) = warning.as_deref()
             {
                 draw_empty_state(frame, padded(row(body)), NO_MATCHING_PAPERS);
-                if !warning_in_status {
+                if !warning_in_footer {
                     let notice = row(below_header(body, 1));
                     draw_empty_state(frame, padded(notice), warning);
                 }
@@ -63,7 +63,7 @@ impl Dashboard {
         }
 
         if body.height > 1
-            && !warning_in_status
+            && !warning_in_footer
             && let Some(warning) = &warning
         {
             body.height -= 1;
@@ -77,12 +77,12 @@ impl Dashboard {
             body,
             self,
             focused,
-            thumbnails.as_deref_mut(),
+            Cards::Saved(thumbnails.as_deref_mut()),
             loading,
         );
     }
 
-    fn draw_heading(&self, frame: &mut Frame, area: Rect, focused: bool) -> Rect {
+    fn draw_heading(&self, frame: &mut Frame, area: Rect) -> Rect {
         if area.height <= 1 {
             return area;
         }
@@ -112,7 +112,7 @@ impl Dashboard {
             let bounds = Rect::new(header.right() - width, header.y, width, 1);
             self.draw_controls(frame, bounds, &keys);
             title_row.width = title_row.width.saturating_sub(width);
-        } else if !keys.is_empty() && area.height > 2 {
+        } else if !keys.is_empty() && self.heading_can_wrap(area) {
             let controls_area = if controls.width() > usize::from(header.width) {
                 area
             } else {
@@ -128,9 +128,41 @@ impl Dashboard {
             }
         }
 
-        frame.render_widget(Line::styled(title, theme::pane_title(focused)), title_row);
+        let mut heading = Line::styled(title, theme::text().bold());
+        if self.field.is_none() && self.can_filter() {
+            let count = self.saved_count();
+            let noun = if count == 1 { "paper" } else { "papers" };
+            let total = format!("  {count} {noun}");
+            if heading.width() + Line::raw(&total).width() + CONTROL_GAP
+                <= usize::from(title_row.width)
+            {
+                heading.push_span(Span::styled(total, theme::muted()));
+            }
+        }
+        frame.render_widget(heading, title_row);
+
         let gap = u16::from(area.height >= HEADER_MIN_HEIGHT_WITH_GAP);
+        if gap > 0 && self.field.is_none() && area.height >= 14 {
+            let divider = row(below_header(header, header_rows));
+            frame.render_widget(
+                Line::styled(
+                    "─".repeat(usize::from(divider.width)),
+                    theme::muted().fg(theme::DIVIDER),
+                ),
+                divider,
+            );
+        }
         below_header(area, header_rows + gap)
+    }
+
+    fn heading_can_wrap(&self, area: Rect) -> bool {
+        let reserved = if self.scope_visible() { 3 } else { 2 };
+
+        area.height > reserved
+    }
+
+    pub(in crate::workspace) fn scope_visible(&self) -> bool {
+        self.field.is_none() && *self.browser.filters() != Filters::default()
     }
 
     fn heading_controls(&self) -> Vec<(KeyCode, &'static str, &'static str)> {
@@ -317,7 +349,13 @@ impl Dashboard {
 
         // Filter scope can leave only one list row. Keep it and fit the warning beside Open and Retry.
         let has_filter_scope = self.searching() || *self.browser.filters() != Filters::default();
-        has_filter_scope.then_some("Bad records")
+        if has_filter_scope {
+            Some("Bad records")
+        } else if area.height <= 4 {
+            Some("Unreadable saved records")
+        } else {
+            None
+        }
     }
 
     fn draw_controls(&self, frame: &mut Frame, area: Rect, controls: &[(KeyCode, &str, &str)]) {

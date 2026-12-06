@@ -288,7 +288,7 @@ impl Workspace {
                         list,
                         &self.dashboard,
                         focused,
-                        previews,
+                        crate::workspace::library::browser::Cards::Project(previews),
                         &self.pdf_loading,
                     );
                 } else {

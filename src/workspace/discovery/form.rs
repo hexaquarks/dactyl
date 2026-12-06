@@ -185,6 +185,10 @@ impl FormLayout {
         }
     }
 
+    pub(super) fn help_area(&self) -> Rect {
+        self.help
+    }
+
     pub(super) fn help_width(&self) -> usize {
         usize::from(self.help.width)
     }

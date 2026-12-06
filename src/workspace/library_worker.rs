@@ -12,13 +12,15 @@ use crate::pdf::PdfCache;
 use crate::projects::{ProjectCommand, ProjectId, Projects};
 use uuid::Uuid;
 
-use super::pane_sizes::{PaneSizeSave, PaneSizes};
+use super::library::browser::Bookmark;
 use super::projects::ProjectWrite;
 use super::queue_worker::{QueueJob, QueuePdfChecks, QueueReply};
 use super::research::{ResearchStore, SavedMemberships};
+use super::workspace_state::{self, PaneSizes, WorkspaceSave};
 
 pub(super) struct LibraryWorker {
-    pub(super) pane_save: PaneSizeSave,
+    pub(super) pane_save: WorkspaceSave<PaneSizes>,
+    pub(super) saved_list: WorkspaceSave<Option<Bookmark>>,
     pub requests: Sender<Request>,
     pub replies: Receiver<Reply>,
     thread: Option<JoinHandle<()>>,
@@ -42,6 +44,7 @@ pub(super) enum Request {
     LoadChat(PaperId, usize),
     CheckpointChat(PaperId, Vec<CompletedTurn>),
     SavePaneSizes(PaneSizes),
+    SaveSavedList(Option<Bookmark>),
     Queue(QueueJob),
     Stop,
 }
@@ -50,6 +53,7 @@ pub(super) enum Reply {
     Loaded(io::Result<SavedPapers>),
     Project(ProjectReply),
     PaneSizesSaved(io::Result<()>),
+    SavedListWritten,
     Saved(PaperId, io::Result<SaveOutcome>),
     CachedPdfChecked(PaperId, bool),
     Queue(Box<QueueReply>),
@@ -82,14 +86,24 @@ impl LibraryWorker {
         sizes: PaneSizes,
         cache: PdfCache,
     ) -> io::Result<Self> {
+        let list_path = library
+            .directory()
+            .join("workspace")
+            .join("saved-list.json");
+        let saved_list = WorkspaceSave::new(workspace_state::load(&list_path));
         let (requests, work) = mpsc::channel();
         let (results, replies) = mpsc::channel();
+        let files = WorkerFiles {
+            sizes_path,
+            list_path,
+        };
         let thread = thread::Builder::new()
             .name("saved-paper-library".into())
-            .spawn(move || run(library, chats, sizes_path, cache, work, results))?;
+            .spawn(move || run(library, chats, files, cache, work, results))?;
 
         Ok(Self {
-            pane_save: PaneSizeSave::new(sizes),
+            pane_save: WorkspaceSave::new(sizes),
+            saved_list,
             requests,
             replies,
             thread: Some(thread),
@@ -101,12 +115,19 @@ impl LibraryWorker {
             let _ = self.requests.send(Request::SavePaneSizes(sizes));
         }
     }
+
+    pub(super) fn submit_saved_list(&mut self) {
+        if let Some(bookmark) = self.saved_list.take() {
+            let _ = self.requests.send(Request::SaveSavedList(bookmark));
+        }
+    }
 }
 
 impl Drop for LibraryWorker {
     fn drop(&mut self) {
         // Finish the last resize even when the user quits before the save delay expires.
         self.submit_pane_sizes();
+        self.submit_saved_list();
 
         let _ = self.requests.send(Request::Stop);
         if let Some(thread) = self.thread.take() {
@@ -115,10 +136,15 @@ impl Drop for LibraryWorker {
     }
 }
 
+struct WorkerFiles {
+    sizes_path: PathBuf,
+    list_path: PathBuf,
+}
+
 fn run(
     library: Library,
     chats: ConversationStorage,
-    sizes_path: PathBuf,
+    files: WorkerFiles,
     cache: PdfCache,
     requests: Receiver<Request>,
     replies: Sender<Reply>,
@@ -126,6 +152,7 @@ fn run(
     let research = ResearchStore::new(library.directory().to_path_buf());
     let mut queue_pdf_checks = QueuePdfChecks::default();
     let mut unsaved_sizes = None;
+    let mut unsaved_list = None;
 
     for request in requests {
         let reply = match request {
@@ -191,10 +218,16 @@ fn run(
                 Reply::ChatCheckpointed(id, result)
             }
             Request::SavePaneSizes(sizes) => {
-                let result = sizes.save(&sizes_path);
+                let result = workspace_state::save(&files.sizes_path, &sizes);
                 unsaved_sizes = result.is_err().then_some(sizes);
 
                 Reply::PaneSizesSaved(result)
+            }
+            Request::SaveSavedList(bookmark) => {
+                let result = workspace_state::save(&files.list_path, &bookmark);
+                unsaved_list = result.is_err().then_some(bookmark);
+
+                Reply::SavedListWritten
             }
             Request::Stop => break,
         };
@@ -204,7 +237,10 @@ fn run(
 
     // Retry a temporary file error once on exit, after the final queued change.
     if let Some(sizes) = unsaved_sizes {
-        let _ = sizes.save(&sizes_path);
+        let _ = workspace_state::save(&files.sizes_path, &sizes);
+    }
+    if let Some(bookmark) = unsaved_list {
+        let _ = workspace_state::save(&files.list_path, &bookmark);
     }
 }
 

@@ -1529,6 +1529,28 @@ const BROWSE_HINT: Binding = ("j/k", "Browse");
 const CATEGORY_LIST_HINT: Binding = ("v", "Lists");
 const COMPACT_HELP_WIDTH: usize = 56;
 
+pub(in crate::workspace) fn help_area(
+    area: Rect,
+    discovery: &Discovery,
+    framed: bool,
+    show_feedback: bool,
+) -> Rect {
+    let pane = discovery.visible_pane();
+    let layout = FormLayout::new(area, pane, framed);
+    let [subjects, papers] = layout.content_areas(pane);
+    let split = !subjects.is_empty() && !papers.is_empty();
+    let help = layout.help_area();
+    if show_feedback {
+        return help;
+    }
+
+    let used = help_line(discovery, layout.help_width(), split).width() as u16;
+    let gap = 2;
+    let offset = (used + gap).min(help.width);
+
+    Rect::new(help.x + offset, help.y, help.width - offset, help.height)
+}
+
 fn help_line(discovery: &Discovery, width: usize, split: bool) -> Line<'static> {
     if discovery.abstract_scroll.get().is_some() {
         return fit_shortcuts(&[("Esc", "Papers"), ("j/k", "Scroll")], &[], width);

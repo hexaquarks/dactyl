@@ -470,6 +470,14 @@ impl Workspace {
             self.graphics.get_mut().end_drag();
             return true;
         }
+        let layout = self.workspace_layout(screen);
+        let point = Position::new(mouse.column, mouse.row);
+        if self.screen.get() == screen
+            && mouse.kind == MouseEventKind::Down(MouseButton::Left)
+            && self.handle_status_click(&layout, point, screen)
+        {
+            return true;
+        }
         if self.browse.is_some() {
             return self.handle_browse_mouse(mouse, screen) || prefix_was_armed;
         }
@@ -494,9 +502,8 @@ impl Workspace {
             self.notebook_mouse(mouse);
             return true;
         }
-        if self.handle_question_mouse(mouse, self.workspace_layout(screen).paper)
-            || self.handle_project_mouse(mouse, self.workspace_layout(screen).paper)
-        {
+        let content = layout.content_pane(layout.paper);
+        if self.handle_question_mouse(mouse, content) || self.handle_project_mouse(mouse, content) {
             return true;
         }
 
@@ -515,15 +522,13 @@ impl Workspace {
 
         let point = Position::new(mouse.column, mouse.row);
         let layout = self.workspace_layout(screen);
-        if mouse.kind == MouseEventKind::Down(MouseButton::Left) {
-            if self.handle_status_click(&layout, point, screen) {
-                return true;
-            }
-            if self.dashboard.searching() && layout.tree.contains(point) {
-                // Keep the search field focused behind the Browse picker.
-                self.handle_sidebar_click(point);
-                return true;
-            }
+        if mouse.kind == MouseEventKind::Down(MouseButton::Left)
+            && self.dashboard.searching()
+            && layout.tree.contains(point)
+        {
+            // Keep the search field focused behind the Browse picker.
+            self.handle_sidebar_click(point);
+            return true;
         }
         if !layout.paper.contains(point) {
             return false;
@@ -554,7 +559,11 @@ impl Workspace {
             }
             return true;
         }
-        if self.inbox_screen() && self.handle_inbox_mouse(mouse, view::inbox_content(layout.paper))
+        if self.inbox_screen()
+            && self.handle_inbox_mouse(
+                mouse,
+                view::inbox_content(layout.content_pane(layout.paper)),
+            )
         {
             return true;
         }
@@ -627,11 +636,6 @@ impl Workspace {
         if layout.tree.contains(point) {
             return self.handle_workspace_mouse(mouse, screen);
         }
-        if mouse.kind == MouseEventKind::Down(MouseButton::Left)
-            && self.handle_status_click(&layout, point, screen)
-        {
-            return true;
-        }
         let clicked_pane =
             layout.paper.contains(point) && mouse.kind == MouseEventKind::Down(MouseButton::Left);
         let focus_changed = clicked_pane && self.focus.get() != Focus::Content;
@@ -657,14 +661,11 @@ impl Workspace {
             .into_iter()
             .find(|(_, area)| area.contains(point));
 
-        if mouse.kind == MouseEventKind::Down(MouseButton::Left) {
-            if self.handle_status_click(&layout, point, screen) {
-                return true;
-            }
-            if let Some((focus, area)) = pane {
-                self.handle_pane_click(focus, area, point);
-                return true;
-            }
+        if mouse.kind == MouseEventKind::Down(MouseButton::Left)
+            && let Some((focus, area)) = pane
+        {
+            self.handle_pane_click(focus, layout.content_pane(area), point);
+            return true;
         }
         if let Some((focus, _)) = pane {
             return self.scroll_pane(focus, mouse);

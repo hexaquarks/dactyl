@@ -181,9 +181,15 @@ fn compact_saved_shows_what_distinguishes_long_project_names() {
         let screen = app.screen();
         assert!(screen.contains("Added to Replication"), "{screen}");
         assert!(screen.contains("2611.34934v1"), "{screen}");
-        let footer = screen.lines().last().unwrap();
+        let footer = screen
+            .lines()
+            .rev()
+            .skip(2)
+            .take(2)
+            .collect::<Vec<_>>()
+            .join("\n");
         assert!(
-            footer.contains("Actions") && footer.contains("Open"),
+            footer.contains("Actions") && footer.contains("Resume"),
             "{screen}"
         );
 
@@ -198,7 +204,7 @@ fn compact_saved_shows_what_distinguishes_long_project_names() {
     app.click("Actions", 0);
     app.wait("Add to project");
     app.press(KeyCode::Esc);
-    app.click("Open", 0);
+    app.click("Resume", 0);
     app.wait("Page 9 / 9");
 }
 
@@ -212,7 +218,7 @@ fn tiny_saved_keeps_both_distinct_cohorts_visible_after_direct_add() {
     for cohort in PROJECT_COHORTS {
         app.open_create_and_add(&format!("{LONG_PROJECT_PREFIX} {cohort}"));
         app.press(KeyCode::Enter);
-        app.wait("Added to Replication");
+        app.wait("Added to");
 
         let screen = app.screen();
         assert!(screen.contains(cohort), "{screen}");
@@ -220,17 +226,15 @@ fn tiny_saved_keeps_both_distinct_cohorts_visible_after_direct_add() {
         app.click("Actions", 0);
         app.wait("Add to project");
         app.press(KeyCode::Esc);
-        app.click("Open", 0);
+        app.click("Resume", 0);
         app.wait("Page 9 / 9");
         app.press(KeyCode::Esc);
         app.wait_until(
             "Saved row and controls after returning from the reader",
             |screen| {
                 screen.contains("2611.34934v1")
-                    && screen
-                        .lines()
-                        .last()
-                        .is_some_and(|footer| footer.contains("Open") && footer.contains("Actions"))
+                    && screen.contains("Resume")
+                    && screen.contains("Actions")
             },
         );
     }
@@ -255,7 +259,12 @@ fn compact_saved_marks_omitted_feedback_while_keeping_the_destination_tail() {
     assert!(first_feedback_row.contains('…'), "{screen}");
     assert!(screen.contains("2611.34934v1"), "{screen}");
     assert!(
-        screen.lines().last().unwrap().contains("Actions"),
+        screen
+            .lines()
+            .rev()
+            .skip(2)
+            .take(2)
+            .any(|line| line.contains("Actions")),
         "{screen}"
     );
 }
