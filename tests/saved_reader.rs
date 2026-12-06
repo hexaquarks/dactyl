@@ -1552,13 +1552,18 @@ fn dashboard_insets_card_text_and_draws_the_selection_rail_at_full_height() {
 
     assert_eq!(first_title.y, rail.y + 1);
     assert_eq!(second_title.x, first_title.x);
-    for y in rail.y..second_title.y - 2 {
+    for y in rail.y..second_title.y - 1 {
         let cell = &buffer[Position::new(rail.x, y)];
         assert_eq!(cell.symbol(), "▌");
         assert_eq!(cell.fg, dactyl::theme::ACCENT);
         assert_eq!(cell.bg, dactyl::theme::SELECTION);
     }
     assert_eq!(buffer[Position::new(rail.x, second_title.y)].symbol(), " ");
+    let rendered = render_at(&workspace, wide.width, wide.height);
+    assert!(
+        rendered.contains("Astrophysics of Galaxies  |  Cosmology"),
+        "{rendered}"
+    );
 }
 
 #[test]
@@ -1812,7 +1817,7 @@ fn resized_sidebar_shows_the_complete_following_label() {
 }
 
 #[test]
-fn dashboard_click_tracks_multiline_titles_and_ignores_the_gap() {
+fn dashboard_click_tracks_multiline_titles_and_card_edges() {
     let profile = TestProfile::new();
     let mut workspace = saved_dashboard(&profile, &["Atlas", "Binary stars\nin motion", "Comet"]);
     let wide = Rect::new(0, 0, 132, 42);
@@ -1821,8 +1826,8 @@ fn dashboard_click_tracks_multiline_titles_and_ignores_the_gap() {
     assert_selected(&workspace, wide, "Binary stars");
 
     let third = dashboard_label(&workspace, wide, "Comet");
-    click(&mut workspace, wide, Position::new(third.x, third.y - 2));
-    assert_selected(&workspace, wide, "Binary stars");
+    click(&mut workspace, wide, Position::new(third.x, third.y - 1));
+    assert_selected(&workspace, wide, "Comet");
 }
 
 #[test]

@@ -8,7 +8,7 @@ use ratatui::{
 
 use crate::{taxonomy::Taxonomy, theme};
 
-use super::{Dashboard, Field, Filters, TITLE, browser::Cards};
+use super::{Dashboard, Field, Filters, METADATA_SEPARATOR, TITLE, browser::Cards};
 use crate::workspace::{
     pdf_loading::PdfLoading,
     text::wrapped_excerpt,
@@ -237,7 +237,7 @@ impl Dashboard {
         }
 
         let summary = if show_query && !filters.query.is_empty() {
-            format!("{subject}  /  {}", filters.query)
+            format!("{subject}{METADATA_SEPARATOR}{}", filters.query)
         } else {
             subject.into_owned()
         };

@@ -36,6 +36,7 @@ use super::{
 use crate::projects::ProjectId;
 
 pub(super) const TITLE: &str = "Saved papers";
+const METADATA_SEPARATOR: &str = "  |  ";
 pub(super) const SAVED_STATUS: &str = "Saved";
 pub(super) const NOTE_MEMBERSHIP_ERROR: &str = "Note saved locally. Retry adding paper to library";
 const WORKER_UNAVAILABLE: &str = "Library worker is unavailable";

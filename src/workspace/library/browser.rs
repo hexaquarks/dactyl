@@ -32,7 +32,7 @@ use crate::{
 };
 
 use super::{
-    Dashboard, row,
+    Dashboard, METADATA_SEPARATOR, row,
     thumbnails::{Status, Thumbnails},
 };
 
@@ -43,14 +43,13 @@ const ROW_PADDING: u16 = 2;
 const TEXT_TOP_PADDING: u16 = 1;
 const MIN_PREVIEW_ROW_WIDTH: u16 =
     4 * ROW_PADDING + row::CONTENT_INSET + THUMBNAIL_WIDTH + MIN_TITLE_WIDTH_WITH_PREVIEW;
-const ROW_GAP: u16 = 1;
+const PROJECT_ROW_GAP: u16 = 1;
 const COMPACT_HEIGHT: u16 = 3;
 const SAVED_CARD_HEIGHT: u16 = THUMBNAIL_HEIGHT + 2 * TEXT_TOP_PADDING;
 const SAVED_COMPACT_HEIGHT: u16 = 4;
 const COMPACT_BODY_FOR_TWO_TITLES: u16 = 2 * SAVED_COMPACT_HEIGHT;
 const MAX_TITLE_ROWS: usize = 2;
 const MAX_SUBJECT_ROWS: usize = 2;
-const METADATA_SEPARATOR: &str = "  |  ";
 const PAPER_SELECTION_BAR: &str = "▌";
 const MIN_PREVIEW_BODY_HEIGHT: u16 = 2 * COMPACT_HEIGHT + 1;
 
@@ -435,7 +434,7 @@ impl CardRows {
                 } else {
                     THUMBNAIL_HEIGHT
                 },
-                gap: ROW_GAP,
+                gap: if saved { 0 } else { PROJECT_ROW_GAP },
             };
         }
 
@@ -530,7 +529,7 @@ fn draw_saved_card(
     let subjects = categories(paper)
         .map(|code| Taxonomy::bundled().subject_label(code))
         .collect::<Vec<_>>()
-        .join("  /  ");
+        .join(METADATA_SEPARATOR);
     lines.extend(
         wrapped_excerpt(&subjects, width, subject_rows)
             .into_iter()
