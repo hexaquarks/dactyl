@@ -1528,8 +1528,8 @@ fn library_navigation_uses_equal_icon_space_for_sidebar_labels() {
 
     for (label, icons) in [
         ("Saved papers", ["⚑", "⚑"]),
-        ("Browse arXiv", ["⌕", ""]),
-        ("What's new", ["▤", ""]),
+        ("Browse arXiv", ["⚲", ""]),
+        ("What's new", ["✦", ""]),
         ("Following", ["◉", "󰈈"]),
         ("Manage projects", ["⚒", ""]),
     ] {

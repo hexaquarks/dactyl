@@ -38,7 +38,7 @@ fn sidebar_glyphs_keep_labels_aligned_in_normal_and_narrow_layouts() {
         let discover_icon = sidebar
             .area
             .positions()
-            .find(|&point| matches!(sidebar[point].symbol(), "⌕" | ""))
+            .find(|&point| matches!(sidebar[point].symbol(), "⚲" | ""))
             .unwrap();
         let saved_icon = sidebar
             .area

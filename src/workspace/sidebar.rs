@@ -123,25 +123,40 @@ impl SidebarIcons {
     };
 
     const PORTABLE: Self = Self {
-        browse: "⌕",
-        inbox: "▤",
+        browse: "⚲",
+        inbox: "✦",
         following: "◉",
         projects: "⚒",
     };
-}
 
-impl Default for SidebarIcons {
-    fn default() -> Self {
-        // The resources variable is inherited when Ghostty hosts a multiplexer.
-        let in_ghostty = env::var_os("GHOSTTY_RESOURCES_DIR").is_some()
-            || env::var("TERM_PROGRAM").is_ok_and(|program| program == "ghostty")
-            || env::var("TERM").is_ok_and(|term| term == "xterm-ghostty");
+    fn for_terminal(program: &str, term: &str, inherited_ghostty: bool) -> Self {
+        let ghostty_term = term == "xterm-ghostty";
+        // A multiplexer can report its own identity while Ghostty draws the glyphs.
+        let in_ghostty = match program {
+            "ghostty" => true,
+            "herdr" | "tmux" => ghostty_term || inherited_ghostty,
+            "" => {
+                let multiplexer_term = term.starts_with("tmux") || term.starts_with("screen");
+                ghostty_term || (multiplexer_term && inherited_ghostty)
+            }
+            _ => false,
+        };
 
         if in_ghostty {
             Self::GHOSTTY
         } else {
             Self::PORTABLE
         }
+    }
+}
+
+impl Default for SidebarIcons {
+    fn default() -> Self {
+        let program = env::var("TERM_PROGRAM").unwrap_or_default();
+        let term = env::var("TERM").unwrap_or_default();
+        let inherited_ghostty = env::var_os("GHOSTTY_RESOURCES_DIR").is_some();
+
+        Self::for_terminal(&program, &term, inherited_ghostty)
     }
 }
 
@@ -861,6 +876,42 @@ mod tests {
             for glyph in [icons.browse, icons.inbox, icons.following, icons.projects] {
                 assert_eq!(Span::raw(glyph).width(), 1, "{glyph:?}");
             }
+        }
+    }
+
+    #[test]
+    fn ghostty_symbols_are_used_directly_and_through_multiplexers() {
+        for (program, term, inherited_ghostty) in [
+            ("ghostty", "xterm-256color", false),
+            ("", "xterm-ghostty", false),
+            ("herdr", "xterm-256color", true),
+            ("tmux", "tmux-256color", true),
+            ("", "screen-256color", true),
+        ] {
+            let icons = SidebarIcons::for_terminal(program, term, inherited_ghostty);
+            assert_eq!(
+                icons.following,
+                SidebarIcons::GHOSTTY.following,
+                "{program}/{term}"
+            );
+        }
+    }
+
+    #[test]
+    fn explicit_alternate_terminals_ignore_inherited_ghostty_resources() {
+        for (program, term, inherited_ghostty) in [
+            ("Apple_Terminal", "xterm-ghostty", true),
+            ("iTerm.app", "xterm-256color", true),
+            ("WezTerm", "wezterm", true),
+            ("", "xterm-kitty", true),
+            ("tmux", "tmux-256color", false),
+        ] {
+            let icons = SidebarIcons::for_terminal(program, term, inherited_ghostty);
+            assert_eq!(
+                icons.following,
+                SidebarIcons::PORTABLE.following,
+                "{program}/{term}"
+            );
         }
     }
 
