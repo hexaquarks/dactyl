@@ -29,7 +29,10 @@ fn sidebar_glyphs_keep_labels_aligned_in_normal_and_narrow_layouts() {
         prefix(&mut workspace, 'r');
         let sidebar = draw(&workspace, width, height);
         let screen = text(&sidebar);
-        assert!(screen.contains("⚑  Saved papers"), "{screen}");
+        assert!(
+            screen.contains("⚑  Saved papers") || screen.contains("  Saved papers"),
+            "{screen}"
+        );
         assert!(
             screen.contains("⚒  Manage projects") || screen.contains("  Manage projects"),
             "{screen}"
@@ -43,12 +46,12 @@ fn sidebar_glyphs_keep_labels_aligned_in_normal_and_narrow_layouts() {
         let saved_icon = sidebar
             .area
             .positions()
-            .find(|&point| sidebar[point].symbol() == "⚑")
+            .find(|&point| matches!(sidebar[point].symbol(), "⚑" | ""))
             .unwrap();
         let queue_icon = sidebar
             .area
             .positions()
-            .find(|&point| sidebar[point].symbol() == "≡")
+            .find(|&point| matches!(sidebar[point].symbol(), "≡" | ""))
             .unwrap();
         assert_eq!(saved_icon.x, discover_icon.x);
         assert_eq!(queue_icon.x, saved_icon.x);
@@ -79,7 +82,7 @@ fn sidebar_glyphs_keep_labels_aligned_in_normal_and_narrow_layouts() {
     prefix(&mut workspace, 'r');
     let narrow = text(&draw(&workspace, 12, 15));
     assert!(
-        narrow.contains("⚑  Sav...") && narrow.contains("0 p..."),
+        (narrow.contains("⚑  Sav...") || narrow.contains("  Sav...")) && narrow.contains("0 p..."),
         "{narrow}"
     );
     assert!(!narrow.contains("Fol..."), "{narrow}");
@@ -1127,14 +1130,17 @@ fn sidebar_focus_moves_without_activating_another_saved_destination() {
         .positions()
         .find(|&point| initial[point].symbol() == "▏")
         .unwrap();
-    assert_eq!(initial[(active.x + 1, active.y)].symbol(), "⚑");
+    assert!(matches!(
+        initial[(active.x + 1, active.y)].symbol(),
+        "⚑" | ""
+    ));
 
     press(&mut workspace, KeyCode::Down);
     let moved = draw(&workspace, COLUMNS, ROWS);
     let queue = moved
         .area
         .positions()
-        .find(|&point| moved[point].symbol() == "≡")
+        .find(|&point| matches!(moved[point].symbol(), "≡" | ""))
         .unwrap();
     assert_eq!(moved[active].symbol(), "▏");
     for row in queue.y..queue.y + 2 {

@@ -107,6 +107,8 @@ impl Default for Entry {
 }
 
 struct SidebarIcons {
+    saved: &'static str,
+    queue: &'static str,
     browse: &'static str,
     inbox: &'static str,
     following: &'static str,
@@ -114,8 +116,10 @@ struct SidebarIcons {
 }
 
 impl SidebarIcons {
-    // Ghostty bundles these monochrome search, bell, eye and folder symbols.
+    // Ghostty bundles these monochrome symbols.
     const GHOSTTY: Self = Self {
+        saved: "",
+        queue: "",
         browse: "",
         inbox: "",
         following: "󰈈",
@@ -123,6 +127,8 @@ impl SidebarIcons {
     };
 
     const PORTABLE: Self = Self {
+        saved: "⚑",
+        queue: "≡",
         browse: "⚲",
         inbox: "✦",
         following: "◉",
@@ -558,14 +564,14 @@ impl Entry {
         match self {
             Self::Leaf(Destination::Saved) => destination_lines(
                 width,
-                "⚑",
+                sidebar.icons.saved,
                 SAVED_LABEL,
                 &paper_count(counts.saved),
                 secondary,
             ),
             Self::Leaf(Destination::ReadingQueue) => destination_lines(
                 width,
-                "≡",
+                sidebar.icons.queue,
                 super::queue::TITLE,
                 &format!("{} to read", counts.up_next),
                 secondary,
@@ -874,7 +880,14 @@ mod tests {
     #[test]
     fn both_terminal_icon_sets_use_one_cell_per_glyph() {
         for icons in [SidebarIcons::GHOSTTY, SidebarIcons::PORTABLE] {
-            for glyph in [icons.browse, icons.inbox, icons.following, icons.projects] {
+            for glyph in [
+                icons.saved,
+                icons.queue,
+                icons.browse,
+                icons.inbox,
+                icons.following,
+                icons.projects,
+            ] {
                 assert_eq!(Span::raw(glyph).width(), 1, "{glyph:?}");
             }
         }

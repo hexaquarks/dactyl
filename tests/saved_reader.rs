@@ -1530,8 +1530,8 @@ fn library_navigation_uses_equal_icon_space_for_sidebar_labels() {
     let icon_column = saved_title.x - 3;
 
     for (label, icons) in [
-        ("Saved papers", ["⚑", "⚑"]),
-        ("Reading queue", ["≡", "≡"]),
+        ("Saved papers", ["⚑", ""]),
+        ("Reading queue", ["≡", ""]),
         ("Browse arXiv", ["⚲", ""]),
         ("What's new", ["✦", ""]),
         ("Following", ["◉", "󰈈"]),
@@ -1655,7 +1655,8 @@ fn short_sidebar_expansion_leaves_room_for_the_first_subject() {
             } else {
                 "◉"
             };
-            ("⚑", eye, "└─")
+            let saved = if narrow.contains("") { "" } else { "⚑" };
+            (saved, eye, "└─")
         } else {
             ("Saved", "Following", "astro-ph.GA")
         };
