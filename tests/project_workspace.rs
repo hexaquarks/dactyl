@@ -32,6 +32,54 @@ const LONG_PROJECT_PREFIX: &str = concat!(
 const PROJECT_COHORTS: [&str; 2] = ["North cohort", "South cohort"];
 
 #[test]
+fn project_papers_align_with_saved_papers_at_wide_and_compact_sizes() {
+    let mut app = Fixture::with_projects(|store, id| {
+        store
+            .apply_project(ProjectCommand::Create {
+                name: "Agent evaluations".into(),
+                papers: vec![id.clone()],
+            })
+            .unwrap();
+    });
+    app.wait("Agent evaluations");
+
+    for (width, height, pane_start) in [(WIDTH, HEIGHT, PROJECT_SIDEBAR_WIDTH as u16), (61, 23, 0)]
+    {
+        app.terminal.backend_mut().resize(width, height);
+        let _ = app
+            .workspace
+            .handle_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL));
+        app.press(KeyCode::Char('r'));
+        app.press(KeyCode::Home);
+        if pane_start == 0 {
+            let tree = app.screen();
+            assert!(!tree.contains("Add papers"), "{tree}");
+        }
+        app.click("Saved papers", 0);
+        app.wait("Budget Study");
+        let saved = app.screen();
+
+        let _ = app
+            .workspace
+            .handle_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL));
+        app.press(KeyCode::Char('r'));
+        app.click("Agent evaluations", 0);
+        app.wait("Agent evaluations | Papers");
+        let project = app.screen();
+
+        for label in ["▌", "Budget Study"] {
+            let (_, saved_column) = click_position(&saved, label, pane_start);
+            let (_, project_column) = click_position(&project, label, pane_start);
+            assert_eq!(saved_column, project_column, "{label} at {width}x{height}");
+        }
+        let (_, saved_heading) = click_position(&saved, "Saved papers", pane_start);
+        let (_, project_heading) =
+            click_position(&project, "Agent evaluations | Papers", pane_start);
+        assert_eq!(saved_heading, project_heading, "Title at {width}x{height}");
+    }
+}
+
+#[test]
 fn project_papers_show_reading_status_and_resume_from_the_card_list() {
     let mut app = Fixture::with_projects(|store, id| {
         store

@@ -421,7 +421,7 @@ fn draw_paper(frame: &mut Frame, layout: &WorkspaceLayout, workspace: &Workspace
         );
     } else if workspace.project_screen() {
         workspace.dashboard.hide();
-        workspace.draw_project_screen(frame, inset);
+        workspace.draw_project_screen(frame, inner);
     } else {
         workspace.dashboard.draw(
             frame,

@@ -87,7 +87,7 @@ impl Dashboard {
             return area;
         }
 
-        let area = below_header(area, theme::pane_inset(area).vertical);
+        let (area, header) = paper_list_areas(area);
         let title = if matches!(self.field, Some(Field::Subject(_))) {
             "Filter saved papers"
         } else if matches!(self.field, Some(Field::Search(_))) {
@@ -96,7 +96,6 @@ impl Dashboard {
             TITLE
         };
         let title_width = Line::raw(title).width();
-        let header = padded(area);
         let mut title_row = row(header);
         let keys = self.heading_controls();
         let bindings: Vec<_> = keys
@@ -366,6 +365,13 @@ impl Dashboard {
             x = bounds.right() + CONTROL_GAP as u16;
         }
     }
+}
+
+pub(in crate::workspace) fn paper_list_areas(area: Rect) -> (Rect, Rect) {
+    let content = below_header(area, theme::pane_inset(area).vertical);
+    let heading = padded(content);
+
+    (content, heading)
 }
 
 fn padded(area: Rect) -> Rect {

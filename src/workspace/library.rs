@@ -24,6 +24,7 @@ pub(super) use browser::Origin;
 use browser::{Bookmark, Browser, Filters};
 use search::Search;
 use thumbnails::Thumbnails;
+pub(super) use view::paper_list_areas;
 
 use super::library_worker::{LibraryWorker, ProjectReply, Reply, Request};
 use super::projects::ProjectWrite;

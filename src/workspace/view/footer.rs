@@ -245,6 +245,12 @@ pub(super) fn place(workspace: &Workspace, layout: &mut WorkspaceLayout) {
         return;
     }
 
+    let project_papers = workspace.project_screen()
+        && matches!(workspace.destination, Destination::ProjectPapers(_));
+    if project_papers && layout.paper.is_empty() {
+        return;
+    }
+
     let (pane, framed) = if workspace.reader.is_some()
         && workspace.can_retry_saved_library()
         && !layout.tree.is_empty()
@@ -259,8 +265,6 @@ pub(super) fn place(workspace: &Workspace, layout: &mut WorkspaceLayout) {
     };
     let content = if framed { pane_content(pane) } else { pane };
     let saved = workspace.saved_landing();
-    let project_papers = workspace.project_screen()
-        && matches!(workspace.destination, Destination::ProjectPapers(_));
     let paper_list = saved || project_papers;
     let min_body_rows = if saved && workspace.dashboard.scope_visible() {
         SAVED_SCOPE_ROWS
