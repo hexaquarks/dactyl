@@ -11,6 +11,8 @@ use crate::{library::SavedPapers, theme};
 
 use super::ProjectUi;
 
+pub(super) const CONTROL_GAP: u16 = 2;
+
 #[derive(Default)]
 pub(super) struct ManagerControls(RefCell<Vec<(Rect, KeyCode)>>);
 
@@ -49,7 +51,10 @@ impl ManagerControls {
             let control = Rect::new(x, area.y, width, 1);
             frame.render_widget(hint, control);
             hits.push((control, command));
-            x = control.right().saturating_add(2).min(area.right());
+            x = control
+                .right()
+                .saturating_add(CONTROL_GAP)
+                .min(area.right());
         }
     }
 }

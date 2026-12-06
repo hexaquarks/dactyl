@@ -6,7 +6,7 @@ use ratatui::{
     widgets::{Block, Paragraph},
 };
 
-use crate::{library::ReadingPosition, theme};
+use crate::theme;
 
 use super::{WorkspaceLayout, pane_content};
 use crate::workspace::{
@@ -315,12 +315,7 @@ fn saved_controls(workspace: &Workspace, footer: &mut PaneFooter, content: Rect)
     let project_feedback = workspace.project_ui.feedback();
     if workspace.focus.get() == Focus::Content && !dashboard.editing_filter() {
         if let Some(paper) = dashboard.openable_paper() {
-            let position = dashboard.position(&paper.id);
-            let open_label = if position == ReadingPosition::default() {
-                "Open".to_owned()
-            } else {
-                format!("Resume p. {}", position.page)
-            };
+            let open_label = dashboard.open_label(&paper.id);
             footer.shortcut(StatusCommand::Key(KeyCode::Enter), "Enter", &open_label);
 
             let queue = &dashboard.queue;
@@ -475,7 +470,11 @@ fn paper_feedback(
     if let Some(error) = dashboard.membership_error(id) {
         footer.notice(error, true);
     } else if let Some(feedback) = queue.add_notice(id) {
-        footer.notice(feedback, false);
+        let shown_on_card = matches!(source, Source::ProjectPapers)
+            && feedback == super::super::queue::IN_READING_QUEUE;
+        if !shown_on_card {
+            footer.notice(feedback, false);
+        }
         if queue.contains(id) {
             footer.link(StatusCommand::OpenQueue, Command::OpenQueue.label());
         }

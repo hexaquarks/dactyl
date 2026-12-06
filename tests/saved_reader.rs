@@ -1539,6 +1539,37 @@ fn opening_a_dialog_during_a_scrollbar_drag_releases_the_dashboard() {
 }
 
 #[test]
+fn saved_and_reading_queue_headings_share_the_pane_style() {
+    let profile = TestProfile::new();
+    let mut workspace = saved_dashboard(&profile, &["Atlas"]);
+    let screen = Rect::new(0, 0, 120, 26);
+    let saved = dashboard_label(&workspace, screen, "Saved papers");
+    let search = dashboard_label(&workspace, screen, "Search");
+    let mut terminal = Terminal::new(TestBackend::new(screen.width, screen.height)).unwrap();
+    terminal.draw(|frame| workspace.draw(frame)).unwrap();
+
+    let buffer = terminal.backend().buffer();
+    let saved_color = buffer[saved].fg;
+    assert_eq!(search.y, saved.y);
+    assert_eq!(buffer[Position::new(saved.x, saved.y + 1)].symbol(), " ");
+
+    let sidebar = Rect::new(0, 0, 24, screen.height);
+    let queue = label_in(&workspace, screen, sidebar, "Reading queue");
+    click(&mut workspace, screen, queue);
+    let paper_pane = Rect::new(
+        sidebar.width,
+        0,
+        screen.width - sidebar.width,
+        screen.height,
+    );
+    let queue = label_in(&workspace, screen, paper_pane, "Reading queue");
+    terminal.draw(|frame| workspace.draw(frame)).unwrap();
+
+    assert_eq!(saved, queue);
+    assert_eq!(saved_color, terminal.backend().buffer()[queue].fg);
+}
+
+#[test]
 fn dashboard_insets_card_text_and_draws_the_selection_rail_at_full_height() {
     let profile = TestProfile::new();
     let workspace = saved_dashboard(&profile, &["Atlas", "Binary stars"]);

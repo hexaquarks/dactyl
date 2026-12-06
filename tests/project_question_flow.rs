@@ -185,7 +185,7 @@ fn following_a_link_from_edit_preview_cannot_restore_stale_editable_text() {
     key(&mut workspace, KeyCode::Esc);
     wait_for_text(&mut workspace, external);
     key(&mut workspace, KeyCode::Esc);
-    wait_for_text(&mut workspace, "Agent evaluations / Papers");
+    wait_for_text(&mut workspace, "Agent evaluations | Papers");
     assert_eq!(
         fs::read_to_string(fixture.notebook_path()).unwrap(),
         external
@@ -240,7 +240,7 @@ fn opening_the_same_notebook_after_appending_returns_to_its_existing_view() {
     key(&mut workspace, KeyCode::Esc);
     wait_for_text(&mut workspace, "Notes on a replication.");
     key(&mut workspace, KeyCode::Esc);
-    wait_for_text(&mut workspace, "Agent evaluations / Papers");
+    wait_for_text(&mut workspace, "Agent evaluations | Papers");
     assert!(workspace.active_document().is_none());
 }
 

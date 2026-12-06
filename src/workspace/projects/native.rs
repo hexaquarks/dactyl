@@ -18,7 +18,10 @@ use crate::{
     },
 };
 
-use super::{ProjectAction, view::ManagerControls};
+use super::{
+    ProjectAction,
+    view::{CONTROL_GAP, ManagerControls},
+};
 
 #[derive(Default)]
 pub(in crate::workspace) struct ProjectPapers {
@@ -268,7 +271,7 @@ impl Workspace {
                     return;
                 };
 
-                let suffix = " / Papers";
+                let suffix = " | Papers";
                 let name_width = usize::from(heading.width).saturating_sub(suffix.len() + 1);
                 let title = if name_width > 0 {
                     format!(" {}{suffix}", truncate(project.name(), name_width))
@@ -276,11 +279,14 @@ impl Workspace {
                     " Papers".into()
                 };
                 frame.render_widget(Line::styled(title, title_style), heading);
-                let selected = self.selected_project_paper().is_some();
-                self.project_papers.draw_controls(frame, body, selected);
+                let open_label = self
+                    .selected_project_paper()
+                    .map(|paper| self.dashboard.open_label(&paper.id));
+                self.project_papers
+                    .draw_controls(frame, body, open_label.as_deref());
 
-                let list = below_header(body, if body.height >= 5 { 2 } else { 1 });
-                if selected {
+                let list = below_header(body, 1);
+                if open_label.is_some() {
                     let mut thumbnails = self.dashboard.thumbnails.borrow_mut();
                     let previews = (!self.overlay_open()).then_some(&mut *thumbnails);
                     self.project_papers.browser.draw(
@@ -288,7 +294,7 @@ impl Workspace {
                         list,
                         &self.dashboard,
                         focused,
-                        crate::workspace::library::browser::Cards::Project(previews),
+                        previews,
                         &self.pdf_loading,
                     );
                 } else {
@@ -304,18 +310,28 @@ impl Workspace {
 }
 
 impl ProjectPapers {
-    fn draw_controls(&self, frame: &mut Frame, body: Rect, selected: bool) {
+    fn draw_controls(&self, frame: &mut Frame, body: Rect, open_label: Option<&str>) {
         let line = Rect {
             height: body.height.min(1),
             ..body
         };
-        if selected {
+        if let Some(open_label) = open_label {
+            let labels_width = open_label.len() + "Add papers".len() + "Remove".len();
+            let use_compact_labels =
+                labels_width + 2 * usize::from(CONTROL_GAP) > usize::from(line.width);
+            let (open_label, add_label) = if use_compact_labels {
+                let verb = open_label.split_whitespace().next().unwrap_or(open_label);
+                (verb, "Add")
+            } else {
+                (open_label, "Add papers")
+            };
+
             self.controls.draw(
                 frame,
                 line,
                 &[
-                    ("Enter", "Open", KeyCode::Enter),
-                    ("a", "Add papers", KeyCode::Char('a')),
+                    ("Enter", open_label, KeyCode::Enter),
+                    ("a", add_label, KeyCode::Char('a')),
                     ("Del", "Remove", KeyCode::Delete),
                 ],
             );

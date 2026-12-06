@@ -5,6 +5,7 @@ mod search;
 pub(super) mod thumbnails;
 mod view;
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::io;
@@ -618,6 +619,18 @@ impl Dashboard {
             .map(|position| position.latest)
             .or_else(|| self.saved.position(id))
             .unwrap_or_default()
+    }
+
+    pub(super) fn resume_page(&self, id: &PaperId) -> Option<usize> {
+        let position = self.position(id);
+        (position != ReadingPosition::default()).then_some(position.page)
+    }
+
+    pub(super) fn open_label(&self, id: &PaperId) -> Cow<'static, str> {
+        match self.resume_page(id) {
+            Some(page) => Cow::Owned(format!("Resume p. {page}")),
+            None => Cow::Borrowed("Open"),
+        }
     }
 
     pub(super) fn save(&mut self, paper: Paper, position: ReadingPosition) {

@@ -8,7 +8,7 @@ use ratatui::{
 
 use crate::{taxonomy::Taxonomy, theme};
 
-use super::{Dashboard, Field, Filters, METADATA_SEPARATOR, TITLE, browser::Cards};
+use super::{Dashboard, Field, Filters, METADATA_SEPARATOR, TITLE};
 use crate::workspace::{
     pdf_loading::PdfLoading,
     text::wrapped_excerpt,
@@ -33,7 +33,7 @@ impl Dashboard {
         loading: &PdfLoading,
     ) {
         self.controls.borrow_mut().clear();
-        let content = self.draw_heading(frame, area);
+        let content = self.draw_heading(frame, area, focused);
 
         if let Some(Field::Subject(picker)) = &self.field {
             self.browser.clear_hits();
@@ -77,16 +77,17 @@ impl Dashboard {
             body,
             self,
             focused,
-            Cards::Saved(thumbnails.as_deref_mut()),
+            thumbnails.as_deref_mut(),
             loading,
         );
     }
 
-    fn draw_heading(&self, frame: &mut Frame, area: Rect) -> Rect {
+    fn draw_heading(&self, frame: &mut Frame, area: Rect, focused: bool) -> Rect {
         if area.height <= 1 {
             return area;
         }
 
+        let area = below_header(area, theme::pane_inset(area).vertical);
         let title = if matches!(self.field, Some(Field::Subject(_))) {
             "Filter saved papers"
         } else if matches!(self.field, Some(Field::Search(_))) {
@@ -128,7 +129,7 @@ impl Dashboard {
             }
         }
 
-        let mut heading = Line::styled(title, theme::text().bold());
+        let mut heading = Line::styled(title, theme::pane_title(focused).bold());
         if self.field.is_none() && self.can_filter() {
             let count = self.saved_count();
             let noun = if count == 1 { "paper" } else { "papers" };
@@ -142,16 +143,6 @@ impl Dashboard {
         frame.render_widget(heading, title_row);
 
         let gap = u16::from(area.height >= HEADER_MIN_HEIGHT_WITH_GAP);
-        if gap > 0 && self.field.is_none() && area.height >= 14 {
-            let divider = row(below_header(header, header_rows));
-            frame.render_widget(
-                Line::styled(
-                    "─".repeat(usize::from(divider.width)),
-                    theme::muted().fg(theme::DIVIDER),
-                ),
-                divider,
-            );
-        }
         below_header(area, header_rows + gap)
     }
 

@@ -11,13 +11,13 @@ use ratatui::{
     layout::{Alignment, Margin, Position, Rect},
     style::Style,
     text::{Line, Span},
-    widgets::{Paragraph, Wrap},
+    widgets::Paragraph,
 };
 
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    library::{ReadingPosition, SavedPaper, SavedPapers, UNCATEGORIZED},
+    library::{SavedPapers, UNCATEGORIZED},
     math::render_prose,
     paper::{Paper, PaperId},
     scrollbar::{ListPosition, ListRows, ListScroll, Scroll, clamp_selection},
@@ -43,14 +43,14 @@ const ROW_PADDING: u16 = 2;
 const TEXT_TOP_PADDING: u16 = 1;
 const MIN_PREVIEW_ROW_WIDTH: u16 =
     4 * ROW_PADDING + row::CONTENT_INSET + THUMBNAIL_WIDTH + MIN_TITLE_WIDTH_WITH_PREVIEW;
-const PROJECT_ROW_GAP: u16 = 1;
 const COMPACT_HEIGHT: u16 = 3;
-const SAVED_CARD_HEIGHT: u16 = THUMBNAIL_HEIGHT + 2 * TEXT_TOP_PADDING;
-const SAVED_COMPACT_HEIGHT: u16 = 4;
-const COMPACT_BODY_FOR_TWO_TITLES: u16 = 2 * SAVED_COMPACT_HEIGHT;
+const PREVIEW_CARD_HEIGHT: u16 = THUMBNAIL_HEIGHT + 2 * TEXT_TOP_PADDING;
+const COMPACT_CARD_HEIGHT: u16 = 4;
+const COMPACT_BODY_FOR_TWO_TITLES: u16 = 2 * COMPACT_CARD_HEIGHT;
 const MAX_TITLE_ROWS: usize = 2;
 const MAX_SUBJECT_ROWS: usize = 2;
 const PAPER_SELECTION_BAR: &str = "▌";
+const COMPACT_METADATA_SEPARATOR: &str = " | ";
 const MIN_PREVIEW_BODY_HEIGHT: u16 = 2 * COMPACT_HEIGHT + 1;
 
 #[derive(Default)]
@@ -64,11 +64,6 @@ pub(in crate::workspace) struct Browser {
     visible_rows: Cell<usize>,
     hits: RefCell<Vec<(Rect, usize)>>,
     scroll: RefCell<ListScroll>,
-}
-
-pub(in crate::workspace) enum Cards<'a> {
-    Saved(Option<&'a mut Thumbnails>),
-    Project(Option<&'a mut Thumbnails>),
 }
 
 struct SearchRow {
@@ -307,7 +302,7 @@ impl Browser {
         area: Rect,
         dashboard: &Dashboard,
         focused: bool,
-        cards: Cards<'_>,
+        mut thumbnails: Option<&mut Thumbnails>,
         loading: &PdfLoading,
     ) {
         if area.is_empty() || self.indices.is_empty() {
@@ -316,20 +311,15 @@ impl Browser {
         }
 
         let saved = dashboard.saved();
-        let is_saved = matches!(cards, Cards::Saved(_));
-        let mut thumbnails = match cards {
-            Cards::Saved(thumbnails) | Cards::Project(thumbnails) => thumbnails,
-        };
-        let rows = CardRows::new(area, is_saved);
-        let heights = ListRows::with_trailing_gap(
-            std::iter::repeat_n(usize::from(rows.height + rows.gap), self.indices.len()),
+        let card_height = card_height(area);
+        let heights = ListRows::new(
+            std::iter::repeat_n(usize::from(card_height), self.indices.len()),
             area.height,
-            usize::from(rows.gap),
         )
         .with_clipped_records();
         let mut scroll = self.scroll.borrow_mut();
         let window = scroll.visible(&heights, Some(self.selected));
-        let body = CardRows::padded_body(area, &heights);
+        let body = padded_body(area, &heights);
         self.visible_rows.set(window.len());
 
         let mut hits = self.hits.borrow_mut();
@@ -339,7 +329,7 @@ impl Browser {
             let entry = &saved.entries()[self.indices[index]];
             let (area, visible) = scroll.clip_record(&heights, body, window.start, index);
             let start = visible.start as u16;
-            let end = (visible.end as u16).min(rows.height);
+            let end = (visible.end as u16).min(card_height);
             if start >= end {
                 continue;
             }
@@ -348,32 +338,15 @@ impl Browser {
                 ..area
             };
 
-            let slice = row::Slice::new(row, rows.height, start..end);
-            let focus = row::Focus {
-                selected: index == self.selected,
-                focused,
-            };
-            if is_saved {
-                draw_saved_card(
-                    frame,
-                    slice,
-                    &entry.paper,
-                    dashboard,
-                    focus,
-                    thumbnails.as_deref_mut(),
-                    loading,
-                );
-            } else {
-                draw_project_row(
-                    frame,
-                    slice,
-                    entry,
-                    dashboard.queue.is_finished(&entry.paper.id),
-                    focus,
-                    thumbnails.as_deref_mut(),
-                    loading,
-                );
-            }
+            draw_paper_card(
+                frame,
+                row::Slice::new(row, card_height, start..end),
+                &entry.paper,
+                dashboard,
+                index == self.selected,
+                thumbnails.as_deref_mut(),
+                loading,
+            );
             hits.push((row, index));
         }
 
@@ -420,56 +393,39 @@ impl Cursor {
     }
 }
 
-struct CardRows {
-    height: u16,
-    gap: u16,
-}
-
-impl CardRows {
-    fn new(area: Rect, saved: bool) -> Self {
-        if area.height >= MIN_PREVIEW_BODY_HEIGHT && area.width >= MIN_PREVIEW_ROW_WIDTH {
-            return Self {
-                height: if saved {
-                    SAVED_CARD_HEIGHT
-                } else {
-                    THUMBNAIL_HEIGHT
-                },
-                gap: if saved { 0 } else { PROJECT_ROW_GAP },
-            };
-        }
-
-        let height = if saved && area.height >= COMPACT_BODY_FOR_TWO_TITLES {
-            SAVED_COMPACT_HEIGHT
-        } else if area.height >= COMPACT_HEIGHT {
-            COMPACT_HEIGHT
-        } else {
-            1
-        };
-        Self { height, gap: 0 }
-    }
-
-    fn padded_body(area: Rect, heights: &ListRows) -> Rect {
-        let padded = if area.width > ROW_PADDING * 2 {
-            area.inner(Margin::new(ROW_PADDING, 0))
-        } else {
-            area
-        };
-
-        padded.intersection(heights.body(area))
+fn card_height(area: Rect) -> u16 {
+    if area.height >= MIN_PREVIEW_BODY_HEIGHT && area.width >= MIN_PREVIEW_ROW_WIDTH {
+        PREVIEW_CARD_HEIGHT
+    } else if area.height >= COMPACT_BODY_FOR_TWO_TITLES {
+        COMPACT_CARD_HEIGHT
+    } else if area.height >= COMPACT_HEIGHT {
+        COMPACT_HEIGHT
+    } else {
+        1
     }
 }
 
-fn draw_saved_card(
+fn padded_body(area: Rect, heights: &ListRows) -> Rect {
+    let padded = if area.width > ROW_PADDING * 2 {
+        area.inner(Margin::new(ROW_PADDING, 0))
+    } else {
+        area
+    };
+
+    padded.intersection(heights.body(area))
+}
+
+fn draw_paper_card(
     frame: &mut Frame,
     slice: row::Slice,
     paper: &Paper,
     dashboard: &Dashboard,
-    focus: row::Focus,
+    selected: bool,
     thumbnails: Option<&mut Thumbnails>,
     loading: &PdfLoading,
 ) {
     let area = slice.area;
-    if focus.selected {
+    if selected {
         frame
             .buffer_mut()
             .set_style(area, Style::new().bg(theme::SELECTION));
@@ -498,7 +454,7 @@ fn draw_saved_card(
         return;
     }
 
-    let with_preview = slice.height == SAVED_CARD_HEIGHT;
+    let with_preview = slice.height == PREVIEW_CARD_HEIGHT;
     let top = u16::from(with_preview) * TEXT_TOP_PADDING;
     if with_preview {
         let columns = Rect {
@@ -522,7 +478,7 @@ fn draw_saved_card(
         .collect();
 
     let remaining = usize::from(slice.height - top).saturating_sub(lines.len());
-    let metadata = saved_metadata(paper, dashboard, width, remaining >= 3);
+    let metadata = paper_metadata(paper, dashboard, width, remaining >= 3);
     let subject_rows = remaining
         .saturating_sub(metadata.len())
         .min(MAX_SUBJECT_ROWS);
@@ -544,7 +500,7 @@ fn draw_saved_card(
     }
 }
 
-fn saved_metadata(
+fn paper_metadata(
     paper: &Paper,
     dashboard: &Dashboard,
     width: usize,
@@ -559,15 +515,21 @@ fn saved_metadata(
         metadata.push_span(Span::styled("Finished", theme::muted()));
     }
 
-    let position = dashboard.position(id);
-    if position != ReadingPosition::default() {
+    if let Some(page) = dashboard.resume_page(id) {
+        let progress = Span::styled(format!("Last read p. {page}"), theme::pane_title(true));
         if metadata.width() > 0 {
-            metadata.push_span(Span::styled(METADATA_SEPARATOR, theme::muted()));
+            let status_width = metadata.width() + progress.width();
+            let separator = if status_width + METADATA_SEPARATOR.len() <= width {
+                METADATA_SEPARATOR
+            } else {
+                COMPACT_METADATA_SEPARATOR
+            };
+            if status_width + separator.len() > width && queue.contains(id) {
+                metadata = Line::styled("In queue", theme::pane_title(true));
+            }
+            metadata.push_span(Span::styled(separator, theme::muted()));
         }
-        metadata.push_span(Span::styled(
-            format!("Last read p. {}", position.page),
-            theme::pane_title(true),
-        ));
+        metadata.push_span(progress);
     }
 
     let arxiv = format!("arXiv {id}");
@@ -581,89 +543,6 @@ fn saved_metadata(
     }
 
     vec![metadata]
-}
-
-fn draw_project_row(
-    frame: &mut Frame,
-    slice: row::Slice,
-    entry: &SavedPaper,
-    finished: bool,
-    focus: row::Focus,
-    thumbnails: Option<&mut Thumbnails>,
-    loading: &PdfLoading,
-) {
-    let (content, title_style) = row::prepare(frame, slice.area, focus);
-
-    let paper = &entry.paper;
-    let title = render_prose(&paper.title);
-    let title = if finished {
-        format!("Finished   {title}")
-    } else {
-        title.into_owned()
-    };
-    if slice.height == 1 {
-        let line = format!("{}  {title}", paper.id);
-        frame.render_widget(Line::styled(line, title_style), content);
-        return;
-    }
-
-    let preview = if slice.height > COMPACT_HEIGHT && content.width >= THUMBNAIL_WIDTH + ROW_PADDING
-    {
-        let columns = Rect {
-            width: THUMBNAIL_WIDTH,
-            ..content
-        };
-        if let Some((area, rows)) = slice.region(columns, 0..THUMBNAIL_HEIGHT) {
-            draw_thumbnail(frame, area, rows, &paper.id, thumbnails, loading);
-        }
-        THUMBNAIL_WIDTH + ROW_PADDING
-    } else {
-        0
-    };
-    let text = Rect {
-        x: content.x + preview,
-        width: content.width - preview,
-        ..content
-    };
-    let title_height = if preview > 0 { 2 } else { 1 };
-    let metadata_start = TEXT_TOP_PADDING + title_height;
-    if let Some((area, lines)) = slice.region(text, TEXT_TOP_PADDING..metadata_start) {
-        frame.render_widget(
-            Paragraph::new(title)
-                .style(title_style)
-                .wrap(Wrap { trim: true })
-                .scroll((lines.start, 0)),
-            area,
-        );
-    }
-
-    let Some((metadata_area, visible)) = slice.region(text, metadata_start..slice.height) else {
-        return;
-    };
-    let metadata_color = if focus.selected {
-        theme::TEXT
-    } else {
-        theme::MUTED
-    };
-    let labels = categories(paper)
-        .map(|code| Taxonomy::bundled().subject_label(code))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let metadata = format!("{}   {labels}", paper.id);
-    let lines = wrapped_excerpt(
-        &metadata,
-        usize::from(metadata_area.width),
-        usize::from(slice.height - metadata_start),
-    )
-    .into_iter()
-    .skip(usize::from(visible.start))
-    .take(visible.len())
-    .map(Line::raw)
-    .collect::<Vec<_>>();
-    frame.render_widget(
-        Paragraph::new(lines).style(Style::new().fg(metadata_color)),
-        metadata_area,
-    );
 }
 
 fn draw_thumbnail(

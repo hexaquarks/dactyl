@@ -32,6 +32,45 @@ const LONG_PROJECT_PREFIX: &str = concat!(
 const PROJECT_COHORTS: [&str; 2] = ["North cohort", "South cohort"];
 
 #[test]
+fn project_papers_show_reading_status_and_resume_from_the_card_list() {
+    let mut app = Fixture::with_projects(|store, id| {
+        store
+            .apply_project(ProjectCommand::Create {
+                name: "Agent evaluations".into(),
+                papers: vec![id.clone()],
+            })
+            .unwrap();
+        store
+            .apply_queue(QueueCommand::Add {
+                id: id.clone(),
+                queued_at: time::OffsetDateTime::UNIX_EPOCH,
+                opened_at: None,
+            })
+            .unwrap();
+    });
+    app.wait("Agent evaluations");
+    app.click("Agent evaluations", 0);
+
+    app.wait("Last read p. 9");
+    let screen = app.screen();
+    assert!(screen.contains("Agent evaluations | Papers"), "{screen}");
+    assert!(screen.contains("▌"), "{screen}");
+    assert!(
+        screen.contains("In reading queue  |  Last read p. 9"),
+        "{screen}"
+    );
+    assert_eq!(screen.matches("In reading queue").count(), 1, "{screen}");
+    assert!(
+        screen.contains("Add papers") && screen.contains("Remove"),
+        "{screen}"
+    );
+    app.click("Resume p. 9", 0);
+    app.wait("Page 9 / 9");
+    app.press(KeyCode::Esc);
+    app.wait("Last read p. 9");
+}
+
+#[test]
 fn create_add_unlink_archive_and_restore_keep_saved_paper_and_other_project() {
     let mut app = Fixture::new();
 
@@ -58,7 +97,7 @@ fn create_add_unlink_archive_and_restore_keep_saved_paper_and_other_project() {
     app.assert_sidebar_count("Agent evaluations", "1 paper");
     app.click("Agent evaluations", 25);
     app.press(KeyCode::Enter);
-    app.wait("Agent evaluations / Papers");
+    app.wait("Agent evaluations | Papers");
 
     app.press(KeyCode::Delete);
     app.wait("Remove from project?");
@@ -72,11 +111,11 @@ fn create_add_unlink_archive_and_restore_keep_saved_paper_and_other_project() {
     app.assert_sidebar_count("Replication", "1 paper");
 
     app.click("Replication", 0);
-    app.wait("Replication / Papers");
+    app.wait("Replication | Papers");
     app.press(KeyCode::Enter);
     app.wait("Page 9 / 9");
     app.press(KeyCode::Esc);
-    app.wait("Replication / Papers");
+    app.wait("Replication | Papers");
 
     app.press(KeyCode::Esc);
     app.wait("Manage projects");
@@ -508,7 +547,7 @@ fn browse_reopening_the_current_project_edition_preserves_its_project_origin() {
     });
     app.wait("Agent evaluations");
     app.click("Agent evaluations", 0);
-    app.wait("Agent evaluations / Papers");
+    app.wait("Agent evaluations | Papers");
     app.press(KeyCode::Enter);
     app.wait("Page 9 / 9");
 
@@ -535,7 +574,7 @@ fn browse_reopening_the_current_project_edition_preserves_its_project_origin() {
     app.press(KeyCode::Esc);
     app.wait("Page 9 / 9");
     app.press(KeyCode::Esc);
-    app.wait("Agent evaluations / Papers");
+    app.wait("Agent evaluations | Papers");
 }
 
 #[test]
@@ -553,7 +592,7 @@ fn project_reader_actions_ignore_a_suspended_saved_search() {
     app.press(KeyCode::Char('/'));
     app.wait("Search");
     app.click("Agent evaluations", 0);
-    app.wait("Agent evaluations / Papers");
+    app.wait("Agent evaluations | Papers");
     app.press(KeyCode::Enter);
     app.wait("Page 9 / 9");
     app.actions();
@@ -732,7 +771,7 @@ fn project_add_from_unsaved_reader_keeps_the_resume_page() {
 
     app.press(KeyCode::Esc);
     app.click("Replication", 0);
-    app.wait("Replication / Papers");
+    app.wait("Replication | Papers");
     app.press(KeyCode::Enter);
     app.wait("Page 9 / 9");
 }
@@ -770,7 +809,7 @@ fn returning_from_browse_reindexes_project_rows_after_a_new_save() {
 
     app.press(KeyCode::Esc);
     let screen = app.render();
-    assert!(screen.contains("Agent evaluations / Papers"), "{screen}");
+    assert!(screen.contains("Agent evaluations | Papers"), "{screen}");
     assert!(screen.contains("Budget Study"), "{screen}");
     assert!(!screen.contains("Aardvark replication"), "{screen}");
 }
@@ -847,7 +886,7 @@ fn rename_updates_project_breadcrumb_without_changing_id_or_membership() {
     app.press(KeyCode::Enter);
     app.wait("Renamed to Research synthesis");
     app.press(KeyCode::Enter);
-    app.wait("Research synthesis / Papers");
+    app.wait("Research synthesis | Papers");
 
     let projects = app.store.load_projects().unwrap();
     assert_eq!(
@@ -1053,7 +1092,7 @@ impl Fixture {
     fn add_first_edition(&mut self, name: &str) {
         self.click(name, 25);
         self.press(KeyCode::Enter);
-        self.wait(&format!("{name} / Papers"));
+        self.wait(&format!("{name} | Papers"));
         self.press(KeyCode::Char('a'));
         self.wait("Add selected (0)");
         self.press(KeyCode::Char(' '));
