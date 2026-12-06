@@ -275,8 +275,8 @@ pub(crate) struct ListScroll {
 #[derive(Clone, Copy, Default)]
 pub(crate) struct ListPosition {
     pub(crate) record: usize,
-    skipped_lines: usize,
-    detached: bool,
+    pub(crate) skipped_lines: usize,
+    pub(crate) detached: bool,
 }
 
 struct Grab {
