@@ -7,8 +7,9 @@ use ratatui::{
 use crate::theme;
 
 const SEGMENT_PADDING: &str = " ";
-const SEPARATOR: &str = "|";
+const SEPARATOR: &str = " | ";
 const HEADER_GAP: &str = "  ";
+const COMPACT_HEADER_GAP: &str = " ";
 const CHAT_WIDTH: u16 = segment_width(PaperSideMode::Chat);
 const NOTES_OFFSET: u16 = CHAT_WIDTH + SEPARATOR.len() as u16;
 pub(super) const SEGMENTS_WIDTH: u16 = NOTES_OFFSET + segment_width(PaperSideMode::Notes);
@@ -82,14 +83,19 @@ pub(super) fn draw_heading(frame: &mut Frame, area: Rect, active: PaperSideMode,
     let switch_width = keycap.width() + 1 + PaperSideMode::Chat.label().len();
     let has_shortcut = heading.width() + HEADER_GAP.len() + switch_width <= usize::from(area.width);
     let context_width = if has_shortcut {
-        usize::from(area.width) - switch_width - HEADER_GAP.len()
+        usize::from(area.width) - switch_width - COMPACT_HEADER_GAP.len()
     } else {
         usize::from(area.width)
     };
 
     let context = Span::styled(format!("PDF {page}"), theme::muted());
-    if heading.width() + HEADER_GAP.len() + context.width() <= context_width {
-        heading.push_span(HEADER_GAP);
+    let context_gap = if heading.width() + HEADER_GAP.len() + context.width() <= context_width {
+        HEADER_GAP
+    } else {
+        COMPACT_HEADER_GAP
+    };
+    if heading.width() + context_gap.len() + context.width() <= context_width {
+        heading.push_span(context_gap);
         heading.push_span(context);
     }
     frame.render_widget(heading, area);

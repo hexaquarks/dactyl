@@ -58,11 +58,16 @@ const MAX_EXCERPT_ROWS: u16 = 6;
 const DETAILS_WIDTH: u16 = 32;
 const DETAILS_GUTTER: u16 = 3;
 const MIN_PAPER_LIST_WIDTH: u16 = 39;
+pub(super) const MIN_DETAILS_COLUMNS: u16 = MIN_PAPER_LIST_WIDTH + DETAILS_GUTTER + DETAILS_WIDTH;
 const MIN_DETAILS_ROWS: u16 = 16;
+const ALIGNED_HEADING_ROWS: u16 = 1;
+const ALIGNED_HEADING_GAP: u16 = 1;
 const MAX_THUMBNAIL_ROWS: u16 = 10;
 const COMPACT_THUMBNAIL_WIDTH: u16 = 16;
 const MIN_COMPACT_LIST_WIDTH: u16 = 28;
 const COMPACT_GUTTER: u16 = 1;
+pub(super) const MIN_INLINE_PREVIEW_COLUMNS: u16 =
+    MIN_COMPACT_LIST_WIDTH + COMPACT_GUTTER + COMPACT_THUMBNAIL_WIDTH;
 const THUMBNAIL_CAPTION_ROWS: u16 = 1;
 const COMPACT_PREVIEW_ROWS: u16 = MAX_THUMBNAIL_ROWS + THUMBNAIL_CAPTION_ROWS;
 const MAX_DETAILS_TITLE_ROWS: usize = 3;
@@ -82,7 +87,7 @@ const INLINE_FINDINGS_WIDTH: u16 = 13;
 const MIN_INLINE_FINDINGS_COLUMNS: u16 = 32;
 const SHORT_FINDINGS_WIDTH: u16 = 10;
 const MIN_SHORT_FINDINGS_COLUMNS: u16 = 26;
-const MIN_FINDINGS_COLUMNS: u16 = 70;
+pub(super) const MIN_FINDINGS_COLUMNS: u16 = 70;
 const FINDINGS_LIST_WIDTH: u16 = 30;
 const MIN_FINDINGS_LIST_ROWS: u16 = 3;
 const MIN_COMPACT_FINDINGS_ROWS_WITH_FILTERS: u16 = 15;
@@ -122,7 +127,7 @@ pub(in crate::workspace) fn draw(
         buttons[2] = Rect::default();
     }
     let help = help_line(discovery, layout.help_width(), split);
-    let toggle = layout.toggle_area(!split && discovery.input.is_none() && back.is_none());
+    let toggle = layout.toggle_area(!split && discovery.input.is_none() && back.is_none(), pane);
     layout.draw(frame, toggle, pane, help);
 
     let mut hits = discovery.hits.borrow_mut();
@@ -140,7 +145,7 @@ pub(in crate::workspace) fn draw(
         return;
     }
 
-    let results = draw_results(frame, papers, discovery, focused, &mut hits);
+    let results = draw_results(frame, papers, discovery, focused, split, &mut hits);
     draw_tree(
         frame,
         categories,
@@ -517,6 +522,7 @@ fn draw_results(
     area: Rect,
     discovery: &Discovery,
     focused: bool,
+    split: bool,
     hits: &mut HitAreas,
 ) -> DrawnResults {
     if area.is_empty() {
@@ -596,11 +602,16 @@ fn draw_results(
         })
     };
     let detail_scope_width = body.width.saturating_sub(DETAILS_WIDTH + DETAILS_GUTTER);
+    let can_show_details = discovery.findings.is_none() && body.width >= MIN_DETAILS_COLUMNS;
+    let min_aligned_body_rows = MIN_DETAILS_ROWS + ALIGNED_HEADING_ROWS;
+    let aligned_columns = split
+        && discovery.input.is_none()
+        && can_show_details
+        && body.height >= min_aligned_body_rows;
     let has_papers =
         matches!(&discovery.results, Results::Loaded { papers, .. } if !papers.is_empty());
     let details_fit = has_papers
-        && discovery.findings.is_none()
-        && detail_scope_width >= MIN_PAPER_LIST_WIDTH
+        && can_show_details
         && body
             .height
             .saturating_sub(scope_rows_at(detail_scope_width))
@@ -611,9 +622,14 @@ fn draw_results(
         body.width
     };
     let scope_rows = scope_rows_at(scope_width);
+    let aligned_heading_rows = if aligned_columns {
+        ALIGNED_HEADING_ROWS
+    } else {
+        0
+    };
 
     // Reserve scope and results space before adding a gap below the controls.
-    let content = below_header(body, scope_rows);
+    let content = below_header(body, scope_rows.max(aligned_heading_rows));
     let preview = if details_fit {
         PaperPreviewLayout::Details { heading_row: None }
     } else {
@@ -629,12 +645,21 @@ fn draw_results(
         _ => 1,
     };
     let has_controls = !field.is_empty() || !hits.papers.feed.is_empty();
-    let controls_gap = u16::from(has_controls && content.height > reserved_rows);
+    let room_below_controls = if aligned_columns {
+        body.height > min_aligned_body_rows
+    } else {
+        content.height > reserved_rows
+    };
+    let controls_gap = u16::from(has_controls && room_below_controls);
     let has_scope_heading = !editing && scope_rows > 0;
     // The details pane starts at the scope heading, so this gap only costs the lists a row.
-    let scope_gap = u16::from(
-        has_scope_heading && (details_fit || content.height > reserved_rows + controls_gap),
-    );
+    let scope_gap = if aligned_columns {
+        ALIGNED_HEADING_GAP
+    } else {
+        u16::from(
+            has_scope_heading && (details_fit || content.height > reserved_rows + controls_gap),
+        )
+    };
     let scope_top = body.y + controls_gap;
     if let Some(scope) = scope {
         let scope_area = Rect {
@@ -652,18 +677,17 @@ fn draw_results(
     } else {
         preview
     };
+    // The subject list keeps its own first row when the scope wraps or the preview is absent.
+    let column_rows = aligned_columns.then_some(BrowseColumnRows {
+        heading: scope_top,
+        list_top: scope_top + ALIGNED_HEADING_ROWS + ALIGNED_HEADING_GAP,
+    });
     let body = below_header(content, controls_gap + scope_gap);
     if let Results::Loaded { papers, .. } = &discovery.results
         && !papers.is_empty()
     {
         let focused = focused && discovery.pane == Pane::Papers && discovery.input.is_none();
         let thumbnail = draw_papers(frame, body, discovery, papers, hits, preview, focused);
-        let column_rows = heading_row
-            .filter(|_| discovery.input.is_none())
-            .map(|heading| BrowseColumnRows {
-                heading,
-                list_top: body.y,
-            });
         return DrawnResults {
             thumbnail,
             column_rows,
@@ -700,7 +724,10 @@ fn draw_results(
         }
     }
 
-    DrawnResults::default()
+    DrawnResults {
+        thumbnail: None,
+        column_rows,
+    }
 }
 
 fn draw_scope_actions(
@@ -742,7 +769,7 @@ fn draw_scope_actions(
 fn section_title(pane: Pane) -> Line<'static> {
     Line::from(Span::styled(
         pane.label(),
-        theme::muted().add_modifier(Modifier::BOLD),
+        theme::text().add_modifier(Modifier::BOLD),
     ))
 }
 
@@ -1074,9 +1101,8 @@ enum PaperPreviewLayout {
 
 impl PaperPreviewLayout {
     fn inline(area: Rect) -> Self {
-        let thumbnail = area.width
-            >= MIN_COMPACT_LIST_WIDTH + COMPACT_GUTTER + COMPACT_THUMBNAIL_WIDTH
-            && area.height >= COMPACT_PREVIEW_ROWS;
+        let thumbnail =
+            area.width >= MIN_INLINE_PREVIEW_COLUMNS && area.height >= COMPACT_PREVIEW_ROWS;
 
         // Give the abstract up to a quarter of the body when the page still fits beside the list.
         let excerpt_rows = (area.height / 4).clamp(MIN_EXCERPT_ROWS, MAX_EXCERPT_ROWS);

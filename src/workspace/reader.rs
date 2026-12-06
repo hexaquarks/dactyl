@@ -27,6 +27,8 @@ use super::pdf_loading::{PdfLoading, Surface};
 use super::view::draw_empty_state;
 
 const MIN_COMPACT_PDF_ROWS: u16 = 3;
+const MIN_PDF_ROWS_WITH_HEADER_SPACING: u16 = 6;
+const HEADER_GAP_ROWS: u16 = 1;
 const PAGE_INDICATOR_ROWS: u16 = 1;
 const MAX_TITLE_ROWS: u16 = 2;
 const CONTROL_GAP: u16 = 1;
@@ -282,9 +284,22 @@ impl Reader {
             .min(usize::from(MAX_TITLE_ROWS)) as u16;
         let title_rows = title_rows.min(title_capacity);
 
-        let [heading, details, body] = Layout::vertical([
+        let notice_rows = u16::from(dashboard.write_error(&self.paper.id).is_some());
+        let pdf_rows = area
+            .height
+            .saturating_sub(title_rows + details_rows + notice_rows);
+        let has_spacing_room = pdf_rows >= MIN_PDF_ROWS_WITH_HEADER_SPACING + 2 * HEADER_GAP_ROWS;
+        let gap_rows = if title_rows > 0 && details_rows > 0 && has_spacing_room {
+            HEADER_GAP_ROWS
+        } else {
+            0
+        };
+
+        let [heading, _, details, _, body] = Layout::vertical([
             Constraint::Length(title_rows),
+            Constraint::Length(gap_rows),
             Constraint::Length(details_rows),
+            Constraint::Length(gap_rows),
             Constraint::Fill(1),
         ])
         .areas(area);

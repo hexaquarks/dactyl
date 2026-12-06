@@ -430,7 +430,11 @@ fn fresh_papers_offers_subject_selection_or_search_without_requesting_a_feed() {
         let buffer = terminal.backend().buffer();
         let date = find_label(buffer, "Any date");
         let prompt = find_label(buffer, "Choose a subject");
-        assert_eq!(prompt.y, date.y + 2);
+        if width == 132 {
+            assert_eq!(prompt.y, find_label(buffer, "Computer Science").y);
+        } else {
+            assert_eq!(prompt.y, date.y + 2);
+        }
         assert_eq!(buffer[(prompt.x, date.y + 1)].symbol(), " ");
     }
 }
@@ -1414,10 +1418,12 @@ fn wide_browse_fills_the_content_area_beside_the_sidebar() {
 
     assert!(sidebar.x < subjects.x);
     assert_eq!(browse.x, subjects.x);
-    assert_eq!(browse.y, buffer.area.y + 1);
-    let border = Position::new(browse.x - 1, buffer.area.y);
+    assert_eq!(browse.y, buffer.area.y + 2);
+    let border = Position::new(browse.x - 1 - theme::PANEL_PADDING, buffer.area.y);
     assert_eq!(buffer[border].symbol(), "┌");
     assert_eq!(buffer[border].fg, theme::ACCENT);
+    assert_eq!(buffer[(browse.x, browse.y - 1)].symbol(), " ");
+    assert_eq!(buffer[(browse.x - 1, browse.y)].symbol(), " ");
     let scope = find_label(buffer, "Astrophysics of Galaxies");
     let first_paper = find_label(buffer, "Galaxies & their neighbors");
     let first_category = find_label(buffer, "Computer Science");
@@ -1454,6 +1460,133 @@ fn wide_browse_fills_the_content_area_beside_the_sidebar() {
 }
 
 #[test]
+fn narrow_browse_keeps_subjects_visible_and_clickable_while_papers_load() {
+    let profile = tempfile::tempdir().unwrap();
+    let mut workspace =
+        Workspace::with_profile(profile.path().join("library"), profile.path().join("pdf"))
+            .unwrap();
+    let request = browse_galaxies(&mut workspace);
+    let mut terminal = Terminal::new(TestBackend::new(20, 12)).unwrap();
+
+    find_label_after_draw(&workspace, &mut terminal, "Loading papers…");
+    assert!(mouse_at(
+        &mut workspace,
+        &mut terminal,
+        "Subjects",
+        LEFT_CLICK
+    ));
+    find_label_after_draw(&workspace, &mut terminal, "Subjects");
+    assert!(mouse_at(
+        &mut workspace,
+        &mut terminal,
+        "Papers",
+        LEFT_CLICK
+    ));
+    find_label_after_draw(&workspace, &mut terminal, "Loading papers…");
+
+    complete(&mut workspace, request, PAPERS);
+    find_label_after_draw(&workspace, &mut terminal, "Subjects");
+}
+
+#[test]
+fn choosing_a_subject_keeps_the_tree_in_place_while_papers_load_and_finish() {
+    for (width, height, split, aligns_headings) in [
+        (160, 44, true, true),
+        (80, 28, true, false),
+        (61, 23, false, false),
+    ] {
+        let outcomes = [
+            (
+                Ok(FeedResults::Papers(parse_feed(PAPERS).unwrap())),
+                "Galaxies & their neighbors",
+            ),
+            (
+                Ok(FeedResults::Announcements(parse_feed(PAPERS).unwrap())),
+                "Galaxies & their neighbors",
+            ),
+            (Ok(FeedResults::Papers(Vec::new())), "No papers found"),
+            (Err("Offline fixture".into()), "Could not load papers"),
+        ];
+
+        for (result, message) in outcomes {
+            let profile = tempfile::tempdir().unwrap();
+            let mut workspace =
+                Workspace::with_profile(profile.path().join("library"), profile.path().join("pdf"))
+                    .unwrap();
+            let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+            open_shortcut(&mut workspace);
+            assert!(mouse_at(
+                &mut workspace,
+                &mut terminal,
+                "Computer Science",
+                LEFT_CLICK
+            ));
+
+            let tree_positions = |terminal: &Terminal<TestBackend>| {
+                let buffer = terminal.backend().buffer();
+                [
+                    find_label(buffer, "Subjects"),
+                    find_label(buffer, "Computer Science"),
+                    find_label(buffer, "Hardware"),
+                ]
+            };
+
+            terminal.draw(|frame| workspace.draw(frame)).unwrap();
+            let before = tree_positions(&terminal);
+            assert!(mouse_at(
+                &mut workspace,
+                &mut terminal,
+                "Artificial",
+                LEFT_CLICK
+            ));
+            let request = workspace.take_discovery_update().unwrap();
+            find_label_after_draw(&workspace, &mut terminal, "Loading papers…");
+            if !split {
+                press(&mut workspace, KeyCode::Tab);
+                terminal.draw(|frame| workspace.draw(frame)).unwrap();
+            }
+            let loading = tree_positions(&terminal);
+            assert_eq!(terminal.backend().buffer()[loading[0]].fg, theme::TEXT);
+
+            let loaded_papers = matches!(
+                &result,
+                Ok(FeedResults::Papers(papers) | FeedResults::Announcements(papers))
+                    if !papers.is_empty()
+            );
+            workspace.finish_discovery(Completion {
+                generation: request.generation,
+                result,
+            });
+            if !split {
+                press(&mut workspace, KeyCode::Tab);
+            }
+            find_label_after_draw(&workspace, &mut terminal, message);
+            if aligns_headings {
+                let buffer = terminal.backend().buffer();
+                assert_eq!(
+                    find_label(buffer, "Artificial Intelligence").y,
+                    loading[0].y
+                );
+                if loaded_papers {
+                    assert_eq!(find_label(buffer, "Preview").y, loading[0].y);
+                }
+            }
+            if !split {
+                press(&mut workspace, KeyCode::Tab);
+                terminal.draw(|frame| workspace.draw(frame)).unwrap();
+            }
+
+            assert_eq!(before, loading, "{width}x{height}, loading");
+            assert_eq!(
+                loading,
+                tree_positions(&terminal),
+                "{width}x{height}, {message}"
+            );
+        }
+    }
+}
+
+#[test]
 fn aligned_browse_headings_keep_their_spacer_when_details_just_fit() {
     let mut workspace = Workspace::default();
     let request = browse_galaxies(&mut workspace);
@@ -1475,6 +1608,11 @@ fn aligned_browse_headings_keep_their_spacer_when_details_just_fit() {
         assert_eq!(paper.y, subjects.y + 2, "160 by {height}");
         assert_eq!(buffer[(paper.x, paper.y - 1)].symbol(), " ");
     }
+
+    let mut tight = Terminal::new(TestBackend::new(127, 27)).unwrap();
+    let source = find_label_after_draw(&workspace, &mut tight, "arXiv daily announcements");
+    let subjects = find_label(tight.backend().buffer(), "Subjects");
+    assert_eq!(source.y, subjects.y);
 }
 
 #[test]
@@ -1832,7 +1970,13 @@ fn discover_control_gaps_keep_the_first_records_and_preview_aligned() {
         let buffer = terminal.backend().buffer();
         let tabs = find_label(buffer, "Favorites");
         let first = find_label(buffer, "Computer Science");
-        assert_eq!(first.y, tabs.y + 2);
+        if width == 132 {
+            let subjects = find_label(buffer, "Subjects");
+            assert_eq!(subjects.y, tabs.y + 2);
+            assert_eq!(first.y, subjects.y + 2);
+        } else {
+            assert_eq!(first.y, tabs.y + 2);
+        }
 
         let gap = Position::new(first.x, first.y - 1);
         assert_eq!(buffer[gap].symbol(), " ");
@@ -2364,6 +2508,15 @@ fn resizing_discover_keeps_the_cached_page_beside_the_selected_title_at_80_colum
         "{short}"
     );
 
+    // Keep the existing inline preview when the frame only has room for a small inset.
+    for width in [47, 49, 100, 102] {
+        let tight = render(&workspace, width, 32);
+        assert!(
+            tight.contains("PDF page 1") && tight.contains(['▀', '▄']),
+            "{width} columns:\n{tight}"
+        );
+    }
+
     wait_for_thumbnail(&mut workspace, 132, 28);
     let wide = render(&workspace, 132, 28);
     assert_eq!(
@@ -2627,9 +2780,9 @@ fn favorites_inset_keeps_wrapped_subjects_and_star_clicks_aligned() {
         }
 
         press(&mut workspace, KeyCode::Tab);
-        let name = find_label_after_draw(&workspace, &mut terminal, "Artificial");
+        let favorite = find_label_after_draw(&workspace, &mut terminal, "🟊  Artificial");
         let buffer = terminal.backend().buffer();
-        let star_slot = Position::new(name.x - 2, name.y);
+        let star_slot = Position::new(favorite.x + 1, favorite.y);
         assert!(send_mouse(
             &mut workspace,
             buffer.area,

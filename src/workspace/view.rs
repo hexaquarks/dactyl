@@ -419,6 +419,10 @@ pub(super) fn pane_content(area: Rect) -> Rect {
     Block::bordered().inner(area)
 }
 
+pub(super) fn inbox_content(area: Rect) -> Rect {
+    super::inbox::view::inset_content(pane_content(area))
+}
+
 pub(super) fn browse_has_frame(area: Rect) -> bool {
     // Keep search, results and their actions available in very small terminals.
     area.height >= MIN_BROWSE_FRAME_ROWS && area.width >= MIN_BROWSE_FRAME_COLUMNS
@@ -457,9 +461,10 @@ fn draw_paper(frame: &mut Frame, layout: &WorkspaceLayout, workspace: &Workspace
     }
 
     let inner = draw_pane_border(frame, area, focused);
+    let inset = inner.inner(theme::pane_inset(inner));
     if workspace.notebook_screen() {
         workspace.dashboard.hide();
-        workspace.notebook.draw(frame, inner, focused, |id| {
+        workspace.notebook.draw(frame, inset, focused, |id| {
             workspace
                 .notebook_paper(id)
                 .map(|paper| paper.title.clone())
@@ -480,7 +485,7 @@ fn draw_paper(frame: &mut Frame, layout: &WorkspaceLayout, workspace: &Workspace
         workspace
             .dashboard
             .queue
-            .draw(frame, inner, &workspace.dashboard, focused);
+            .draw(frame, inset, &workspace.dashboard, focused);
     } else if workspace.inbox_screen() {
         workspace.dashboard.hide();
         let actions_available = workspace
@@ -488,7 +493,7 @@ fn draw_paper(frame: &mut Frame, layout: &WorkspaceLayout, workspace: &Workspace
             .is_some_and(|(paper, source)| !workspace.available_actions(paper, source).is_empty());
         workspace.inbox.view.draw(
             frame,
-            inner,
+            inbox_content(area),
             &workspace.inbox.state,
             &workspace.inbox.status(),
             super::inbox::view::Controls {
@@ -499,7 +504,7 @@ fn draw_paper(frame: &mut Frame, layout: &WorkspaceLayout, workspace: &Workspace
         );
     } else if workspace.project_screen() {
         workspace.dashboard.hide();
-        workspace.draw_project_screen(frame, inner);
+        workspace.draw_project_screen(frame, inset);
     } else {
         workspace.dashboard.draw(
             frame,

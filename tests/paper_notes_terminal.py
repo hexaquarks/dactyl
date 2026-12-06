@@ -142,8 +142,8 @@ class Screen:
 
     def open_notes(self):
         self.keys("C-x", "m")
-        visible = self.expect("AI Chat | Notes", "Ctrl-x m  AI Chat", "Ctrl-x v", "Preview")
-        header = next(row for row in visible.splitlines() if "AI Chat | Notes" in row)
+        visible = self.expect("AI Chat  |  Notes", "Ctrl-x m  AI Chat", "Ctrl-x v", "Preview")
+        header = next(row for row in visible.splitlines() if "AI Chat  |  Notes" in row)
         assert "Ctrl-x m  AI Chat" in header, visible
 
     def expect_document_gap(self, action, first_line):
@@ -200,7 +200,7 @@ def test_edit_preview_and_offline_reopen(runner, directory):
         screen.open_paper()
         screen.keys("C-j")
         screen.paste(CHAT_DRAFT)
-        screen.expect("AI Chat | Notes", CHAT_DRAFT)
+        screen.expect("AI Chat  |  Notes", CHAT_DRAFT)
 
         screen.open_notes()
         screen.paste(MARKDOWN)
@@ -291,7 +291,7 @@ def test_mode_header_clicks_keep_drafts_in_short_layout(runner, directory):
         screen.keys("C-j")
         screen.paste(CHAT_DRAFT)
         screen.resize(30, 8)
-        chat = screen.expect("AI Chat | Notes", CHAT_DRAFT)
+        chat = screen.expect("AI Chat  |  Notes", CHAT_DRAFT)
         assert "Ctrl-x m" not in chat, chat
 
         screen.click("Notes")
@@ -306,7 +306,7 @@ def test_mode_header_clicks_keep_drafts_in_short_layout(runner, directory):
         assert "# Short draft" not in preview, preview
         assert CHAT_DRAFT not in preview, preview
 
-        screen.click("AI Chat | Notes")
+        screen.click("AI Chat  |  Notes")
         screen.expect(CHAT_DRAFT)
         screen.keys("C-x", "m")
         screen.expect("Edit", "Short draft")

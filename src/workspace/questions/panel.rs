@@ -24,7 +24,6 @@ use super::{
 
 const SIDE_BY_SIDE_WIDTH: u16 = 72;
 const SIDE_BY_SIDE_HEIGHT: u16 = 20;
-const INSET: u16 = 2;
 const COLUMN_GAP: u16 = 2;
 const LIST_WIDTH_PERCENT: u16 = 45;
 const SHORT_FOOTER_WIDTH: u16 = 48;
@@ -403,12 +402,9 @@ impl<K: Copy + Eq> Panel<K> {
         let block = Block::bordered()
             .border_type(BorderType::Rounded)
             .border_style(theme::pane_title(focused));
-        let mut content = block.inner(area);
+        let inner = block.inner(area);
+        let mut content = inner.inner(theme::pane_inset(inner));
         frame.render_widget(block, area);
-        if content.width > INSET * 2 {
-            content.x += INSET;
-            content.width -= INSET * 2;
-        }
         if content.is_empty() {
             return;
         }
