@@ -1528,13 +1528,13 @@ fn library_navigation_uses_equal_icon_space_for_sidebar_labels() {
 
     for (icon, label) in [
         ("⚑", "Saved papers"),
-        ("▦", "Browse arXiv"),
-        ("◇", "What's new"),
-        ("▶", "Following"),
+        ("⌕", "Browse arXiv"),
+        ("▤", "What's new"),
+        ("◉", "Following"),
     ] {
         assert_eq!(ratatui::text::Span::raw(icon).width(), 1);
         let label_point = label_in(&workspace, screen, sidebar, label);
-        assert_eq!(buffer[(label_point.x - 3, label_point.y)].symbol(), icon);
+        assert_eq!(buffer[(label_point.x - 2, label_point.y)].symbol(), icon);
     }
 }
 
@@ -1637,17 +1637,16 @@ fn short_sidebar_expansion_leaves_room_for_the_first_subject() {
         press(&mut workspace, KeyCode::Tab);
 
         let screen = Rect::new(0, 0, width, height);
-        let (saved, collapsed, expanded, subject) = if width == 12 {
-            ("⚑", "▶", "▼", "└─")
+        let (saved, following, subject) = if width == 12 {
+            ("⚑", "◉", "└─")
         } else {
-            ("Saved", "Following", "Following", "astro-ph.GA")
+            ("Saved", "Following", "astro-ph.GA")
         };
-        let following = label_in(&workspace, screen, screen, collapsed);
+        let following = label_in(&workspace, screen, screen, following);
         click(&mut workspace, screen, following);
 
         let visible = render_at(&workspace, width, screen.height);
         assert!(visible.contains(saved), "{visible}");
-        assert!(visible.contains(expanded), "{visible}");
         let first_subject = label_in(&workspace, screen, screen, subject);
         click(&mut workspace, screen, first_subject);
 

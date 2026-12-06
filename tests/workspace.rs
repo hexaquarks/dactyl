@@ -112,7 +112,7 @@ fn three_rows_allow_switching_browse_sides_and_returning_with_the_tree() {
     assert_eq!(workspace.handle_key(prefix), ControlFlow::Continue(()));
     press(&mut workspace, KeyCode::Char('r'));
     let navigation = render(&workspace, COMPACT_COLUMNS, SHORT_ROWS);
-    assert!(navigation.contains("▏▦  Browse arXiv"), "{navigation}");
+    assert!(navigation.contains("▏ ⌕ Browse arXiv"), "{navigation}");
 
     press(&mut workspace, KeyCode::Home);
     let navigation = render(&workspace, COMPACT_COLUMNS, SHORT_ROWS);

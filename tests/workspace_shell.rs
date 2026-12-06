@@ -29,14 +29,14 @@ fn sidebar_glyphs_keep_labels_aligned_in_normal_and_narrow_layouts() {
         prefix(&mut workspace, 'r');
         let sidebar = draw(&workspace, width, height);
         let screen = text(&sidebar);
-        assert!(screen.contains("⚑  Saved papers"), "{screen}");
-        assert!(screen.contains("▦  Browse arXiv"), "{screen}");
-        assert!(screen.contains("⚒  Manage projects"), "{screen}");
+        assert!(screen.contains("⚑ Saved papers"), "{screen}");
+        assert!(screen.contains("⌕ Browse arXiv"), "{screen}");
+        assert!(screen.contains("⊞ Manage projects"), "{screen}");
 
         let discover_icon = sidebar
             .area
             .positions()
-            .find(|&point| sidebar[point].symbol() == "▦")
+            .find(|&point| sidebar[point].symbol() == "⌕")
             .unwrap();
         let saved_icon = sidebar
             .area
@@ -53,17 +53,17 @@ fn sidebar_glyphs_keep_labels_aligned_in_normal_and_narrow_layouts() {
         assert!(saved_icon.y < queue_icon.y && queue_icon.y < discover_icon.y);
 
         for (position, initial) in [(saved_icon, "S"), (queue_icon, "R"), (discover_icon, "B")] {
-            assert_eq!(sidebar[(position.x + 3, position.y)].symbol(), initial);
+            assert_eq!(sidebar[(position.x + 2, position.y)].symbol(), initial);
         }
 
         assert!(sidebar[queue_icon].modifier.contains(Modifier::BOLD));
         assert!(
-            !sidebar[(queue_icon.x + 3, queue_icon.y)]
+            !sidebar[(queue_icon.x + 2, queue_icon.y)]
                 .modifier
                 .contains(Modifier::BOLD)
         );
 
-        for glyph in ["⚑", "≡", "▦", "⚒", "▶", "▼", "▸", "▾"] {
+        for glyph in ["⚑", "≡", "⌕", "▤", "◉", "⊞", "▸", "▾"] {
             assert_eq!(ratatui::text::Span::raw(glyph).width(), 1, "{glyph}");
         }
 
@@ -81,7 +81,7 @@ fn sidebar_glyphs_keep_labels_aligned_in_normal_and_narrow_layouts() {
     prefix(&mut workspace, 'r');
     let narrow = text(&draw(&workspace, 12, 15));
     assert!(
-        narrow.contains("⚑  Sav...") && narrow.contains("0 p..."),
+        narrow.contains("⚑ Sav...") && narrow.contains("0 p..."),
         "{narrow}"
     );
     assert!(!narrow.contains("Fol..."), "{narrow}");
@@ -1129,7 +1129,7 @@ fn sidebar_focus_moves_without_activating_another_saved_destination() {
         .positions()
         .find(|&point| initial[point].symbol() == "▏")
         .unwrap();
-    assert_eq!(initial[(active.x + 1, active.y)].symbol(), "⚑");
+    assert_eq!(initial[(active.x + 2, active.y)].symbol(), "⚑");
 
     press(&mut workspace, KeyCode::Down);
     let moved = draw(&workspace, COLUMNS, ROWS);
@@ -1139,7 +1139,12 @@ fn sidebar_focus_moves_without_activating_another_saved_destination() {
         .find(|&point| moved[point].symbol() == "≡")
         .unwrap();
     assert_eq!(moved[active].symbol(), "▏");
-    assert_eq!(moved[queue].bg, dactyl::theme::ACCENT);
+    for row in queue.y..queue.y + 2 {
+        assert_eq!(moved[(active.x, row)].symbol(), "▏");
+        assert_eq!(moved[(active.x, row)].fg, dactyl::theme::MUTED);
+    }
+    assert_eq!(moved[active].fg, dactyl::theme::ACCENT);
+    assert_eq!(moved[queue].bg, dactyl::theme::ELEVATED);
     assert_ne!(moved[active].bg, moved[queue].bg);
     assert!(text(&moved).contains("No saved papers"));
 }
