@@ -13,7 +13,7 @@ use super::{
     view::{MIN_DETAILS_COLUMNS, MIN_FINDINGS_COLUMNS, MIN_INLINE_PREVIEW_COLUMNS},
 };
 
-const LIST_WIDTH: u16 = 24;
+const LIST_WIDTH: u16 = 28;
 pub(super) const SUBJECT_SCROLLBAR_COLUMNS: u16 = 1;
 const SPLIT_GAP: u16 = 3;
 const MIN_SPLIT_WIDTH: u16 = 68;

@@ -12,7 +12,7 @@ use crate::{
     arxiv::Feed,
     math::render_prose,
     paper::Paper,
-    scrollbar::ListRows,
+    scrollbar::{ListRows, ListScroll},
     taxonomy::Kind,
     theme,
     workspace::{
@@ -64,7 +64,7 @@ const MIN_SPACED_LIST_ROWS: u16 = 8;
 const MIN_PREVIEW_BODY_ROWS: u16 = 9;
 const MIN_EXCERPT_ROWS: u16 = 3;
 const MAX_EXCERPT_ROWS: u16 = 6;
-const DETAILS_WIDTH: u16 = 32;
+const DETAILS_WIDTH: u16 = 28;
 const DETAILS_GUTTER: u16 = 3;
 const MIN_PAPER_LIST_WIDTH: u16 = 39;
 pub(super) const MIN_DETAILS_COLUMNS: u16 = MIN_PAPER_LIST_WIDTH + DETAILS_GUTTER + DETAILS_WIDTH;
@@ -72,7 +72,7 @@ const MIN_DETAILS_ROWS: u16 = 16;
 const ALIGNED_HEADING_ROWS: u16 = 1;
 const ALIGNED_HEADING_GAP: u16 = 1;
 const MAX_THUMBNAIL_ROWS: u16 = 10;
-const MAX_DETAILS_THUMBNAIL_ROWS: u16 = 12;
+const MAX_DETAILS_THUMBNAIL_ROWS: u16 = 10;
 const MIN_DETAILS_ABSTRACT_ROWS: u16 = 2;
 const COMPACT_THUMBNAIL_WIDTH: u16 = 16;
 pub(super) const COMPACT_THUMBNAIL_BOUNDS: Size =
@@ -1076,7 +1076,8 @@ fn draw_papers(
         hits.findings.draw(frame, reply, findings);
         (list, None)
     } else {
-        draw_paper_layout(frame, area, paper, preview)
+        let abstract_scroll = hits.preview_abstract(&paper.id);
+        draw_paper_layout(frame, area, paper, preview, abstract_scroll)
     };
 
     let gap = u16::from(list.height >= MIN_SPACED_LIST_ROWS);
@@ -1184,6 +1185,7 @@ fn draw_paper_layout(
     area: Rect,
     paper: &Paper,
     preview: PaperPreviewLayout,
+    abstract_scroll: &mut ListScroll,
 ) -> (Rect, Option<[Rect; 2]>) {
     let (thumbnail, excerpt_rows) = match preview {
         PaperPreviewLayout::Details { heading_row } => {
@@ -1198,7 +1200,10 @@ fn draw_paper_layout(
                 details.y = heading_row;
             }
 
-            return (list, Some(draw_paper_details(frame, details, paper)));
+            return (
+                list,
+                Some(draw_paper_details(frame, details, paper, abstract_scroll)),
+            );
         }
         PaperPreviewLayout::Inline {
             thumbnail,
@@ -1208,7 +1213,7 @@ fn draw_paper_layout(
     let results = if excerpt_rows > 0 {
         let [list, excerpt] =
             Layout::vertical([Constraint::Fill(1), Constraint::Length(excerpt_rows)]).areas(area);
-        draw_preview(frame, excerpt, paper);
+        draw_preview(frame, excerpt, paper, abstract_scroll);
         list
     } else {
         area
@@ -1234,7 +1239,12 @@ fn draw_paper_layout(
     (list, Some([image, caption]))
 }
 
-fn draw_paper_details(frame: &mut Frame, area: Rect, paper: &Paper) -> [Rect; 2] {
+fn draw_paper_details(
+    frame: &mut Frame,
+    area: Rect,
+    paper: &Paper,
+    abstract_scroll: &mut ListScroll,
+) -> [Rect; 2] {
     let title = wrapped_excerpt(
         &render_prose(&paper.title),
         usize::from(area.width),
@@ -1277,13 +1287,7 @@ fn draw_paper_details(frame: &mut Frame, area: Rect, paper: &Paper) -> [Rect; 2]
         title_area,
     );
     if !paper.summary.is_empty() {
-        let lines = wrapped_excerpt(
-            &render_prose(&paper.summary),
-            usize::from(abstract_area.width),
-            usize::from(abstract_area.height),
-        );
-        let excerpt = lines.into_iter().map(Line::raw).collect::<Vec<_>>();
-        frame.render_widget(Paragraph::new(excerpt).style(theme::muted()), abstract_area);
+        draw_preview_abstract(frame, abstract_area, &paper.summary, abstract_scroll);
     }
 
     [image, caption]
@@ -1460,7 +1464,7 @@ fn paper_metadata(paper: &Paper, width: usize) -> Span<'static> {
     Span::styled(format!("{authors}{:padding$}{date}", ""), style)
 }
 
-fn draw_preview(frame: &mut Frame, area: Rect, paper: &Paper) {
+fn draw_preview(frame: &mut Frame, area: Rect, paper: &Paper, abstract_scroll: &mut ListScroll) {
     let gap = u16::from(area.height > MIN_EXCERPT_ROWS);
     let [rule, heading, _, excerpt] = Layout::vertical([
         Constraint::Length(1),
@@ -1471,8 +1475,6 @@ fn draw_preview(frame: &mut Frame, area: Rect, paper: &Paper) {
     .areas(area);
     draw_rule(frame, rule);
 
-    let width = usize::from(excerpt.width);
-    let capacity = usize::from(excerpt.height);
     let (label, text) = if paper.summary.is_empty() {
         ("Selected paper", &paper.title)
     } else {
@@ -1483,11 +1485,27 @@ fn draw_preview(frame: &mut Frame, area: Rect, paper: &Paper) {
         heading,
     );
 
-    let lines = wrapped_excerpt(&render_prose(text), width, capacity)
-        .into_iter()
-        .map(|line| Line::styled(line, theme::muted()))
-        .collect::<Vec<_>>();
-    frame.render_widget(Paragraph::new(lines), excerpt);
+    draw_preview_abstract(frame, excerpt, text, abstract_scroll);
+}
+
+fn draw_preview_abstract(frame: &mut Frame, area: Rect, text: &str, scroll: &mut ListScroll) {
+    if area.is_empty() {
+        return;
+    }
+
+    let text = Paragraph::new(render_prose(text))
+        .style(theme::muted())
+        .wrap(Wrap { trim: true });
+    let mut rows = ListRows::single_lines(text.line_count(area.width), area.height);
+    let body = rows.body(area);
+    if body != area {
+        rows = ListRows::single_lines(text.line_count(body.width), area.height);
+    }
+
+    let visible = scroll.visible(&rows, None);
+    let offset = u16::try_from(visible.start).unwrap_or(u16::MAX);
+    frame.render_widget(text.scroll((offset, 0)), body);
+    scroll.draw(frame, area, rows, visible.start, true);
 }
 
 fn draw_abstract(frame: &mut Frame, mut area: Rect, paper: &Paper, scroll: u16) -> (u16, Rect) {
