@@ -1437,6 +1437,16 @@ fn wide_browse_fills_the_content_area_beside_the_sidebar() {
     let date = find_label(buffer, "Any date");
     let preview = find_heading(buffer, "Preview", &[""]);
     let pdf_page = find_label(buffer, "PDF page 1");
+    let all = find_label(buffer, "All");
+    let favorites = find_label(buffer, "Favorites");
+    let open = find_label(buffer, "› Open");
+
+    assert_eq!(buffer[all].fg, theme::TEXT);
+    assert_eq!(buffer[all].bg, theme::CANVAS);
+    assert!(buffer[all].modifier.contains(Modifier::UNDERLINED));
+    assert!(!buffer[favorites].modifier.contains(Modifier::UNDERLINED));
+    assert_eq!(buffer[open].fg, theme::ON_PRIMARY_ACTION);
+    assert_eq!(buffer[open].bg, theme::PRIMARY_ACTION);
 
     assert!(sidebar.x < subjects.x);
     assert_eq!(browse.x, subjects.x);
@@ -1828,7 +1838,7 @@ fn category_groups_have_blank_separators_and_compact_children() {
 
         let gap = Position::new(cs.x, math.y - 1);
         assert_eq!(buffer[gap].symbol(), " ");
-        assert_eq!(buffer[gap].bg, theme::BROWSE_SURFACE);
+        assert_eq!(buffer[gap].bg, theme::CANVAS);
         assert!(!send_mouse(&mut workspace, buffer.area, gap, LEFT_CLICK));
         assert!(workspace.take_discovery_update().is_none());
 
@@ -1836,12 +1846,12 @@ fn category_groups_have_blank_separators_and_compact_children() {
         assert!(send_mouse(&mut workspace, buffer.area, star, LEFT_CLICK));
         terminal.draw(|frame| workspace.draw(frame)).unwrap();
         assert!(["★", "󰓎"].contains(&terminal.backend().buffer()[star].symbol()));
-        assert_eq!(terminal.backend().buffer()[star].fg, theme::ACCENT);
+        assert_eq!(terminal.backend().buffer()[star].fg, theme::ATTENTION);
 
         press(&mut workspace, KeyCode::Down);
         let first_child = find_label_after_draw(&workspace, &mut terminal, "Audio and Speech");
         let cell = &terminal.backend().buffer()[first_child];
-        assert_eq!(cell.fg, theme::ACCENT);
+        assert_eq!(cell.fg, theme::TEXT);
         assert_eq!(cell.bg, theme::SELECTION);
     }
 }
@@ -1864,7 +1874,7 @@ fn subjects_background_fills_the_list_through_its_last_visible_row() {
                 let expected = if y == first.y && x < scrollbar_column {
                     theme::SELECTION
                 } else {
-                    theme::BROWSE_SURFACE
+                    theme::CANVAS
                 };
                 assert_eq!(
                     buffer[(x, y)].bg,
@@ -1947,8 +1957,8 @@ fn wrapped_subject_continuation_aligns_and_clicks_the_same_subject() {
 
     terminal.draw(|frame| workspace.draw(frame)).unwrap();
     let buffer = terminal.backend().buffer();
-    assert_eq!(buffer[continuation].fg, theme::ACCENT);
-    assert_eq!(buffer[continuation].bg, theme::BROWSE_SURFACE);
+    assert_eq!(buffer[continuation].fg, theme::REFERENCE_TEXT);
+    assert_eq!(buffer[continuation].bg, theme::CANVAS);
 
     press(&mut workspace, KeyCode::Tab);
     terminal.draw(|frame| workspace.draw(frame)).unwrap();
@@ -2013,7 +2023,7 @@ fn discover_control_gaps_keep_the_first_records_and_preview_aligned() {
         }
         if width == 80 {
             let caption = find_label(buffer, "PDF page 1");
-            assert_eq!(buffer[(caption.x, first.y)].bg, theme::BROWSE_SURFACE);
+            assert_eq!(buffer[(caption.x, first.y)].bg, theme::CANVAS);
             assert_eq!(buffer[(caption.x, feed.y + 1)].bg, theme::BACKGROUND);
         }
 
@@ -2467,7 +2477,7 @@ fn paper_selection_keeps_metadata_muted_and_separates_records_when_there_is_room
     let authors = find_label(buffer, "Ana Example");
     let metadata = &buffer[authors];
     assert_eq!(metadata.bg, theme::SELECTION);
-    assert_eq!(metadata.fg, theme::BROWSE_METADATA);
+    assert_eq!(metadata.fg, theme::REFERENCE_TEXT);
     assert!(!metadata.modifier.contains(Modifier::BOLD));
 
     let next = find_label(buffer, "Historical survey of galaxies");
@@ -2475,6 +2485,9 @@ fn paper_selection_keeps_metadata_muted_and_separates_records_when_there_is_room
     let first_date = find_label(buffer, "2025-01-03");
     let second_date = find_label(buffer, "1999-01-05");
     assert_eq!(first_date.x, second_date.x);
+    assert_eq!(buffer[first_date].fg, theme::METADATA);
+    assert_eq!(buffer[next].fg, theme::TEXT);
+    assert!(!buffer[next].modifier.contains(Modifier::BOLD));
     assert!(authors.x < first_date.x);
 
     let gap = Position::new(authors.x, authors.y + 1);
@@ -2514,10 +2527,10 @@ fn browse_result_background_extends_through_metadata_padding_and_the_scrollbar()
             assert_eq!(buffer[(x, first.y)].bg, theme::SELECTION);
             assert_eq!(buffer[(x, first.y + 1)].bg, theme::BACKGROUND);
             assert_eq!(buffer[(x, first.y + 1)].symbol(), " ");
-            assert_eq!(buffer[(x, second.y - 1)].bg, theme::BROWSE_SURFACE);
-            assert_eq!(buffer[(x, second.y)].bg, theme::BROWSE_SURFACE);
+            assert_eq!(buffer[(x, second.y - 1)].bg, theme::CANVAS);
+            assert_eq!(buffer[(x, second.y)].bg, theme::CANVAS);
         }
-        assert_eq!(buffer[(track, first.y)].bg, theme::BROWSE_SURFACE);
+        assert_eq!(buffer[(track, first.y)].bg, theme::CANVAS);
 
         let right_padding = Position::new(track - 1, second.y);
         assert!(send_mouse(
@@ -2529,7 +2542,7 @@ fn browse_result_background_extends_through_metadata_padding_and_the_scrollbar()
         terminal.draw(|frame| workspace.draw(frame)).unwrap();
         let buffer = terminal.backend().buffer();
         for x in left..track {
-            assert_eq!(buffer[(x, first.y)].bg, theme::BROWSE_SURFACE);
+            assert_eq!(buffer[(x, first.y)].bg, theme::CANVAS);
             assert_eq!(buffer[(x, second.y)].bg, theme::SELECTION);
         }
         assert_eq!(buffer[(left, second.y - 1)].symbol(), "▌");
@@ -2558,6 +2571,7 @@ fn browse_keeps_selection_visible_when_subjects_have_focus() {
 
     assert_eq!(buffer[(marker, title.y)].symbol(), "▌");
     assert_eq!(buffer[(marker, title.y)].bg, theme::SELECTION);
+    assert_eq!(buffer[(marker, title.y)].fg, theme::MUTED);
     assert_eq!(buffer[title].bg, theme::SELECTION);
     assert_eq!(buffer[title].fg, theme::TEXT);
     assert_eq!(find_label(buffer, "Galaxies & their neighbors"), title);
@@ -2917,7 +2931,7 @@ fn favorites_inset_keeps_wrapped_subjects_and_star_clicks_aligned() {
         if shows_both_panes {
             terminal.draw(|frame| workspace.draw(frame)).unwrap();
             let buffer = terminal.backend().buffer();
-            assert_eq!(buffer[star].bg, theme::BROWSE_SURFACE);
+            assert_eq!(buffer[star].bg, theme::CANVAS);
             assert!(buffer[star].modifier.contains(Modifier::BOLD));
         }
 
@@ -3381,7 +3395,7 @@ fn discover_star_click_and_wheel_keep_wrapped_subject_hit_targets_separate() {
     assert!(["☆", "󰓒"].contains(&buffer[outline].symbol()));
     assert_eq!(buffer[(outline.x + 1, outline.y)].symbol(), " ");
     assert_eq!(buffer[(outline.x + 2, outline.y)].symbol(), " ");
-    assert_eq!(buffer[outline].fg, theme::TEXT);
+    assert_eq!(buffer[outline].fg, theme::MUTED);
     assert_eq!(buffer[outline].bg, buffer[label].bg);
     assert!(buffer[outline].modifier.contains(Modifier::BOLD));
     assert!(send_mouse(
@@ -3416,7 +3430,7 @@ fn discover_star_click_and_wheel_keep_wrapped_subject_hit_targets_separate() {
         star, outline,
         "the tab marker is drawn before the row marker"
     );
-    assert_eq!(buffer[outline].fg, theme::ACCENT);
+    assert_eq!(buffer[outline].fg, theme::ATTENTION);
     assert_eq!(buffer[outline].bg, buffer[label].bg);
     assert!(buffer[outline].modifier.contains(Modifier::BOLD));
     assert_eq!(find_label(buffer, "Artificial"), label);

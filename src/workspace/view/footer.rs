@@ -734,10 +734,12 @@ pub(super) fn draw_status_bar(frame: &mut Frame, layout: &WorkspaceLayout, works
 
     let status = GlobalStatus::new(layout, workspace);
     let [tree, _, controls] = status.areas(area);
-    frame.render_widget(
-        Block::default().style(theme::muted().bg(theme::ELEVATED)),
-        area,
-    );
+    let background = if workspace.browse.is_some() {
+        theme::CANVAS
+    } else {
+        theme::ELEVATED
+    };
+    frame.render_widget(Block::default().style(theme::muted().bg(background)), area);
     frame.render_widget(Paragraph::new(status.tree), tree);
     frame.render_widget(Paragraph::new(status.controls), controls);
 }

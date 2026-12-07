@@ -4,19 +4,24 @@ use ratatui::{
     text::{Line, Span},
 };
 
-pub const BACKGROUND: Color = Color::Rgb(0, 0, 0);
+pub const CANVAS: Color = Color::Rgb(24, 25, 34);
+pub const BACKGROUND: Color = CANVAS;
 pub const EDITOR: Color = BACKGROUND;
-pub const PREVIEW: Color = Color::Rgb(0, 0, 0);
+pub const PREVIEW: Color = CANVAS;
 pub const SIDEBAR: Color = BACKGROUND;
 pub const ELEVATED: Color = Color::Rgb(24, 24, 37);
 pub const DIALOG_BACKGROUND: Color = ELEVATED;
-pub const SELECTION: Color = Color::Rgb(30, 30, 46);
-pub const BROWSE_SURFACE: Color = Color::Rgb(16, 16, 24);
-pub const BROWSE_METADATA: Color = Color::Rgb(147, 153, 178);
-pub const DIVIDER: Color = Color::Rgb(49, 50, 68);
-pub const TEXT: Color = Color::Rgb(205, 214, 244);
-pub const MUTED: Color = Color::Rgb(127, 132, 156);
-pub const ACCENT: Color = Color::Rgb(137, 180, 250);
+pub const SELECTION: Color = Color::Rgb(43, 44, 52);
+pub const DIVIDER: Color = Color::Rgb(60, 62, 73);
+pub const TEXT: Color = Color::Rgb(228, 229, 237);
+pub const MUTED: Color = Color::Rgb(145, 151, 171);
+pub const METADATA: Color = Color::Rgb(162, 168, 189);
+pub const REFERENCE_TEXT: Color = Color::Rgb(164, 187, 218);
+pub const FOCUS: Color = Color::Rgb(143, 197, 232);
+pub const ACCENT: Color = FOCUS;
+pub const PRIMARY_ACTION: Color = Color::Rgb(169, 215, 126);
+pub const ON_PRIMARY_ACTION: Color = CANVAS;
+pub const ATTENTION: Color = Color::Rgb(232, 182, 106);
 pub const SYNTAX_COMMAND: Color = ACCENT;
 pub const SYNTAX_ARGUMENT: Color = LAVENDER;
 pub const BUTTON: Color = Color::Rgb(32, 32, 32);
@@ -44,8 +49,34 @@ pub fn muted() -> Style {
     Style::default().fg(MUTED)
 }
 
+pub fn title(focused: bool) -> Style {
+    let style = Style::new().fg(TEXT);
+
+    if focused { style.bold() } else { style }
+}
+
+pub fn focus_rail(focused: bool) -> Style {
+    Style::new().fg(if focused { FOCUS } else { MUTED })
+}
+
+pub fn primary_action() -> Style {
+    Style::new().fg(ON_PRIMARY_ACTION).bg(PRIMARY_ACTION).bold()
+}
+
+pub fn active_tab(active: bool) -> Style {
+    if active {
+        title(true).underlined()
+    } else {
+        muted()
+    }
+}
+
+pub fn attention(active: bool) -> Style {
+    Style::new().fg(if active { ATTENTION } else { MUTED })
+}
+
 pub fn pane_title(focused: bool) -> Style {
-    Style::default().fg(if focused { ACCENT } else { MUTED })
+    focus_rail(focused)
 }
 
 const KEYCAP_PADDING: &str = " ";
