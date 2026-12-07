@@ -14,6 +14,11 @@ use crate::{
     workspace::input::{is_list_navigation, move_list_selection},
 };
 
+pub(super) struct RowLayout {
+    pub(super) height: u16,
+    pub(super) gap: u16,
+}
+
 pub(super) struct Cursor<K> {
     selected: Option<K>,
     index: usize,
@@ -33,7 +38,7 @@ impl<K> Default for Cursor<K> {
 }
 
 impl<K: Clone + Eq> Cursor<K> {
-    pub(super) fn selected<'a>(&self, rows: &'a [(K, String)]) -> Option<&'a K> {
+    pub(super) fn selected<'a, T>(&self, rows: &'a [(K, T)]) -> Option<&'a K> {
         if let Some(selected) = &self.selected {
             return rows.iter().find(|(id, _)| id == selected).map(|(id, _)| id);
         }
@@ -41,22 +46,26 @@ impl<K: Clone + Eq> Cursor<K> {
         rows.first().map(|(id, _)| id)
     }
 
-    fn index_of(&self, rows: &[(K, String)]) -> usize {
+    pub(super) fn matches_selection(&self, id: &K) -> bool {
+        self.selected.as_ref().is_none_or(|selected| selected == id)
+    }
+
+    fn index_of<T>(&self, rows: &[(K, T)]) -> usize {
         rows.iter()
             .position(|(id, _)| Some(id) == self.selected.as_ref())
             .unwrap_or_else(|| self.index.min(rows.len().saturating_sub(1)))
     }
 
-    fn select(&mut self, rows: &[(K, String)], index: usize) {
+    fn select<T>(&mut self, rows: &[(K, T)], index: usize) {
         self.index = index;
         self.selected = rows.get(index).map(|(id, _)| id.clone());
     }
 
-    pub(super) fn remember(&mut self, rows: &[(K, String)]) {
+    pub(super) fn remember<T>(&mut self, rows: &[(K, T)]) {
         self.select(rows, self.index_of(rows));
     }
 
-    pub(super) fn select_key(&mut self, key: KeyCode, rows: &[(K, String)]) {
+    pub(super) fn select_key<T>(&mut self, key: KeyCode, rows: &[(K, T)]) {
         if !is_list_navigation(key) {
             return;
         }
@@ -75,7 +84,7 @@ impl<K: Clone + Eq> Cursor<K> {
     }
 
     /// Return the identity only for a click on a visible record.
-    pub(super) fn mouse(&mut self, mouse: MouseEvent, rows: &[(K, String)]) -> Option<K> {
+    pub(super) fn mouse<T>(&mut self, mouse: MouseEvent, rows: &[(K, T)]) -> Option<K> {
         if self.scroll.get_mut().wheel(mouse) {
             return None;
         }
@@ -105,6 +114,29 @@ impl<K: Clone + Eq> Cursor<K> {
     }
 
     pub(super) fn draw(&self, frame: &mut Frame, area: Rect, rows: &[(K, String)], focused: bool) {
+        self.draw_rows(
+            frame,
+            area,
+            rows,
+            RowLayout { height: 1, gap: 0 },
+            focused,
+            |frame, row, (_, label), selected| {
+                let line = row_line(label, selected, focused);
+                frame.buffer_mut().set_style(row, line.style);
+                frame.render_widget(line, row);
+            },
+        );
+    }
+
+    pub(super) fn draw_rows<T>(
+        &self,
+        frame: &mut Frame,
+        area: Rect,
+        rows: &[(K, T)],
+        layout: RowLayout,
+        focused: bool,
+        mut draw_row: impl FnMut(&mut Frame, Rect, &(K, T), bool),
+    ) {
         let mut hits = self.hits.borrow_mut();
         let mut scroll = self.scroll.borrow_mut();
         hits.clear();
@@ -114,17 +146,23 @@ impl<K: Clone + Eq> Cursor<K> {
             return;
         }
 
-        let heights = ListRows::single_lines(rows.len(), area.height);
+        let row_height = layout.height.min(area.height);
+        let stride = row_height + layout.gap;
+        let heights = ListRows::with_trailing_gap(
+            std::iter::repeat_n(usize::from(stride), rows.len()),
+            area.height,
+            usize::from(layout.gap),
+        );
         let selected = self.selected(rows);
         let window = scroll.visible(&heights, Some(self.index_of(rows)));
         let body = heights.body(area);
+
         for (offset, index) in window.clone().enumerate() {
-            let (id, label) = &rows[index];
-            let row = Rect::new(body.x, body.y + offset as u16, body.width, 1);
-            let line = row_line(label, Some(id) == selected, focused);
-            frame.buffer_mut().set_style(row, line.style);
-            frame.render_widget(line, row);
-            hits.push((row, id.clone()));
+            let record = &rows[index];
+            let y = body.y + offset as u16 * stride;
+            let row = Rect::new(body.x, y, body.width, row_height);
+            draw_row(frame, row, record, Some(&record.0) == selected);
+            hits.push((row, record.0.clone()));
         }
 
         scroll.draw(frame, area, heights, window.start, focused);

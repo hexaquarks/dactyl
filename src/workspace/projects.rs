@@ -16,7 +16,7 @@ use ratatui::layout::Rect;
 use crate::{
     library::{ReadingPosition, SavedPapers},
     paper::Paper,
-    projects::{ProjectCommand, ProjectId, Projects},
+    projects::{Project, ProjectCommand, ProjectId, Projects},
 };
 
 use dialog::{Dialog, DialogAction};
@@ -34,7 +34,7 @@ pub(super) struct ProjectUi {
     error: Option<String>,
     feedback: Option<String>,
     dialog: Option<Dialog>,
-    controls: view::ManagerControls,
+    new_project_control: Cell<Rect>,
     screen: Cell<Rect>,
 }
 
@@ -210,7 +210,7 @@ impl ProjectUi {
             );
             return self.dialog_action(action);
         }
-        if let Some(key) = self.controls.key(mouse) {
+        if let Some(key) = self.manager_header_key(mouse) {
             return self.key(key, saved);
         }
 
@@ -286,17 +286,26 @@ impl ProjectUi {
         None
     }
 
-    fn manager_rows(&self) -> Vec<(ProjectId, String)> {
-        let mut rows: Vec<_> = self
-            .projects
+    fn visible_projects(&self) -> impl Iterator<Item = &Project> {
+        self.projects
             .records()
             .iter()
-            .filter(|record| record.is_archived() == self.show_archived)
-            .collect();
-        rows.sort_by(|left, right| left.name().cmp(right.name()));
+            .filter(|project| project.is_archived() == self.show_archived)
+    }
 
-        rows.into_iter()
-            .map(|record| (record.id(), record.name().to_owned()))
+    fn manager_projects(&self) -> Vec<(ProjectId, &Project)> {
+        let mut rows: Vec<_> = self
+            .visible_projects()
+            .map(|project| (project.id(), project))
+            .collect();
+        rows.sort_by(|(_, left), (_, right)| left.name().cmp(right.name()));
+        rows
+    }
+
+    fn manager_rows(&self) -> Vec<(ProjectId, ())> {
+        self.manager_projects()
+            .into_iter()
+            .map(|(id, _)| (id, ()))
             .collect()
     }
 

@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::paper::PaperId;
-use crate::project_questions::ProjectQuestion;
+use crate::project_questions::{ProjectQuestion, QuestionState};
 use crate::workspace::questions::{QuestionMutation, QuestionTarget};
 use std::io;
 use time::OffsetDateTime;
@@ -44,6 +44,13 @@ impl Project {
 
     pub fn questions(&self) -> &[ProjectQuestion] {
         &self.questions
+    }
+
+    pub(crate) fn open_question_count(&self) -> usize {
+        self.questions()
+            .iter()
+            .filter(|question| question.state() == QuestionState::Open)
+            .count()
     }
 
     pub fn papers(&self) -> &[PaperId] {

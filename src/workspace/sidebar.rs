@@ -10,7 +10,6 @@ use ratatui::{
 };
 
 use crate::{
-    project_questions::QuestionState,
     projects::{ProjectId, Projects},
     scrollbar::{ListPosition, ListRows, ListScroll, Scroll, clamp_selection},
     taxonomy::Taxonomy,
@@ -70,7 +69,7 @@ impl Destination {
         title
     }
 
-    fn heading_prefix(self) -> Span<'static> {
+    pub(super) fn heading_prefix(self) -> Span<'static> {
         let glyph = SidebarIcons::default().destination(self);
         Span::raw(format!("{glyph} "))
     }
@@ -251,11 +250,7 @@ impl Sidebar {
                 id: project.id(),
                 name: project.name().to_owned(),
                 papers: project.papers().len(),
-                open_questions: project
-                    .questions()
-                    .iter()
-                    .filter(|question| question.state() == QuestionState::Open)
-                    .count(),
+                open_questions: project.open_question_count(),
             })
             .collect();
 
@@ -852,7 +847,7 @@ impl TreeBranch {
     }
 }
 
-fn paper_count(count: usize) -> String {
+pub(super) fn paper_count(count: usize) -> String {
     let unit = if count == 1 { "paper" } else { "papers" };
     format!("{count} {unit}")
 }

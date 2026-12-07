@@ -88,7 +88,7 @@ impl Dashboard {
             return area;
         }
 
-        let (area, header) = paper_list_areas(area);
+        let header = paper_list_heading(area);
         let title = if matches!(self.field, Some(Field::Subject(_))) {
             "Filter saved papers"
         } else if matches!(self.field, Some(Field::Search(_))) {
@@ -147,8 +147,7 @@ impl Dashboard {
         }
         frame.render_widget(heading, title_row);
 
-        let gap = u16::from(area.height >= HEADER_MIN_HEIGHT_WITH_GAP);
-        below_header(area, header_rows + gap)
+        paper_list_body(area, header_rows)
     }
 
     fn heading_can_wrap(&self, area: Rect) -> bool {
@@ -373,11 +372,13 @@ impl Dashboard {
     }
 }
 
-pub(in crate::workspace) fn paper_list_areas(area: Rect) -> (Rect, Rect) {
-    let content = below_header(area, theme::pane_inset(area).vertical);
-    let heading = padded(content);
+pub(in crate::workspace) fn paper_list_heading(area: Rect) -> Rect {
+    padded(area)
+}
 
-    (content, heading)
+pub(in crate::workspace) fn paper_list_body(area: Rect, header_rows: u16) -> Rect {
+    let gap = u16::from(area.height >= HEADER_MIN_HEIGHT_WITH_GAP);
+    below_header(area, header_rows + gap)
 }
 
 fn padded(area: Rect) -> Rect {
