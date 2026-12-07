@@ -35,7 +35,8 @@ use super::{
 const TREE_INDENT: usize = 2;
 const FAVORITE_ROW_INSET: usize = 1;
 const STAR_TARGET_COLUMNS: u16 = 2;
-const MIN_SUBJECT_CODE_COLUMNS: usize = 6;
+const MIN_SUBJECT_CODE_COLUMNS: usize = 5;
+const SUBJECT_CODE_GAP: usize = 2;
 const MIN_SUBJECT_NAME_COLUMNS: usize = 10;
 // Ghostty bundles the matching filled and outlined Material Design stars.
 const GHOSTTY_FAVORITE_STAR: &str = "󰓎";
@@ -520,7 +521,7 @@ fn tree_item(
             Style::new().fg(theme::ACCENT).add_modifier(Modifier::BOLD),
         );
         let code_width = code.width();
-        let code_columns = MIN_SUBJECT_CODE_COLUMNS.max(code_width + 1);
+        let code_columns = MIN_SUBJECT_CODE_COLUMNS.max(code_width) + SUBJECT_CODE_GAP;
         let available = usize::from(area.width).saturating_sub(prefix.width());
 
         if available >= code_columns + MIN_SUBJECT_NAME_COLUMNS {
