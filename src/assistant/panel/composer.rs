@@ -9,7 +9,7 @@ use ratatui::{
     layout::{Position, Rect},
     style::Style,
     text::{Line, Span},
-    widgets::{Block, Padding},
+    widgets::{Block, Borders, Padding},
 };
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -21,7 +21,7 @@ const PROMPT: &str = "› ";
 pub(super) fn input_block(padding: u16) -> Block<'static> {
     let inset = u16::from(padding > 0);
     Block::default()
-        .style(Style::new().bg(theme::BUTTON))
+        .style(Style::new().bg(theme::ELEVATED))
         .padding(Padding::new(
             PROMPT.cell_width() + inset,
             inset,
@@ -109,16 +109,23 @@ impl<'a> DraftRows<'a> {
         let content = block.inner(input);
         frame.render_widget(block, input);
 
+        if padding > 0 {
+            let rule = Rect::new(input.x, input.y, input.width, 1);
+            frame.render_widget(
+                Block::default()
+                    .borders(Borders::TOP)
+                    .border_style(Style::new().fg(theme::DIVIDER)),
+                rule,
+            );
+        }
+
         let prompt = Rect::new(
             input.x + u16::from(padding > 0),
             content.y,
             PROMPT.cell_width().min(input.width),
             1,
         );
-        frame.render_widget(
-            Span::styled(PROMPT, Style::new().fg(theme::TEAL).bg(theme::BUTTON)),
-            prompt,
-        );
+        frame.render_widget(Span::styled(PROMPT, theme::focus_rail(focused)), prompt);
 
         if content.is_empty() {
             return;

@@ -125,7 +125,7 @@ impl Assistant {
             let mut label = if let Some(step) = self.thinking_step() {
                 Line::from(vec![
                     Span::raw(" "),
-                    Span::styled(thinking_frame(step), Style::new().fg(theme::ACCENT)),
+                    Span::styled(thinking_frame(step), theme::muted()),
                     Span::styled(" Thinking  ", theme::muted()),
                 ])
             } else {
@@ -360,12 +360,12 @@ fn append_reply_rows(rows: &mut Vec<Line<'static>>, reply: Reply<'_>, width: usi
     }
 
     rows.push(Line::default());
-    let reply_marker = Span::styled(" • ", Style::new().fg(theme::GREEN));
+    let reply_marker = Span::styled(" • ", Style::new().fg(theme::PRIMARY_ACTION));
     rows.extend(with_marker(answer, reply_marker, theme::text()));
 }
 
 fn prompt_rows(question: &str, width: usize, compact: bool) -> Vec<Line<'static>> {
-    let prompt_style = theme::text().fg(theme::ACCENT).bg(theme::ELEVATED);
+    let prompt_style = theme::text().bg(theme::ELEVATED);
     let mut rows = Vec::new();
 
     if !compact {
@@ -374,7 +374,11 @@ fn prompt_rows(question: &str, width: usize, compact: bool) -> Vec<Line<'static>
 
     let question = display_question_text(question);
     let wrapped = wrap_text(&question, width, &[], &[]);
-    rows.extend(with_marker(wrapped, Span::raw(" > "), prompt_style));
+    rows.extend(with_marker(
+        wrapped,
+        Span::styled(" > ", theme::muted()),
+        prompt_style,
+    ));
 
     if !compact {
         rows.push(Line::styled("", prompt_style));
@@ -425,7 +429,7 @@ fn completed_answer_rows(source: &str, cited_pages: &[usize], width: usize) -> V
         if is_validated_citation_row(content, cited_pages) {
             let passage = source[passage_start..line_start].trim_end_matches('\n');
             append_completed_markdown(&mut rows, passage, width);
-            let style = Style::new().fg(theme::ACCENT);
+            let style = Style::new().fg(theme::REFERENCE_TEXT);
             rows.extend(styled_plain_rows(content, width, style));
             passage_start = line_end;
         }

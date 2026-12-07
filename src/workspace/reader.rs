@@ -9,7 +9,7 @@ use ratatui::{
     Frame,
     layout::{Constraint, Layout, Margin, Position, Rect},
     style::{Style, Stylize},
-    text::Line,
+    text::{Line, Span},
     widgets::{Paragraph, Wrap},
 };
 
@@ -34,6 +34,11 @@ const MAX_TITLE_ROWS: u16 = 2;
 const CONTROL_GAP: u16 = 1;
 const SHORTCUT_PADDING_COLUMNS: u16 = 4;
 const SAVED_WITH_ICON: &str = "✓ Saved";
+
+pub(super) struct ReaderPresentation {
+    pub(super) focused: bool,
+    pub(super) stacked_above_chat: bool,
+}
 
 pub(super) struct Reader {
     pub paper: Paper,
@@ -253,7 +258,7 @@ impl Reader {
         &self,
         frame: &mut Frame,
         area: Rect,
-        stacked_above_chat: bool,
+        presentation: ReaderPresentation,
         dashboard: &Dashboard,
         graphics: &mut PageGraphics,
         loading: &PdfLoading,
@@ -268,12 +273,12 @@ impl Reader {
         let padded = area.inner(Margin::new(padding, 0));
         let details_rows = u16::from(area.height > 1);
         let title = Paragraph::new(render_prose(&self.paper.title))
-            .style(theme::text().bold())
+            .style(theme::title(presentation.focused))
             .centered()
             .wrap(Wrap { trim: true });
 
         // At the shortest split, give the PDF its third row before wrapping the title.
-        let body_rows = if stacked_above_chat {
+        let body_rows = if presentation.stacked_above_chat {
             self.minimum_compact_body_height(dashboard)
         } else {
             1
@@ -347,7 +352,7 @@ impl Reader {
         graphics: &PageGraphics,
         status: GraphicsStatus,
     ) {
-        let label = match (status, self.document()) {
+        let label = match (&status, self.document()) {
             (GraphicsStatus::Failed, _) => "PDF failed".to_owned(),
             (GraphicsStatus::Loading, _) => "PDF".to_owned(),
             (GraphicsStatus::Pdf, Some(document)) => {
@@ -397,18 +402,33 @@ impl Reader {
             .sum::<u16>();
         let show_shortcuts = minimum_width + shortcut_columns <= area.width;
         let controls_start = area.left().saturating_add(label_width + CONTROL_GAP);
-        let with_version = if matches!(self.purpose, ReaderPurpose::Evidence(_)) {
-            format!("{label}  Choose evidence page")
+        let context = if matches!(self.purpose, ReaderPurpose::Evidence(_)) {
+            "Choose evidence page".to_owned()
         } else {
-            format!("{label}  {}", self.paper.id)
+            self.paper.id.to_string()
         };
-        let version_width = Line::raw(&with_version).width();
+        let context = Span::styled(format!("  {context}"), Style::new().fg(theme::METADATA));
+        let version_width = usize::from(label_width) + context.width();
         let mut right = area.right();
 
+        let primary_key = retry.or(save).and_then(|(_, key)| key);
         for (name, key) in controls.into_iter().flatten() {
-            let mut text = match key {
-                Some(key) if show_shortcuts => format!(" {name}  {key} "),
-                _ => name.to_owned(),
+            let label_style = if key.is_some() && key == primary_key {
+                theme::primary_action()
+            } else if name == SAVED_STATUS {
+                Style::new().fg(theme::PRIMARY_ACTION)
+            } else if key.is_some() {
+                theme::title(false)
+            } else {
+                theme::muted()
+            };
+
+            let mut control = match key {
+                Some(key) if show_shortcuts => Line::from(vec![
+                    Span::styled(format!(" {name} "), label_style),
+                    theme::keycap(&key.to_string()),
+                ]),
+                _ => Line::styled(name, label_style),
             };
             let available = right.saturating_sub(controls_start);
             if name == SAVED_STATUS && retry.is_none() {
@@ -422,23 +442,20 @@ impl Reader {
                     0
                 };
                 if icon_width + reserve <= usize::from(available) {
-                    text = SAVED_WITH_ICON.to_owned();
+                    control = Line::styled(SAVED_WITH_ICON, label_style);
                 }
             }
 
-            let width = Line::raw(&text).width() as u16;
+            let width = control.width() as u16;
             if width > available {
                 continue;
             }
 
             let rect = Rect::new(right - width, area.y, width, 1);
-            let style = if let Some(key) = key {
+            if let Some(key) = key {
                 self.toolbar_keys.borrow_mut().push((rect, key));
-                Style::new().fg(theme::TEXT).bg(theme::BUTTON)
-            } else {
-                theme::muted()
-            };
-            frame.render_widget(Paragraph::new(text).style(style), rect);
+            }
+            frame.render_widget(control, rect);
             right = rect.left().saturating_sub(CONTROL_GAP);
         }
 
@@ -446,12 +463,16 @@ impl Reader {
             width: right.saturating_sub(area.left()),
             ..area
         };
-        let details = if version_width <= usize::from(info.width) {
-            with_version
+        let page_style = if status == GraphicsStatus::Failed {
+            Style::new().fg(theme::ERROR)
         } else {
-            label
+            Style::new().fg(theme::METADATA)
         };
-        frame.render_widget(Paragraph::new(details).style(theme::muted()), info);
+        let mut details = Line::from(Span::styled(label, page_style));
+        if version_width <= usize::from(info.width) {
+            details.push_span(context);
+        }
+        frame.render_widget(details, info);
     }
 
     pub(super) fn toolbar_key(&self, point: Position) -> Option<KeyCode> {
