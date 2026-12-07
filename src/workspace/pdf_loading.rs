@@ -93,7 +93,6 @@ impl PdfLoading {
         }
     }
 
-    #[allow(dead_code, reason = "the text loading callers land separately")]
     pub(super) fn text_glyph(&self, surface: Surface, area: Rect) -> &'static str {
         self.glyph(surface, None, area, Duration::ZERO)
             .expect("text loading has no reveal delay")
