@@ -404,7 +404,7 @@ impl QueueView {
             return;
         }
 
-        let title = Line::styled(TITLE, theme::pane_title(focused).bold());
+        let title = Line::styled(TITLE, theme::title(focused));
         frame.render_widget(Destination::ReadingQueue.heading(title, area.width), area);
         let heading_rows = if area.height > HEADING_ROWS {
             HEADING_ROWS
@@ -428,7 +428,12 @@ impl QueueView {
             && notice_rows > 0
         {
             let notice_area = Rect::new(content.x, list.bottom(), content.width, notice_rows);
-            frame.render_widget(Line::styled(message, theme::muted()), notice_area);
+            let style = if self.retry.is_some() || !self.open_retries.is_empty() {
+                theme::muted().fg(theme::ERROR)
+            } else {
+                theme::muted()
+            };
+            frame.render_widget(Line::styled(message, style), notice_area);
         }
 
         if self.paper_ids.is_empty() {
@@ -440,7 +445,12 @@ impl QueueView {
             } else {
                 "No papers in the reading queue"
             };
-            frame.render_widget(Line::styled(message, theme::muted()), list);
+            let style = if self.retry.is_some() {
+                theme::muted().fg(theme::ERROR)
+            } else {
+                theme::muted()
+            };
+            frame.render_widget(Line::styled(message, style), list);
             return;
         }
 

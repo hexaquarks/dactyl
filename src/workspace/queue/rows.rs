@@ -48,11 +48,11 @@ impl Heading {
         HEADING_ROWS + self.leading_gap + u16::from(self.show_rule)
     }
 
-    fn draw(self, frame: &mut Frame, area: Rect, visible: &Range<u16>, focused: bool) {
+    fn draw(self, frame: &mut Frame, area: Rect, visible: &Range<u16>) {
         let title = self.leading_gap;
         if visible.contains(&title) {
             let bounds = Rect::new(area.x, area.y + title - visible.start, area.width, 1);
-            let title = Span::styled(self.title, theme::pane_title(focused).bold());
+            let title = Span::styled(self.title, theme::title(true));
             let mut line = Line::from(title);
             let count = Span::styled(format!("  {}", self.count), theme::muted());
             if line.width() + count.width() <= usize::from(bounds.width) {
@@ -129,7 +129,7 @@ impl QueueView {
 
             let mut visible = visible.start as u16..visible.end as u16;
             if let Some(heading) = layout.heading {
-                heading.draw(frame, area, &visible, focused);
+                heading.draw(frame, area, &visible);
             }
 
             let heading = layout.heading_height();
@@ -154,7 +154,9 @@ impl QueueView {
                 continue;
             };
 
-            row::draw_paper_selection(frame, row_area, index == self.selected);
+            let selection = row::Selection::new(index == self.selected, focused);
+            selection.draw(frame, row_area);
+
             let text = row_text_area(frame, &slice, layout.number, number_columns);
             let text = if layout.preview {
                 draw_preview(
@@ -171,7 +173,8 @@ impl QueueView {
 
             let page = workspace.dashboard.position(id).page;
             let details = self.details.get(id);
-            draw_text(frame, &slice, layout, text, &record.paper, page, details);
+            let title = Span::styled(render_prose(&record.paper.title), selection.title());
+            draw_text(frame, &slice, layout, text, title, page, details);
             geometry.hits.push((row_area, index));
         }
 
@@ -318,7 +321,7 @@ fn draw_text(
     slice: &row::Slice,
     layout: RowLayout,
     text: Rect,
-    paper: &Paper,
+    title: Span<'_>,
     page: usize,
     details: Option<&QueueDetails>,
 ) {
@@ -330,10 +333,9 @@ fn draw_text(
     } else {
         1
     };
-    let title_style = Style::new().fg(theme::TEXT).bold();
-    let mut lines: Vec<_> = wrapped_excerpt(&render_prose(&paper.title), width, title_budget)
+    let mut lines: Vec<_> = wrapped_excerpt(&title.content, width, title_budget)
         .into_iter()
-        .map(|line| Line::styled(line, title_style))
+        .map(|line| Line::styled(line, title.style))
         .collect();
 
     if layout.height > 1 {
@@ -343,15 +345,24 @@ fn draw_text(
             Some(QueuePdfStatus::Unavailable) | None => "Cached PDF unavailable",
         };
         lines.push(Line::from(vec![
-            Span::styled(format!("Page {page}"), theme::pane_title(true)),
+            Span::styled(format!("Page {page}"), Style::new().fg(theme::METADATA)),
             Span::styled(format!("  |  {availability}"), theme::muted()),
         ]));
     }
     if let Some(note) = note
         && lines.len() < usize::from(layout.height - top)
     {
-        let excerpt = truncate(&format!("Note  {note}"), width);
-        lines.push(Line::styled(excerpt, theme::muted()));
+        let label = "Note  ";
+        let excerpt = truncate(&format!("{label}{note}"), width);
+        let note_line = if let Some(text) = excerpt.strip_prefix(label) {
+            Line::from(vec![
+                Span::styled(label, Style::new().fg(theme::METADATA)),
+                Span::styled(text.to_owned(), theme::muted()),
+            ])
+        } else {
+            Line::styled(excerpt, theme::muted())
+        };
+        lines.push(note_line);
     }
 
     let end = top + lines.len() as u16;

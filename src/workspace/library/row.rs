@@ -45,19 +45,42 @@ impl Slice {
 }
 
 pub(in crate::workspace) fn draw_paper_selection(frame: &mut Frame, area: Rect, selected: bool) {
-    if !selected || area.is_empty() {
-        return;
+    Selection::new(selected, true).draw(frame, area);
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::workspace) enum Selection {
+    None,
+    Unfocused,
+    Focused,
+}
+
+impl Selection {
+    pub(in crate::workspace) fn new(selected: bool, pane_focused: bool) -> Self {
+        match (selected, pane_focused) {
+            (false, _) => Self::None,
+            (true, false) => Self::Unfocused,
+            (true, true) => Self::Focused,
+        }
     }
 
-    frame
-        .buffer_mut()
-        .set_style(area, Style::new().bg(theme::SELECTION));
+    pub(in crate::workspace) fn title(self) -> Style {
+        theme::title(self == Self::Focused)
+    }
 
-    let rail = Rect { width: 1, ..area };
-    for line in rail.rows() {
-        frame.render_widget(
-            Line::styled(PAPER_SELECTION_BAR, theme::pane_title(true)),
-            line,
-        );
+    pub(in crate::workspace) fn draw(self, frame: &mut Frame, area: Rect) {
+        if self == Self::None || area.is_empty() {
+            return;
+        }
+
+        frame
+            .buffer_mut()
+            .set_style(area, Style::new().bg(theme::SELECTION));
+
+        let rail = Rect { width: 1, ..area };
+        let style = theme::focus_rail(self == Self::Focused);
+        for line in rail.rows() {
+            frame.render_widget(Line::styled(PAPER_SELECTION_BAR, style), line);
+        }
     }
 }

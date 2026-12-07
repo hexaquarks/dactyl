@@ -67,7 +67,7 @@ impl Search {
     pub(super) fn draw(&self, frame: &mut Frame, area: Rect, focused: bool) {
         let mut field = self.field.borrow_mut();
         let caret = if focused {
-            Style::default().fg(theme::BACKGROUND).bg(theme::ACCENT)
+            Style::new().fg(theme::CANVAS).bg(theme::FOCUS)
         } else {
             Style::default()
         };
