@@ -1407,8 +1407,8 @@ fn render(workspace: &Workspace, width: u16, height: u16) -> String {
     terminal
         .backend()
         .to_string()
-        .replace('', "★")
-        .replace('', "☆")
+        .replace('󰓎', "★")
+        .replace('󰓒', "☆")
 }
 
 #[test]
@@ -1785,7 +1785,7 @@ fn category_groups_have_blank_separators_and_compact_children() {
         let star = Position::new(signal.x - 3, signal.y);
         assert!(send_mouse(&mut workspace, buffer.area, star, LEFT_CLICK));
         terminal.draw(|frame| workspace.draw(frame)).unwrap();
-        assert!(["★", ""].contains(&terminal.backend().buffer()[star].symbol()));
+        assert!(["★", "󰓎"].contains(&terminal.backend().buffer()[star].symbol()));
         assert_eq!(terminal.backend().buffer()[star].fg, theme::ACCENT);
 
         press(&mut workspace, KeyCode::Down);
@@ -2322,8 +2322,8 @@ fn find_label(buffer: &Buffer, label: &str) -> Position {
             let matches = (x..x + length)
                 .flat_map(|column| buffer[(column, row.y)].symbol().chars())
                 .map(|glyph| match glyph {
-                    '' => '★',
-                    '' => '☆',
+                    '󰓎' => '★',
+                    '󰓒' => '☆',
                     fallback => fallback,
                 })
                 .eq(label.chars());
@@ -2838,7 +2838,7 @@ fn favorites_inset_keeps_wrapped_subjects_and_star_clicks_aligned() {
         let name = find_label_after_draw(&workspace, &mut terminal, "Artificial");
         let buffer = terminal.backend().buffer();
         let star = Position::new(name.x - 3, name.y);
-        assert!(["☆", ""].contains(&buffer[star].symbol()));
+        assert!(["☆", "󰓒"].contains(&buffer[star].symbol()));
         assert!(buffer[star].modifier.contains(Modifier::BOLD));
         assert!(send_mouse(&mut workspace, buffer.area, star, LEFT_CLICK));
         assert!(workspace.take_discovery_update().is_none());
@@ -2853,7 +2853,7 @@ fn favorites_inset_keeps_wrapped_subjects_and_star_clicks_aligned() {
         assert_eq!(star.x, left + 1);
         assert_eq!(buffer[(left, star.y)].symbol(), " ");
         assert_eq!(buffer[(left, star.y)].bg, theme::SELECTION);
-        assert!(["★", ""].contains(&buffer[star].symbol()));
+        assert!(["★", "󰓎"].contains(&buffer[star].symbol()));
         assert!(buffer[star].modifier.contains(Modifier::BOLD));
         assert_eq!(continuation, Position::new(name.x, name.y + 1));
         assert!(send_mouse(
@@ -3311,7 +3311,7 @@ fn discover_favorites_survive_restart_and_open_the_saved_subject() {
 
 #[test]
 fn discover_star_click_and_wheel_keep_wrapped_subject_hit_targets_separate() {
-    for glyph in ["★", "☆", "", ""] {
+    for glyph in ["★", "☆", "󰓎", "󰓒"] {
         assert_eq!(ratatui::text::Span::raw(glyph).width(), 1);
     }
 
@@ -3328,7 +3328,7 @@ fn discover_star_click_and_wheel_keep_wrapped_subject_hit_targets_separate() {
     let label = find_label_after_draw(&workspace, &mut terminal, "Artificial");
     let buffer = terminal.backend().buffer();
     let outline = Position::new(label.x - 3, label.y);
-    assert!(["☆", ""].contains(&buffer[outline].symbol()));
+    assert!(["☆", "󰓒"].contains(&buffer[outline].symbol()));
     assert_eq!(buffer[(outline.x + 1, outline.y)].symbol(), " ");
     assert_eq!(buffer[(outline.x + 2, outline.y)].symbol(), " ");
     assert_eq!(buffer[outline].fg, theme::TEXT);
@@ -3361,7 +3361,7 @@ fn discover_star_click_and_wheel_keep_wrapped_subject_hit_targets_separate() {
 
     let star = find_label_after_draw(&workspace, &mut terminal, "★");
     let buffer = terminal.backend().buffer();
-    assert!(["★", ""].contains(&buffer[outline].symbol()));
+    assert!(["★", "󰓎"].contains(&buffer[outline].symbol()));
     assert_ne!(
         star, outline,
         "the tab marker is drawn before the row marker"

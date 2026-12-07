@@ -35,9 +35,9 @@ use super::{
 const TREE_INDENT: usize = 2;
 const FAVORITE_ROW_INSET: usize = 1;
 const STAR_TARGET_COLUMNS: u16 = 2;
-// Ghostty bundles the matching solid and outline Font Awesome stars.
-const GHOSTTY_FAVORITE_STAR: &str = "";
-const GHOSTTY_UNSTARRED: &str = "";
+// Ghostty bundles the matching filled and outlined Material Design stars.
+const GHOSTTY_FAVORITE_STAR: &str = "󰓎";
+const GHOSTTY_UNSTARRED: &str = "󰓒";
 const PORTABLE_FAVORITE_STAR: &str = "★";
 const PORTABLE_UNSTARRED: &str = "☆";
 const CATEGORY_TAB_LABELS: [(CategoryList, &str); 2] = [
