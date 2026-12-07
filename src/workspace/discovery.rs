@@ -365,6 +365,9 @@ impl Discovery {
         if self.hits.get_mut().scroll_findings(mouse, screen) {
             return (true, None);
         }
+        if self.hits.get_mut().scroll_preview_abstract(mouse, screen) {
+            return (true, None);
+        }
         if self.hits.get_mut().wheel(mouse, screen) {
             return (true, None);
         }

@@ -1,7 +1,10 @@
 use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::{Position, Rect};
 
-use crate::scrollbar::{ListScroll, Scroll};
+use crate::{
+    paper::PaperId,
+    scrollbar::{ListScroll, Scroll},
+};
 
 use super::{Pane, findings_view::Viewport, tree::CategoryList};
 
@@ -33,18 +36,22 @@ pub(super) struct HitAreas {
     pub(super) clear_query: Rect,
     pub(super) abstract_body: Rect,
     pub(super) findings: Viewport,
+    preview_paper: Option<PaperId>,
+    preview_abstract: ListScroll,
 }
 
 impl HitAreas {
     pub(super) fn reset(&mut self, screen: Rect, buttons: [Rect; 4]) {
         if self.screen != screen {
             self.findings.end_drag();
+            self.preview_abstract.cancel_drag();
         }
         self.screen = screen;
         self.buttons = buttons;
         self.pane_toggle = Rect::default();
         self.clear_query = Rect::default();
         self.abstract_body = Rect::default();
+        self.preview_abstract.clear_geometry();
         self.findings.clear_geometry();
         self.categories.clear();
         self.category_tabs = [(Rect::default(), CategoryList::All); 2];
@@ -74,6 +81,20 @@ impl HitAreas {
             && (self.categories.scroll.wheel(mouse) || self.papers.scroll.wheel(mouse))
     }
 
+    pub(super) fn preview_abstract(&mut self, paper: &PaperId) -> &mut ListScroll {
+        if self.preview_paper.as_ref() != Some(paper) {
+            self.preview_paper = Some(paper.clone());
+            self.preview_abstract = ListScroll::default();
+        }
+
+        &mut self.preview_abstract
+    }
+
+    pub(super) fn scroll_preview_abstract(&mut self, mouse: MouseEvent, screen: Rect) -> bool {
+        self.screen == screen
+            && (self.preview_abstract.wheel(mouse) || self.preview_abstract.mouse(mouse).is_some())
+    }
+
     pub(super) fn scrollbar(&mut self, mouse: MouseEvent, screen: Rect) -> Option<(Pane, Scroll)> {
         if self.screen != screen {
             self.cancel_drag();
@@ -96,6 +117,7 @@ impl HitAreas {
         self.categories.scroll.cancel_drag();
         self.papers.scroll.cancel_drag();
         self.findings.end_drag();
+        self.preview_abstract.cancel_drag();
     }
 
     pub(super) fn scroll_findings(&mut self, mouse: MouseEvent, screen: Rect) -> bool {

@@ -12,7 +12,7 @@ use crate::{
     arxiv::{Feed, MAX_RESULTS},
     math::render_prose,
     paper::Paper,
-    scrollbar::ListRows,
+    scrollbar::{ListRows, ListScroll},
     taxonomy::Kind,
     theme,
     workspace::{
@@ -35,6 +35,9 @@ use super::{
 const TREE_INDENT: usize = 2;
 const FAVORITE_ROW_INSET: usize = 1;
 const STAR_TARGET_COLUMNS: u16 = 2;
+const MIN_SUBJECT_CODE_COLUMNS: usize = 5;
+const SUBJECT_CODE_GAP: usize = 2;
+const MIN_SUBJECT_NAME_COLUMNS: usize = 10;
 // Ghostty bundles the matching filled and outlined Material Design stars.
 const GHOSTTY_FAVORITE_STAR: &str = "󰓎";
 const GHOSTTY_UNSTARRED: &str = "󰓒";
@@ -62,7 +65,7 @@ const MIN_SPACED_LIST_ROWS: u16 = 8;
 const MIN_PREVIEW_BODY_ROWS: u16 = 9;
 const MIN_EXCERPT_ROWS: u16 = 3;
 const MAX_EXCERPT_ROWS: u16 = 6;
-const DETAILS_WIDTH: u16 = 32;
+const DETAILS_WIDTH: u16 = 28;
 const DETAILS_GUTTER: u16 = 3;
 const MIN_PAPER_LIST_WIDTH: u16 = 39;
 pub(super) const MIN_DETAILS_COLUMNS: u16 = MIN_PAPER_LIST_WIDTH + DETAILS_GUTTER + DETAILS_WIDTH;
@@ -70,7 +73,7 @@ const MIN_DETAILS_ROWS: u16 = 16;
 const ALIGNED_HEADING_ROWS: u16 = 1;
 const ALIGNED_HEADING_GAP: u16 = 1;
 const MAX_THUMBNAIL_ROWS: u16 = 10;
-const MAX_DETAILS_THUMBNAIL_ROWS: u16 = 12;
+const MAX_DETAILS_THUMBNAIL_ROWS: u16 = 10;
 const MIN_DETAILS_ABSTRACT_ROWS: u16 = 2;
 const COMPACT_THUMBNAIL_WIDTH: u16 = 16;
 pub(super) const COMPACT_THUMBNAIL_BOUNDS: Size =
@@ -506,7 +509,7 @@ fn tree_item(
         Style::new().fg(theme::ACCENT).add_modifier(Modifier::BOLD)
     } else if current {
         Style::new().fg(theme::ACCENT)
-    } else if child {
+    } else if child && node.kind != Kind::Subject {
         theme::muted()
     } else {
         Style::new().fg(theme::TEXT)
@@ -515,9 +518,6 @@ fn tree_item(
     let marker = match node.kind {
         Kind::Subject if favorite && child => {
             subject_star(true).patch_style(Style::new().fg(theme::ACCENT))
-        }
-        Kind::Subject if child && !active && !current => {
-            subject_star(false).patch_style(Style::new().fg(theme::TEXT))
         }
         Kind::Subject => subject_star(favorite),
         _ if !filter.trim().is_empty() || tree.is_expanded(index) => Span::raw("−"),
@@ -529,39 +529,55 @@ fn tree_item(
     } else {
         marker.width()
     };
-    let name_padding = marker_columns - marker.width() + 1;
-    let prefix_width = indent.len() + marker_columns + 1;
-    let first_line = |name: String| {
-        Line::from(vec![
-            Span::raw(indent.clone()),
-            marker.clone(),
-            Span::raw(format!("{:name_padding$}{name}", "")),
-        ])
-        .style(style)
-    };
+    let marker_padding = marker_columns - marker.width() + 1;
+    let mut prefix = Line::from(vec![
+        Span::raw(indent),
+        marker,
+        Span::raw(" ".repeat(marker_padding)),
+    ])
+    .style(style);
 
-    let width = usize::from(area.width).saturating_sub(prefix_width);
     let name = if tree.list == CategoryList::Favorites {
         tree.subject_label(index)
     } else {
         node.name.into()
     };
-    let max_rows = usize::from(area.height.saturating_sub(gap));
-    let mut lines = wrapped_excerpt(&name, width, max_rows)
-        .into_iter()
-        .enumerate()
-        .map(|(row, name)| {
-            if row == 0 {
-                first_line(name)
-            } else {
-                Line::styled(format!("{:prefix_width$}{name}", ""), style)
-            }
-        })
-        .collect::<Vec<_>>();
+    let mut max_rows = usize::from(area.height.saturating_sub(gap));
+    let mut lines = Vec::new();
+    if node.kind == Kind::Subject {
+        let code = Span::styled(
+            node.code,
+            Style::new().fg(theme::ACCENT).add_modifier(Modifier::BOLD),
+        );
+        let code_width = code.width();
+        let code_columns = MIN_SUBJECT_CODE_COLUMNS.max(code_width) + SUBJECT_CODE_GAP;
+        let available = usize::from(area.width).saturating_sub(prefix.width());
 
-    if lines.is_empty() {
-        lines.push(first_line(String::new()));
+        if available >= code_columns + MIN_SUBJECT_NAME_COLUMNS {
+            prefix.spans.push(code);
+            prefix
+                .spans
+                .push(Span::raw(" ".repeat(code_columns - code_width)));
+        } else if available >= code_width && max_rows > 1 {
+            // Keep long codes intact and give the name the full remaining width.
+            let name_indent = " ".repeat(prefix.width());
+            prefix.spans.push(code);
+            lines.push(prefix);
+            prefix = Line::styled(name_indent, style);
+            max_rows -= 1;
+        }
     }
+
+    let name_column = prefix.width();
+    let width = usize::from(area.width).saturating_sub(name_column);
+    let mut wrapped_name = wrapped_excerpt(&name, width, max_rows).into_iter();
+    if let Some(first) = wrapped_name.next() {
+        prefix.spans.push(Span::raw(first));
+    }
+    lines.push(prefix);
+    lines
+        .extend(wrapped_name.map(|name| Line::styled(format!("{:name_column$}{name}", ""), style)));
+
     if gap > 0 {
         lines.push(Line::default());
     }
@@ -1199,7 +1215,8 @@ fn draw_papers(
         hits.findings.draw(frame, reply, findings);
         (list, None)
     } else {
-        draw_paper_layout(frame, area, paper, preview)
+        let abstract_scroll = hits.preview_abstract(&paper.id);
+        draw_paper_layout(frame, area, paper, preview, abstract_scroll)
     };
 
     let gap = u16::from(list.height >= MIN_SPACED_LIST_ROWS);
@@ -1307,6 +1324,7 @@ fn draw_paper_layout(
     area: Rect,
     paper: &Paper,
     preview: PaperPreviewLayout,
+    abstract_scroll: &mut ListScroll,
 ) -> (Rect, Option<[Rect; 2]>) {
     let (thumbnail, excerpt_rows) = match preview {
         PaperPreviewLayout::Details { heading_row } => {
@@ -1321,7 +1339,10 @@ fn draw_paper_layout(
                 details.y = heading_row;
             }
 
-            return (list, Some(draw_paper_details(frame, details, paper)));
+            return (
+                list,
+                Some(draw_paper_details(frame, details, paper, abstract_scroll)),
+            );
         }
         PaperPreviewLayout::Inline {
             thumbnail,
@@ -1331,7 +1352,7 @@ fn draw_paper_layout(
     let results = if excerpt_rows > 0 {
         let [list, excerpt] =
             Layout::vertical([Constraint::Fill(1), Constraint::Length(excerpt_rows)]).areas(area);
-        draw_preview(frame, excerpt, paper);
+        draw_preview(frame, excerpt, paper, abstract_scroll);
         list
     } else {
         area
@@ -1357,7 +1378,12 @@ fn draw_paper_layout(
     (list, Some([image, caption]))
 }
 
-fn draw_paper_details(frame: &mut Frame, area: Rect, paper: &Paper) -> [Rect; 2] {
+fn draw_paper_details(
+    frame: &mut Frame,
+    area: Rect,
+    paper: &Paper,
+    abstract_scroll: &mut ListScroll,
+) -> [Rect; 2] {
     let title = wrapped_excerpt(
         &render_prose(&paper.title),
         usize::from(area.width),
@@ -1400,13 +1426,7 @@ fn draw_paper_details(frame: &mut Frame, area: Rect, paper: &Paper) -> [Rect; 2]
         title_area,
     );
     if !paper.summary.is_empty() {
-        let lines = wrapped_excerpt(
-            &render_prose(&paper.summary),
-            usize::from(abstract_area.width),
-            usize::from(abstract_area.height),
-        );
-        let excerpt = lines.into_iter().map(Line::raw).collect::<Vec<_>>();
-        frame.render_widget(Paragraph::new(excerpt).style(theme::muted()), abstract_area);
+        draw_preview_abstract(frame, abstract_area, &paper.summary, abstract_scroll);
     }
 
     [image, caption]
@@ -1583,7 +1603,7 @@ fn paper_metadata(paper: &Paper, width: usize) -> Span<'static> {
     Span::styled(format!("{authors}{:padding$}{date}", ""), style)
 }
 
-fn draw_preview(frame: &mut Frame, area: Rect, paper: &Paper) {
+fn draw_preview(frame: &mut Frame, area: Rect, paper: &Paper, abstract_scroll: &mut ListScroll) {
     let gap = u16::from(area.height > MIN_EXCERPT_ROWS);
     let [rule, heading, _, excerpt] = Layout::vertical([
         Constraint::Length(1),
@@ -1594,8 +1614,6 @@ fn draw_preview(frame: &mut Frame, area: Rect, paper: &Paper) {
     .areas(area);
     draw_rule(frame, rule);
 
-    let width = usize::from(excerpt.width);
-    let capacity = usize::from(excerpt.height);
     let (label, text) = if paper.summary.is_empty() {
         ("Selected paper", &paper.title)
     } else {
@@ -1606,11 +1624,27 @@ fn draw_preview(frame: &mut Frame, area: Rect, paper: &Paper) {
         heading,
     );
 
-    let lines = wrapped_excerpt(&render_prose(text), width, capacity)
-        .into_iter()
-        .map(|line| Line::styled(line, theme::muted()))
-        .collect::<Vec<_>>();
-    frame.render_widget(Paragraph::new(lines), excerpt);
+    draw_preview_abstract(frame, excerpt, text, abstract_scroll);
+}
+
+fn draw_preview_abstract(frame: &mut Frame, area: Rect, text: &str, scroll: &mut ListScroll) {
+    if area.is_empty() {
+        return;
+    }
+
+    let text = Paragraph::new(render_prose(text))
+        .style(theme::muted())
+        .wrap(Wrap { trim: true });
+    let mut rows = ListRows::single_lines(text.line_count(area.width), area.height);
+    let body = rows.body(area);
+    if body != area {
+        rows = ListRows::single_lines(text.line_count(body.width), area.height);
+    }
+
+    let visible = scroll.visible(&rows, None);
+    let offset = u16::try_from(visible.start).unwrap_or(u16::MAX);
+    frame.render_widget(text.scroll((offset, 0)), body);
+    scroll.draw(frame, area, rows, visible.start, true);
 }
 
 fn draw_abstract(frame: &mut Frame, mut area: Rect, paper: &Paper, scroll: u16) -> (u16, Rect) {
