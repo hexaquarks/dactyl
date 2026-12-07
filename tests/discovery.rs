@@ -157,7 +157,7 @@ fn switching_papers_and_stopping_findings_drop_in_flight_replies() {
 
     press(&mut workspace, KeyCode::Down);
     let screen = render(&workspace, 120, 32);
-    assert!(screen.contains("2 of 2"), "{screen}");
+    assert!(screen.contains("(2/2)"), "{screen}");
     assert!(!screen.contains("Old findings body"), "{screen}");
     let _ = first.finish(Ok(finding_answer("Late findings", vec![])));
     assert!(requests.try_recv().is_err());
@@ -169,7 +169,7 @@ fn switching_papers_and_stopping_findings_drop_in_flight_replies() {
     assert!(mouse_at(&mut workspace, &mut terminal, "Stop", LEFT_CLICK,));
     let _ = second.finish(Ok(finding_answer("Cancelled findings body", vec![])));
     let screen = wait_for_discovery_text(&mut workspace, "Request cancelled.");
-    assert!(screen.contains("2 of 2"), "{screen}");
+    assert!(screen.contains("(2/2)"), "{screen}");
     assert!(!screen.contains("Late findings"), "{screen}");
     assert!(!screen.contains("Cancelled findings body"), "{screen}");
 }
@@ -197,7 +197,7 @@ fn offline_and_provider_errors_allow_an_explicit_retry() {
         request.finish(outcome).unwrap();
 
         let screen = wait_for_discovery_text(&mut workspace, message);
-        assert!(screen.contains("1 of 2"), "{screen}");
+        assert!(screen.contains("(1/2)"), "{screen}");
         assert!(!screen.contains("Streaming"), "{screen}");
         assert!(requests.try_recv().is_err());
         press(&mut workspace, KeyCode::Esc);
@@ -288,7 +288,7 @@ fn compact_findings_scroll_by_track_drag_and_page_key() {
     assert_eq!(terminal.backend().buffer()[paper_track].symbol(), "▕");
     assert!(send_mouse(&mut workspace, screen, paper_track, LEFT_CLICK));
     let selected = render(&workspace, 55, 18);
-    assert!(selected.contains("Papers  2 of 2"), "{selected}");
+    assert!(selected.contains("(2/2)"), "{selected}");
     assert!(!selected.contains("Abstract only"), "{selected}");
     assert!(requests.try_recv().is_err());
 }
@@ -467,7 +467,7 @@ fn s1_navigating_the_tree_loads_recent_galaxy_papers() {
     let results = render(&workspace, 120, 26);
     assert!(results.contains("Recent"));
     assert!(results.contains("Subjects"));
-    assert!(results.contains("Papers"));
+    assert!(results.contains("(1/2)"));
     assert!(!results.contains("Assistant"));
     assert!(results.contains("Galaxies & their neighbors"));
 
@@ -1044,14 +1044,14 @@ fn papers_show_the_current_position_and_keep_two_records_visible_at_55_columns()
     complete(&mut workspace, request, &feed);
 
     let first = render(&workspace, 55, 15);
-    assert!(first.contains("Papers  1 of 2"), "{first}");
+    assert!(first.contains("(1/2)"), "{first}");
     assert!(first.contains("Measuring the ages"), "{first}");
     assert!(first.contains("Historical survey of galaxies"), "{first}");
     assert!(screen_text(&first).contains("Enter Open"), "{first}");
 
     press(&mut workspace, KeyCode::Down);
     let second = render(&workspace, 100, 28);
-    assert!(second.contains("Papers  2 of 2"), "{second}");
+    assert!(second.contains("(2/2)"), "{second}");
     assert!(second.contains("▌ Historical survey of"), "{second}");
     assert_eq!(
         workspace.selected_paper().unwrap().id.to_string(),
@@ -1249,7 +1249,7 @@ fn compact_abstract_scrolls_and_returns_to_the_same_result() {
 
     press(&mut workspace, KeyCode::Esc);
     let papers = render(&workspace, 55, 15);
-    assert!(papers.contains("Papers  2 of 2"), "{papers}");
+    assert!(papers.contains("(2/2)"), "{papers}");
     assert!(
         papers.contains("▌ Historical survey of galaxies"),
         "{papers}"
@@ -1432,7 +1432,7 @@ fn wide_browse_fills_the_content_area_beside_the_sidebar() {
     let sidebar = find_label(buffer, "Saved papers");
     let browse = find_heading(buffer, "Browse arXiv", &["", "⚲"]);
     let subjects = find_heading(buffer, "Subjects", &[""]);
-    let papers = find_label(buffer, "Papers  1 of 2");
+    let count = find_label(buffer, "(1/2)");
     let sort = find_label(buffer, "Recent");
     let date = find_label(buffer, "Any date");
     let preview = find_heading(buffer, "Preview", &[""]);
@@ -1441,13 +1441,12 @@ fn wide_browse_fills_the_content_area_beside_the_sidebar() {
     assert!(sidebar.x < subjects.x);
     assert_eq!(browse.x, subjects.x);
     assert_eq!(browse.y, buffer.area.y + 2);
-    assert_eq!(papers.y, browse.y + 2);
-    assert_eq!(sort.y, papers.y);
-    assert_eq!(date.y, papers.y);
-    assert!(papers.x < sort.x && sort.x < date.x);
+    assert_eq!(sort.y, browse.y + 2);
+    assert_eq!(sort.y, date.y);
+    assert!(sort.x < date.x);
     assert_eq!(sort, loading_sort);
     assert_eq!(date, loading_date);
-    assert_eq!(subjects.y, papers.y + 2);
+    assert_eq!(subjects.y, sort.y + 2);
     let border = Position::new(browse.x - 1 - theme::PANEL_PADDING, buffer.area.y);
     assert_eq!(buffer[border].symbol(), "┌");
     assert_eq!(buffer[border].fg, theme::ACCENT);
@@ -1457,12 +1456,15 @@ fn wide_browse_fills_the_content_area_beside_the_sidebar() {
     let first_paper = find_label(buffer, "Galaxies & their neighbors");
     let first_category = find_label(buffer, "Computer Science");
     assert_eq!(subjects.y, scope.y);
+    assert_eq!(count.y, scope.y);
+    assert_eq!(count.x + "(1/2)".len() as u16, preview.x - 3);
     assert_eq!(subjects.y, preview.y);
     assert_eq!(first_category.y, first_paper.y);
     assert_eq!(
         terminal.backend().to_string().matches("Subjects").count(),
         1
     );
+    let papers = find_heading(buffer, "Astrophysics of Galaxies", &[""]);
     assert!(subjects.x < papers.x && papers.x < preview.x);
     assert!(preview.x > buffer.area.width / 2);
     assert_eq!(preview.x, pdf_page.x);
@@ -1494,18 +1496,22 @@ fn wide_browse_fills_the_content_area_beside_the_sidebar() {
 }
 
 #[test]
-fn narrow_browse_stacks_the_count_and_keeps_both_controls_clickable() {
+fn narrow_browse_keeps_scope_count_and_both_controls_clickable() {
     let mut workspace = Workspace::default();
     let request = browse_galaxies(&mut workspace);
-    complete_numbered_results(&mut workspace, request, 25, 10);
     let mut terminal = Terminal::new(TestBackend::new(39, 19)).unwrap();
+    let loading_sort = find_label_after_draw(&workspace, &mut terminal, "Recent");
+    let loading_date = find_label(terminal.backend().buffer(), "Any date");
 
-    let count = find_label_after_draw(&workspace, &mut terminal, "Papers  1 of 25");
+    complete_numbered_results(&mut workspace, request, 25, 10);
+    let count = find_label_after_draw(&workspace, &mut terminal, "(1/25)");
     let buffer = terminal.backend().buffer();
     let sort = find_label(buffer, "Recent");
     let date = find_label(buffer, "Any date");
-    assert!(count.y < sort.y);
+    assert!(count.y > sort.y);
     assert_eq!(sort.y, date.y);
+    assert_eq!(sort, loading_sort);
+    assert_eq!(date, loading_date);
 
     assert!(mouse_at(
         &mut workspace,
@@ -1552,6 +1558,7 @@ fn narrow_browse_keeps_subjects_visible_and_clickable_while_papers_load() {
 
     complete(&mut workspace, request, PAPERS);
     find_label_after_draw(&workspace, &mut terminal, "Subjects");
+    find_label(terminal.backend().buffer(), "(1/2)");
 }
 
 #[test]
@@ -1698,9 +1705,7 @@ fn browse_split_uses_content_width_and_height_after_sidebar_and_status() {
     ] {
         let screen = render(&workspace, width, height);
         assert_eq!(screen.contains("Saved papers"), has_sidebar, "{screen}");
-        let shows_both_panes = screen
-            .lines()
-            .any(|line| line.contains("Subjects") && line.contains("Papers"));
+        let shows_both_panes = screen.contains("Subjects") && screen.contains("Favorites");
         assert_eq!(shows_both_panes, has_split, "{screen}");
         assert!(screen.contains("Galaxies & their neighbors"), "{screen}");
     }
@@ -1751,7 +1756,7 @@ fn picker_vim_movement_matches_arrows_and_restores_paper_focus() {
 
     press(&mut workspace, KeyCode::BackTab);
     let papers = render(&workspace, 55, 15);
-    assert!(papers.contains("Papers  1 of 2"), "{papers}");
+    assert!(papers.contains("(1/2)"), "{papers}");
 }
 
 #[test]
@@ -1963,17 +1968,15 @@ fn discover_leaves_a_blank_row_after_standalone_headings() {
     let buffer = wide.backend().buffer();
     let categories = find_label(buffer, "Subjects");
     let favorites = find_label(buffer, "Favorites");
-    let papers = find_label(buffer, "Papers");
     let feed = find_label(buffer, "Recent");
     assert_eq!(favorites.y, categories.y + 2);
-    assert_eq!(feed.y, papers.y);
     let scope = find_label(buffer, "Astrophysics of Galaxies");
     assert_eq!(scope.y, feed.y + 2);
 
     let mut compact = Terminal::new(TestBackend::new(39, 19)).unwrap();
-    let papers = find_label_after_draw(&workspace, &mut compact, "Papers");
     let feed = find_label_after_draw(&workspace, &mut compact, "Recent");
-    assert_eq!(feed.y, papers.y + 2);
+    let count = find_label(compact.backend().buffer(), "(1/2)");
+    assert_eq!(count.y, feed.y + 2);
 
     press(&mut workspace, KeyCode::Tab);
     let categories = find_label_after_draw(&workspace, &mut compact, "Subjects");
@@ -2163,7 +2166,7 @@ fn browse_mouse_activates_subjects_and_navigates_to_saved_in_one_click() {
             LEFT_CLICK
         ));
         let saved = render(&workspace, width, height);
-        assert!(!saved.contains("Papers  2 of 2"), "{saved}");
+        assert!(!saved.contains("(2/2)"), "{saved}");
         assert!(saved.contains("Saved papers"), "{saved}");
 
         if width < 100 {
@@ -2176,7 +2179,7 @@ fn browse_mouse_activates_subjects_and_navigates_to_saved_in_one_click() {
             LEFT_CLICK
         ));
         let browse = render(&workspace, width, height);
-        assert!(browse.contains("Papers  2 of 2"), "{browse}");
+        assert!(browse.contains("(2/2)"), "{browse}");
         assert_eq!(workspace.selected_paper().unwrap().id, selected);
         assert!(workspace.take_discovery_update().is_none());
     }
@@ -2197,7 +2200,7 @@ fn separators_scroll_the_viewport_but_do_not_select_a_paper() {
     }
 
     let pictured = terminal.backend().to_string();
-    assert!(pictured.contains("Papers  5 of 8"), "{pictured}");
+    assert!(pictured.contains("(5/8)"), "{pictured}");
     assert!(!pictured.contains("Author 1"), "{pictured}");
     assert!(!pictured.contains("Paper 6 is short"), "{pictured}");
 
@@ -2245,7 +2248,7 @@ fn wide_picker_click_on_a_wrapped_title_previews_before_opening() {
     ));
 
     let picker = render(&workspace, 128, 38);
-    assert!(picker.contains("Papers  2 of 2"), "{picker}");
+    assert!(picker.contains("(2/2)"), "{picker}");
     assert!(
         picker.contains("▌ Historical survey of galaxies"),
         "{picker}"
@@ -2260,7 +2263,7 @@ fn wide_picker_click_on_a_wrapped_title_previews_before_opening() {
     ));
     let reader = render(&workspace, 128, 38);
     assert!(reader.contains("9901234v2"), "{reader}");
-    assert!(!reader.contains("Papers  2 of 2"), "{reader}");
+    assert!(!reader.contains("(2/2)"), "{reader}");
 }
 
 #[test]
@@ -2291,16 +2294,16 @@ fn compact_picker_selects_a_scrolled_paper_before_enter_opens_it() {
 
     mouse_at(&mut workspace, &mut terminal, "Author 18", LEFT_CLICK);
     let picker = render(&workspace, 55, 15);
-    assert!(picker.contains("Papers  18 of 18"), "{picker}");
+    assert!(picker.contains("(18/18)"), "{picker}");
 
     press(&mut workspace, KeyCode::Enter);
     let reader = render(&workspace, 55, 15);
     assert!(reader.contains("Paper 18"), "{reader}");
-    assert!(!reader.contains("Papers  18 of 18"), "{reader}");
+    assert!(!reader.contains("(18/18)"), "{reader}");
 
     press(&mut workspace, KeyCode::Esc);
     let picker = render(&workspace, 55, 15);
-    assert!(picker.contains("Papers  18 of 18"), "{picker}");
+    assert!(picker.contains("(18/18)"), "{picker}");
 }
 
 fn complete_numbered_results(
@@ -2393,7 +2396,7 @@ fn find_heading(buffer: &Buffer, label: &str, glyphs: &[&str]) -> Position {
 }
 
 #[test]
-fn compact_result_count_fits_beside_the_inline_findings_button() {
+fn compact_scope_count_stays_clear_of_the_inline_findings_button() {
     let mut workspace = Workspace::default();
     let request = browse_galaxies(&mut workspace);
     complete_numbered_results(&mut workspace, request, 25, 0);
@@ -2402,11 +2405,11 @@ fn compact_result_count_fits_beside_the_inline_findings_button() {
     }
 
     let mut terminal = Terminal::new(TestBackend::new(28, 13)).unwrap();
-    let count = find_label_after_draw(&workspace, &mut terminal, "Papers  10 of 25");
+    let count = find_label_after_draw(&workspace, &mut terminal, "(10/25)");
     let buffer = terminal.backend().buffer();
     let findings = find_label(buffer, "Findings");
-    assert_eq!(count.y, findings.y);
-    assert!(findings.x >= count.x + "Papers  10 of 25".len() as u16);
+    assert!(findings.y < count.y);
+    assert_eq!(count.y, find_label(buffer, "Astrophysics").y);
 }
 
 #[test]
@@ -2480,7 +2483,7 @@ fn paper_selection_keeps_metadata_muted_and_separates_records_when_there_is_room
 
     assert!(!send_mouse(&mut workspace, buffer.area, gap, LEFT_CLICK));
     let picker = render(&workspace, 132, 42);
-    assert!(picker.contains("Papers  1 of 2"), "{picker}");
+    assert!(picker.contains("(1/2)"), "{picker}");
 }
 
 #[test]
@@ -2503,7 +2506,7 @@ fn browse_result_background_extends_through_metadata_padding_and_the_scrollbar()
         let track = (first.x..buffer.area.right())
             .find(|&x| matches!(buffer[(x, first.y)].symbol(), "▐" | "▕"))
             .unwrap();
-        let left = find_label(buffer, "Papers").x;
+        let left = find_heading(buffer, "Astrophysics of Galaxies", &[""]).x;
         let date = find_label(buffer, "2025-01-03");
         assert_eq!(date.x + "2025-01-03".len() as u16, track);
 
@@ -2631,7 +2634,7 @@ fn resizing_discover_keeps_the_cached_page_beside_the_selected_title_at_80_colum
 
     // A portrait page fits at its wide-gallery size on the first compact frame.
     let compact = render(&workspace, 80, 24);
-    assert!(compact.contains("Papers  1 of 2"), "{compact}");
+    assert!(compact.contains("(1/2)"), "{compact}");
     assert!(
         compact.contains("▌ Galaxies & their neighbors"),
         "{compact}"
@@ -3821,7 +3824,7 @@ fn wheeling_the_subjects_leaves_keyboard_focus_on_the_papers() {
     terminal.draw(|frame| workspace.draw(frame)).unwrap();
     let buffer = terminal.backend().buffer();
     let subjects = find_label(buffer, "Subjects");
-    let papers = find_label(buffer, "Papers");
+    let papers = find_heading(buffer, "Astrophysics of Galaxies", &[""]);
     let track = buffer
         .area
         .positions()
@@ -4030,7 +4033,7 @@ fn favorites_and_rank_controls_keep_the_paper_scrollbar_in_sync() {
     complete_numbered_results(&mut workspace, popular, 18, 10);
     let (top, _) = scrollbar_endpoints(&workspace, &mut terminal);
     assert_eq!(terminal.backend().buffer()[top].symbol(), "▐");
-    assert!(terminal.backend().to_string().contains("Papers  1 of 18"));
+    assert!(terminal.backend().to_string().contains("(1/18)"));
 
     assert!(mouse_at(
         &mut workspace,

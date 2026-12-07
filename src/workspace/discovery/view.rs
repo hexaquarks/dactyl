@@ -93,6 +93,8 @@ const FIELD_PADDING_COLUMNS: u16 = 1;
 // Leave a row each for the heading, query, wrapped scope, and results.
 const MIN_WRAPPED_SEARCH_SCOPE_PANEL_ROWS: u16 = 4;
 const MAX_BROWSE_SCOPE_ROWS: u16 = 2;
+const MIN_SCOPE_NAME_COLUMNS: u16 = 12;
+const SCOPE_COUNT_GAP: u16 = 2;
 const FEED_CONTROL_GAP: u16 = 2;
 const CONTROL_GAP_ROWS: u16 = 1;
 const MIN_ROWS_WITH_FEED_CONTROLS: u16 = 4;
@@ -127,16 +129,11 @@ pub(in crate::workspace) fn draw(
         (has_findings_action && discovery.findings.is_none()).then_some("Findings [i]");
     let show_abstract = has_findings_action && discovery.findings.is_none();
     let mut buttons = layout.button_areas(back, action, has_findings_action, show_abstract);
-    if findings.is_some() && buttons[2].is_empty() && area.height > 3 {
-        let width = if papers.width >= MIN_INLINE_FINDINGS_COLUMNS {
-            INLINE_FINDINGS_WIDTH
-        } else if papers.width >= MIN_SHORT_FINDINGS_COLUMNS {
-            findings = Some("Findings");
-            SHORT_FINDINGS_WIDTH
-        } else {
-            0
-        };
-        buttons[2] = Rect::new(papers.right() - width, papers.y, width, 1);
+    let (inline_findings, inline_label) = inline_findings_button(papers);
+    if findings.is_some() && buttons[2].is_empty() && area.height > 3 && !inline_findings.is_empty()
+    {
+        buttons[2] = inline_findings;
+        findings = Some(inline_label);
     }
 
     if findings.is_none() {
@@ -161,7 +158,26 @@ pub(in crate::workspace) fn draw(
         return;
     }
 
-    let results = draw_results(frame, papers, discovery, loading, focused, split, &mut hits);
+    // Reserve the eventual inline button during loading so controls stay on the same row.
+    let loaded_buttons = layout.button_areas(None, Some("Open"), true, true);
+    let toolbar_width = if area.height > 3 && loaded_buttons[2].is_empty() {
+        papers.width - inline_findings.width
+    } else {
+        papers.width
+    };
+    let results_column = ResultsColumn {
+        area: papers,
+        toolbar_width,
+        split,
+    };
+    let results = draw_results(
+        frame,
+        results_column,
+        discovery,
+        loading,
+        focused,
+        &mut hits,
+    );
     draw_tree(
         frame,
         categories,
@@ -194,6 +210,18 @@ pub(in crate::workspace) fn draw(
     } else {
         preview.hide();
     }
+}
+
+fn inline_findings_button(papers: Rect) -> (Rect, &'static str) {
+    let (width, label) = if papers.width >= MIN_INLINE_FINDINGS_COLUMNS {
+        (INLINE_FINDINGS_WIDTH, "Findings [i]")
+    } else if papers.width >= MIN_SHORT_FINDINGS_COLUMNS {
+        (SHORT_FINDINGS_WIDTH, "Findings")
+    } else {
+        return (Rect::default(), "");
+    };
+
+    (Rect::new(papers.right() - width, papers.y, width, 1), label)
 }
 
 fn can_show_findings(discovery: &Discovery) -> bool {
@@ -541,16 +569,22 @@ fn tree_item(
     lines
 }
 
+#[derive(Clone, Copy)]
+struct ResultsColumn {
+    area: Rect,
+    toolbar_width: u16,
+    split: bool,
+}
+
 fn draw_results(
     frame: &mut Frame,
-    area: Rect,
+    column: ResultsColumn,
     discovery: &Discovery,
     loading: &PdfLoading,
     focused: bool,
-    split: bool,
     hits: &mut HitAreas,
 ) -> DrawnResults {
-    if area.is_empty() {
+    if column.area.is_empty() {
         return DrawnResults::default();
     }
 
@@ -566,8 +600,9 @@ fn draw_results(
         editing,
         wrapped_scope,
         has_findings_room,
-        joined_toolbar,
-    } = draw_results_header(frame, area, discovery, announcements, focused, split, hits);
+        top_toolbar,
+        fallback_position,
+    } = draw_results_header(frame, column, discovery, announcements, focused, hits);
 
     let show_scope =
         discovery.active_query.is_some() && !editing && body.height > 3 && has_findings_room;
@@ -585,10 +620,20 @@ fn draw_results(
             (show_scope || show_announcement_scope).then(|| scope_line(discovery, announcements));
         (scope, MAX_BROWSE_SCOPE_ROWS)
     };
+    // Use the same heading width as papers load and their position appears.
+    let count_width = paper_position(MAX_RESULTS, MAX_RESULTS).width() as u16;
+    let position_columns = count_width + SCOPE_COUNT_GAP;
+    let heading_width_at = |width: u16| {
+        if !editing && width >= MIN_SCOPE_NAME_COLUMNS + position_columns {
+            width - position_columns
+        } else {
+            width
+        }
+    };
     let scope_rows_at = |width: u16| {
         scope.as_ref().map_or(0, |scope| {
             scope_text_paragraph(scope.clone())
-                .line_count(width)
+                .line_count(heading_width_at(width))
                 .min(usize::from(max_scope_rows))
                 .min(usize::from(body.height.saturating_sub(1))) as u16
         })
@@ -596,7 +641,7 @@ fn draw_results(
     let detail_scope_width = body.width.saturating_sub(DETAILS_WIDTH + DETAILS_GUTTER);
     let can_show_details = discovery.findings.is_none() && body.width >= MIN_DETAILS_COLUMNS;
     let min_aligned_body_rows = MIN_DETAILS_ROWS + ALIGNED_HEADING_ROWS;
-    let aligned_columns = split
+    let aligned_columns = column.split
         && discovery.input.is_none()
         && can_show_details
         && body.height >= min_aligned_body_rows;
@@ -605,7 +650,7 @@ fn draw_results(
     let details_scope_rows = scope_rows_at(detail_scope_width);
     // Keep attribution on one line when the preview would otherwise wrap it in a short pane.
     let min_details_rows =
-        if joined_toolbar && announcements && details_scope_rows > scope_rows_at(body.width) {
+        if top_toolbar && announcements && details_scope_rows > scope_rows_at(body.width) {
             MIN_DETAILS_ROWS + CONTROL_GAP_ROWS + ALIGNED_HEADING_GAP
         } else {
             MIN_DETAILS_ROWS
@@ -632,7 +677,7 @@ fn draw_results(
         PaperPreviewLayout::Details { heading_row: None }
     } else {
         // Leave space on both sides of the scope before growing the compact excerpt.
-        let mut scope_spacing = if joined_toolbar && has_scope_heading {
+        let mut scope_spacing = if top_toolbar && has_scope_heading {
             CONTROL_GAP_ROWS + ALIGNED_HEADING_GAP
         } else {
             0
@@ -649,6 +694,7 @@ fn draw_results(
             MIN_FINDINGS_LIST_ROWS + 2
         }
         Results::Loaded { papers, .. } if !papers.is_empty() => preview.reserved_rows(),
+        Results::Loading if has_scope_heading => preview.reserved_rows(),
         Results::Failed(_) => 2,
         _ => 1,
     };
@@ -669,19 +715,45 @@ fn draw_results(
         )
     };
     let scope_top = body.y + controls_gap;
+    let mut position_area = fallback_position;
     if let Some(scope) = scope {
+        let heading_width = heading_width_at(scope_width);
         let scope_area = Rect {
-            width: scope_width,
+            width: heading_width,
             height: scope_rows,
             y: scope_top,
             ..body
         };
         let scope = if has_scope_heading {
-            with_heading_icon(scope, RESULTS_ICON, scope_width, ghostty_icons_available())
+            with_heading_icon(
+                scope,
+                RESULTS_ICON,
+                heading_width,
+                ghostty_icons_available(),
+            )
         } else {
             scope
         };
         frame.render_widget(scope_text_paragraph(scope), scope_area);
+        if has_scope_heading && heading_width < scope_width {
+            position_area = Rect::new(
+                scope_area.right(),
+                scope_top,
+                scope_width - heading_width,
+                1,
+            );
+        }
+    }
+
+    if !editing
+        && !position_area.is_empty()
+        && let Results::Loaded { papers, .. } = &discovery.results
+        && !papers.is_empty()
+    {
+        let count = paper_position(discovery.result_cursor + 1, papers.len());
+        if count.width() <= usize::from(position_area.width) {
+            frame.render_widget(count.right_aligned(), position_area);
+        }
     }
 
     let heading_row = (details_fit && has_scope_heading).then_some(scope_top);
@@ -748,18 +820,19 @@ struct ResultsHeader {
     editing: bool,
     wrapped_scope: Option<Cow<'static, str>>,
     has_findings_room: bool,
-    joined_toolbar: bool,
+    top_toolbar: bool,
+    fallback_position: Rect,
 }
 
 fn draw_results_header(
     frame: &mut Frame,
-    area: Rect,
+    column: ResultsColumn,
     discovery: &Discovery,
     announcements: bool,
     focused: bool,
-    split: bool,
     hits: &mut HitAreas,
 ) -> ResultsHeader {
+    let area = column.area;
     let editing = matches!(&discovery.input, Some(Input::Search(_)));
     let query = match &discovery.input {
         Some(Input::Search(draft)) => draft,
@@ -774,50 +847,44 @@ fn draw_results_header(
     let heading = if announcements && area.height == 2 {
         Line::styled(ANNOUNCEMENTS_SOURCE, theme::muted())
     } else {
-        papers_heading(discovery, area.width)
+        section_title(Pane::Papers)
     };
 
     let sort_key_available = focused && discovery.subject_for_follow_shortcut().is_none();
     let [feed, date] = feed_controls(discovery, sort_key_available);
     let controls_width = feed.width() + usize::from(FEED_CONTROL_GAP) + date.width();
-    let full_count = paper_count(MAX_RESULTS, MAX_RESULTS);
-    let count_heading_width = section_title(Pane::Papers).width() + full_count.width();
-    // Keep the controls in place as the result count appears or gains a digit.
-    let heading_width = heading.width().max(count_heading_width);
     let hidden_sort_key = if sort_key_available {
         0
     } else {
         theme::keycap("s").width()
     };
-    let heading_and_controls_width =
-        heading_width + usize::from(FEED_CONTROL_GAP) + controls_width + hidden_sort_key;
-    let findings = hits.findings_button();
-    let toolbar_width = if !findings.is_empty() && findings.y == area.y {
-        findings.x.saturating_sub(area.x)
-    } else {
-        area.width
-    };
-    let joined_toolbar = discovery.input.is_none()
+    let top_toolbar = discovery.input.is_none()
         && discovery.findings.is_none()
         && area.height > MIN_ROWS_WITH_FEED_CONTROLS
-        && heading_and_controls_width <= usize::from(toolbar_width);
+        && controls_width + hidden_sort_key <= usize::from(column.toolbar_width);
 
     // Leave room above the Subjects tabs for a persistent filter in the aligned layout.
-    let reserve_filter_row = joined_toolbar
-        && split
+    let reserve_filter_row = top_toolbar
+        && column.split
         && area.width >= MIN_DETAILS_COLUMNS
         && query.is_empty()
         && !discovery.tree.filter.is_empty();
     let area = below_header(area, u16::from(reserve_filter_row));
-    let (heading, toolbar_heading) = if joined_toolbar {
-        (None, Some((heading, heading_width as u16)))
+    let fallback_position = if !top_toolbar {
+        let offset = heading.width() as u16 + SCOPE_COUNT_GAP;
+        Rect::new(
+            area.x + offset.min(column.toolbar_width),
+            area.y,
+            column.toolbar_width.saturating_sub(offset),
+            1,
+        )
     } else {
-        (Some(heading), None)
+        Rect::default()
     };
     let [body, field] = draw_heading(
         frame,
         area,
-        heading,
+        (!top_toolbar).then_some(heading),
         &prompt,
         query,
         editing,
@@ -836,7 +903,7 @@ fn draw_results_header(
         && has_findings_room
         && controls_width <= usize::from(body.width);
     let body = if controls_fit {
-        draw_feed_controls(frame, body, toolbar_heading, feed, date, &mut hits.papers)
+        draw_feed_controls(frame, body, feed, date, &mut hits.papers)
     } else {
         body
     };
@@ -846,7 +913,8 @@ fn draw_results_header(
         editing,
         wrapped_scope,
         has_findings_room,
-        joined_toolbar,
+        top_toolbar,
+        fallback_position,
     }
 }
 
@@ -912,26 +980,8 @@ fn with_heading_icon(
     heading
 }
 
-fn papers_heading(discovery: &Discovery, width: u16) -> Line<'static> {
-    let mut heading = section_title(Pane::Papers);
-    let Results::Loaded { papers, .. } = &discovery.results else {
-        return heading;
-    };
-    if papers.is_empty() {
-        return heading;
-    }
-
-    let position = discovery.result_cursor + 1;
-    let count = paper_count(position, papers.len());
-    if heading.width() + count.width() <= usize::from(width) {
-        heading.spans.push(count);
-    }
-
-    heading
-}
-
-fn paper_count(position: usize, total: usize) -> Span<'static> {
-    Span::styled(format!("  {position} of {total}"), theme::muted())
+fn paper_position(position: usize, total: usize) -> Line<'static> {
+    Line::styled(format!("({position}/{total})"), theme::muted())
 }
 
 fn draw_heading(
@@ -1064,21 +1114,13 @@ fn feed_controls(discovery: &Discovery, sort_key_available: bool) -> [Line<'stat
 fn draw_feed_controls(
     frame: &mut Frame,
     area: Rect,
-    heading: Option<(Line<'_>, u16)>,
     feed: Line<'_>,
     date: Line<'_>,
     panel: &mut Panel,
 ) -> Rect {
     let [toolbar, body] =
         Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(area);
-    let mut start = toolbar.x;
-    if let Some((heading, width)) = heading {
-        let title = Rect::new(start, toolbar.y, width, 1);
-        frame.render_widget(heading, title);
-        start = title.right() + FEED_CONTROL_GAP;
-    }
-
-    panel.feed = Rect::new(start, toolbar.y, feed.width() as u16, 1);
+    panel.feed = Rect::new(toolbar.x, toolbar.y, feed.width() as u16, 1);
     panel.date = Rect::new(
         panel.feed.right() + FEED_CONTROL_GAP,
         toolbar.y,

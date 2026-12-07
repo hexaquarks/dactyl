@@ -41,7 +41,7 @@ fn navigation_enter_opens_browse_in_place_of_saved_papers() {
     let browse = render(&workspace, WIDE_COLUMNS, TALL_ROWS);
     assert!(browse.contains("Browse arXiv"), "{browse}");
     assert!(browse.contains("Subjects"), "{browse}");
-    assert!(browse.contains("Papers"), "{browse}");
+    assert!(browse.contains("Any date"), "{browse}");
     assert!(browse.contains("Hide tree"), "{browse}");
     assert!(!browse.contains("No saved papers"), "{browse}");
 
@@ -103,7 +103,7 @@ fn three_rows_allow_switching_browse_sides_and_returning_with_the_tree() {
 
     press(&mut workspace, KeyCode::Tab);
     let papers = render(&workspace, COMPACT_COLUMNS, SHORT_ROWS);
-    assert!(papers.contains("Papers"), "{papers}");
+    assert!(papers.contains("Choose a subject"), "{papers}");
 
     press(&mut workspace, KeyCode::Esc);
     assert_eq!(render(&workspace, COMPACT_COLUMNS, SHORT_ROWS), papers);
@@ -143,12 +143,12 @@ fn resizing_browse_keeps_its_active_side() {
 
     let wide = render(&workspace, WIDE_COLUMNS, WIDE_ROWS);
     assert!(
-        wide.contains("Subjects") && wide.contains("Papers"),
+        wide.contains("Subjects") && wide.contains("Any date"),
         "{wide}"
     );
 
     let compact = render(&workspace, COMPACT_COLUMNS, ROWS);
-    assert!(compact.contains("Papers"), "{compact}");
+    assert!(compact.contains("Choose a subject"), "{compact}");
     assert!(!compact.contains("Computer Science"), "{compact}");
 
     press(&mut workspace, KeyCode::BackTab);
