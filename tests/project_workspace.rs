@@ -67,6 +67,12 @@ fn project_manager_docks_controls_and_selects_both_lines_of_a_project() {
     app.click("0 papers", pane_start);
     app.press(KeyCode::Enter);
     app.wait("Astrophysics news | Papers");
+
+    app.terminal.backend_mut().resize(42, 20);
+    app.press(KeyCode::Esc);
+    let screen = app.screen();
+    assert!(screen.contains(" f  Show archived"), "{screen}");
+    assert!(screen.contains(" a  Actions"), "{screen}");
 }
 
 #[test]
