@@ -145,6 +145,7 @@ pub(super) struct Counts {
 pub(super) struct Presentation {
     pub counts: Counts,
     pub active: Destination,
+    pub browse_visible: bool,
     pub focused: bool,
     pub allow_hover: bool,
 }
@@ -451,11 +452,6 @@ impl Sidebar {
         )
         .with_clipped_records();
         let body = rows.body(content);
-        let browsing = matches!(
-            presentation.active,
-            Destination::Browse | Destination::Followed(_)
-        );
-
         let window = scroll.visible(&rows, Some(selected));
         for index in window.clone() {
             let entry = entries[index];
@@ -528,7 +524,7 @@ impl Sidebar {
                 .take(usize::from(bounds.height))
                 .collect::<Vec<_>>();
 
-            let style = if browsing && (selected || active) {
+            let style = if presentation.browse_visible && (selected || active) {
                 theme::title(selected).bg(theme::SELECTION)
             } else {
                 entry_style(selected, active, hovered)
@@ -549,7 +545,11 @@ impl Sidebar {
             let text_style = Style { bg: None, ..style };
             frame.render_widget(Paragraph::new(visible_lines).style(text_style), bounds);
             if selected || active {
-                let rail_focused = if browsing { selected } else { active };
+                let rail_focused = if presentation.browse_visible {
+                    selected
+                } else {
+                    active
+                };
                 draw_selection_rail(frame, bounds, marker_column, rail_focused);
             }
             if let Some((point, glyph)) = disclosure {
