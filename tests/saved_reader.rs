@@ -1776,7 +1776,7 @@ fn short_sidebar_expansion_leaves_room_for_the_first_subject() {
 }
 
 #[test]
-fn short_library_scrolls_complete_destination_pairs() {
+fn short_library_scrolls_complete_destinations_at_mixed_row_heights() {
     let profile = TestProfile::new();
     profile.star_subjects(&["astro-ph.GA"]);
     let mut workspace = saved_dashboard(&profile, &["Atlas"]);
@@ -1796,7 +1796,7 @@ fn short_library_scrolls_complete_destination_pairs() {
     press(&mut workspace, KeyCode::Char('j'));
     let browse = render_at(&workspace, screen.width, screen.height);
     assert!(
-        browse.contains("Browse arXiv") && browse.contains("Topics"),
+        browse.contains("Browse arXiv") && !browse.contains("Topics"),
         "{browse}"
     );
     press(&mut workspace, KeyCode::Enter);
