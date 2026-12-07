@@ -413,7 +413,12 @@ fn draw_paper(frame: &mut Frame, layout: &WorkspaceLayout, workspace: &Workspace
         );
     } else if workspace.project_screen() {
         workspace.dashboard.hide();
-        workspace.draw_project_screen(frame, inner);
+        let content = if workspace.destination == super::sidebar::Destination::ManageProjects {
+            inner.inner(theme::pane_inset(pane_content(area)))
+        } else {
+            inner
+        };
+        workspace.draw_project_screen(frame, content);
     } else {
         workspace.dashboard.draw(
             frame,

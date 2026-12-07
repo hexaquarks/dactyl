@@ -236,75 +236,57 @@ impl Workspace {
 
     pub(in crate::workspace) fn draw_project_screen(&self, frame: &mut Frame, area: Rect) {
         let focused = self.focus.get() == Focus::Content;
+        if self.destination == Destination::ManageProjects {
+            self.project_ui.draw_manager(frame, area, focused);
+            return;
+        }
+
         let title_style = theme::pane_title(focused).bold();
-        let (content, heading) = if self.destination == Destination::ManageProjects {
-            let inset = area.inner(theme::pane_inset(area));
-            (inset, inset)
-        } else {
-            paper_list_areas(area)
-        };
+        let (content, heading) = paper_list_areas(area);
         let body = below_header(content, if content.height >= 6 { 2 } else { 1 });
         let heading = Rect {
             height: heading.height.min(1),
             ..heading
         };
-        match self.destination {
-            Destination::ManageProjects => {
-                let title = if self.project_ui.show_archived {
-                    "Manage projects / Archived"
-                } else {
-                    "Manage projects"
-                };
-                let heading = Rect::new(
-                    heading.x.saturating_add(1),
-                    heading.y,
-                    heading.width.saturating_sub(1),
-                    heading.height,
-                );
-                let title = Line::styled(title, title_style);
-                frame.render_widget(self.destination.heading(title, heading.width), heading);
-                self.project_ui.draw_manager(frame, body, focused);
-            }
-            Destination::ProjectPapers(id) => {
-                let active = self
-                    .project_ui
-                    .projects()
-                    .get(id)
-                    .filter(|project| !project.is_archived());
-                let Some(project) = active else {
-                    frame.render_widget(
-                        Line::styled("Project is unavailable", theme::muted()),
-                        heading,
-                    );
-                    return;
-                };
+        let Destination::ProjectPapers(id) = self.destination else {
+            return;
+        };
 
-                let title =
-                    project_heading(project.name(), " | ", "Papers", heading.width, title_style);
-                frame.render_widget(title, heading);
-                if self.selected_project_paper().is_some() {
-                    let mut thumbnails = self.dashboard.thumbnails.borrow_mut();
-                    let previews = (!self.overlay_open()).then_some(&mut *thumbnails);
-                    self.project_papers.browser.draw(
-                        frame,
-                        body,
-                        &self.dashboard,
-                        focused,
-                        previews,
-                        &self.pdf_loading,
-                    );
-                } else {
-                    frame.render_widget(
-                        Line::styled("No papers in this project", theme::muted()),
-                        Rect {
-                            x: heading.x,
-                            width: heading.width,
-                            ..body
-                        },
-                    );
-                }
-            }
-            _ => {}
+        let active = self
+            .project_ui
+            .projects()
+            .get(id)
+            .filter(|project| !project.is_archived());
+        let Some(project) = active else {
+            frame.render_widget(
+                Line::styled("Project is unavailable", theme::muted()),
+                heading,
+            );
+            return;
+        };
+
+        let title = project_heading(project.name(), " | ", "Papers", heading.width, title_style);
+        frame.render_widget(title, heading);
+        if self.selected_project_paper().is_some() {
+            let mut thumbnails = self.dashboard.thumbnails.borrow_mut();
+            let previews = (!self.overlay_open()).then_some(&mut *thumbnails);
+            self.project_papers.browser.draw(
+                frame,
+                body,
+                &self.dashboard,
+                focused,
+                previews,
+                &self.pdf_loading,
+            );
+        } else {
+            frame.render_widget(
+                Line::styled("No papers in this project", theme::muted()),
+                Rect {
+                    x: heading.x,
+                    width: heading.width,
+                    ..body
+                },
+            );
         }
     }
 }

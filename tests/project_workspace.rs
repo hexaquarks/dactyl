@@ -32,6 +32,44 @@ const LONG_PROJECT_PREFIX: &str = concat!(
 const PROJECT_COHORTS: [&str; 2] = ["North cohort", "South cohort"];
 
 #[test]
+fn project_manager_docks_controls_and_selects_both_lines_of_a_project() {
+    let mut app = Fixture::with_projects(|store, id| {
+        for (name, papers) in [
+            ("Astrophysics news", Vec::new()),
+            ("Agent harness design", vec![id.clone()]),
+        ] {
+            store
+                .apply_project(ProjectCommand::Create {
+                    name: name.into(),
+                    papers,
+                })
+                .unwrap();
+        }
+    });
+    app.wait("Agent harness design");
+    app.click("Manage projects", 0);
+
+    let screen = app.screen();
+    let pane_start = PROJECT_SIDEBAR_WIDTH as u16;
+    let (heading, _) = click_position(&screen, "Manage projects", pane_start);
+    let (create, _) = click_position(&screen, "New project", pane_start);
+    let (first, _) = click_position(&screen, "Agent harness design", pane_start);
+    let (second, _) = click_position(&screen, "Astrophysics news", pane_start);
+    let (footer, _) = click_position(&screen, "Show archived", pane_start);
+
+    assert_eq!(create, heading, "{screen}");
+    assert_eq!(second, first + 2, "{screen}");
+    assert!((HEIGHT - 4..HEIGHT - 1).contains(&footer), "{screen}");
+    for row in [first, first + 1] {
+        assert!(screen.lines().nth(usize::from(row)).unwrap().contains("▌"));
+    }
+
+    app.click("0 papers", pane_start);
+    app.press(KeyCode::Enter);
+    app.wait("Astrophysics news | Papers");
+}
+
+#[test]
 fn project_papers_align_with_saved_papers_at_wide_and_compact_sizes() {
     let mut app = Fixture::with_projects(|store, id| {
         store

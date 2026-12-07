@@ -223,6 +223,11 @@ pub(super) fn place(workspace: &Workspace, layout: &mut WorkspaceLayout) {
         return;
     }
 
+    if workspace.project_screen() && workspace.destination == Destination::ManageProjects {
+        place_project_manager(workspace, layout);
+        return;
+    }
+
     if workspace.browse.is_some() {
         let framed = super::browse_has_frame(layout.paper);
         let content = if framed {
@@ -313,6 +318,45 @@ pub(super) fn place(workspace: &Workspace, layout: &mut WorkspaceLayout) {
     }
 
     let draw_rule = paper_list && content.height >= MIN_ROWS_WITH_RULE;
+    footer.place(pane, content, draw_rule);
+    layout.footer = footer;
+}
+
+fn place_project_manager(workspace: &Workspace, layout: &mut WorkspaceLayout) {
+    const MIN_MANAGER_BODY_ROWS: u16 = 3;
+
+    let pane = layout.paper;
+    let content = pane_content(pane);
+    let content = content.inner(theme::pane_inset(content));
+    if content.width == 0 || content.height <= MIN_MANAGER_BODY_ROWS {
+        return;
+    }
+
+    let available = usize::from(content.height - MIN_MANAGER_BODY_ROWS);
+    let manager = &workspace.project_ui;
+    let error = manager.manager_error();
+    let feedback = manager.feedback();
+    let has_message = error.is_some() || feedback.is_some();
+
+    // Keep a row available for the action result, even when shortcuts wrap.
+    let max_rows = available.min(PAPER_LIST_FOOTER_ROWS + usize::from(has_message));
+    let message_row = has_message && max_rows > 1;
+    let mut footer = PaneFooter::new(content.width, max_rows - usize::from(message_row));
+    for (key, label, command) in manager.manager_shortcuts() {
+        footer.shortcut(StatusCommand::Key(command), key, label);
+    }
+
+    if message_row {
+        footer.max_rows = max_rows;
+        footer.new_row();
+    }
+    if let Some(error) = error {
+        footer.notice(error, true);
+    } else if let Some(feedback) = feedback {
+        footer.notice(feedback, false);
+    }
+
+    let draw_rule = content.height >= MIN_ROWS_WITH_RULE;
     footer.place(pane, content, draw_rule);
     layout.footer = footer;
 }
