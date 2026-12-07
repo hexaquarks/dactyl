@@ -11,17 +11,16 @@ use crate::{
     projects::Project,
     theme,
     workspace::{
-        library::row,
+        library::{paper_list_body, paper_list_heading, row},
         sidebar::{Destination, paper_count},
         text::truncate,
-        view::below_header,
     },
 };
 
-use super::ProjectUi;
+use super::{ProjectUi, list::RowLayout};
 
 const CONTROL_GAP: u16 = 2;
-const PROJECT_ROW_HEIGHT: u16 = 2;
+const PROJECT_ROWS: RowLayout = RowLayout { height: 2, gap: 1 };
 
 impl ProjectUi {
     pub(super) fn manager_header_key(&self, mouse: MouseEvent) -> Option<KeyEvent> {
@@ -72,7 +71,8 @@ impl ProjectUi {
 
     pub(super) fn draw_manager(&self, frame: &mut Frame, area: Rect, focused: bool) {
         let rows = self.manager_projects();
-        let body = self.draw_manager_header(frame, area, focused, rows.len());
+        let header = paper_list_heading(area);
+        let body = self.draw_manager_header(frame, header, focused, rows.len());
         if rows.is_empty() {
             let empty = match (self.loaded, self.show_archived) {
                 (false, _) if self.load_error.is_some() => "Could not load projects",
@@ -87,7 +87,7 @@ impl ProjectUi {
             frame,
             body,
             &rows,
-            PROJECT_ROW_HEIGHT,
+            PROJECT_ROWS,
             focused,
             |frame, area, (_, project), selected| {
                 draw_project_row(frame, area, project, selected);
@@ -111,12 +111,7 @@ impl ProjectUi {
         let title = "Manage projects";
         let archived_title = "Manage projects / Archived";
         let prefix_width = Destination::ManageProjects.heading_prefix().width();
-        let mut heading = Rect {
-            x: area.x + 1,
-            width: area.width.saturating_sub(1),
-            height: 1,
-            ..area
-        };
+        let mut heading = Rect { height: 1, ..area };
 
         let mut heading_rows = 1;
         if self.loaded {
@@ -156,8 +151,7 @@ impl ProjectUi {
         }
         frame.render_widget(title, heading);
 
-        let gap = u16::from(area.height >= heading_rows + 4);
-        below_header(area, heading_rows + gap)
+        paper_list_body(area, heading_rows)
     }
 
     pub(in crate::workspace) fn draw_dialog(&self, frame: &mut Frame, saved: &SavedPapers) {

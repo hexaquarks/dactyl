@@ -413,22 +413,22 @@ fn draw_paper(frame: &mut Frame, layout: &WorkspaceLayout, workspace: &Workspace
         );
     } else if workspace.project_screen() {
         workspace.dashboard.hide();
-        let content = if workspace.destination == super::sidebar::Destination::ManageProjects {
-            inner.inner(theme::pane_inset(pane_content(area)))
-        } else {
-            inner
-        };
-        workspace.draw_project_screen(frame, content);
+        workspace.draw_project_screen(frame, paper_list_content(area, inner));
     } else {
         workspace.dashboard.draw(
             frame,
-            inner,
+            paper_list_content(area, inner),
             focused,
             !workspace.overlay_open(),
             layout.footer.saved_warning,
             &workspace.pdf_loading,
         );
     }
+}
+
+fn paper_list_content(pane: Rect, available: Rect) -> Rect {
+    // A route's footer must not move the heading when controls wrap or status appears.
+    below_header(available, theme::pane_inset(pane_content(pane)).vertical)
 }
 
 fn draw_right_pane(frame: &mut Frame, layout: &WorkspaceLayout, workspace: &Workspace) {

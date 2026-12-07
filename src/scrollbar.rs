@@ -134,7 +134,7 @@ impl ListRows {
             return self.end_from(index).max(index + 1).min(last);
         }
 
-        let top = self.starts[index].saturating_sub(self.height);
+        let top = self.starts[index].saturating_sub(self.height + self.trailing_gap);
         let first = self.starts.partition_point(|&row| row < top);
         first.min(index.saturating_sub(1))
     }
@@ -637,6 +637,14 @@ mod tests {
         let two_cards = ListRows::with_trailing_gap([7; 5], 13, 1);
         assert_eq!(two_cards.window(0, Some(0)), 0..2);
         assert_eq!(two_cards.window(0, Some(4)), 3..5);
+    }
+
+    #[test]
+    fn paging_counts_the_same_inter_record_gap_in_both_directions() {
+        let rows = ListRows::with_trailing_gap([3; 6], 5, 1);
+
+        assert_eq!(rows.page_from(0, true), 2);
+        assert_eq!(rows.page_from(2, false), 0);
     }
 
     #[test]

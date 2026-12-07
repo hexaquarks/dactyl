@@ -13,7 +13,7 @@ use crate::{
     theme,
     workspace::{
         Focus, Workspace,
-        library::{browser::Browser, paper_list_areas},
+        library::{browser::Browser, paper_list_heading},
         library_worker::ProjectReply,
         navigation::ReaderOrigin,
         sidebar::{Destination, project_heading},
@@ -242,8 +242,8 @@ impl Workspace {
         }
 
         let title_style = theme::pane_title(focused).bold();
-        let (content, heading) = paper_list_areas(area);
-        let body = below_header(content, if content.height >= 6 { 2 } else { 1 });
+        let heading = paper_list_heading(area);
+        let body = below_header(area, if area.height >= 6 { 2 } else { 1 });
         let heading = Rect {
             height: heading.height.min(1),
             ..heading

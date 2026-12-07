@@ -14,6 +14,11 @@ use crate::{
     workspace::input::{is_list_navigation, move_list_selection},
 };
 
+pub(super) struct RowLayout {
+    pub(super) height: u16,
+    pub(super) gap: u16,
+}
+
 pub(super) struct Cursor<K> {
     selected: Option<K>,
     index: usize,
@@ -113,7 +118,7 @@ impl<K: Clone + Eq> Cursor<K> {
             frame,
             area,
             rows,
-            1,
+            RowLayout { height: 1, gap: 0 },
             focused,
             |frame, row, (_, label), selected| {
                 let line = row_line(label, selected, focused);
@@ -128,7 +133,7 @@ impl<K: Clone + Eq> Cursor<K> {
         frame: &mut Frame,
         area: Rect,
         rows: &[(K, T)],
-        row_height: u16,
+        layout: RowLayout,
         focused: bool,
         mut draw_row: impl FnMut(&mut Frame, Rect, &(K, T), bool),
     ) {
@@ -141,10 +146,12 @@ impl<K: Clone + Eq> Cursor<K> {
             return;
         }
 
-        let row_height = row_height.min(area.height);
-        let heights = ListRows::new(
-            std::iter::repeat_n(usize::from(row_height), rows.len()),
+        let row_height = layout.height.min(area.height);
+        let stride = row_height + layout.gap;
+        let heights = ListRows::with_trailing_gap(
+            std::iter::repeat_n(usize::from(stride), rows.len()),
             area.height,
+            usize::from(layout.gap),
         );
         let selected = self.selected(rows);
         let window = scroll.visible(&heights, Some(self.index_of(rows)));
@@ -152,7 +159,7 @@ impl<K: Clone + Eq> Cursor<K> {
 
         for (offset, index) in window.clone().enumerate() {
             let record = &rows[index];
-            let y = body.y + offset as u16 * row_height;
+            let y = body.y + offset as u16 * stride;
             let row = Rect::new(body.x, y, body.width, row_height);
             draw_row(frame, row, record, Some(&record.0) == selected);
             hits.push((row, record.0.clone()));
