@@ -1719,7 +1719,7 @@ fn sidebar_group_headings_and_gaps_do_not_activate_destinations() {
 
         assert_eq!(saved.y, library.y + 2);
         assert_eq!(browse.y, discover.y + 2);
-        assert_eq!(inbox.y, browse.y + 1);
+        assert_eq!(inbox.y, browse.y + 2);
         assert!(discover.y > saved.y + 1);
         let menu = render_at(&workspace, width, height);
         assert!(!menu.contains("Following"), "{menu}");
@@ -1729,7 +1729,11 @@ fn sidebar_group_headings_and_gaps_do_not_activate_destinations() {
             assert_eq!(render_at(&workspace, width, height), menu);
         }
 
-        click(&mut workspace, screen, browse);
+        click(
+            &mut workspace,
+            screen,
+            Position::new(browse.x, browse.y + 1),
+        );
         assert!(render_at(&workspace, width, height).contains("Computer Science"));
     }
 }

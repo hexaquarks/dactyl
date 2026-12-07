@@ -37,7 +37,7 @@ const GROUP_HEADING_ROWS: u16 = 2;
 const GROUP_GAP: u16 = 1;
 const BRAND_ROWS: u16 = 2;
 const TITLE_ROWS: u16 = 1;
-const ROWS_WITH_SUBTITLE: u16 = 2;
+const STANDARD_ENTRY_ROWS: u16 = 2;
 const ROOTS: [Entry; 4] = [
     Entry::Leaf(Destination::Saved),
     Entry::Leaf(Destination::ReadingQueue),
@@ -608,12 +608,11 @@ impl Entry {
     fn height(self) -> u16 {
         match self {
             Self::Leaf(
-                Destination::Browse
-                | Destination::ProjectPapers(_)
+                Destination::ProjectPapers(_)
                 | Destination::ProjectQuestions(_)
                 | Destination::ProjectNotebook(_),
             ) => TITLE_ROWS,
-            _ => ROWS_WITH_SUBTITLE,
+            _ => STANDARD_ENTRY_ROWS,
         }
     }
 
@@ -971,6 +970,43 @@ mod tests {
     const FAVORITES: &[&str] = &["astro-ph.IM", "cs.CL"];
 
     #[test]
+    fn browse_uses_two_rows_as_one_item() {
+        let mut sidebar = Sidebar::default();
+        draw(&sidebar, 24, 28, &[]);
+
+        let entry = Entry::Leaf(Destination::Browse);
+        let browse = bounds(&sidebar, entry);
+        assert_eq!(browse.height, 2);
+
+        let title = Position::new(browse.right() - 1, browse.y);
+        let blank = Position::new(title.x, title.y + 1);
+        assert!(sidebar.hover(Some(blank)));
+        assert!(!sidebar.hover(Some(title)));
+
+        let hovered = draw(&sidebar, 24, 28, &[]);
+        assert_eq!(hovered[title].bg, theme::DIVIDER);
+        assert_eq!(hovered[blank].bg, theme::DIVIDER);
+        for x in browse.x..browse.right() {
+            assert_eq!(hovered[(x, blank.y)].symbol(), " ");
+        }
+
+        assert!(matches!(
+            sidebar.click(blank, &[]),
+            Some(Action::Navigate(Destination::Browse))
+        ));
+        let selected = draw(&sidebar, 24, 28, &[]);
+        assert_eq!(selected[title].bg, theme::ELEVATED);
+        assert_eq!(selected[blank].bg, theme::ELEVATED);
+        assert_eq!(bounds(&sidebar, entry), browse);
+
+        sidebar.handle_key(KeyCode::Down, &[]);
+        assert!(matches!(
+            sidebar.handle_key(KeyCode::Enter, &[]),
+            Some(Action::Navigate(Destination::Inbox))
+        ));
+    }
+
+    #[test]
     fn compact_destinations_use_one_row_and_manage_projects_counts_visible_projects() {
         let mut projects = Projects::default();
         let project = projects.create("Observational data").unwrap();
@@ -991,7 +1027,6 @@ mod tests {
         assert_eq!(manage.height, 2);
 
         for destination in [
-            Destination::Browse,
             Destination::ProjectPapers(project),
             Destination::ProjectQuestions(project),
             Destination::ProjectNotebook(project),
