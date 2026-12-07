@@ -1410,10 +1410,10 @@ fn wide_browse_fills_the_content_area_beside_the_sidebar() {
 
     let buffer = terminal.backend().buffer();
     let sidebar = find_label(buffer, "Saved papers");
-    let browse = find_label(buffer, "Browse arXiv");
-    let subjects = find_heading(buffer, "Subjects", "");
+    let browse = find_heading(buffer, "Browse arXiv", &["", "⚲"]);
+    let subjects = find_heading(buffer, "Subjects", &[""]);
     let papers = find_label(buffer, "Papers  1 of 2");
-    let preview = find_heading(buffer, "Preview", "");
+    let preview = find_heading(buffer, "Preview", &[""]);
     let pdf_page = find_label(buffer, "PDF page 1");
 
     assert!(sidebar.x < subjects.x);
@@ -2313,9 +2313,9 @@ fn find_label(buffer: &Buffer, label: &str) -> Position {
     panic!("Missing hit target {label:?}\n{buffer:?}");
 }
 
-fn find_heading(buffer: &Buffer, label: &str, glyph: &str) -> Position {
+fn find_heading(buffer: &Buffer, label: &str, glyphs: &[&str]) -> Position {
     let label = find_label(buffer, label);
-    if label.x >= 2 && buffer[(label.x - 2, label.y)].symbol() == glyph {
+    if label.x >= 2 && glyphs.contains(&buffer[(label.x - 2, label.y)].symbol()) {
         return Position::new(label.x - 2, label.y);
     }
 
@@ -2823,7 +2823,7 @@ fn favorites_inset_keeps_wrapped_subjects_and_star_clicks_aligned() {
         press(&mut workspace, KeyCode::Char('v'));
         let name = find_label_after_draw(&workspace, &mut terminal, "Artificial");
         let buffer = terminal.backend().buffer();
-        let left = find_heading(buffer, "Subjects", "").x;
+        let left = find_heading(buffer, "Subjects", &[""]).x;
         let star = Position::new(name.x - 3, name.y);
         let continuation = find_label(buffer, "Intelligence");
 

@@ -16,7 +16,8 @@ use crate::{
     taxonomy::Kind,
     theme,
     workspace::{
-        pdf_loading::{PdfLoading, Surface},
+        Workspace,
+        pdf_loading::Surface,
         terminal_icons::ghostty_icons_available,
         text::{truncate, wrapped_excerpt},
         view::{below_header, draw_empty_state},
@@ -105,12 +106,14 @@ const MIN_COMPACT_FINDINGS_ROWS_WITH_FILTERS: u16 = 15;
 pub(in crate::workspace) fn draw(
     frame: &mut Frame,
     area: Rect,
-    discovery: &Discovery,
+    workspace: &Workspace,
     framed: bool,
-    focused: bool,
-    thumbnail_visible: bool,
-    loading: &PdfLoading,
 ) {
+    let discovery = &workspace.discovery;
+    let focused = workspace.discovery_has_focus();
+    let thumbnail_visible = !workspace.overlay_open();
+    let loading = &workspace.pdf_loading;
+
     let pane = discovery.visible_pane();
     let layout = FormLayout::new(area, pane, framed);
     let [categories, papers] = layout.content_areas(pane);
@@ -138,7 +141,7 @@ pub(in crate::workspace) fn draw(
     }
     let help = help_line(discovery, layout.help_width(), split);
     let toggle = layout.toggle_area(!split && discovery.input.is_none() && back.is_none(), pane);
-    layout.draw(frame, toggle, pane, help);
+    layout.draw(frame, toggle, pane, help, workspace.destination);
 
     let mut hits = discovery.hits.borrow_mut();
     hits.reset(frame.area(), buttons);

@@ -15,7 +15,7 @@ use crate::{
     project_questions::{ProjectQuestion, QuestionState},
     scrollbar::{ListRows, ListScroll, Scroll, clamp_selection},
     theme,
-    workspace::text,
+    workspace::{sidebar::project_heading, text},
 };
 
 use super::{
@@ -415,12 +415,15 @@ impl<K: Copy + Eq> Panel<K> {
         } else {
             "Open questions"
         };
-        label(
-            frame,
-            take_row(&mut content),
-            format!("{} / {title}", project.name),
+        let heading = take_row(&mut content);
+        let title = project_heading(
+            project.name,
+            " / ",
+            title,
+            heading.width,
             theme::pane_title(focused).bold(),
         );
+        frame.render_widget(title, heading);
 
         if content.height >= 4 {
             take_row(&mut content);

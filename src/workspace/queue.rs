@@ -26,6 +26,7 @@ use super::{
     library::{Dashboard, row},
     queue_worker::{QueueDetails, QueueJob, QueuePdfStatus, QueueReply},
     research::{MoveDirection, QueueOutcome, QueueUndo, ReadingQueue},
+    sidebar::Destination,
     text::truncate,
     view::below_header,
 };
@@ -400,7 +401,8 @@ impl QueueView {
             return;
         }
 
-        frame.render_widget(Line::styled(TITLE, theme::pane_title(focused).bold()), area);
+        let title = Line::styled(TITLE, theme::pane_title(focused).bold());
+        frame.render_widget(Destination::ReadingQueue.heading(title, area.width), area);
         let heading_rows = if area.height > HEADING_ROWS {
             HEADING_ROWS
         } else {
