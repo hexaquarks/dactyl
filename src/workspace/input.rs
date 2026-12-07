@@ -688,7 +688,10 @@ impl Workspace {
             }
             Some(view::StatusCommand::RetryNoteMembership) => self.retry_browse_note_membership(),
             Some(view::StatusCommand::Prefix(command)) => {
-                self.handle_prefix_action(command, screen)
+                if command == 'a' && self.on_reading_queue() {
+                    self.focus_pane(Focus::Content);
+                }
+                self.handle_prefix_action(command, screen);
             }
             Some(view::StatusCommand::AttachEvidence) => {
                 self.begin_evidence_attachment();
@@ -696,6 +699,11 @@ impl Workspace {
             Some(view::StatusCommand::CancelEvidence) => self.finish_evidence_page_choice(),
             Some(view::StatusCommand::Key(key)) if self.browse.is_some() => {
                 self.handle_browse_key(KeyEvent::from(key));
+            }
+            Some(view::StatusCommand::Key(key)) if self.on_reading_queue() => {
+                self.focus_pane(Focus::Content);
+                let action = self.dashboard.queue.key(key);
+                self.apply_queue_action(action);
             }
             Some(view::StatusCommand::Key(key)) if self.project_screen() => {
                 self.focus_pane(Focus::Content);
@@ -717,8 +725,7 @@ impl Workspace {
             Focus::Content => {
                 let Some(reader) = &self.reader else {
                     if self.on_reading_queue() {
-                        let action = self.dashboard.queue.click(point);
-                        self.apply_queue_action(action);
+                        self.dashboard.queue.click(point);
                     } else {
                         let action = self.dashboard.click(point);
                         self.apply_library_action(action);

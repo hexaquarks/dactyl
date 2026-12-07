@@ -394,7 +394,7 @@ fn draw_paper(frame: &mut Frame, layout: &WorkspaceLayout, workspace: &Workspace
         workspace
             .dashboard
             .queue
-            .draw(frame, inset, &workspace.dashboard, focused);
+            .draw(frame, inset, workspace, focused);
     } else if workspace.inbox_screen() {
         workspace.dashboard.hide();
         let actions_available = workspace

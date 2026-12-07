@@ -8,43 +8,38 @@ use ratatui::{
     Frame,
     layout::{Position, Rect},
     text::Line,
-    widgets::Paragraph,
 };
 use time::OffsetDateTime;
 
 use crate::{
-    library::{SaveOutcome, SavedPaper, SavedPapers},
-    math::render_prose,
+    library::{SaveOutcome, SavedPapers},
     paper::{Paper, PaperId},
-    scrollbar::{ListRows, ListScroll, Scroll, clamp_selection},
+    scrollbar::{ListScroll, Scroll, clamp_selection},
     theme,
 };
 
 use super::{
     Focus, Workspace,
     input::{is_list_navigation, move_list_selection},
-    library::{Dashboard, row},
-    queue_worker::{QueueDetails, QueueJob, QueuePdfStatus, QueueReply},
+    queue_worker::{QueueDetails, QueueJob, QueueReply},
     research::{MoveDirection, QueueOutcome, QueueUndo, ReadingQueue},
     sidebar::Destination,
-    text::truncate,
     view::below_header,
 };
+
+mod rows;
 
 pub(super) const TITLE: &str = "Reading queue";
 pub(super) const IN_READING_QUEUE: &str = "In reading queue";
 
 const HEADING_ROWS: u16 = 2;
-const ROW_TEXT_MIN_WIDTH: u16 = 43;
-const DETAILS_MIN_ROWS: u16 = 7;
-const COMPACT_MIN_ROWS: u16 = 4;
-const CONTROL_GAP: usize = 2;
 
 #[derive(Default)]
 pub(super) struct QueueView {
     queue: ReadingQueue,
     details: HashMap<PaperId, QueueDetails>,
     paper_ids: Vec<PaperId>,
+    reading_count: usize,
     selected: usize,
     undo: Option<(QueueUndo, PaperId)>,
     restore_selection: Option<PaperId>,
@@ -63,7 +58,6 @@ pub(super) struct QueueView {
 #[derive(Default)]
 struct Geometry {
     hits: Vec<(Rect, usize)>,
-    controls: Vec<(Rect, KeyCode)>,
     scroll: ListScroll,
 }
 
@@ -116,15 +110,26 @@ impl QueueView {
             .restore_selection
             .take()
             .or_else(|| self.selected_id().cloned());
+
+        let is_saved = |id: &&PaperId| saved.position(id).is_some();
         self.paper_ids = self
             .queue
             .reading()
             .iter()
             .map(|paper| &paper.id)
-            .chain(self.queue.up_next().iter().map(|paper| &paper.id))
-            .filter(|id| saved.position(id).is_some())
+            .filter(is_saved)
             .cloned()
             .collect();
+        self.reading_count = self.paper_ids.len();
+        self.paper_ids.extend(
+            self.queue
+                .up_next()
+                .iter()
+                .map(|paper| &paper.id)
+                .filter(is_saved)
+                .cloned(),
+        );
+
         let retained = previous
             .as_ref()
             .and_then(|id| self.paper_ids.iter().position(|entry| entry == id));
@@ -334,11 +339,7 @@ impl QueueView {
         }
 
         let Some(id) = self.selected_id() else {
-            return (key == KeyCode::Enter
-                && !self.loading
-                && self.retry.is_none()
-                && self.open_retries.is_empty())
-            .then_some(Action::Saved);
+            return (key == KeyCode::Enter && self.can_browse_saved()).then_some(Action::Saved);
         };
         let command = match key {
             KeyCode::Enter => return Some(Action::Open(id.clone())),
@@ -362,21 +363,24 @@ impl QueueView {
         self.geometry.get_mut().scroll.cancel_drag();
     }
 
-    pub(super) fn click(&mut self, point: Position) -> Option<Action> {
+    pub(super) fn click(&mut self, point: Position) {
         let geometry = self.geometry.get_mut();
-        if let Some((_, key)) = geometry
-            .controls
-            .iter()
-            .find(|(area, _)| area.contains(point))
-            .copied()
-        {
-            return self.key(key);
-        }
         if let Some((_, index)) = geometry.hits.iter().find(|(area, _)| area.contains(point)) {
             self.selected = *index;
             geometry.scroll.reveal_selection();
         }
-        None
+    }
+
+    pub(super) fn has_retry(&self) -> bool {
+        self.retry.is_some() || !self.open_retries.is_empty()
+    }
+
+    pub(super) fn has_undo(&self) -> bool {
+        self.undo.is_some()
+    }
+
+    pub(super) fn can_browse_saved(&self) -> bool {
+        self.paper_ids.is_empty() && !self.loading && !self.has_retry()
     }
 
     pub(super) fn scroll(&mut self, mouse: MouseEvent) -> bool {
@@ -392,10 +396,9 @@ impl QueueView {
         true
     }
 
-    pub(super) fn draw(&self, frame: &mut Frame, area: Rect, dashboard: &Dashboard, focused: bool) {
+    pub(super) fn draw(&self, frame: &mut Frame, area: Rect, workspace: &Workspace, focused: bool) {
         let mut geometry = self.geometry.borrow_mut();
         geometry.hits.clear();
-        geometry.controls.clear();
         if area.is_empty() {
             geometry.clear();
             return;
@@ -409,14 +412,25 @@ impl QueueView {
             1
         };
         let content = below_header(area, heading_rows);
-        let notice = self.notice.as_deref().or_else(|| {
-            (!self.open_retries.is_empty()).then_some("Could not record successful open")
-        });
-        let (list, notice_area, footer) = footer_areas(content, notice);
-        if let Some(message) = notice {
+        let notice = self
+            .notice
+            .as_deref()
+            .or_else(|| {
+                (!self.open_retries.is_empty()).then_some("Could not record successful open")
+            })
+            .or_else(|| workspace.project_ui.feedback());
+        let notice_rows = u16::from(notice.is_some() && content.height >= 2);
+        let list = Rect {
+            height: content.height.saturating_sub(notice_rows),
+            ..content
+        };
+        if let Some(message) = notice
+            && notice_rows > 0
+        {
+            let notice_area = Rect::new(content.x, list.bottom(), content.width, notice_rows);
             frame.render_widget(Line::styled(message, theme::muted()), notice_area);
         }
-        self.draw_controls(frame, footer, &mut geometry);
+
         if self.paper_ids.is_empty() {
             geometry.scroll.clear_geometry();
             let message = if self.loading {
@@ -430,150 +444,7 @@ impl QueueView {
             return;
         }
 
-        self.draw_rows(frame, list, dashboard, focused, &mut geometry);
-    }
-
-    fn draw_controls(&self, frame: &mut Frame, footer: Rect, geometry: &mut Geometry) {
-        let mut controls = Vec::new();
-        if self.retry.is_some() || !self.open_retries.is_empty() {
-            controls.push((KeyCode::Char('r'), "r", "Retry"));
-        }
-        if self.undo.is_some() {
-            controls.push((KeyCode::Char('u'), "u", "Undo"));
-        }
-        if self.paper_ids.is_empty() {
-            if !self.loading && self.retry.is_none() && self.open_retries.is_empty() {
-                controls.push((KeyCode::Enter, "Enter", "Browse saved papers"));
-            }
-        } else {
-            controls.extend([
-                (KeyCode::Enter, "Enter", "Open"),
-                (KeyCode::Char('F'), "F", "Finish"),
-                (KeyCode::Delete, "Del", "Remove"),
-            ]);
-        }
-
-        let mut x = footer.x;
-        for (code, key, label) in controls.into_iter().take(4) {
-            let hint = theme::shortcuts(&[(key, label)]);
-            let width = hint.width() as u16;
-            if x.saturating_add(width) > footer.right() || footer.is_empty() {
-                break;
-            }
-
-            let area = Rect::new(x, footer.y, width, 1);
-            frame.render_widget(hint, area);
-            geometry.controls.push((area, code));
-            x += width + CONTROL_GAP as u16;
-        }
-    }
-
-    fn draw_rows(
-        &self,
-        frame: &mut Frame,
-        area: Rect,
-        dashboard: &Dashboard,
-        focused: bool,
-        geometry: &mut Geometry,
-    ) {
-        if area.is_empty() {
-            geometry.scroll.clear_geometry();
-            return;
-        }
-
-        let row_height = if area.height >= DETAILS_MIN_ROWS && area.width >= ROW_TEXT_MIN_WIDTH {
-            3
-        } else if area.height >= COMPACT_MIN_ROWS {
-            2
-        } else {
-            1
-        };
-        let heading_height = if area.height >= row_height + HEADING_ROWS {
-            HEADING_ROWS
-        } else {
-            0
-        };
-        let group = |index| {
-            let id = &self.paper_ids[index];
-            self.queue.reading().iter().any(|entry| entry.id == *id)
-        };
-        let starts_group = |index| index == 0 || group(index) != group(index - 1);
-        let row_lines = |index| {
-            row_height
-                + if starts_group(index) {
-                    heading_height
-                } else {
-                    0
-                }
-        };
-        let heights = ListRows::new(
-            (0..self.paper_ids.len()).map(|index| usize::from(row_lines(index))),
-            area.height,
-        )
-        .with_clipped_records();
-        let body = heights.body(area);
-        let window = geometry.scroll.visible(&heights, Some(self.selected));
-
-        for index in window.clone() {
-            let (area, visible) = geometry
-                .scroll
-                .clip_record(&heights, body, window.start, index);
-            let heading_rows = if starts_group(index) {
-                usize::from(heading_height)
-            } else {
-                0
-            };
-            if heading_rows > 0 && visible.start == 0 {
-                let label = if group(index) {
-                    "Continue reading"
-                } else {
-                    "Up next"
-                };
-                let heading = Rect { height: 1, ..area };
-                frame.render_widget(
-                    Line::styled(label, theme::pane_title(focused).bold()),
-                    heading,
-                );
-            }
-            if visible.end <= heading_rows {
-                continue;
-            }
-
-            let id = &self.paper_ids[index];
-            let Some(paper) = dashboard
-                .saved()
-                .entries()
-                .iter()
-                .find(|entry| entry.paper.id == *id)
-            else {
-                continue;
-            };
-
-            let selected = index == self.selected;
-            let first = visible.start.max(heading_rows);
-            let row = Rect::new(
-                area.x,
-                area.y + (first - visible.start) as u16,
-                area.width,
-                (visible.end - first) as u16,
-            );
-            let visible_lines = (first - heading_rows) as u16..(visible.end - heading_rows) as u16;
-            let details = self.details.get(id);
-            let page = dashboard.position(id).page;
-            draw_row(
-                frame,
-                row::Slice::new(row, row_height, visible_lines),
-                paper,
-                page,
-                details,
-                row::Focus { selected, focused },
-            );
-            geometry.hits.push((row, index));
-        }
-
-        geometry
-            .scroll
-            .draw(frame, area, heights, window.start, focused);
+        self.draw_rows(frame, list, workspace, focused, &mut geometry);
     }
 }
 
@@ -592,72 +463,9 @@ fn add_feedback(reply: &QueueReply) -> &'static str {
 impl Geometry {
     fn clear(&mut self) {
         self.hits.clear();
-        self.controls.clear();
         self.scroll.cancel_drag();
         self.scroll.clear_geometry();
     }
-}
-
-fn footer_areas(content: Rect, notice: Option<&str>) -> (Rect, Rect, Rect) {
-    let footer_rows = u16::from(content.height >= 2);
-    let footer = Rect::new(
-        content.x,
-        content.bottom() - footer_rows,
-        content.width,
-        footer_rows,
-    );
-    let notice_rows = u16::from(notice.is_some() && content.height >= 3);
-    let list = Rect {
-        height: content.height.saturating_sub(footer.height + notice_rows),
-        ..content
-    };
-    let notice = Rect::new(content.x, list.bottom(), content.width, notice_rows);
-    (list, notice, footer)
-}
-
-fn draw_row(
-    frame: &mut Frame,
-    slice: row::Slice,
-    record: &SavedPaper,
-    page: usize,
-    details: Option<&QueueDetails>,
-    focus: row::Focus,
-) {
-    let (content, title_style) = row::prepare(frame, slice.area, focus);
-    let title = render_prose(&record.paper.title);
-    let availability = match details.map(|details| details.pdf_status) {
-        Some(QueuePdfStatus::Ready) => "PDF on disk",
-        Some(QueuePdfStatus::Missing) => "PDF downloads on open",
-        Some(QueuePdfStatus::Unavailable) | None => "Cached PDF unavailable",
-    };
-
-    let position = format!("Page {page}  {}", record.paper.id);
-    let title = if slice.height == 1 {
-        format!("{position}  {title}")
-    } else {
-        title.into_owned()
-    };
-    let mut lines = vec![Line::styled(
-        truncate(&title, usize::from(content.width)),
-        title_style,
-    )];
-    if slice.height > 1 {
-        let metadata = format!("{position}  {availability}");
-        lines.push(Line::styled(metadata, theme::muted()));
-    }
-    if slice.height > 2
-        && let Some(note) = details.and_then(|details| details.latest_note.as_deref())
-    {
-        let excerpt = truncate(note, usize::from(content.width));
-        lines.push(Line::styled(excerpt, theme::muted()));
-    }
-
-    let lines = lines
-        .into_iter()
-        .skip(usize::from(slice.lines.start))
-        .take(slice.lines.len())
-        .collect::<Vec<_>>();
-    frame.render_widget(Paragraph::new(lines), content);
 }
 
 impl Workspace {
