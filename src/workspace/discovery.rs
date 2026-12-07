@@ -427,7 +427,6 @@ impl Discovery {
                 None
             }
             Target::Date => self.handle_picker_key(KeyCode::Char('d')),
-            Target::Global => self.handle_picker_key(KeyCode::Char('g')),
             Target::ClearQuery => self.handle_picker_key(KeyCode::Char('x')),
             Target::CategoryList(list) => {
                 self.show_category_list(list);
@@ -455,6 +454,16 @@ impl Discovery {
         };
 
         (true, action)
+    }
+
+    fn subject_for_follow_shortcut(&self) -> Option<usize> {
+        if self.pane != Pane::Categories {
+            return None;
+        }
+
+        self.tree
+            .cursor
+            .filter(|&index| self.tree.node(index).kind == Kind::Subject)
     }
 
     fn cycle_feed(&mut self) {
@@ -513,12 +522,13 @@ impl Discovery {
             KeyCode::Char('/') => self.begin_input(Pane::Papers),
             KeyCode::Char('f') => self.begin_input(Pane::Categories),
             KeyCode::Char('v') => self.show_category_list(self.tree.list.other()),
-            KeyCode::Char('s') if self.pane == Pane::Categories => {
-                if let Some(index) = self.tree.cursor {
+            KeyCode::Char('s') => {
+                if let Some(index) = self.subject_for_follow_shortcut() {
                     self.tree.toggle_favorite(index);
+                } else {
+                    self.cycle_feed();
                 }
             }
-            KeyCode::Char('s') => self.cycle_feed(),
             KeyCode::Char('d') => {
                 self.publication_window = self.publication_window.next();
                 self.pane = Pane::Papers;

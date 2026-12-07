@@ -17,7 +17,7 @@ use crate::{
     theme,
     workspace::{
         Workspace,
-        pdf_loading::Surface,
+        pdf_loading::{PdfLoading, Surface},
         terminal_icons::ghostty_icons_available,
         text::{truncate, wrapped_excerpt},
         view::{below_header, draw_empty_state},
@@ -35,9 +35,11 @@ use super::{
 const TREE_INDENT: usize = 2;
 const FAVORITE_ROW_INSET: usize = 1;
 const STAR_TARGET_COLUMNS: u16 = 2;
-// These five-point text glyphs have a larger footprint at the terminal's normal font size.
-const FAVORITE_STAR: &str = "🟊";
-const UNSTARRED: &str = "✫";
+// Ghostty bundles the matching solid and outline Font Awesome stars.
+const GHOSTTY_FAVORITE_STAR: &str = "";
+const GHOSTTY_UNSTARRED: &str = "";
+const PORTABLE_FAVORITE_STAR: &str = "★";
+const PORTABLE_UNSTARRED: &str = "☆";
 const CATEGORY_TAB_LABELS: [(CategoryList, &str); 2] = [
     (CategoryList::All, "All"),
     (CategoryList::Favorites, "Favorites"),
@@ -158,7 +160,7 @@ pub(in crate::workspace) fn draw(
         return;
     }
 
-    let results = draw_results(frame, papers, discovery, focused, split, &mut hits);
+    let results = draw_results(frame, papers, discovery, loading, focused, split, &mut hits);
     draw_tree(
         frame,
         categories,
@@ -448,7 +450,13 @@ fn category_indent(discovery: &Discovery, index: usize) -> usize {
 }
 
 fn subject_star(favorite: bool) -> Span<'static> {
-    let glyph = if favorite { FAVORITE_STAR } else { UNSTARRED };
+    let glyph = match (ghostty_icons_available(), favorite) {
+        (true, true) => GHOSTTY_FAVORITE_STAR,
+        (true, false) => GHOSTTY_UNSTARRED,
+        (false, true) => PORTABLE_FAVORITE_STAR,
+        (false, false) => PORTABLE_UNSTARRED,
+    };
+
     Span::styled(glyph, Style::new().add_modifier(Modifier::BOLD))
 }
 
@@ -536,6 +544,7 @@ fn draw_results(
     frame: &mut Frame,
     area: Rect,
     discovery: &Discovery,
+    loading: &PdfLoading,
     focused: bool,
     split: bool,
     hits: &mut HitAreas,
@@ -561,7 +570,6 @@ fn draw_results(
     } else {
         Some(papers_heading(discovery, area.width))
     };
-    let heading_width = heading.as_ref().map_or(0, Line::width);
     let (prompt, wrapped_scope) = if editing {
         search_prompt(discovery, area)
     } else {
@@ -578,7 +586,7 @@ fn draw_results(
     );
     hits.papers.field = field;
     if discovery.input.is_none() {
-        draw_scope_actions(frame, area, field, discovery, heading_width, hits);
+        draw_clear_query(frame, field, discovery, hits);
     }
 
     let has_findings_room = discovery.findings.is_none()
@@ -588,7 +596,8 @@ fn draw_results(
         && body.height >= MIN_ROWS_WITH_FEED_CONTROLS
         && has_findings_room
     {
-        draw_feed_controls(frame, body, discovery, &mut hits.papers)
+        let sort_key_available = focused && discovery.subject_for_follow_shortcut().is_none();
+        draw_feed_controls(frame, body, discovery, sort_key_available, &mut hits.papers)
     } else {
         body
     };
@@ -720,7 +729,7 @@ fn draw_results(
                 draw_empty_state(frame, body, "Choose a subject or search papers");
             }
         }
-        Results::Loading => draw_empty_state(frame, body, "Loading papers…"),
+        Results::Loading => draw_loading_papers(frame, body, loading),
         Results::Loaded { announcements, .. } => {
             let message = if *announcements {
                 "No papers announced"
@@ -750,39 +759,30 @@ fn draw_results(
     }
 }
 
-fn draw_scope_actions(
-    frame: &mut Frame,
-    area: Rect,
-    field: Rect,
-    discovery: &Discovery,
-    heading_width: usize,
-    hits: &mut HitAreas,
-) {
-    if discovery.subject.is_some() && area.height > 1 {
-        let inline_button = hits.inline_button();
-        let right = if inline_button.y == area.y && !inline_button.is_empty() {
-            inline_button.x
-        } else {
-            area.right()
-        };
-        let global = feed_control(Some("g"), "All arXiv");
-        let width = global.width() as u16;
-        if usize::from(right.saturating_sub(area.x))
-            >= heading_width + usize::from(width) + usize::from(FEED_CONTROL_GAP)
-        {
-            hits.global = Rect::new(right - width, area.y, width, 1);
-            frame.render_widget(global, hits.global);
-        }
+fn draw_loading_papers(frame: &mut Frame, area: Rect, loading: &PdfLoading) {
+    if area.is_empty() {
+        return;
     }
 
-    if !discovery.text.is_empty() && !field.is_empty() {
-        let clear = feed_control(Some("x"), "Clear");
-        let width = clear.width() as u16;
-        if field.width >= width + MIN_DRAFT_COLUMNS {
-            hits.clear_query = Rect::new(field.right() - width, field.y, width, 1);
-            hits.papers.field.width -= width;
-            frame.render_widget(clear, hits.clear_query);
-        }
+    let glyph = loading.text_glyph(Surface::Discover, area);
+    let line = Line::from(vec![
+        Span::styled(glyph, Style::new().fg(theme::ACCENT)),
+        Span::styled(" Loading papers…", theme::muted()),
+    ]);
+    frame.render_widget(Paragraph::new(line).wrap(Wrap { trim: true }), area);
+}
+
+fn draw_clear_query(frame: &mut Frame, field: Rect, discovery: &Discovery, hits: &mut HitAreas) {
+    if discovery.text.is_empty() || field.is_empty() {
+        return;
+    }
+
+    let clear = feed_control(Some("x"), "Clear");
+    let width = clear.width() as u16;
+    if field.width >= width + MIN_DRAFT_COLUMNS {
+        hits.clear_query = Rect::new(field.right() - width, field.y, width, 1);
+        hits.papers.field.width -= width;
+        frame.render_widget(clear, hits.clear_query);
     }
 }
 
@@ -961,6 +961,7 @@ fn draw_feed_controls(
     frame: &mut Frame,
     area: Rect,
     discovery: &Discovery,
+    sort_key_available: bool,
     panel: &mut Panel,
 ) -> Rect {
     let feed_label = match discovery.feed {
@@ -969,7 +970,7 @@ fn draw_feed_controls(
         Feed::Popular => "Popular",
         Feed::Hot => "Hot",
     };
-    let feed_key = (discovery.pane == Pane::Papers).then_some("s");
+    let feed_key = sort_key_available.then_some("s");
     let feed = feed_control(feed_key, feed_label);
     let date = feed_control(Some("d"), &discovery.publication_window.label());
     let feed_width = feed.width() as u16;
@@ -1595,9 +1596,7 @@ fn help_line(discovery: &Discovery, width: usize, split: bool) -> Line<'static> 
                 primary.push(("Enter", "Choose"));
             }
 
-            if let Some(index) = discovery.tree.cursor
-                && discovery.tree.node(index).kind == Kind::Subject
-            {
+            if let Some(index) = discovery.subject_for_follow_shortcut() {
                 let action = if discovery.tree.is_favorite(index) {
                     "Unfollow"
                 } else {
@@ -1624,9 +1623,6 @@ fn help_line(discovery: &Discovery, width: usize, split: bool) -> Line<'static> 
 
             primary.push(tab);
             primary.extend(dismiss);
-            if discovery.subject.is_some() {
-                secondary.push(("g", "All arXiv"));
-            }
             if !discovery.text.is_empty() {
                 secondary.push(("x", "Clear query"));
             }
