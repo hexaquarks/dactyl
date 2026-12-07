@@ -23,6 +23,35 @@ const WAIT_FOR_WORKER: Duration = Duration::from_secs(5);
 const WORKER_POLL_INTERVAL: Duration = Duration::from_millis(5);
 
 #[test]
+fn saved_heading_reuses_the_sidebar_glyph_at_wide_and_compact_widths() {
+    let mut workspace = Workspace::default();
+    for width in [COLUMNS, COMPACT_COLUMNS] {
+        prefix(&mut workspace, 'r');
+        let sidebar = draw(&workspace, width, ROWS);
+        let screen = text(&sidebar);
+        let glyph = ["", "⚑"]
+            .into_iter()
+            .find(|glyph| screen.contains(&format!("{glyph}  Saved papers")))
+            .expect("Saved papers has a sidebar glyph");
+
+        let (column, row) = label_location(&sidebar, &format!("{glyph}  Saved papers"));
+        let click = MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        };
+        assert!(workspace.handle_mouse(click, sidebar.area));
+
+        let screen = text(&draw(&workspace, width, ROWS));
+        assert!(
+            screen.contains(&format!("{glyph} Saved papers")),
+            "{screen}"
+        );
+    }
+}
+
+#[test]
 fn sidebar_glyphs_keep_labels_aligned_in_normal_and_narrow_layouts() {
     let mut workspace = Workspace::default();
     for (width, height) in [(COLUMNS, ROWS), (COMPACT_COLUMNS, 18)] {
@@ -41,12 +70,12 @@ fn sidebar_glyphs_keep_labels_aligned_in_normal_and_narrow_layouts() {
         let discover_icon = sidebar
             .area
             .positions()
-            .find(|&point| matches!(sidebar[point].symbol(), "⚲" | ""))
+            .find(|&point| point.x < SIDEBAR_WIDTH && matches!(sidebar[point].symbol(), "⚲" | ""))
             .unwrap();
         let saved_icon = sidebar
             .area
             .positions()
-            .find(|&point| matches!(sidebar[point].symbol(), "⚑" | ""))
+            .find(|&point| point.x < SIDEBAR_WIDTH && matches!(sidebar[point].symbol(), "⚑" | ""))
             .unwrap();
         let queue_icon = sidebar
             .area

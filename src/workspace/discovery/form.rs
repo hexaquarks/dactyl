@@ -6,7 +6,7 @@ use ratatui::{
     widgets::Paragraph,
 };
 
-use crate::theme;
+use crate::{theme, workspace::sidebar::Destination};
 
 use super::{
     Pane,
@@ -87,13 +87,23 @@ impl FormLayout {
         }
     }
 
-    pub(super) fn draw(&self, frame: &mut Frame, toggle: Rect, pane: Pane, help: Line<'_>) {
-        if toggle.is_empty() || toggle.x > self.heading.x {
-            frame.render_widget(
-                Line::styled(BROWSE_TITLE, theme::pane_title(true)),
-                self.heading,
-            );
+    pub(super) fn draw(
+        &self,
+        frame: &mut Frame,
+        toggle: Rect,
+        pane: Pane,
+        help: Line<'_>,
+        destination: Destination,
+    ) {
+        let mut heading = self.heading;
+        if !toggle.is_empty() {
+            heading.width = toggle.x.saturating_sub(heading.x + TITLE_TOGGLE_GAP);
         }
+        if !heading.is_empty() {
+            let title = Line::styled(BROWSE_TITLE, theme::pane_title(true));
+            frame.render_widget(destination.heading(title, heading.width), heading);
+        }
+
         draw_button(frame, toggle, pane.other().label(), false);
         frame.render_widget(Paragraph::new(help), self.help);
     }

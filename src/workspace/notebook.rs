@@ -28,6 +28,7 @@ use super::{
         AUTOSAVE_DELAY, Preview, clipboard_markdown, draw_editor, editor_widget, feedback_rows,
     },
     research::ResearchStore,
+    sidebar::project_heading,
     text::truncate,
     view::below_header,
 };
@@ -635,14 +636,14 @@ impl Notebook {
             return;
         }
 
-        let header = format!("{} / Notebook", doc.target.name);
-        frame.render_widget(
-            Line::styled(
-                truncate(&header, area.width.into()),
-                theme::pane_title(focused),
-            ),
-            Rect { height: 1, ..area },
+        let heading = project_heading(
+            &doc.target.name,
+            " / ",
+            "Notebook",
+            area.width,
+            theme::pane_title(focused),
         );
+        frame.render_widget(heading, Rect { height: 1, ..area });
         let gap = u16::from(area.height > 3 + u16::from(doc.feedback.is_some()));
         let mut body = below_header(area, 1 + gap);
         if doc.loaded

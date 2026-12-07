@@ -21,7 +21,7 @@ use super::{
     input::{is_list_navigation, move_list_selection},
     library::TITLE as SAVED_LABEL,
     terminal_icons::ghostty_icons_available,
-    text::truncate_with_suffix,
+    text::{truncate, truncate_with_suffix},
     view::below_header,
 };
 
@@ -58,6 +58,56 @@ pub(super) enum Destination {
     ProjectPapers(ProjectId),
     ProjectQuestions(ProjectId),
     ProjectNotebook(ProjectId),
+}
+
+impl Destination {
+    pub(super) fn heading(self, mut title: Line<'static>, width: u16) -> Line<'static> {
+        let prefix = self.heading_prefix();
+
+        if title.width() + prefix.width() <= usize::from(width) {
+            title.spans.insert(0, prefix);
+        }
+
+        title
+    }
+
+    fn heading_prefix(self) -> Span<'static> {
+        let glyph = SidebarIcons::default().destination(self);
+        Span::raw(format!("{glyph} "))
+    }
+}
+
+pub(super) fn project_heading(
+    name: &str,
+    separator: &str,
+    section: &str,
+    width: u16,
+    style: Style,
+) -> Line<'static> {
+    let suffix = format!("{separator}{section}");
+    let destination = Destination::ManageProjects;
+    let full_title = Line::styled(format!("{name}{suffix}"), style);
+    if full_title.width() <= usize::from(width) {
+        return destination.heading(full_title, width);
+    }
+
+    let available_for_name = usize::from(width).saturating_sub(Span::raw(&suffix).width());
+    let prefix_width = destination.heading_prefix().width();
+    let name_with_icon = available_for_name.saturating_sub(prefix_width);
+    let name_width = if name_with_icon > 1 {
+        name_with_icon
+    } else {
+        available_for_name
+    };
+
+    // Keep the section label and show the project name only if some of it fits before the ellipsis.
+    let title = if name_width > 1 {
+        format!("{}{suffix}", truncate(name, name_width))
+    } else {
+        truncate(section, usize::from(width))
+    };
+
+    destination.heading(Line::styled(title, style), width)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -141,6 +191,20 @@ impl SidebarIcons {
             Self::GHOSTTY
         } else {
             Self::PORTABLE
+        }
+    }
+
+    fn destination(&self, destination: Destination) -> &'static str {
+        match destination {
+            Destination::Saved => self.saved,
+            Destination::ReadingQueue => self.queue,
+            Destination::Browse => self.browse,
+            Destination::Inbox => self.inbox,
+            Destination::Followed(_) => self.following,
+            Destination::ManageProjects
+            | Destination::ProjectPapers(_)
+            | Destination::ProjectQuestions(_)
+            | Destination::ProjectNotebook(_) => self.projects,
         }
     }
 }
@@ -553,21 +617,21 @@ impl Entry {
         match self {
             Self::Leaf(Destination::Saved) => destination_lines(
                 width,
-                sidebar.icons.saved,
+                sidebar.icons.destination(Destination::Saved),
                 SAVED_LABEL,
                 &paper_count(counts.saved),
                 secondary,
             ),
             Self::Leaf(Destination::ReadingQueue) => destination_lines(
                 width,
-                sidebar.icons.queue,
+                sidebar.icons.destination(Destination::ReadingQueue),
                 super::queue::TITLE,
                 &format!("{} to read", counts.up_next),
                 secondary,
             ),
             Self::Leaf(Destination::Browse) => destination_lines(
                 width,
-                sidebar.icons.browse,
+                sidebar.icons.destination(Destination::Browse),
                 BROWSE_LABEL,
                 "Topics",
                 secondary,
@@ -585,14 +649,14 @@ impl Entry {
             }
             Self::Leaf(Destination::Inbox) => destination_lines(
                 width,
-                sidebar.icons.inbox,
+                sidebar.icons.destination(Destination::Inbox),
                 super::inbox::view::TITLE,
                 &format!("{} unread", counts.inbox_unread),
                 secondary,
             ),
             Self::Leaf(Destination::ManageProjects) => destination_lines(
                 width,
-                sidebar.icons.projects,
+                sidebar.icons.destination(Destination::ManageProjects),
                 "Manage projects",
                 "Create or edit",
                 secondary,
@@ -821,6 +885,24 @@ mod tests {
     use super::*;
 
     const FAVORITES: &[&str] = &["astro-ph.IM", "cs.CL"];
+
+    #[test]
+    fn project_heading_keeps_a_complete_label_when_the_icon_would_clip_it() {
+        let title = "ML / Open questions";
+        let width = Line::raw(title).width() as u16;
+        let style = theme::pane_title(true);
+
+        let compact = project_heading("ML", " / ", "Open questions", width, style);
+        assert_eq!(compact, Line::styled(title, style));
+
+        let destination = Destination::ManageProjects;
+        let wider = width + destination.heading_prefix().width() as u16;
+        let decorated = project_heading("ML", " / ", "Open questions", wider, style);
+        assert_eq!(
+            decorated,
+            destination.heading(Line::styled(title, style), wider)
+        );
+    }
 
     #[test]
     fn tree_columns_follow_parent_labels_and_only_disclosures_follow_the_right_edge() {

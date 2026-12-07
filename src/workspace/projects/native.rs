@@ -7,7 +7,6 @@ use ratatui::{
     text::Line,
 };
 
-use crate::workspace::text::truncate;
 use crate::{
     paper::Paper,
     projects::ProjectId,
@@ -17,7 +16,7 @@ use crate::{
         library::{browser::Browser, paper_list_areas},
         library_worker::ProjectReply,
         navigation::ReaderOrigin,
-        sidebar::Destination,
+        sidebar::{Destination, project_heading},
         view::below_header,
     },
 };
@@ -252,11 +251,18 @@ impl Workspace {
         match self.destination {
             Destination::ManageProjects => {
                 let title = if self.project_ui.show_archived {
-                    " Manage projects / Archived"
+                    "Manage projects / Archived"
                 } else {
-                    " Manage projects"
+                    "Manage projects"
                 };
-                frame.render_widget(Line::styled(title, title_style), heading);
+                let heading = Rect::new(
+                    heading.x.saturating_add(1),
+                    heading.y,
+                    heading.width.saturating_sub(1),
+                    heading.height,
+                );
+                let title = Line::styled(title, title_style);
+                frame.render_widget(self.destination.heading(title, heading.width), heading);
                 self.project_ui.draw_manager(frame, body, focused);
             }
             Destination::ProjectPapers(id) => {
@@ -273,14 +279,9 @@ impl Workspace {
                     return;
                 };
 
-                let suffix = " | Papers";
-                let name_width = usize::from(heading.width).saturating_sub(suffix.len());
-                let title = if name_width > 0 {
-                    format!("{}{suffix}", truncate(project.name(), name_width))
-                } else {
-                    "Papers".into()
-                };
-                frame.render_widget(Line::styled(title, title_style), heading);
+                let title =
+                    project_heading(project.name(), " | ", "Papers", heading.width, title_style);
+                frame.render_widget(title, heading);
                 if self.selected_project_paper().is_some() {
                     let mut thumbnails = self.dashboard.thumbnails.borrow_mut();
                     let previews = (!self.overlay_open()).then_some(&mut *thumbnails);

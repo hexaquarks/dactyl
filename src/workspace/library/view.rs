@@ -11,6 +11,7 @@ use crate::{taxonomy::Taxonomy, theme};
 use super::{Dashboard, Field, Filters, METADATA_SEPARATOR, TITLE};
 use crate::workspace::{
     pdf_loading::PdfLoading,
+    sidebar::Destination,
     text::wrapped_excerpt,
     view::{below_header, draw_empty_state},
 };
@@ -95,7 +96,7 @@ impl Dashboard {
         } else {
             TITLE
         };
-        let title_width = Line::raw(title).width();
+        let title = Line::styled(title, theme::pane_title(focused).bold());
         let mut title_row = row(header);
         let keys = self.heading_controls();
         let bindings: Vec<_> = keys
@@ -105,7 +106,7 @@ impl Dashboard {
         let controls = theme::shortcuts(&bindings);
         let mut header_rows = 1;
         let can_share_row =
-            title_width + CONTROL_GAP + controls.width() <= usize::from(header.width);
+            title.width() + CONTROL_GAP + controls.width() <= usize::from(header.width);
 
         if can_share_row {
             let width = controls.width() as u16;
@@ -128,7 +129,12 @@ impl Dashboard {
             }
         }
 
-        let mut heading = Line::styled(title, theme::pane_title(focused).bold());
+        let heading_width = if can_share_row && !keys.is_empty() {
+            title_row.width.saturating_sub(CONTROL_GAP as u16)
+        } else {
+            title_row.width
+        };
+        let mut heading = Destination::Saved.heading(title, heading_width);
         if self.field.is_none() && self.can_filter() {
             let count = self.saved_count();
             let noun = if count == 1 { "paper" } else { "papers" };

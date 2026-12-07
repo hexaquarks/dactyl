@@ -273,15 +273,7 @@ pub(super) fn draw(frame: &mut Frame, workspace: &Workspace) {
         } else {
             body
         };
-        discovery::view::draw(
-            frame,
-            inner,
-            &workspace.discovery,
-            framed,
-            workspace.discovery_has_focus(),
-            !workspace.overlay_open(),
-            &workspace.pdf_loading,
-        );
+        discovery::view::draw(frame, inner, workspace, framed);
         draw_browse_note_recovery(frame, &layout);
     } else {
         draw_paper(frame, &layout, workspace);
