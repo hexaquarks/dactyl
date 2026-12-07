@@ -14,16 +14,60 @@ use std::{
 use lru::LruCache;
 use ratatui::{
     Frame,
-    layout::{Rect, Size},
+    layout::{Alignment, Rect, Size},
+    text::Line,
 };
 
 use crate::{
     page_graphics::{PdfRevision, Thumbnail, ThumbnailRenderer},
     paper::PaperId,
     pdf::PdfCache,
+    theme,
+    workspace::pdf_loading::{PdfLoading, Surface},
 };
 
+pub(in crate::workspace) const WIDTH: u16 = 12;
+pub(in crate::workspace) const HEIGHT: u16 = 5;
+
 const RETAINED_THUMBNAILS: NonZeroUsize = NonZeroUsize::new(32).unwrap();
+
+pub(in crate::workspace) fn draw_thumbnail(
+    frame: &mut Frame,
+    area: Rect,
+    rows: Range<u16>,
+    id: &PaperId,
+    thumbnails: Option<&mut Thumbnails>,
+    loading: &PdfLoading,
+) {
+    let Some(thumbnails) = thumbnails else {
+        return;
+    };
+
+    let bounds = Rect {
+        height: HEIGHT,
+        ..area
+    };
+    let status = thumbnails.draw(frame, bounds, rows.clone(), id);
+    let center = HEIGHT / 2;
+    if !rows.contains(&center) {
+        return;
+    }
+    let middle = Rect::new(area.x, area.y + center - rows.start, area.width, 1);
+    let label = match status {
+        Status::Ready => return,
+        Status::Loading { active: true } => {
+            loading.draw(frame, middle, Surface::Library, id, None);
+            return;
+        }
+        Status::Loading { active: false } => return,
+        Status::Unavailable => "No preview",
+    };
+
+    frame.render_widget(
+        Line::styled(label, theme::muted()).alignment(Alignment::Center),
+        middle,
+    );
+}
 
 #[derive(Clone, Eq, Hash, PartialEq)]
 struct Key {
@@ -32,7 +76,7 @@ struct Key {
     bounds: Size,
 }
 
-pub(super) enum Status {
+enum Status {
     Ready,
     Loading { active: bool },
     Unavailable,
@@ -78,13 +122,7 @@ impl Thumbnails {
         self.visible.clear();
     }
 
-    pub(super) fn draw(
-        &mut self,
-        frame: &mut Frame,
-        bounds: Rect,
-        rows: Range<u16>,
-        id: &PaperId,
-    ) -> Status {
+    fn draw(&mut self, frame: &mut Frame, bounds: Rect, rows: Range<u16>, id: &PaperId) -> Status {
         let Some(pdfs) = &self.pdfs else {
             return Status::Unavailable;
         };

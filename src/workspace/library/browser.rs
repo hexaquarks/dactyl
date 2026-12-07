@@ -1,14 +1,13 @@
 use std::{
     cell::{Cell, RefCell},
     collections::{BTreeSet, HashMap, HashSet},
-    ops::Range,
     sync::Arc,
 };
 
 use crossterm::event::{KeyCode, MouseEvent};
 use ratatui::{
     Frame,
-    layout::{Alignment, Margin, Position, Rect},
+    layout::{Margin, Position, Rect},
     style::Style,
     text::{Line, Span},
     widgets::Paragraph,
@@ -25,7 +24,7 @@ use crate::{
     theme,
     workspace::{
         input::{is_list_navigation, move_list_selection},
-        pdf_loading::{PdfLoading, Surface},
+        pdf_loading::PdfLoading,
         queue::IN_READING_QUEUE,
         text::wrapped_excerpt,
     },
@@ -33,11 +32,11 @@ use crate::{
 
 use super::{
     Dashboard, METADATA_SEPARATOR, row,
-    thumbnails::{Status, Thumbnails},
+    thumbnails::{
+        HEIGHT as THUMBNAIL_HEIGHT, Thumbnails, WIDTH as THUMBNAIL_WIDTH, draw_thumbnail,
+    },
 };
 
-const THUMBNAIL_WIDTH: u16 = 12;
-const THUMBNAIL_HEIGHT: u16 = 5;
 const MIN_TITLE_WIDTH_WITH_PREVIEW: u16 = 12;
 const ROW_PADDING: u16 = 2;
 const TEXT_TOP_PADDING: u16 = 1;
@@ -49,7 +48,6 @@ const COMPACT_CARD_HEIGHT: u16 = 4;
 const COMPACT_BODY_FOR_TWO_TITLES: u16 = 2 * COMPACT_CARD_HEIGHT;
 const MAX_TITLE_ROWS: usize = 2;
 const MAX_SUBJECT_ROWS: usize = 2;
-const PAPER_SELECTION_BAR: &str = "▌";
 const COMPACT_METADATA_SEPARATOR: &str = " | ";
 const MIN_PREVIEW_BODY_HEIGHT: u16 = 2 * COMPACT_HEIGHT + 1;
 
@@ -425,18 +423,7 @@ fn draw_paper_card(
     loading: &PdfLoading,
 ) {
     let area = slice.area;
-    if selected {
-        frame
-            .buffer_mut()
-            .set_style(area, Style::new().bg(theme::SELECTION));
-        let rail = Rect { width: 1, ..area };
-        for line in rail.rows() {
-            frame.render_widget(
-                Line::styled(PAPER_SELECTION_BAR, Style::new().fg(theme::ACCENT)),
-                line,
-            );
-        }
-    }
+    row::draw_paper_selection(frame, area, selected);
 
     let inset = row::CONTENT_INSET.min(area.width.saturating_sub(1));
     let mut text = Rect::new(area.x + inset, area.y, area.width - inset, area.height);
@@ -543,44 +530,6 @@ fn paper_metadata(
     }
 
     vec![metadata]
-}
-
-fn draw_thumbnail(
-    frame: &mut Frame,
-    area: Rect,
-    rows: Range<u16>,
-    id: &PaperId,
-    thumbnails: Option<&mut Thumbnails>,
-    loading: &PdfLoading,
-) {
-    let Some(thumbnails) = thumbnails else {
-        return;
-    };
-
-    let bounds = Rect {
-        height: THUMBNAIL_HEIGHT,
-        ..area
-    };
-    let status = thumbnails.draw(frame, bounds, rows.clone(), id);
-    let center = THUMBNAIL_HEIGHT / 2;
-    if !rows.contains(&center) {
-        return;
-    }
-    let middle = Rect::new(area.x, area.y + center - rows.start, area.width, 1);
-    let label = match status {
-        Status::Ready => return,
-        Status::Loading { active: true } => {
-            loading.draw(frame, middle, Surface::Library, id, None);
-            return;
-        }
-        Status::Loading { active: false } => return,
-        Status::Unavailable => "No preview",
-    };
-
-    frame.render_widget(
-        Line::styled(label, theme::muted()).alignment(Alignment::Center),
-        middle,
-    );
 }
 
 fn categories(paper: &Paper) -> impl Iterator<Item = &str> {

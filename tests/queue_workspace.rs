@@ -21,6 +21,104 @@ const DEADLINE: Duration = Duration::from_secs(8);
 const PDF: &[u8] = include_bytes!("fixtures/raster-retention.pdf");
 
 #[test]
+fn queue_highlights_the_current_paper_and_keeps_actions_in_one_footer() {
+    let profile = Profile::new();
+    let current = profile.save_and_queue(
+        "2611.34934",
+        "Measuring Long-Range Correlations Across Independent Observations of Distant Galaxies",
+        9,
+        true,
+    );
+    let note = profile.pdf().join(format!("{}.notes.md", current.id));
+    fs::write(note, "Compare the estimates").unwrap();
+    ResearchStore::new(profile.library())
+        .apply_queue(QueueCommand::Opened {
+            id: current.id,
+            at: OffsetDateTime::UNIX_EPOCH,
+        })
+        .unwrap();
+    profile.save_and_queue("2611.34935", "First follow-up", 1, false);
+    profile.save_and_queue("2611.34936", "Second follow-up", 1, false);
+
+    let mut workspace = profile.workspace();
+    enter_queue(&mut workspace);
+
+    let queue = wait(&mut workspace, "Continue reading");
+    assert!(queue.contains("▌"), "{queue}");
+    assert!(queue.contains("Distant Galaxies"), "{queue}");
+    assert!(queue.contains("Page 9"), "{queue}");
+    assert!(queue.contains("Note  Compare the estimates"), "{queue}");
+    assert_numbered_row(&queue, "01", "First follow-up");
+    assert_numbered_row(&queue, "02", "Second follow-up");
+
+    let footer = queue
+        .lines()
+        .find(|line| line.contains("Resume p. 9"))
+        .unwrap();
+    for action in ["Enter", "Finish", "Remove", "Actions"] {
+        assert!(footer.contains(action), "{queue}");
+    }
+    assert!(
+        !queue.lines().last().unwrap().contains("Actions"),
+        "{queue}"
+    );
+
+    prefix(&mut workspace, 'h');
+    click(&mut workspace, &queue, "Actions", WIDTH, HEIGHT);
+    wait(&mut workspace, "Remove from queue");
+    key(&mut workspace, KeyCode::Esc);
+    key(&mut workspace, KeyCode::Down);
+
+    let upcoming = wait(&mut workspace, "Enter  Open");
+    assert!(!upcoming.contains("Resume p. 9"), "{upcoming}");
+
+    key(&mut workspace, KeyCode::Up);
+    let short = wait_at(&mut workspace, "Measuring Long-Range", 55, 10);
+    assert!(short.contains("Enter  Resume p. 9"), "{short}");
+    assert!(short.contains("Page 9"), "{short}");
+
+    key(&mut workspace, KeyCode::Down);
+    key(&mut workspace, KeyCode::Delete);
+    wait(&mut workspace, "Undo");
+    key(&mut workspace, KeyCode::Up);
+    let recovering = wait_at(&mut workspace, "Enter  Resume p. 9", 36, 7);
+    let footer = recovering
+        .lines()
+        .find(|line| line.contains("Resume p. 9"))
+        .unwrap();
+    assert!(footer.contains(" u "), "{recovering}");
+    assert!(footer.contains("Actions"), "{recovering}");
+}
+
+#[test]
+fn queue_without_a_current_paper_keeps_numbered_rows_and_open_at_compact_sizes() {
+    let profile = Profile::new();
+    profile.save_and_queue("2611.34934", "First paper to read", 1, false);
+    profile.save_and_queue("2611.34935", "Second paper to read", 1, false);
+    let mut workspace = profile.workspace();
+    enter_queue(&mut workspace);
+
+    let compact = wait_at(&mut workspace, "First paper", 55, 13);
+    assert_numbered_row(&compact, "01", "First paper");
+    assert_numbered_row(&compact, "02", "Second paper");
+    assert!(!compact.contains("Continue reading"), "{compact}");
+
+    let tiny = wait_at(&mut workspace, "First paper", 36, 7);
+    assert_numbered_row(&tiny, "01", "First paper");
+    assert!(tiny.contains("Enter  Open"), "{tiny}");
+    assert!(tiny.contains("Actions"), "{tiny}");
+}
+
+fn assert_numbered_row(screen: &str, number: &str, title: &str) {
+    assert!(
+        screen
+            .lines()
+            .any(|line| line.contains(number) && line.contains(title)),
+        "{screen}"
+    );
+}
+
+#[test]
 fn compact_saved_queue_result_preserves_actions_and_the_queue_link() {
     let profile = Profile::new();
     profile.save("2611.34934", "Compact reading", 9, true);
@@ -265,8 +363,9 @@ fn moving_up_next_keeps_the_selected_edition_and_undo_is_clickable_after_resize(
     click(&mut workspace, &queue, "Undo", 55, 13);
     wait_for_order(&mut workspace, "Second reading", "First reading");
 
-    let compact = wait_at(&mut workspace, "Page 1  2611.34934v1", 36, 7);
-    assert!(compact.contains('❯'));
+    let compact = wait_at(&mut workspace, "First reading", 36, 7);
+    assert_numbered_row(&compact, "02", "First reading");
+    assert!(compact.contains('▌'));
     assert!(compact.contains("Enter  Open"));
     let queue = ResearchStore::new(profile.library()).load_queue().unwrap();
     assert_eq!(queue.up_next()[1].id, first.id);

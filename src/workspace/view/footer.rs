@@ -23,7 +23,6 @@ const COMPACT_FOOTER_COLUMNS: usize = 36;
 const MIN_ROWS_WITH_RULE: u16 = 14;
 const MIN_PANE_ROWS: u16 = 2;
 const SAVED_SCOPE_ROWS: u16 = 3;
-const MIN_QUEUE_BODY_ROWS: u16 = 4;
 const PAPER_LIST_FOOTER_ROWS: usize = 2;
 
 #[derive(Clone, Copy)]
@@ -118,10 +117,14 @@ impl PaneFooter {
     }
 
     fn fits(&self, line: &Line<'_>) -> bool {
+        self.fits_width(line.width())
+    }
+
+    fn fits_width(&self, width: usize) -> bool {
         let used = self.lines.last().map_or(0, Line::width);
         let gap = if used > 0 { CONTROL_GAP } else { 0 };
 
-        used + gap + line.width() <= self.width
+        used + gap + width <= self.width
     }
 
     fn push(&mut self, mut line: Line<'static>, command: Option<StatusCommand>) -> bool {
@@ -268,8 +271,6 @@ pub(super) fn place(workspace: &Workspace, layout: &mut WorkspaceLayout) {
     let paper_list = saved || project_papers;
     let min_body_rows = if saved && workspace.dashboard.scope_visible() {
         SAVED_SCOPE_ROWS
-    } else if workspace.on_reading_queue() {
-        MIN_QUEUE_BODY_ROWS
     } else if let Some(reader) = &workspace.reader
         && !layout.chat.is_empty()
         && layout.paper.bottom() == layout.chat.y
@@ -283,11 +284,17 @@ pub(super) fn place(workspace: &Workspace, layout: &mut WorkspaceLayout) {
     }
 
     let available = usize::from(content.height - min_body_rows);
-    let use_padding = content.width >= 2 * theme::PANEL_PADDING + 36;
-    let content = content.inner(Margin::new(
-        u16::from(use_padding) * theme::PANEL_PADDING,
-        0,
-    ));
+    let footer_inset = if workspace.on_reading_queue() {
+        let body = Rect {
+            height: content.height - 1,
+            ..content
+        };
+        theme::pane_inset(body).horizontal
+    } else {
+        let use_padding = content.width >= 2 * theme::PANEL_PADDING + 36;
+        u16::from(use_padding) * theme::PANEL_PADDING
+    };
+    let content = content.inner(Margin::new(footer_inset, 0));
     let max_rows = if paper_list {
         available.min(PAPER_LIST_FOOTER_ROWS)
     } else {
@@ -296,6 +303,8 @@ pub(super) fn place(workspace: &Workspace, layout: &mut WorkspaceLayout) {
     let mut footer = PaneFooter::new(content.width, max_rows);
     if saved {
         saved_controls(workspace, &mut footer, content);
+    } else if workspace.on_reading_queue() {
+        queue_controls(workspace, &mut footer);
     } else {
         if project_papers {
             project_paper_controls(workspace, &mut footer);
@@ -377,6 +386,75 @@ fn saved_controls(workspace: &Workspace, footer: &mut PaneFooter, content: Rect)
     }
     if dashboard.pane_save_failed {
         footer.notice("Could not save pane sizes", true);
+    }
+}
+
+fn queue_controls(workspace: &Workspace, footer: &mut PaneFooter) {
+    let dashboard = &workspace.dashboard;
+    let queue = &dashboard.queue;
+    let enter = StatusCommand::Key(KeyCode::Enter);
+
+    let mut recovery = Vec::new();
+    if queue.has_retry() {
+        recovery.push((StatusCommand::Key(KeyCode::Char('r')), "r", "Retry"));
+    }
+    if queue.has_undo() {
+        recovery.push((StatusCommand::Key(KeyCode::Char('u')), "u", "Undo"));
+    }
+
+    let Some(id) = queue.selected_id() else {
+        for (command, key, label) in recovery {
+            footer.shortcut(command, key, label);
+        }
+        if queue.can_browse_saved() {
+            footer.shortcut(enter, "Enter", "Browse saved papers");
+        }
+        return;
+    };
+
+    footer.shortcut(enter, "Enter", &dashboard.open_label(id));
+
+    let finish = (StatusCommand::Key(KeyCode::Char('F')), "F", "Finish");
+    let remove = (StatusCommand::Key(KeyCode::Delete), "Del", "Remove");
+    let actions = (StatusCommand::Prefix('a'), "Ctrl-x a", "Actions");
+    let bindings: Vec<_> = [finish, remove, actions]
+        .into_iter()
+        .chain(recovery.iter().copied())
+        .map(|(_, key, label)| (key, label))
+        .collect();
+
+    if footer.fits(&theme::shortcuts(&bindings)) {
+        for (command, key, label) in [finish, remove, actions].into_iter().chain(recovery) {
+            footer.shortcut(command, key, label);
+        }
+        return;
+    }
+
+    // Reserve the menu link so the queue actions remain discoverable on narrow terminals.
+    let menu_width = Line::raw(actions.2).width() + CONTROL_GAP;
+    for (command, key, label) in recovery {
+        let shortcut = theme::shortcuts(&[(key, label)]);
+        if footer.fits_width(shortcut.width() + menu_width) {
+            footer.push(shortcut, Some(command));
+        } else {
+            queue_footer_keycap(footer, command, key, menu_width);
+        }
+    }
+    for (command, key, _) in [finish, remove] {
+        queue_footer_keycap(footer, command, key, menu_width);
+    }
+    footer.link(actions.0, actions.2);
+}
+
+fn queue_footer_keycap(
+    footer: &mut PaneFooter,
+    command: StatusCommand,
+    key: &str,
+    menu_width: usize,
+) {
+    let keycap = Line::from(theme::keycap(key));
+    if footer.fits_width(keycap.width() + menu_width) {
+        footer.push(keycap, Some(command));
     }
 }
 
