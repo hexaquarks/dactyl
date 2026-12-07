@@ -117,6 +117,18 @@ fn compact_saved_scope_preserves_the_full_name_and_mouse_clear() {
     let compact = Rect::new(0, 0, 48, 18);
 
     press(&mut workspace, KeyCode::Char('f'));
+    for screen in [Rect::new(0, 0, 120, 30), compact] {
+        let text = render_at(&workspace, screen.width, screen.height);
+        let heading = ["⚑", ""]
+            .iter()
+            .map(|icon| format!("{icon} Filter saved papers"))
+            .find(|label| text.contains(label))
+            .expect("Saved subject heading has its destination icon");
+        let heading = dashboard_label(&workspace, screen, &heading);
+        let all_subjects = dashboard_label(&workspace, screen, "All subjects");
+        assert_eq!(all_subjects.x, heading.x);
+    }
+
     let subject = dashboard_label(&workspace, compact, "Astrophysics of Galaxies");
     click(&mut workspace, compact, subject);
 

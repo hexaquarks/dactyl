@@ -401,7 +401,8 @@ impl Inbox {
             errors.push(error.clone());
         }
 
-        let checking = if !self.running.is_empty() {
+        let checking_subjects = !self.running.is_empty();
+        let checking = if checking_subjects {
             let batch_total = self.batch.len();
             let checking = batch_total.saturating_sub(self.running.len()) + 1;
             Some(format!("Checking {checking} of {batch_total} subjects"))
@@ -500,6 +501,7 @@ impl Inbox {
             limited,
             offline,
             checking,
+            checking_subjects,
             last_success,
             retry: self.storage_error.is_some()
                 || !self.problems.is_empty()

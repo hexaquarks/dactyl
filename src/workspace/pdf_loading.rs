@@ -19,7 +19,6 @@ pub(super) enum Surface {
     Reader,
     Discover,
     Library,
-    #[allow(dead_code, reason = "the Inbox caller lands separately")]
     Inbox,
 }
 

@@ -409,6 +409,7 @@ fn draw_paper(frame: &mut Frame, layout: &WorkspaceLayout, workspace: &Workspace
                 icon: workspace.sidebar.inbox_icon(),
                 focused,
                 actions_available,
+                loading: &workspace.pdf_loading,
             },
         );
     } else if workspace.project_screen() {

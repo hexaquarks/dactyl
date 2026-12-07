@@ -38,7 +38,7 @@ impl Dashboard {
 
         if let Some(Field::Subject(picker)) = &self.field {
             self.browser.clear_hits();
-            picker.draw(frame, content, self.browser.subjects(), focused);
+            picker.draw(frame, padded(content), self.browser.subjects(), focused);
             return;
         }
 

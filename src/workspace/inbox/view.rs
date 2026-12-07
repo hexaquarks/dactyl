@@ -14,6 +14,7 @@ use crate::{
     theme,
     workspace::{
         input::{is_list_navigation, move_list_selection},
+        pdf_loading::{PdfLoading, Surface},
         text::truncate,
         view::below_header,
     },
@@ -31,11 +32,13 @@ const MIN_COLUMNS_FOR_FILTER: u16 = 15;
 const MIN_COLUMNS_FOR_STATUS_TEXT: u16 = 14;
 const MIN_ROWS_FOR_FOOTER_RULE: u16 = 12;
 const MIN_ERROR_COLUMNS_DURING_RETRY: usize = 18;
+const SPINNER_COLUMNS: usize = 2; // One glyph and one separating space.
 
-pub(in crate::workspace) struct Controls {
+pub(in crate::workspace) struct Controls<'a> {
     pub icon: &'static str,
     pub focused: bool,
     pub actions_available: bool,
+    pub loading: &'a PdfLoading,
 }
 
 #[derive(Default)]
@@ -47,6 +50,7 @@ pub(in crate::workspace) struct Status {
     pub(super) limited: bool,
     pub(super) offline: Option<&'static str>,
     pub(super) checking: Option<String>,
+    pub(super) checking_subjects: bool,
     pub(super) last_success: Option<String>,
     pub(super) retry: bool,
 }
@@ -378,7 +382,7 @@ impl InboxView {
         area: Rect,
         state: &InboxState,
         status: &Status,
-        controls: Controls,
+        controls: Controls<'_>,
     ) {
         let mut hits = self.hits.borrow_mut();
         *hits = HitTargets {
@@ -441,7 +445,7 @@ impl InboxView {
         frame: &mut Frame,
         area: Rect,
         status: &Status,
-        controls: &Controls,
+        controls: &Controls<'_>,
         hits: &mut HitTargets,
     ) -> Rect {
         let title = Line::styled(
@@ -513,8 +517,8 @@ impl InboxView {
                     + Span::raw(progress).width()
             });
             let fits_inline = required_width <= usize::from(inline.width);
-            if fits_inline && !details_in_status {
-                draw_status(frame, inline, status, message, error, hits);
+            let status_area = if fits_inline && !details_in_status {
+                inline
             } else if area.height.saturating_sub(used) >= 2 {
                 let mut status_row = line_at(area, used);
                 if details_in_status {
@@ -527,10 +531,22 @@ impl InboxView {
                         hits,
                     );
                 }
-                draw_status(frame, status_row, status, message, error, hits);
                 used += 1;
-            } else if !inline.is_empty() {
-                draw_status(frame, inline, status, message, error, hits);
+                status_row
+            } else {
+                inline
+            };
+
+            if !status_area.is_empty() {
+                draw_status(
+                    frame,
+                    status_area,
+                    status,
+                    message,
+                    error,
+                    hits,
+                    controls.loading,
+                );
             }
         }
 
@@ -872,28 +888,47 @@ fn draw_status(
     message: &str,
     error: bool,
     hits: &mut HitTargets,
+    loading: &PdfLoading,
 ) {
     if message.ends_with(BROWSE_CURRENT) {
         draw_browse_status(frame, area, message, hits);
         return;
     }
 
-    let mut width = usize::from(area.width);
+    let width = usize::from(area.width);
     // Keep the complete retry counter when there is space beside the error.
     let progress = retry_progress(status, error)
         .filter(|progress| width >= Span::raw(*progress).width() + MIN_ERROR_COLUMNS_DURING_RETRY);
-    let mut spans = Vec::new();
-    if let Some(progress) = progress {
-        width -= Span::raw(progress).width() + 2;
-        spans.push(Span::styled(format!("  {progress}"), theme::muted()));
-    }
+    let progress_width = progress.map_or(0, |progress| Span::raw(progress).width() + 2);
+    let message_width = width - progress_width;
+
+    // Add the animation only when it fits the existing status slot.
+    let show_spinner = status.checking_subjects
+        && (status.checking.as_deref() == Some(message) || progress.is_some())
+        && Span::raw(message).width() + SPINNER_COLUMNS <= message_width;
+    let spinner = show_spinner.then(|| {
+        let glyph = loading.text_glyph(Surface::Inbox, area);
+        Span::styled(format!("{glyph} "), theme::muted().fg(theme::ACCENT))
+    });
 
     let style = if error {
         theme::muted().fg(theme::ERROR)
     } else {
         theme::muted()
     };
-    spans.insert(0, Span::styled(truncate(message, width), style));
+    let message_width = message_width - usize::from(show_spinner) * SPINNER_COLUMNS;
+    let message = Span::styled(truncate(message, message_width), style);
+    let mut spans = Vec::new();
+    if let Some(progress) = progress {
+        spans.push(message);
+        spans.push(Span::raw("  "));
+        spans.extend(spinner);
+        spans.push(Span::styled(progress, theme::muted()));
+    } else {
+        spans.extend(spinner);
+        spans.push(message);
+    }
+
     let line = Line::from(spans);
     if area.x > hits.area.x {
         frame.render_widget(line.right_aligned(), area);

@@ -53,6 +53,8 @@ fn both_started_papers_have_matching_cards_and_plain_note_excerpts() {
     enter_queue(&mut workspace);
 
     let queue = wait_at(&mut workspace, "Note  Check the data", 120, 32);
+    assert!(queue.contains("Continue reading  2"), "{queue}");
+    assert!(queue.contains("Up next  1"), "{queue}");
     assert_eq!(queue.matches("No preview").count(), 2, "{queue}");
     assert!(queue.contains("Note  Compare the estimates"), "{queue}");
     assert!(queue.contains("Note  Check the data"), "{queue}");
@@ -62,6 +64,7 @@ fn both_started_papers_have_matching_cards_and_plain_note_excerpts() {
     assert!(!shorter.contains("No preview"), "{shorter}");
 
     let compact = wait_at(&mut workspace, "First started paper", 55, 14);
+    assert!(compact.contains("Continue reading  2"), "{compact}");
     assert!(!compact.contains("No preview"), "{compact}");
     key(&mut workspace, KeyCode::Down);
     let compact = wait_at(&mut workspace, "Second started paper", 55, 14);
@@ -148,6 +151,7 @@ fn queue_without_a_current_paper_keeps_numbered_rows_and_open_at_compact_sizes()
     enter_queue(&mut workspace);
 
     let compact = wait_at(&mut workspace, "First paper", 55, 13);
+    assert!(compact.contains("Up next  2"), "{compact}");
     assert_numbered_row(&compact, "01", "First paper");
     assert_numbered_row(&compact, "02", "Second paper");
     assert!(!compact.contains("Continue reading"), "{compact}");
