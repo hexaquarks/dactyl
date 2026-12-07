@@ -21,6 +21,55 @@ const DEADLINE: Duration = Duration::from_secs(8);
 const PDF: &[u8] = include_bytes!("fixtures/raster-retention.pdf");
 
 #[test]
+fn both_started_papers_have_matching_cards_and_plain_note_excerpts() {
+    let profile = Profile::new();
+    let first = profile.save_and_queue("2611.34934", "First started paper", 9, false);
+    let second = profile.save_and_queue("2611.34935", "Second started paper", 5, false);
+    profile.save_and_queue("2611.34936", "Upcoming paper", 1, false);
+
+    fs::create_dir_all(profile.pdf()).unwrap();
+    fs::write(
+        profile.pdf().join(format!("{}.notes.md", first.id)),
+        "> > Compare the estimates\n>\n",
+    )
+    .unwrap();
+    fs::write(
+        profile.pdf().join(format!("{}.notes.md", second.id)),
+        "> Check the data",
+    )
+    .unwrap();
+
+    let store = ResearchStore::new(profile.library());
+    for paper in [first, second] {
+        store
+            .apply_queue(QueueCommand::Opened {
+                id: paper.id,
+                at: OffsetDateTime::UNIX_EPOCH,
+            })
+            .unwrap();
+    }
+
+    let mut workspace = profile.workspace();
+    enter_queue(&mut workspace);
+
+    let queue = wait_at(&mut workspace, "Note  Check the data", 120, 32);
+    assert_eq!(queue.matches("No preview").count(), 2, "{queue}");
+    assert!(queue.contains("Note  Compare the estimates"), "{queue}");
+    assert!(queue.contains("Note  Check the data"), "{queue}");
+    assert!(!queue.contains("Note  >"), "{queue}");
+
+    let shorter = wait_at(&mut workspace, "Upcoming paper", 120, 28);
+    assert!(!shorter.contains("No preview"), "{shorter}");
+
+    let compact = wait_at(&mut workspace, "First started paper", 55, 14);
+    assert!(!compact.contains("No preview"), "{compact}");
+    key(&mut workspace, KeyCode::Down);
+    let compact = wait_at(&mut workspace, "Second started paper", 55, 14);
+    assert!(compact.contains("Resume p. 5"), "{compact}");
+    assert!(!compact.contains("No preview"), "{compact}");
+}
+
+#[test]
 fn queue_highlights_the_current_paper_and_keeps_actions_in_one_footer() {
     let profile = Profile::new();
     let current = profile.save_and_queue(

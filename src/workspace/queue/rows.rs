@@ -27,6 +27,7 @@ const TITLE_ROWS: usize = 2;
 const PREVIEW_PADDING: u16 = 1;
 const PREVIEW_GAP: u16 = 2;
 const PREVIEW_CARD_ROWS: u16 = thumbnails::HEIGHT + 2 * PREVIEW_PADDING;
+const PREVIEW_CARDS_BEFORE_SCROLL: usize = 2;
 const MIN_PREVIEW_TEXT_COLUMNS: u16 = 16;
 const MIN_PREVIEW_COLUMNS: u16 =
     row::CONTENT_INSET + thumbnails::WIDTH + PREVIEW_GAP + MIN_PREVIEW_TEXT_COLUMNS;
@@ -75,7 +76,7 @@ struct RowLayout {
     heading: Option<Heading>,
     number: Option<usize>,
     height: u16,
-    featured: bool,
+    reading: bool,
     preview: bool,
 }
 
@@ -177,27 +178,35 @@ impl QueueView {
     fn row_layouts(&self, area: Rect) -> Vec<RowLayout> {
         let show_headings = area.height >= MIN_HEADED_ROWS;
         let show_details = show_headings;
-        // In a short pane, keep room for the next section and its first title and page.
-        let up_next_rows = if self.reading_count < self.paper_ids.len() {
-            MIN_HEADED_ROWS
-        } else {
-            0
-        };
-        let show_preview = area.height >= PREVIEW_CARD_ROWS + HEADING_ROWS + up_next_rows
-            && area.width > MIN_PREVIEW_COLUMNS;
         let show_rules = area.height >= MIN_ROWS_WITH_SECTION_RULES;
         let show_notes = area.height > MIN_HEADED_ROWS;
+        let has_note = |id| {
+            self.details
+                .get(id)
+                .is_some_and(|details| details.latest_note.is_some())
+        };
+
+        // Budget for two reading cards and the first Up next entry. Longer queues can scroll.
+        let reading_heading_rows = HEADING_ROWS + u16::from(show_rules);
+        let mut preview_rows = self.reading_count.min(PREVIEW_CARDS_BEFORE_SCROLL) as u16
+            * PREVIEW_CARD_ROWS
+            + reading_heading_rows;
+        if let Some(first_up_next) = self.paper_ids.get(self.reading_count) {
+            let up_next_heading_rows = reading_heading_rows + u16::from(show_rules);
+            let up_next_rows = 2 + u16::from(show_notes && has_note(first_up_next));
+            preview_rows += up_next_heading_rows + up_next_rows;
+        }
+        let show_preview = area.height >= preview_rows && area.width > MIN_PREVIEW_COLUMNS;
 
         self.paper_ids
             .iter()
             .enumerate()
             .map(|(index, id)| {
                 let reading = index < self.reading_count;
-                let featured = reading && index == 0;
-                let preview = featured && show_preview;
+                let preview = reading && show_preview;
                 let first_up_next = index == self.reading_count;
-                let heading = if show_headings && (featured || first_up_next) {
-                    let title = if featured {
+                let heading = if show_headings && (index == 0 || first_up_next) {
+                    let title = if reading {
                         "Continue reading"
                     } else {
                         "Up next"
@@ -212,15 +221,11 @@ impl QueueView {
                     None
                 };
 
-                let has_note = self
-                    .details
-                    .get(id)
-                    .is_some_and(|details| details.latest_note.is_some());
                 let height = if preview {
                     PREVIEW_CARD_ROWS
                 } else {
-                    let title_rows = 1 + u16::from(featured && show_notes);
-                    title_rows + u16::from(show_details) + u16::from(show_notes && has_note)
+                    let title_rows = 1 + u16::from(reading && show_notes);
+                    title_rows + u16::from(show_details) + u16::from(show_notes && has_note(id))
                 };
                 let heading_height = heading.map_or(0, Heading::height);
                 let height = height.min(area.height - heading_height);
@@ -230,7 +235,7 @@ impl QueueView {
                     heading,
                     number,
                     height,
-                    featured,
+                    reading,
                     preview,
                 }
             })
@@ -313,7 +318,7 @@ fn draw_text(
     let top = u16::from(layout.preview) * PREVIEW_PADDING;
     let width = usize::from(text.width);
     let note = details.and_then(|details| details.latest_note.as_deref());
-    let title_budget = if layout.featured && layout.height > TITLE_ROWS as u16 {
+    let title_budget = if layout.reading && layout.height > TITLE_ROWS as u16 {
         TITLE_ROWS
     } else {
         1

@@ -34,7 +34,8 @@ pub(super) fn latest_excerpt(pdf_path: &Path) -> Option<String> {
     let line = text
         .lines()
         .rev()
-        .map(str::trim)
+        // The queue shows the note text without its Markdown blockquote markers.
+        .map(|line| line.trim().trim_start_matches(['>', ' ', '\t']))
         .find(|line| !line.is_empty())?;
     Some(super::text::truncate(line, EXCERPT_COLUMNS))
 }
