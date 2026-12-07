@@ -336,7 +336,7 @@ pub(super) fn pane_content(area: Rect) -> Rect {
 }
 
 pub(super) fn inbox_content(area: Rect) -> Rect {
-    super::inbox::view::inset_content(pane_content(area))
+    theme::paper_side_content(pane_content(area))
 }
 
 pub(super) fn browse_has_frame(area: Rect) -> bool {
@@ -414,10 +414,10 @@ fn draw_paper(frame: &mut Frame, layout: &WorkspaceLayout, workspace: &Workspace
             &workspace.inbox.state,
             &workspace.inbox.status(),
             super::inbox::view::Controls {
+                icon: workspace.sidebar.inbox_icon(),
                 focused,
                 actions_available,
             },
-            &mut workspace.dashboard.thumbnails.borrow_mut(),
         );
     } else if workspace.project_screen() {
         workspace.dashboard.hide();

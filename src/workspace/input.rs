@@ -257,6 +257,9 @@ impl Workspace {
             (code, KeyModifiers::NONE) if self.focus.get() == Focus::Navigation => {
                 self.handle_tree_key(code)
             }
+            (KeyCode::Char('+'), KeyModifiers::SHIFT) if self.inbox_has_focus() => {
+                self.handle_inbox_key(KeyCode::Char('+'));
+            }
             (code, KeyModifiers::NONE) if self.inbox_has_focus() => self.handle_inbox_key(code),
             (KeyCode::Char('+'), KeyModifiers::SHIFT) if self.focus.get() == Focus::Content => {
                 self.handle_content_key(KeyCode::Char('+'))

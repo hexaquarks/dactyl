@@ -68,6 +68,7 @@ impl Workspace {
     fn handle_inbox_command(&mut self, command: Command) {
         match command {
             Command::Filter => self.inbox.view.toggle_filter(&self.inbox.state),
+            Command::ShowMore(index) => self.inbox.view.show_more(index, &self.inbox.state),
             Command::Refresh => self.inbox.refresh(true),
             Command::Browse => self.browse_inbox_subjects(),
             Command::Open => {
@@ -83,7 +84,10 @@ impl Workspace {
                 }
             }
             Command::Actions => self.open_actions(),
-            Command::NextProblem => self.inbox.next_problem(),
+            Command::NextProblem => {
+                let count = self.inbox.status().detail_count();
+                self.inbox.view.next_problem(count);
+            }
         }
     }
 

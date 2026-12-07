@@ -92,7 +92,16 @@ const BINDINGS: &[(&str, &str, &str)] = &[
     ("What's new", "r", "Refresh followed subjects"),
     ("What's new", "c / Esc", "Cycle or close coverage details"),
     ("What's new", "b", "Browse subjects"),
-    ("What's new", "Enter / Esc", "Open paper / return to inbox"),
+    (
+        "What's new",
+        "+",
+        "Show more papers in the selected subject group",
+    ),
+    (
+        "What's new",
+        "Enter / Esc",
+        "Activate selection / return to inbox",
+    ),
     ("Reading queue", "Enter", "Open selected edition"),
     ("Reading queue", "F / Delete", "Finish / remove from queue"),
     ("Reading queue", "u", "Undo finish or removal"),

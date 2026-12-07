@@ -349,7 +349,7 @@ fn daily_announcements_reach_the_inbox_with_observation_time_and_limited_coverag
     assert!(workspace.finish_inbox_coverage(completion));
 
     let screen = wait_for_announcement(&mut workspace, "Limited coverage for eess.AS");
-    assert!(!screen.contains("Last success"), "{screen}");
+    assert!(!screen.contains("✓ Checked"), "{screen}");
     drop(workspace);
 
     let inbox = InboxStore::new(&library).load().unwrap();
@@ -367,12 +367,12 @@ fn daily_announcements_reach_the_inbox_with_observation_time_and_limited_coverag
         request,
         result: CoverageResult::Offline("Connection refused".into()),
     }));
-    let screen = wait_for_announcement(&mut restarted, "Offline, showing cached papers");
+    let screen = wait_for_announcement(&mut restarted, "Offline for eess.AS");
     assert!(
-        screen.contains("Read  A replacement announcement"),
+        screen.contains("▌   A replacement announcement"),
         "{screen}"
     );
-    assert!(!screen.contains("Last success"), "{screen}");
+    assert!(!screen.contains("✓ Checked"), "{screen}");
     let cached = InboxStore::new(&library).load().unwrap();
     assert_eq!(cached.events()["2611.12345"].observed_at, event.observed_at);
     assert_eq!(cached.checkpoint("eess.AS"), None);
