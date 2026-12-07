@@ -32,6 +32,7 @@ use ratatui::{
 const PAPERS: &str = include_str!("fixtures/arxiv/papers.xml");
 const EMPTY: &str = include_str!("fixtures/arxiv/empty.xml");
 const PDF: &[u8] = include_bytes!("fixtures/physical-pages.pdf");
+const GALAXIES_FAVORITE_MARKER: &str = "★  astro-ph.GA";
 const PDF_FIXTURE_TIMEOUT: Duration = Duration::from_secs(5);
 const WORKER_POLL_INTERVAL: Duration = Duration::from_millis(5);
 const UNEXPECTED_REQUEST_WAIT: Duration = Duration::from_millis(100);
@@ -307,6 +308,13 @@ fn wait_for_discovery_text(workspace: &mut Workspace, expected: &str) -> String 
     }
 }
 
+fn assert_galaxies_favorite(screen: &str) {
+    assert!(
+        screen_text(screen).contains("★ astro-ph.GA Astrophysics of Galaxies"),
+        "{screen}"
+    );
+}
+
 fn findings_workspace(
     workspace: Workspace,
 ) -> (Workspace, std::sync::mpsc::Receiver<FindingsRequest>) {
@@ -459,7 +467,7 @@ fn s1_navigating_the_tree_loads_recent_galaxy_papers() {
     let request = browse_galaxies(&mut workspace);
     let loading = render(&workspace, 120, 26);
     assert!(loading.contains("Astrophysics of Galaxies"));
-    assert!(!loading.contains("astro-ph.GA"));
+    assert!(loading.contains("astro-ph.GA"));
     assert!(loading.contains("◐ Loading papers"), "{loading}");
     assert_eq!(parameter(&request, "sortBy"), "submittedDate");
 
@@ -702,7 +710,7 @@ fn nested_browse_restores_each_result_and_the_interrupted_chat_draft() {
 
     press(&mut workspace, KeyCode::Esc);
     assert_eq!(&workspace.selected_paper().unwrap().id, second);
-    assert!(render(&workspace, 100, 24).contains("return to the earlier edition"));
+    assert!(render(&workspace, 80, 24).contains("return to the earlier edition"));
     press(&mut workspace, KeyCode::Esc);
     assert!(workspace.active_document().is_none());
 }
@@ -806,7 +814,10 @@ fn discovery_paste_keeps_the_full_search_draft_until_enter() {
 
     assert!(workspace.accepts_paste());
     assert!(workspace.handle_paste("evolution\r\nlow\tmetalli\x07city".into()));
-    assert!(render(&workspace, 110, 28).contains("stellar evolution low metallicity"));
+    let wide = render(&workspace, 132, 28);
+    assert!(wide.contains("stellar evolution low metallicity"), "{wide}");
+    let tight = render(&workspace, 110, 28);
+    assert!(tight.contains("low metallicity"), "{tight}");
     assert!(workspace.take_discovery_update().is_none());
 
     press(&mut workspace, KeyCode::Enter);
@@ -1069,11 +1080,13 @@ fn focused_subject_shows_its_full_name_before_activation() {
     focus_galaxies(&mut workspace);
 
     let compact = render(&workspace, 55, 15);
-    assert!(compact.contains("Astrophysics of Galaxies"), "{compact}");
-    assert!(!compact.contains("astro-ph.GA"), "{compact}");
+    assert!(
+        compact.contains("astro-ph.GA  Astrophysics of Galaxies"),
+        "{compact}"
+    );
 
     let mut terminal = Terminal::new(TestBackend::new(100, 28)).unwrap();
-    for part in ["Astrophysics of", "Galaxies"] {
+    for part in ["astro-ph.GA", "Astrophysics of", "Galaxies"] {
         let position = find_label_after_draw(&workspace, &mut terminal, part);
         assert_eq!(
             terminal.backend().buffer()[position].bg,
@@ -1779,8 +1792,7 @@ fn vim_category_keys_expand_branches_and_return_to_the_parent() {
     press(&mut workspace, KeyCode::Char('l'));
     press(&mut workspace, KeyCode::Char('j'));
     let child = render(&workspace, 55, 15);
-    assert!(!child.contains("cs.AI"), "{child}");
-    assert!(child.contains("Artificial Intelligence"), "{child}");
+    assert!(child.contains("cs.AI  Artificial Intelligence"), "{child}");
 
     press(&mut workspace, KeyCode::Char('h'));
     press(&mut workspace, KeyCode::Char('h'));
@@ -1827,13 +1839,17 @@ fn category_groups_have_blank_separators_and_compact_children() {
         let cs = find_label(buffer, "Computer Science");
         let economics = find_label(buffer, "Economics");
         let systems = find_label(buffer, "Systems and");
-        let signal = find_label(buffer, "Signal Processing");
-        let has_continuation = !render(&workspace, width, height).contains("Systems and Control");
+        let signal = find_label(buffer, "Signal");
+        let signal_star = find_label(buffer, "☆  eess.SP");
+        let screen = terminal.backend().to_string();
+        let signal_wraps = !screen.contains("Signal Processing");
+        let systems_wraps = !screen.contains("Systems and Control");
 
         assert_eq!(economics.y, cs.y + 2);
-        assert_eq!(systems.y, signal.y + 1);
-        assert_eq!(math.y, systems.y + 2 + u16::from(has_continuation));
-        assert_eq!(buffer[signal].fg, theme::MUTED);
+        assert_eq!(systems.y, signal.y + 1 + u16::from(signal_wraps));
+        assert_eq!(math.y, systems.y + 2 + u16::from(systems_wraps));
+        assert_eq!(buffer[signal].fg, theme::TEXT);
+        assert_eq!(buffer[signal_star].fg, theme::MUTED);
         assert_eq!(buffer[cs].fg, theme::TEXT);
 
         let gap = Position::new(cs.x, math.y - 1);
@@ -1842,14 +1858,19 @@ fn category_groups_have_blank_separators_and_compact_children() {
         assert!(!send_mouse(&mut workspace, buffer.area, gap, LEFT_CLICK));
         assert!(workspace.take_discovery_update().is_none());
 
-        let star = Position::new(signal.x - 3, signal.y);
-        assert!(send_mouse(&mut workspace, buffer.area, star, LEFT_CLICK));
+        assert!(send_mouse(
+            &mut workspace,
+            buffer.area,
+            signal_star,
+            LEFT_CLICK
+        ));
         terminal.draw(|frame| workspace.draw(frame)).unwrap();
-        assert!(["★", "󰓎"].contains(&terminal.backend().buffer()[star].symbol()));
-        assert_eq!(terminal.backend().buffer()[star].fg, theme::ATTENTION);
+        let marked = &terminal.backend().buffer()[signal_star];
+        assert!(["★", "󰓎"].contains(&marked.symbol()));
+        assert_eq!(marked.fg, theme::ATTENTION);
 
         press(&mut workspace, KeyCode::Down);
-        let first_child = find_label_after_draw(&workspace, &mut terminal, "Audio and Speech");
+        let first_child = find_label_after_draw(&workspace, &mut terminal, "Audio and");
         let cell = &terminal.backend().buffer()[first_child];
         assert_eq!(cell.fg, theme::TEXT);
         assert_eq!(cell.bg, theme::SELECTION);
@@ -1858,7 +1879,7 @@ fn category_groups_have_blank_separators_and_compact_children() {
 
 #[test]
 fn subjects_background_fills_the_list_through_its_last_visible_row() {
-    for (width, height, list_width) in [(132, 38, 25), (61, 28, 59)] {
+    for (width, height, list_width) in [(132, 38, 29), (61, 28, 59)] {
         let mut workspace = Workspace::default();
         open_shortcut(&mut workspace);
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
@@ -2246,14 +2267,18 @@ fn wide_picker_click_on_a_wrapped_title_previews_before_opening() {
 
     for width in [111, 112] {
         let picker = render(&workspace, width, 42);
-        assert!(picker.contains("spectroscopy"), "{picker}");
+        assert!(picker.contains("with repeated observations"), "{picker}");
     }
 
     let mut terminal = Terminal::new(TestBackend::new(128, 38)).unwrap();
-    assert!(mouse_at(
+    let first_line = find_label_after_draw(&workspace, &mut terminal, original_title);
+    let buffer = terminal.backend().buffer();
+    let continuation = find_label(buffer, "observations");
+    assert!(continuation.y > first_line.y);
+    assert!(send_mouse(
         &mut workspace,
-        &mut terminal,
-        "spectroscopy",
+        buffer.area,
+        continuation,
         LEFT_CLICK
     ));
 
@@ -2664,8 +2689,14 @@ fn resizing_discover_keeps_the_cached_page_beside_the_selected_title_at_80_colum
         "{short}"
     );
 
-    // Keep the existing inline preview when the frame only has room for a small inset.
-    for width in [47, 49, 100, 102] {
+    // The tree and Subjects both take space once the outer workspace splits.
+    let split = render(&workspace, 100, 32);
+    assert!(split.contains("▌ Galaxies & their neighbors"), "{split}");
+    assert!(!split.contains("PDF page 1"), "{split}");
+    assert!(!split.contains(['▀', '▄']), "{split}");
+
+    // Check the inline preview alone and just above the minimum width beside both lists.
+    for width in [47, 49, 104, 106] {
         let tight = render(&workspace, width, 32);
         assert!(
             tight.contains("PDF page 1") && tight.contains(['▀', '▄']),
@@ -2899,9 +2930,8 @@ fn favorites_inset_keeps_wrapped_subjects_and_star_clicks_aligned() {
             LEFT_CLICK,
         ));
 
-        let name = find_label_after_draw(&workspace, &mut terminal, "Artificial");
+        let star = find_label_after_draw(&workspace, &mut terminal, "☆  cs.AI");
         let buffer = terminal.backend().buffer();
-        let star = Position::new(name.x - 3, name.y);
         assert!(["☆", "󰓒"].contains(&buffer[star].symbol()));
         assert!(buffer[star].modifier.contains(Modifier::BOLD));
         assert!(send_mouse(&mut workspace, buffer.area, star, LEFT_CLICK));
@@ -2911,7 +2941,7 @@ fn favorites_inset_keeps_wrapped_subjects_and_star_clicks_aligned() {
         let name = find_label_after_draw(&workspace, &mut terminal, "Artificial");
         let buffer = terminal.backend().buffer();
         let left = find_heading(buffer, "Subjects", &[""]).x;
-        let star = Position::new(name.x - 3, name.y);
+        let star = find_label(buffer, "★  cs.AI");
         let continuation = find_label(buffer, "Intelligence");
 
         assert_eq!(star.x, left + 1);
@@ -2936,7 +2966,7 @@ fn favorites_inset_keeps_wrapped_subjects_and_star_clicks_aligned() {
         }
 
         press(&mut workspace, KeyCode::Tab);
-        let favorite = find_label_after_draw(&workspace, &mut terminal, "★  Artificial");
+        let favorite = find_label_after_draw(&workspace, &mut terminal, "★  cs.AI");
         let buffer = terminal.backend().buffer();
         let star_slot = Position::new(favorite.x + 1, favorite.y);
         assert!(send_mouse(
@@ -2962,7 +2992,7 @@ fn following_uses_live_favorites_and_opens_unfiltered_papers_after_restart() {
 
         focus_galaxies(&mut workspace);
         press(&mut workspace, KeyCode::Char('s'));
-        wait_for_discovery_text(&mut workspace, "★  Astrophysics of");
+        wait_for_discovery_text(&mut workspace, GALAXIES_FAVORITE_MARKER);
         assert!(workspace.take_discovery_update().is_none());
 
         prefix(&mut workspace, 'r');
@@ -3037,7 +3067,7 @@ fn failed_follow_write_keeps_membership_and_a_late_fetch_keeps_the_current_resul
 
     focus_galaxies(&mut workspace);
     press(&mut workspace, KeyCode::Char('s'));
-    wait_for_discovery_text(&mut workspace, "★  Astrophysics of");
+    wait_for_discovery_text(&mut workspace, GALAXIES_FAVORITE_MARKER);
     let settings = library.join("workspace");
     let favorites = settings.join("discover-favorites.json");
     let followed = std::fs::read(&favorites).unwrap();
@@ -3241,7 +3271,7 @@ fn switching_between_browse_saved_and_following_preserves_the_general_result() {
                 .unwrap();
         focus_galaxies(&mut workspace);
         press(&mut workspace, KeyCode::Char('s'));
-        wait_for_discovery_text(&mut workspace, "★  Astrophysics of");
+        wait_for_discovery_text(&mut workspace, GALAXIES_FAVORITE_MARKER);
         press(&mut workspace, KeyCode::Char('/'));
         type_text(&mut workspace, "graph search");
         press(&mut workspace, KeyCode::Enter);
@@ -3331,9 +3361,9 @@ fn discover_favorites_survive_restart_and_open_the_saved_subject() {
     assert!(screen_text(&before).contains("s Follow"), "{before}");
 
     press(&mut workspace, KeyCode::Char('s'));
-    wait_for_discovery_text(&mut workspace, "★  Astrophysics of");
+    wait_for_discovery_text(&mut workspace, GALAXIES_FAVORITE_MARKER);
     let starred = render(&workspace, 100, 28);
-    assert!(starred.contains("★  Astrophysics of"), "{starred}");
+    assert!(starred.contains(GALAXIES_FAVORITE_MARKER), "{starred}");
     assert!(screen_text(&starred).contains("s Unfollow"), "{starred}");
     assert!(workspace.take_discovery_update().is_none());
 
@@ -3345,10 +3375,7 @@ fn discover_favorites_survive_restart_and_open_the_saved_subject() {
     open_shortcut(&mut workspace);
     press(&mut workspace, KeyCode::Char('v'));
     let favorites = render(&workspace, 36, 15);
-    assert!(
-        favorites.contains("★  Astrophysics of Galaxies"),
-        "{favorites}"
-    );
+    assert_galaxies_favorite(&favorites);
     assert!(!favorites.contains("Computer Science"), "{favorites}");
     press(&mut workspace, KeyCode::Enter);
     let request = workspace.take_discovery_update().unwrap();
@@ -3391,10 +3418,11 @@ fn discover_star_click_and_wheel_keep_wrapped_subject_hit_targets_separate() {
 
     let label = find_label_after_draw(&workspace, &mut terminal, "Artificial");
     let buffer = terminal.backend().buffer();
-    let outline = Position::new(label.x - 3, label.y);
+    let outline = find_label(buffer, "☆  cs.AI");
     assert!(["☆", "󰓒"].contains(&buffer[outline].symbol()));
     assert_eq!(buffer[(outline.x + 1, outline.y)].symbol(), " ");
     assert_eq!(buffer[(outline.x + 2, outline.y)].symbol(), " ");
+    assert_eq!(buffer[(outline.x + 3, outline.y)].symbol(), "c");
     assert_eq!(buffer[outline].fg, theme::MUTED);
     assert_eq!(buffer[outline].bg, buffer[label].bg);
     assert!(buffer[outline].modifier.contains(Modifier::BOLD));
@@ -3443,7 +3471,7 @@ fn discover_star_click_and_wheel_keep_wrapped_subject_hit_targets_separate() {
     assert!(mouse_at(
         &mut workspace,
         &mut terminal,
-        "★  Artificial",
+        "★  cs.AI",
         LEFT_CLICK
     ));
     let empty = render(&workspace, 24, 15);
@@ -3481,13 +3509,14 @@ fn a_star_from_an_older_workspace_still_adds_the_subject() {
     for workspace in [&mut first, &mut second] {
         focus_galaxies(workspace);
         press(workspace, KeyCode::Char('s'));
-        wait_for_discovery_text(workspace, "★  Astrophysics of");
+        wait_for_discovery_text(workspace, GALAXIES_FAVORITE_MARKER);
     }
 
     let mut restarted = reopen();
     open_shortcut(&mut restarted);
     press(&mut restarted, KeyCode::Char('v'));
-    assert!(render(&restarted, 36, 15).contains("★  Astrophysics of Galaxies"));
+    let favorites = render(&restarted, 36, 15);
+    assert_galaxies_favorite(&favorites);
 }
 
 #[test]
@@ -4010,12 +4039,11 @@ fn favorites_and_rank_controls_keep_the_paper_scrollbar_in_sync() {
     assert!(render(&workspace, 56, 19).contains("Paper 18 is short"));
 
     press(&mut workspace, KeyCode::Tab);
-    let subject = find_label_after_draw(&workspace, &mut terminal, "Astrophysics of Galaxies");
-    assert!(send_mouse(
+    assert!(mouse_at(
         &mut workspace,
-        area,
-        Position::new(subject.x - 3, subject.y),
-        LEFT_CLICK,
+        &mut terminal,
+        "☆  astro-ph.GA",
+        LEFT_CLICK
     ));
     assert!(mouse_at(
         &mut workspace,
@@ -4024,10 +4052,7 @@ fn favorites_and_rank_controls_keep_the_paper_scrollbar_in_sync() {
         LEFT_CLICK
     ));
     let favorites = render(&workspace, 56, 19);
-    assert!(
-        favorites.contains("★  Astrophysics of Galaxies"),
-        "{favorites}"
-    );
+    assert_galaxies_favorite(&favorites);
     assert!(!favorites.contains(['▐', '▕']), "{favorites}");
     assert!(workspace.take_discovery_update().is_none());
 
