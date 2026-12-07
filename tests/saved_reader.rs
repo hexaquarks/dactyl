@@ -1719,7 +1719,7 @@ fn sidebar_group_headings_and_gaps_do_not_activate_destinations() {
 
         assert_eq!(saved.y, library.y + 2);
         assert_eq!(browse.y, discover.y + 2);
-        assert_eq!(inbox.y, browse.y + 2);
+        assert_eq!(inbox.y, browse.y + 1);
         assert!(discover.y > saved.y + 1);
         let menu = render_at(&workspace, width, height);
         assert!(!menu.contains("Following"), "{menu}");
@@ -1729,11 +1729,7 @@ fn sidebar_group_headings_and_gaps_do_not_activate_destinations() {
             assert_eq!(render_at(&workspace, width, height), menu);
         }
 
-        click(
-            &mut workspace,
-            screen,
-            Position::new(browse.x, browse.y + 1),
-        );
+        click(&mut workspace, screen, browse);
         assert!(render_at(&workspace, width, height).contains("Computer Science"));
     }
 }
@@ -1776,7 +1772,7 @@ fn short_sidebar_expansion_leaves_room_for_the_first_subject() {
 }
 
 #[test]
-fn short_library_scrolls_complete_destination_pairs() {
+fn short_library_scrolls_complete_destinations_at_mixed_row_heights() {
     let profile = TestProfile::new();
     profile.star_subjects(&["astro-ph.GA"]);
     let mut workspace = saved_dashboard(&profile, &["Atlas"]);
@@ -1796,7 +1792,7 @@ fn short_library_scrolls_complete_destination_pairs() {
     press(&mut workspace, KeyCode::Char('j'));
     let browse = render_at(&workspace, screen.width, screen.height);
     assert!(
-        browse.contains("Browse arXiv") && browse.contains("Topics"),
+        browse.contains("Browse arXiv") && !browse.contains("Topics"),
         "{browse}"
     );
     press(&mut workspace, KeyCode::Enter);

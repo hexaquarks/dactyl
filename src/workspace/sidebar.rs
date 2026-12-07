@@ -36,9 +36,8 @@ const SIDEBAR_TRUNCATION_SUFFIX: &str = "...";
 const GROUP_HEADING_ROWS: u16 = 2;
 const GROUP_GAP: u16 = 1;
 const BRAND_ROWS: u16 = 2;
-const DESTINATION_ROWS: u16 = 2;
-const MIN_GROUPED_HEIGHT: u16 =
-    GROUP_HEADING_ROWS * 3 + GROUP_GAP * 2 + DESTINATION_ROWS * (ROOTS.len() as u16 + 1);
+const TITLE_ROWS: u16 = 1;
+const ROWS_WITH_SUBTITLE: u16 = 2;
 const ROOTS: [Entry; 4] = [
     Entry::Leaf(Destination::Saved),
     Entry::Leaf(Destination::ReadingQueue),
@@ -433,24 +432,26 @@ impl Sidebar {
             return;
         }
 
+        let root_rows = ROOTS.iter().map(|entry| entry.height()).sum::<u16>();
+        let manage_rows = Entry::Leaf(Destination::ManageProjects).height();
+        let group_heading_rows = GROUP_HEADING_ROWS * 3 + GROUP_GAP * 2;
+
         // If Following is available, leave room for its first child to appear.
-        let following_rows = if favorites.is_empty() {
-            0
-        } else {
-            2 * DESTINATION_ROWS
-        };
-        let grouped_height = MIN_GROUPED_HEIGHT + following_rows;
+        let following_rows = favorites.first().map_or(0, |&code| {
+            Entry::Following.height() + Entry::Leaf(Destination::Followed(code)).height()
+        });
+        let grouped_height = group_heading_rows + root_rows + manage_rows + following_rows;
         let content = draw_brand(frame, area, grouped_height);
         let entries = self.entries(favorites);
         let selected = self.selection_index(&entries);
-        let row_height = DESTINATION_ROWS.min(content.height);
 
         let show_sections = content.height >= grouped_height;
         let heading = |entry| section_heading(entry, show_sections);
         let rows = ListRows::new(
-            entries
-                .iter()
-                .map(|&entry| usize::from(row_height + heading(entry).map_or(0, |(_, rows)| rows))),
+            entries.iter().map(|&entry| {
+                let entry_rows = entry.height().min(content.height);
+                usize::from(entry_rows + heading(entry).map_or(0, |(_, rows)| rows))
+            }),
             content.height,
         )
         .with_clipped_records();
@@ -529,9 +530,23 @@ impl Sidebar {
                 .collect::<Vec<_>>();
 
             let style = entry_style(selected, active, hovered);
-            frame.render_widget(Paragraph::new(visible_lines).style(style), bounds);
+            let marker_column = entry.marker_column(bounds, area.x);
+            if let Some(color) = style.bg {
+                let tint_start = marker_column.max(bounds.x);
+                let tint = Rect::new(
+                    tint_start,
+                    bounds.y,
+                    bounds.right() - tint_start,
+                    bounds.height,
+                );
+                frame.buffer_mut().set_style(tint, Style::new().bg(color));
+            }
+
+            // The paragraph spans the guides to the left of the tint.
+            let text_style = Style { bg: None, ..style };
+            frame.render_widget(Paragraph::new(visible_lines).style(text_style), bounds);
             if selected || active {
-                draw_selection_rail(frame, bounds, area.x, active);
+                draw_selection_rail(frame, bounds, marker_column, active);
             }
             if let Some((point, glyph)) = disclosure {
                 let control = Rect::new(point.x, point.y, 1, 1);
@@ -590,6 +605,38 @@ impl Sidebar {
 }
 
 impl Entry {
+    fn height(self) -> u16 {
+        match self {
+            Self::Leaf(
+                Destination::Browse
+                | Destination::ProjectPapers(_)
+                | Destination::ProjectQuestions(_)
+                | Destination::ProjectNotebook(_),
+            ) => TITLE_ROWS,
+            _ => ROWS_WITH_SUBTITLE,
+        }
+    }
+
+    fn marker_column(self, bounds: Rect, sidebar_left: u16) -> u16 {
+        // Leave the parent guides intact and use the space before this entry's branch.
+        let indent = match self {
+            Self::Leaf(
+                Destination::ProjectPapers(_)
+                | Destination::ProjectQuestions(_)
+                | Destination::ProjectNotebook(_),
+            ) => ROOT_TITLE_COLUMN + TREE_BRANCH_COLUMNS - 1,
+            Self::Project(_) | Self::Leaf(Destination::Followed(_)) => ROOT_TITLE_COLUMN - 1,
+            _ => 0,
+        };
+
+        if bounds.width == 1 {
+            // Keep the only content cell available for text.
+            return bounds.x.saturating_sub(1).max(sidebar_left);
+        }
+
+        bounds.x + (indent as u16).min(bounds.width - 1)
+    }
+
     fn disclosure(self, sidebar: &Sidebar, width: usize) -> Option<&'static str> {
         let following_min_width = ROOT_TITLE_COLUMN + FOLLOWING_LABEL.len() + DISCLOSURE_COLUMNS;
         let project_guide_end = ROOT_TITLE_COLUMN + TREE_BRANCH_COLUMNS;
@@ -619,21 +666,21 @@ impl Entry {
                 width,
                 sidebar.icons.destination(Destination::Saved),
                 SAVED_LABEL,
-                &paper_count(counts.saved),
+                Some(&paper_count(counts.saved)),
                 secondary,
             ),
             Self::Leaf(Destination::ReadingQueue) => destination_lines(
                 width,
                 sidebar.icons.destination(Destination::ReadingQueue),
                 super::queue::TITLE,
-                &format!("{} to read", counts.up_next),
+                Some(&format!("{} to read", counts.up_next)),
                 secondary,
             ),
             Self::Leaf(Destination::Browse) => destination_lines(
                 width,
                 sidebar.icons.destination(Destination::Browse),
                 BROWSE_LABEL,
-                "Topics",
+                None,
                 secondary,
             ),
             Self::Following => {
@@ -643,7 +690,7 @@ impl Entry {
                     width,
                     sidebar.icons.following,
                     FOLLOWING_LABEL,
-                    &format!("{count} {unit}"),
+                    Some(&format!("{count} {unit}")),
                     secondary,
                 )
             }
@@ -651,16 +698,20 @@ impl Entry {
                 width,
                 sidebar.icons.destination(Destination::Inbox),
                 super::inbox::view::TITLE,
-                &format!("{} unread", counts.inbox_unread),
+                Some(&format!("{} unread", counts.inbox_unread)),
                 secondary,
             ),
-            Self::Leaf(Destination::ManageProjects) => destination_lines(
-                width,
-                sidebar.icons.destination(Destination::ManageProjects),
-                "Manage projects",
-                "Create or edit",
-                secondary,
-            ),
+            Self::Leaf(Destination::ManageProjects) => {
+                let count = sidebar.active_projects.len();
+                let unit = if count == 1 { "project" } else { "projects" };
+                destination_lines(
+                    width,
+                    sidebar.icons.destination(Destination::ManageProjects),
+                    "Manage projects",
+                    Some(&format!("{count} {unit}")),
+                    secondary,
+                )
+            }
             Self::Project(id) => {
                 let project = sidebar
                     .active_projects
@@ -679,7 +730,10 @@ impl Entry {
             }
             Self::Leaf(Destination::ProjectPapers(id)) => {
                 let branch = TreeBranch::project_child(sidebar, id, false);
-                branch.lines(width, PROJECT_PAPERS_LABEL, "Open papers", 0, secondary)
+                [
+                    branch.title_line(width, PROJECT_PAPERS_LABEL, None, secondary),
+                    Line::default(),
+                ]
             }
             Self::Leaf(Destination::ProjectQuestions(id)) => {
                 let count = sidebar
@@ -687,13 +741,19 @@ impl Entry {
                     .iter()
                     .find(|project| project.id == id)
                     .map_or(0, |project| project.open_questions);
-                let subtitle = format!("{count} open");
+                let count = Span::styled(format!("  {count}"), secondary);
                 let branch = TreeBranch::project_child(sidebar, id, false);
-                branch.lines(width, "Open questions", &subtitle, 0, secondary)
+                [
+                    branch.title_line(width, "Open questions", Some(count), secondary),
+                    Line::default(),
+                ]
             }
             Self::Leaf(Destination::ProjectNotebook(id)) => {
                 let branch = TreeBranch::project_child(sidebar, id, true);
-                branch.lines(width, "Notebook", "Read and edit", 0, secondary)
+                [
+                    branch.title_line(width, "Notebook", None, secondary),
+                    Line::default(),
+                ]
             }
             Self::Leaf(Destination::Followed(code)) => {
                 let label = Taxonomy::bundled().subject_label(code);
@@ -727,17 +787,24 @@ impl TreeBranch {
         trailing_columns: usize,
         secondary: Style,
     ) -> [Line<'static>; 2] {
-        let (first, continuation) = self.prefixes();
-        let label_width = width.saturating_sub(Span::raw(&first).width());
-        let title = truncate_with_suffix(
+        let title = self.title_line(
+            width.saturating_sub(trailing_columns),
             title,
-            label_width.saturating_sub(trailing_columns),
-            SIDEBAR_TRUNCATION_SUFFIX,
+            None,
+            secondary,
         );
-        let subtitle = truncate_with_suffix(subtitle, label_width, SIDEBAR_TRUNCATION_SUFFIX);
+        let mut continuation = self.prefix(false);
+        if Span::raw(&continuation).width() + Span::raw(subtitle).width() > width {
+            // Reclaim the extra branch padding before shortening a subject code or count.
+            let compact_column = ROOT_TITLE_COLUMN + 2;
+            continuation = format!("{:<compact_column$}", continuation.trim_end());
+        }
+
+        let label_width = width.saturating_sub(Span::raw(&continuation).width());
+        let subtitle = truncate(subtitle, label_width);
 
         [
-            Line::from(vec![Span::styled(first, secondary), Span::raw(title)]),
+            title,
             Line::from(vec![
                 Span::styled(continuation, secondary),
                 Span::styled(subtitle, secondary),
@@ -745,7 +812,25 @@ impl TreeBranch {
         ]
     }
 
-    fn prefixes(&self) -> (String, String) {
+    fn title_line(
+        &self,
+        width: usize,
+        title: &str,
+        trailing: Option<Span<'static>>,
+        secondary: Style,
+    ) -> Line<'static> {
+        let prefix = Span::styled(self.prefix(true), secondary);
+        let label_width = width.saturating_sub(prefix.width());
+        let Some(count) = trailing.filter(|count| count.width() < label_width) else {
+            let title = truncate_with_suffix(title, label_width, SIDEBAR_TRUNCATION_SUFFIX);
+            return Line::from(vec![prefix, Span::raw(title)]);
+        };
+
+        let title = truncate(title, label_width - count.width());
+        Line::from(vec![prefix, Span::raw(title), count])
+    }
+
+    fn prefix(&self, title_line: bool) -> String {
         // Each guide starts in the column occupied by its parent's title.
         let mut prefix = " ".repeat(ROOT_TITLE_COLUMN);
         if let Some(ancestor_continues) = self.ancestor_continues {
@@ -753,12 +838,13 @@ impl TreeBranch {
             prefix.push_str(&format!("{rail:<TREE_BRANCH_COLUMNS$}"));
         }
 
-        let fork = if self.last { "└─" } else { "├─" };
-        let rail = if self.last { "" } else { "│" };
-        (
-            format!("{prefix}{fork:<TREE_BRANCH_COLUMNS$}"),
-            format!("{prefix}{rail:<TREE_BRANCH_COLUMNS$}"),
-        )
+        let branch = match (title_line, self.last) {
+            (true, true) => "└─",
+            (true, false) => "├─",
+            (false, true) => "",
+            (false, false) => "│",
+        };
+        format!("{prefix}{branch:<TREE_BRANCH_COLUMNS$}")
     }
 }
 
@@ -771,24 +857,27 @@ fn destination_lines(
     width: usize,
     icon: &'static str,
     title: &str,
-    subtitle: &str,
+    subtitle: Option<&str>,
     secondary: Style,
 ) -> [Line<'static>; 2] {
     if width <= ROOT_ICON_COLUMN + 1 {
         let padding = usize::from(width > 1);
         let label_width = width.saturating_sub(padding);
         let title = title.chars().take(label_width).collect::<String>();
-        let subtitle = truncate_with_suffix(subtitle, label_width, SIDEBAR_TRUNCATION_SUFFIX);
+        let subtitle = subtitle.map_or_else(Line::default, |subtitle| {
+            let subtitle = truncate(subtitle, label_width);
+            Line::styled(format!("{:padding$}{subtitle}", ""), secondary)
+        });
 
-        return [
-            Line::raw(format!("{:padding$}{title}", "")),
-            Line::styled(format!("{:padding$}{subtitle}", ""), secondary),
-        ];
+        return [Line::raw(format!("{:padding$}{title}", "")), subtitle];
     }
 
     let label_width = width.saturating_sub(ROOT_TITLE_COLUMN);
     let title = truncate_with_suffix(title, label_width, SIDEBAR_TRUNCATION_SUFFIX);
-    let subtitle = truncate_with_suffix(subtitle, label_width, SIDEBAR_TRUNCATION_SUFFIX);
+    let subtitle = subtitle.map_or_else(Line::default, |subtitle| {
+        let subtitle = truncate_with_suffix(subtitle, label_width, SIDEBAR_TRUNCATION_SUFFIX);
+        Line::styled(format!("{:ROOT_TITLE_COLUMN$}{subtitle}", ""), secondary)
+    });
     let icon_gap = ROOT_TITLE_COLUMN - ROOT_ICON_COLUMN - 1;
 
     [
@@ -797,7 +886,7 @@ fn destination_lines(
             Span::styled(icon, Style::new().bold()),
             Span::raw(format!("{:icon_gap$}{title}", "")),
         ]),
-        Line::styled(format!("{:ROOT_TITLE_COLUMN$}{subtitle}", ""), secondary),
+        subtitle,
     ]
 }
 
@@ -835,15 +924,10 @@ fn draw_brand(frame: &mut Frame, mut area: Rect, grouped_height: u16) -> Rect {
     area
 }
 
-fn draw_selection_rail(frame: &mut Frame, bounds: Rect, sidebar_left: u16, active: bool) {
-    let column = if bounds.width > 1 {
-        bounds.x
-    } else if bounds.x > sidebar_left {
-        // The text needs the only content column in an extremely narrow sidebar.
-        bounds.x - 1
-    } else {
+fn draw_selection_rail(frame: &mut Frame, bounds: Rect, column: u16, active: bool) {
+    if bounds.width == 1 && column == bounds.x {
         return;
-    };
+    }
 
     let color = if active { theme::ACCENT } else { theme::MUTED };
     for row in bounds.y..bounds.bottom() {
@@ -885,6 +969,52 @@ mod tests {
     use super::*;
 
     const FAVORITES: &[&str] = &["astro-ph.IM", "cs.CL"];
+
+    #[test]
+    fn compact_destinations_use_one_row_and_manage_projects_counts_visible_projects() {
+        let mut projects = Projects::default();
+        let project = projects.create("Observational data").unwrap();
+        let archived = projects.create("Archived research").unwrap();
+        projects.archive(archived).unwrap();
+        let mut sidebar = Sidebar {
+            expanded_projects: HashSet::from([project]),
+            ..Sidebar::default()
+        };
+        sidebar.update_projects(&projects);
+        let buffer = draw(&sidebar, 34, 28, &[]);
+
+        let manage = bounds(&sidebar, Entry::Leaf(Destination::ManageProjects));
+        let count: String = (manage.x..manage.right())
+            .map(|x| buffer[(x, manage.y + 1)].symbol())
+            .collect();
+        assert_eq!(count.trim(), "1 project");
+        assert_eq!(manage.height, 2);
+
+        for destination in [
+            Destination::Browse,
+            Destination::ProjectPapers(project),
+            Destination::ProjectQuestions(project),
+            Destination::ProjectNotebook(project),
+        ] {
+            let row = bounds(&sidebar, Entry::Leaf(destination));
+            assert_eq!(row.height, 1);
+            let target = Position::new(row.right() - 1, row.y);
+            assert!(matches!(
+                sidebar.click(target, &[]),
+                Some(Action::Navigate(clicked)) if clicked == destination
+            ));
+        }
+
+        let questions = bounds(
+            &sidebar,
+            Entry::Leaf(Destination::ProjectQuestions(project)),
+        );
+        let label: String = questions
+            .positions()
+            .map(|point| buffer[point].symbol())
+            .collect();
+        assert!(label.contains("Open questions  0"), "{label}");
+    }
 
     #[test]
     fn project_heading_keeps_a_complete_label_when_the_icon_would_clip_it() {
@@ -1029,7 +1159,7 @@ mod tests {
             (saved, theme::ACCENT, theme::SELECTION),
             (following, theme::MUTED, theme::ELEVATED),
         ] {
-            assert_eq!(row.height, DESTINATION_ROWS);
+            assert_eq!(row.height, 2);
             for y in row.y..row.bottom() {
                 assert_eq!(buffer[(row.x, y)].symbol(), "▏");
                 assert_eq!(buffer[(row.x, y)].fg, marker);
@@ -1065,7 +1195,7 @@ mod tests {
         sidebar.update_projects(&projects);
 
         let width = 24;
-        let height = 7;
+        let height = 6;
         draw(&sidebar, width, height, &[]);
         let first_row = bounds(&sidebar, Entry::Leaf(Destination::Saved));
         let project_index = sidebar
@@ -1073,7 +1203,12 @@ mod tests {
             .iter()
             .position(|&candidate| candidate == entry)
             .unwrap();
-        let steps = project_index * usize::from(DESTINATION_ROWS) + 1;
+        let entries = sidebar.entries(&[]);
+        let steps = entries[..project_index]
+            .iter()
+            .map(|entry| entry.height())
+            .sum::<u16>()
+            + 1;
         let wheel = MouseEvent {
             kind: MouseEventKind::ScrollDown,
             column: first_row.x,
@@ -1203,15 +1338,13 @@ mod tests {
                     assert_eq!(buffer[(top.x, y)].symbol(), "│");
                 }
             }
-            assert_eq!(buffer[(nested.x, first_papers.y + 1)].symbol(), "│");
             assert_eq!(buffer[(nested.x, first_questions.y)].symbol(), "├");
-            assert_eq!(buffer[(nested.x, first_questions.y + 1)].symbol(), "│");
             assert_eq!(buffer[(nested.x, first_notebook.y)].symbol(), "└");
-            assert_eq!(buffer[(nested.x, first_notebook.y + 1)].symbol(), " ");
+            assert_eq!(first_questions.y, first_papers.y + 1);
+            assert_eq!(first_notebook.y, first_questions.y + 1);
 
             assert_eq!(buffer[(top.x, last_project.y)].symbol(), "└");
             assert_eq!(buffer[(top.x, last_papers.y)].symbol(), " ");
-            assert_eq!(buffer[(top.x, last_papers.y + 1)].symbol(), " ");
             assert_eq!(buffer[(nested.x, last_papers.y)].symbol(), "├");
             assert_eq!(buffer[(nested.x, last_notebook.y)].symbol(), "└");
 
@@ -1240,12 +1373,10 @@ mod tests {
             draw(&sidebar, width, height, &[]);
             let last_child = bounds(&sidebar, Entry::Leaf(Destination::ProjectPapers(last)));
             let child_label = find_symbol(&buffer, last_child, "P");
-            for y in [child_label.y, child_label.y + 1] {
-                assert!(matches!(
-                    sidebar.click(Position::new(child_label.x, y), &[]),
-                    Some(Action::Navigate(Destination::ProjectPapers(id))) if id == last
-                ));
-            }
+            assert!(matches!(
+                sidebar.click(child_label, &[]),
+                Some(Action::Navigate(Destination::ProjectPapers(id))) if id == last
+            ));
             assert!(sidebar.expanded_projects.contains(&last));
         }
     }
@@ -1263,7 +1394,9 @@ mod tests {
 
         let buffer = draw(&sidebar, 24, 28, FAVORITES);
         for y in hovered.y..hovered.bottom() {
-            assert_eq!(buffer[(hovered.x, y)].bg, theme::DIVIDER);
+            assert_ne!(buffer[(hovered.x, y)].bg, theme::DIVIDER);
+            let marker = hovered.x + ROOT_TITLE_COLUMN as u16 - 1;
+            assert_eq!(buffer[(marker, y)].bg, theme::DIVIDER);
             assert_eq!(buffer[(hovered.right() - 1, y)].bg, theme::DIVIDER);
         }
         assert_eq!(
@@ -1288,6 +1421,13 @@ mod tests {
         assert_eq!(buffer[(rail, first.y + 1)].symbol(), "│");
         assert_eq!(buffer[(rail, last.y)].symbol(), "└");
         assert_eq!(buffer[(rail, last.y + 1)].symbol(), " ");
+
+        let buffer = draw(&sidebar, 19, 20, FAVORITES);
+        let first = bounds(&sidebar, Entry::Leaf(Destination::Followed(FAVORITES[0])));
+        let second_line: String = (first.x..first.right())
+            .map(|x| buffer[(x, first.y + 1)].symbol())
+            .collect();
+        assert!(second_line.ends_with("astro-ph.IM"), "{second_line}");
     }
 
     #[test]
@@ -1334,7 +1474,8 @@ mod tests {
             .unwrap();
         let project = bounds(&sidebar, Entry::Project(id));
         let buffer = terminal.backend().buffer();
-        assert_eq!(buffer[(project.x, project.y)].symbol(), "▏");
+        let marker = project.x + ROOT_TITLE_COLUMN as u16 - 1;
+        assert_eq!(buffer[(marker, project.y)].symbol(), "▏");
         assert_eq!(buffer[(project.right() - 1, project.y)].symbol(), "─");
         assert!(matches!(
             sidebar.click(Position::new(project.right() - 1, project.y), &[]),
@@ -1371,7 +1512,12 @@ mod tests {
         assert_eq!(buffer[(rail, project.y)].symbol(), "└");
         assert_eq!(buffer[(rail, project.y + 1)].symbol(), " ");
         for y in project.y..project.bottom() {
-            assert_eq!(buffer[(project.x, y)].symbol(), "▏");
+            let marker = rail - 1;
+            assert_eq!(buffer[(marker, y)].symbol(), "▏");
+            assert_eq!(buffer[(marker, y)].fg, theme::ACCENT);
+            assert_eq!(buffer[(marker, y)].bg, theme::SELECTION);
+            assert_ne!(buffer[(marker - 1, y)].bg, theme::SELECTION);
+            assert_eq!(buffer[(project.right() - 1, y)].bg, theme::SELECTION);
         }
     }
 
