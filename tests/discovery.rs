@@ -2431,6 +2431,41 @@ fn find_heading(buffer: &Buffer, label: &str, glyphs: &[&str]) -> Position {
 }
 
 #[test]
+fn browse_shades_only_the_shortcut_in_abstract_and_findings_controls() {
+    for (width, height) in [(132, 42), (38, 23)] {
+        let mut workspace = Workspace::default();
+        let request = browse_galaxies(&mut workspace);
+        complete(&mut workspace, request, PAPERS);
+
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal.draw(|frame| workspace.draw(frame)).unwrap();
+        let buffer = terminal.backend().buffer();
+
+        for (label, shortcut) in [("Abstract", "[a]"), ("Findings", "[i]")] {
+            let control = find_label(buffer, &format!("{label} {shortcut}"));
+            let shortcut_start = control.x + label.len() as u16 + 1;
+            let shortcut_end = shortcut_start + shortcut.len() as u16;
+
+            for x in control.x..shortcut_start {
+                assert_eq!(
+                    buffer[(x, control.y)].bg,
+                    theme::CANVAS,
+                    "{label} at {width} columns"
+                );
+            }
+
+            for x in shortcut_start..shortcut_end {
+                assert_eq!(
+                    buffer[(x, control.y)].bg,
+                    theme::KEYCAP,
+                    "{shortcut} at {width} columns"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn compact_scope_count_stays_clear_of_the_inline_findings_button() {
     let mut workspace = Workspace::default();
     let request = browse_galaxies(&mut workspace);
@@ -2443,6 +2478,7 @@ fn compact_scope_count_stays_clear_of_the_inline_findings_button() {
     let count = find_label_after_draw(&workspace, &mut terminal, "(10/25)");
     let buffer = terminal.backend().buffer();
     let findings = find_label(buffer, "Findings");
+    assert_eq!(buffer[findings].bg, theme::CANVAS);
     assert!(findings.y < count.y);
     assert_eq!(count.y, find_label(buffer, "Astrophysics").y);
 }

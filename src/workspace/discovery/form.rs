@@ -1,7 +1,7 @@
 use ratatui::{
     Frame,
     layout::{Alignment, Constraint, Layout, Margin, Rect},
-    text::Line,
+    text::{Line, Span},
     widgets::Paragraph,
 };
 
@@ -182,12 +182,12 @@ impl FormLayout {
         action: Option<&str>,
         findings_label: Option<&str>,
     ) {
-        draw_button(frame, abstract_button, "Abstract [a]", false);
+        draw_shortcut_button(frame, abstract_button, "Abstract [a]");
         if let Some(label) = back_label {
             draw_button(frame, back, label, false);
         }
         if let Some(label) = findings_label {
-            draw_button(frame, findings, label, false);
+            draw_shortcut_button(frame, findings, label);
         }
         if let Some(label) = action {
             draw_button(frame, primary, label, true);
@@ -248,6 +248,21 @@ fn draw_button(frame: &mut Frame, area: Rect, label: &str, primary: bool) {
             .style(style),
         area,
     );
+}
+
+fn draw_shortcut_button(frame: &mut Frame, area: Rect, label: &str) {
+    // The narrow Findings control may omit its bracketed shortcut.
+    let line = if let Some((label, shortcut)) = label.rsplit_once(' ') {
+        Line::from(vec![
+            Span::raw(label),
+            Span::raw(" "),
+            Span::styled(shortcut, theme::title(false).bg(theme::KEYCAP)),
+        ])
+    } else {
+        Line::raw(label)
+    };
+
+    frame.render_widget(Paragraph::new(line.centered()).style(theme::text()), area);
 }
 
 pub(super) fn draw_rule(frame: &mut Frame, area: Rect) {
