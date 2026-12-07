@@ -4,7 +4,7 @@ use crossterm::event::{Event, KeyCode, KeyEventKind, MouseButton, MouseEventKind
 use ratatui::{
     Frame,
     layout::{Margin, Position, Rect},
-    text::Line,
+    text::{Line, Span},
     widgets::{Block, BorderType, Clear, Paragraph},
 };
 
@@ -222,8 +222,8 @@ impl Menu {
                 surface
                     .borders(ratatui::widgets::Borders::ALL)
                     .border_type(BorderType::Rounded)
-                    .title(" Actions ")
-                    .border_style(theme::dialog_title()),
+                    .title(Line::styled(" Actions ", theme::title(true)))
+                    .border_style(theme::focus_rail(true)),
                 area,
             );
         }
@@ -238,7 +238,10 @@ impl Menu {
                     (name, None)
                 }
             };
-            let mut lines = vec![Line::raw(truncate(title, usize::from(inner.width)))];
+            let mut lines = vec![Line::styled(
+                truncate(title, usize::from(inner.width)),
+                theme::title(false),
+            )];
             if let Some(edition) = edition {
                 lines.push(Line::styled(edition, theme::muted()));
             }
@@ -254,20 +257,23 @@ impl Menu {
         for row in visible.clone() {
             let command = self.commands[row];
             let selected = row == self.selected;
-            let style = if selected {
-                theme::dialog().fg(theme::BACKGROUND).bg(theme::ACCENT)
-            } else if command.enabled() {
-                theme::dialog()
+            let style = if command.enabled() {
+                theme::title(false)
             } else {
-                theme::dialog().fg(theme::MUTED)
+                theme::muted()
             };
-            let line = if selected {
-                format!("{} {}", theme::LIST_POINTER, command.label())
+            let (marker, background) = if selected {
+                (theme::LIST_POINTER, theme::SELECTION)
             } else {
-                format!("  {}", command.label())
+                (" ", theme::DIALOG_BACKGROUND)
             };
+            let line = Line::from(vec![
+                Span::styled(format!("{marker} "), theme::focus_rail(selected)),
+                Span::styled(command.label(), style),
+            ]);
+
             frame.render_widget(
-                Paragraph::new(line).style(style),
+                Paragraph::new(line).style(theme::dialog().bg(background)),
                 Rect {
                     y: rows.y + (row - visible.start) as u16,
                     height: 1,

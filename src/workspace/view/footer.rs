@@ -2,7 +2,7 @@ use crossterm::event::KeyCode;
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Margin, Position, Rect},
-    text::Line,
+    text::{Line, Span},
     widgets::{Block, Paragraph},
 };
 
@@ -166,6 +166,21 @@ impl PaneFooter {
             self.push(control, Some(command));
         } else {
             self.link(command, label);
+        }
+    }
+
+    fn open_shortcut(&mut self, label: &str) {
+        let command = StatusCommand::Key(KeyCode::Enter);
+        let style = theme::primary_action();
+        let control = Line::from(vec![
+            theme::keycap("Enter"),
+            Span::styled(format!(" {label}"), style),
+        ]);
+
+        if self.fits(&control) {
+            self.push(control, Some(command));
+        } else {
+            self.push(Line::styled(label.to_owned(), style), Some(command));
         }
     }
 
@@ -384,7 +399,7 @@ fn saved_controls(workspace: &Workspace, footer: &mut PaneFooter, content: Rect)
     if workspace.focus.get() == Focus::Content && !dashboard.editing_filter() {
         if let Some(paper) = dashboard.openable_paper() {
             let open_label = dashboard.open_label(&paper.id);
-            footer.shortcut(StatusCommand::Key(KeyCode::Enter), "Enter", &open_label);
+            footer.open_shortcut(&open_label);
 
             let queue = &dashboard.queue;
             let queue_notice = queue
@@ -460,7 +475,7 @@ fn queue_controls(workspace: &Workspace, footer: &mut PaneFooter) {
         return;
     };
 
-    footer.shortcut(enter, "Enter", &dashboard.open_label(id));
+    footer.open_shortcut(&dashboard.open_label(id));
 
     let finish = (StatusCommand::Key(KeyCode::Char('F')), "F", "Finish");
     let remove = (StatusCommand::Key(KeyCode::Delete), "Del", "Remove");
@@ -688,7 +703,7 @@ impl GlobalStatus {
         if workspace.prefix.armed
             && let Some(key) = status.controls.spans.first_mut()
         {
-            key.style = theme::text().fg(theme::BACKGROUND).bg(theme::ACCENT);
+            key.style = theme::focus_rail(true).bg(theme::KEYCAP).bold();
         }
 
         status
@@ -734,12 +749,7 @@ pub(super) fn draw_status_bar(frame: &mut Frame, layout: &WorkspaceLayout, works
 
     let status = GlobalStatus::new(layout, workspace);
     let [tree, _, controls] = status.areas(area);
-    let background = if workspace.browse.is_some() {
-        theme::CANVAS
-    } else {
-        theme::ELEVATED
-    };
-    frame.render_widget(Block::default().style(theme::muted().bg(background)), area);
+    frame.render_widget(Block::default().style(theme::text()), area);
     frame.render_widget(Paragraph::new(status.tree), tree);
     frame.render_widget(Paragraph::new(status.controls), controls);
 }

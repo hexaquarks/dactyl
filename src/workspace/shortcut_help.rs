@@ -4,7 +4,6 @@ use crossterm::event::{Event, KeyCode, KeyModifiers, MouseButton, MouseEventKind
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Margin, Position, Rect},
-    style::Style,
     text::{Line, Span},
     widgets::{Block, Clear, Paragraph},
 };
@@ -185,16 +184,16 @@ impl ShortcutHelp {
                 if !lines.is_empty() {
                     lines.push(Line::default());
                 }
-                lines.push(Line::styled(group, theme::dialog_title()));
+                lines.push(Line::styled(group, theme::title(true)));
                 previous_group = group;
             }
 
+            let key = theme::keycap(shortcut);
+            let gap = key_width.saturating_sub(key.width()) + 2;
             lines.push(Line::from(vec![
-                Span::styled(
-                    format!("{shortcut:<key_width$}  "),
-                    Style::default().fg(theme::LAVENDER),
-                ),
-                Span::raw(label),
+                key,
+                Span::raw(" ".repeat(gap)),
+                Span::styled(label, theme::title(false)),
             ]));
         }
 
@@ -311,16 +310,13 @@ impl ShortcutHelp {
     pub(super) fn draw(&self, frame: &mut Frame) {
         let area = Self::shortcut_modal_area(frame.area());
         let block = Block::bordered()
-            .border_style(theme::dialog_title())
+            .border_style(theme::focus_rail(true))
             .style(theme::dialog());
         let [title, prefix, search, _, content, _, footer] = Self::shortcut_layout(area);
 
         frame.render_widget(Clear, area);
         frame.render_widget(block, area);
-        frame.render_widget(
-            Paragraph::new("Keybindings").style(theme::dialog_title()),
-            title,
-        );
+        frame.render_widget(Line::styled("Keybindings", theme::title(true)), title);
         frame.render_widget(
             Paragraph::new(format!("Prefix: {}", Prefix::LABEL)).style(theme::muted()),
             prefix,
@@ -330,7 +326,12 @@ impl ShortcutHelp {
         } else {
             "/ Search commands or shortcuts".into()
         };
-        frame.render_widget(Paragraph::new(search_text).style(theme::muted()), search);
+        let search_style = if self.searching {
+            theme::title(false).bg(theme::SELECTION)
+        } else {
+            theme::muted()
+        };
+        frame.render_widget(Paragraph::new(search_text).style(search_style), search);
 
         let lines = self.shortcut_lines(content.width);
         let rows = ListRows::single_lines(lines.len(), content.height);
@@ -347,11 +348,22 @@ impl ShortcutHelp {
         self.scrollbar
             .borrow_mut()
             .draw(frame, content, rows, scroll, true);
-        let hint = if self.searching {
-            "Enter Apply   Esc Clear"
+        let (controls, compact): (&[(&str, &str)], _) = if self.searching {
+            (
+                &[("Enter", "Apply"), ("Esc", "Clear")],
+                "Enter Apply   Esc Clear",
+            )
         } else {
-            "/ Search   ↑/↓ Scroll   Esc Close"
+            (
+                &[("/", "Search"), ("↑/↓", "Scroll"), ("Esc", "Close")],
+                "/ Search   ↑/↓ Scroll   Esc Close",
+            )
         };
-        frame.render_widget(Paragraph::new(hint).style(theme::muted()), footer);
+        let mut hint = theme::shortcuts(controls);
+        if hint.width() > usize::from(footer.width) {
+            hint = Line::styled(compact, theme::muted());
+        }
+
+        frame.render_widget(hint, footer);
     }
 }

@@ -3,8 +3,9 @@ use std::ops::Range;
 use ratatui::{
     Frame,
     layout::Rect,
-    text::Line,
-    widgets::{Block, Clear, Paragraph, Wrap},
+    style::Style,
+    text::{Line, Span},
+    widgets::{Block, BorderType, Clear, Paragraph, Wrap},
 };
 
 use crate::{scrollbar::ListRows, theme};
@@ -74,16 +75,22 @@ impl ProviderDialog {
         frame.render_widget(Clear, area);
         frame.render_widget(
             Block::bordered()
-                .title(Line::styled(title, theme::dialog_title()))
+                .border_type(BorderType::Rounded)
+                .border_style(theme::focus_rail(true))
+                .title(Line::styled(title, theme::title(true)))
                 .style(theme::dialog()),
             area,
         );
 
         match self.step {
             Step::Message => self.draw_message(frame, body),
-            Step::ConnectingCodex => draw_text(frame, body, "Waiting for Codex sign-in…"),
-            Step::LoadingModels => draw_text(frame, body, "Loading available models…"),
-            Step::Saving => draw_text(frame, body, "Saving provider preferences…"),
+            Step::ConnectingCodex => {
+                draw_text(frame, body, "Waiting for Codex sign-in…", theme::muted())
+            }
+            Step::LoadingModels => {
+                draw_text(frame, body, "Loading available models…", theme::muted())
+            }
+            Step::Saving => draw_text(frame, body, "Saving provider preferences…", theme::muted()),
             Step::EnterKey => self.draw_key(frame, body),
             _ => self.draw_choices(frame, body),
         }
@@ -95,10 +102,11 @@ impl ProviderDialog {
             height: body.height.saturating_sub(button.height),
             ..body
         };
-        draw_text(frame, message, &self.message);
-
-        let style = theme::dialog().fg(theme::BACKGROUND).bg(theme::ACCENT);
-        frame.render_widget(Paragraph::new(CLOSE_BUTTON_LABEL).style(style), button);
+        draw_text(frame, message, &self.message, theme::title(false));
+        frame.render_widget(
+            Line::styled(CLOSE_BUTTON_LABEL, theme::primary_action()),
+            button,
+        );
     }
 
     pub(super) fn close_button(&self, body: Rect) -> Rect {
@@ -115,7 +123,11 @@ impl ProviderDialog {
                 .min(usize::from(body.width.saturating_sub(3))),
         );
         frame.render_widget(
-            Paragraph::new(format!(" › {mask}")),
+            Line::from(vec![
+                Span::styled(" › ", theme::focus_rail(true)),
+                Span::styled(mask, theme::title(false)),
+            ])
+            .style(theme::dialog().bg(theme::SELECTION)),
             Rect {
                 height: body.height.min(1),
                 ..body
@@ -127,7 +139,12 @@ impl ProviderDialog {
             body.width,
             body.height.saturating_sub(1),
         );
-        draw_text(frame, below_input, &self.message);
+        draw_text(
+            frame,
+            below_input,
+            &self.message,
+            Style::new().fg(theme::ERROR),
+        );
     }
 
     fn draw_choices(&self, frame: &mut Frame, body: Rect) {
@@ -136,27 +153,35 @@ impl ProviderDialog {
         let rows = ListRows::single_lines(choices.len(), list.height);
         let mut scroll = self.scroll.borrow_mut();
         let window = scroll.visible(&rows, Some(self.selected));
-        let lines = choices
-            .into_iter()
-            .enumerate()
-            .skip(window.start)
-            .take(window.len())
-            .map(|(index, choice)| {
-                if index == self.selected {
-                    Line::styled(
-                        format!(" › {choice}"),
-                        theme::dialog_title().bg(theme::SELECTION),
-                    )
-                } else {
-                    Line::raw(format!("   {choice}"))
-                }
-            })
-            .collect::<Vec<_>>();
-        frame.render_widget(Paragraph::new(lines), rows.body(list));
+        let choices = choices.into_iter().enumerate().skip(window.start);
+        for ((index, choice), row) in choices.zip(rows.body(list).rows()) {
+            let selected = index == self.selected;
+            let marker = if selected { " › " } else { "   " };
+            let background = if selected {
+                theme::SELECTION
+            } else {
+                theme::DIALOG_BACKGROUND
+            };
+            let line = Line::from(vec![
+                Span::styled(marker, theme::focus_rail(selected)),
+                Span::styled(choice, theme::title(selected)),
+            ]);
+
+            frame.render_widget(
+                Paragraph::new(line).style(theme::dialog().bg(background)),
+                row,
+            );
+        }
+
         scroll.draw(frame, list, rows, window.start, true);
 
         let feedback = Rect::new(body.x, list.bottom(), body.width, body.height - list.height);
-        draw_text(frame, feedback, &self.message);
+        draw_text(
+            frame,
+            feedback,
+            &self.message,
+            Style::new().fg(theme::ERROR),
+        );
     }
 
     pub(super) fn choice_area(&self, body: Rect) -> Rect {
@@ -172,8 +197,11 @@ impl ProviderDialog {
     }
 }
 
-fn draw_text(frame: &mut Frame, area: Rect, text: &str) {
+fn draw_text(frame: &mut Frame, area: Rect, text: &str, style: Style) {
     if !area.is_empty() && !text.is_empty() {
-        frame.render_widget(Paragraph::new(text).wrap(Wrap { trim: false }), area);
+        frame.render_widget(
+            Paragraph::new(text).style(style).wrap(Wrap { trim: false }),
+            area,
+        );
     }
 }
