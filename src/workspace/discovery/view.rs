@@ -35,6 +35,8 @@ use super::{
 const TREE_INDENT: usize = 2;
 const FAVORITE_ROW_INSET: usize = 1;
 const STAR_TARGET_COLUMNS: u16 = 2;
+const MIN_SUBJECT_CODE_COLUMNS: usize = 6;
+const MIN_SUBJECT_NAME_COLUMNS: usize = 10;
 // Ghostty bundles the matching filled and outlined Material Design stars.
 const GHOSTTY_FAVORITE_STAR: &str = "󰓎";
 const GHOSTTY_UNSTARRED: &str = "󰓒";
@@ -477,7 +479,7 @@ fn tree_item(
         Style::new().fg(theme::ACCENT).add_modifier(Modifier::BOLD)
     } else if current {
         Style::new().fg(theme::ACCENT)
-    } else if child {
+    } else if child && node.kind != Kind::Subject {
         theme::muted()
     } else {
         Style::new().fg(theme::TEXT)
@@ -486,9 +488,6 @@ fn tree_item(
     let marker = match node.kind {
         Kind::Subject if favorite && child => {
             subject_star(true).patch_style(Style::new().fg(theme::ACCENT))
-        }
-        Kind::Subject if child && !active && !current => {
-            subject_star(false).patch_style(Style::new().fg(theme::TEXT))
         }
         Kind::Subject => subject_star(favorite),
         _ if !filter.trim().is_empty() || tree.is_expanded(index) => Span::raw("−"),
@@ -500,39 +499,55 @@ fn tree_item(
     } else {
         marker.width()
     };
-    let name_padding = marker_columns - marker.width() + 1;
-    let prefix_width = indent.len() + marker_columns + 1;
-    let first_line = |name: String| {
-        Line::from(vec![
-            Span::raw(indent.clone()),
-            marker.clone(),
-            Span::raw(format!("{:name_padding$}{name}", "")),
-        ])
-        .style(style)
-    };
+    let marker_padding = marker_columns - marker.width() + 1;
+    let mut prefix = Line::from(vec![
+        Span::raw(indent),
+        marker,
+        Span::raw(" ".repeat(marker_padding)),
+    ])
+    .style(style);
 
-    let width = usize::from(area.width).saturating_sub(prefix_width);
     let name = if tree.list == CategoryList::Favorites {
         tree.subject_label(index)
     } else {
         node.name.into()
     };
-    let max_rows = usize::from(area.height.saturating_sub(gap));
-    let mut lines = wrapped_excerpt(&name, width, max_rows)
-        .into_iter()
-        .enumerate()
-        .map(|(row, name)| {
-            if row == 0 {
-                first_line(name)
-            } else {
-                Line::styled(format!("{:prefix_width$}{name}", ""), style)
-            }
-        })
-        .collect::<Vec<_>>();
+    let mut max_rows = usize::from(area.height.saturating_sub(gap));
+    let mut lines = Vec::new();
+    if node.kind == Kind::Subject {
+        let code = Span::styled(
+            node.code,
+            Style::new().fg(theme::ACCENT).add_modifier(Modifier::BOLD),
+        );
+        let code_width = code.width();
+        let code_columns = MIN_SUBJECT_CODE_COLUMNS.max(code_width + 1);
+        let available = usize::from(area.width).saturating_sub(prefix.width());
 
-    if lines.is_empty() {
-        lines.push(first_line(String::new()));
+        if available >= code_columns + MIN_SUBJECT_NAME_COLUMNS {
+            prefix.spans.push(code);
+            prefix
+                .spans
+                .push(Span::raw(" ".repeat(code_columns - code_width)));
+        } else if available >= code_width && max_rows > 1 {
+            // Keep long codes intact and give the name the full remaining width.
+            let name_indent = " ".repeat(prefix.width());
+            prefix.spans.push(code);
+            lines.push(prefix);
+            prefix = Line::styled(name_indent, style);
+            max_rows -= 1;
+        }
     }
+
+    let name_column = prefix.width();
+    let width = usize::from(area.width).saturating_sub(name_column);
+    let mut wrapped_name = wrapped_excerpt(&name, width, max_rows).into_iter();
+    if let Some(first) = wrapped_name.next() {
+        prefix.spans.push(Span::raw(first));
+    }
+    lines.push(prefix);
+    lines
+        .extend(wrapped_name.map(|name| Line::styled(format!("{:name_column$}{name}", ""), style)));
+
     if gap > 0 {
         lines.push(Line::default());
     }
