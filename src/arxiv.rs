@@ -8,4 +8,5 @@ mod ranking;
 pub use self::atom::{FeedError, SearchPage, parse_feed, parse_search_page};
 pub use self::client::{Client, Completion, FeedResults, Request};
 pub use self::coverage::{CoverageCompletion, CoverageRequest, CoverageResult};
+pub(crate) use self::query::MAX_RESULTS;
 pub use self::query::{Feed, PublicationWindow, Query};

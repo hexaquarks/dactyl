@@ -90,12 +90,14 @@ fn recent_audio_recovers_from_the_live_forbidden_response() {
     let compact_text = screen
         .lines()
         .flat_map(|line| line.trim_matches('"').split_whitespace())
+        .filter(|word| *word != "(1/1)")
         .collect::<Vec<_>>()
         .join(" ");
     assert!(
         compact_text.contains("arXiv daily announcements"),
         "{screen}"
     );
+    assert!(screen.contains("(1/1)"), "{screen}");
     assert!(screen.contains("A replacement announcement"), "{screen}");
 
     let short = render_picker(&workspace, 55, 3);
