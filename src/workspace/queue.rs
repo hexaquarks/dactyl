@@ -31,6 +31,7 @@ use super::{
 };
 
 pub(super) const TITLE: &str = "Reading queue";
+pub(super) const IN_READING_QUEUE: &str = "In reading queue";
 
 const HEADING_ROWS: u16 = 2;
 const ROW_TEXT_MIN_WIDTH: u16 = 43;
@@ -267,7 +268,7 @@ impl QueueView {
             .as_ref()
             .filter(|(target, _)| target == id)
             .map(|(_, notice)| *notice)
-            .or(Some("In reading queue"))
+            .or(Some(IN_READING_QUEUE))
     }
 
     pub(super) fn retry_opened(&self, id: &PaperId) -> Option<QueueJob> {
@@ -576,7 +577,7 @@ impl QueueView {
 
 fn add_feedback(reply: &QueueReply) -> &'static str {
     match &reply.result {
-        Ok(snapshot) if matches!(snapshot.outcome, QueueOutcome::Unchanged) => "In reading queue",
+        Ok(snapshot) if matches!(snapshot.outcome, QueueOutcome::Unchanged) => IN_READING_QUEUE,
         Ok(_) => "Added to reading queue",
         Err(_) if reply.saved.is_some() => "Paper saved. Couldn’t add to queue. Retry.",
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {

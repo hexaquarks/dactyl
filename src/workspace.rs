@@ -14,7 +14,6 @@ mod notebook_sources;
 mod notebook_store;
 mod notes;
 mod pane_navigation;
-mod pane_sizes;
 mod paper_side;
 mod pdf_loading;
 mod pdf_loads;
@@ -30,6 +29,7 @@ mod sidebar;
 mod terminal_icons;
 mod text;
 mod view;
+mod workspace_state;
 
 #[cfg(test)]
 mod graphics_tests;
@@ -54,10 +54,10 @@ use keybindings::Prefix;
 use navigation::{BrowseVisit, ReaderOrigin};
 use notes::Notes;
 use pane_navigation::PaneDrag;
-use pane_sizes::PaneSizes;
 use pdf_loads::{LoadMode, PdfLoads};
 use shortcut_help::ShortcutHelp;
 use sidebar::{Destination, Sidebar};
+use workspace_state::PaneSizes;
 
 pub struct Workspace {
     sidebar: Sidebar,
@@ -153,7 +153,7 @@ impl Workspace {
         *discovery.preview.get_mut() = discovery::preview::Preview::with_cache(cache.clone());
 
         let sizes_path = PaneSizes::path(&library_dir);
-        let pane_sizes = PaneSizes::load(&sizes_path);
+        let pane_sizes = workspace_state::load(&sizes_path);
 
         let notebook = notebook::Notebook::in_profile(library_dir.clone());
         let inbox = inbox::session::Inbox::with_profile(&library_dir)?;

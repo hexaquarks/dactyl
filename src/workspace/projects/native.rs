@@ -13,18 +13,21 @@ use crate::{
     projects::ProjectId,
     theme,
     workspace::{
-        Focus, Workspace, library::browser::Browser, library_worker::ProjectReply,
-        navigation::ReaderOrigin, sidebar::Destination, view::below_header,
+        Focus, Workspace,
+        library::{browser::Browser, paper_list_areas},
+        library_worker::ProjectReply,
+        navigation::ReaderOrigin,
+        sidebar::Destination,
+        view::below_header,
     },
 };
 
-use super::{ProjectAction, view::ManagerControls};
+use super::ProjectAction;
 
 #[derive(Default)]
 pub(in crate::workspace) struct ProjectPapers {
     project: Option<ProjectId>,
     browser: Browser,
-    controls: ManagerControls,
 }
 
 impl Workspace {
@@ -225,10 +228,6 @@ impl Workspace {
         if self.project_papers.browser.scroll_mouse(mouse) {
             return true;
         }
-        if let Some(key) = self.project_papers.controls.key(mouse) {
-            self.handle_project_key(key);
-            return true;
-        }
         match mouse.kind {
             MouseEventKind::Down(MouseButton::Left) => self.project_papers.browser.select_at(point),
             _ => return false,
@@ -239,11 +238,17 @@ impl Workspace {
     pub(in crate::workspace) fn draw_project_screen(&self, frame: &mut Frame, area: Rect) {
         let focused = self.focus.get() == Focus::Content;
         let title_style = theme::pane_title(focused).bold();
-        let heading = Rect {
-            height: area.height.min(1),
-            ..area
+        let (content, heading) = if self.destination == Destination::ManageProjects {
+            let inset = area.inner(theme::pane_inset(area));
+            (inset, inset)
+        } else {
+            paper_list_areas(area)
         };
-        let body = below_header(area, if area.height >= 6 { 2 } else { 1 });
+        let body = below_header(content, if content.height >= 6 { 2 } else { 1 });
+        let heading = Rect {
+            height: heading.height.min(1),
+            ..heading
+        };
         match self.destination {
             Destination::ManageProjects => {
                 let title = if self.project_ui.show_archived {
@@ -268,24 +273,20 @@ impl Workspace {
                     return;
                 };
 
-                let suffix = " / Papers";
-                let name_width = usize::from(heading.width).saturating_sub(suffix.len() + 1);
+                let suffix = " | Papers";
+                let name_width = usize::from(heading.width).saturating_sub(suffix.len());
                 let title = if name_width > 0 {
-                    format!(" {}{suffix}", truncate(project.name(), name_width))
+                    format!("{}{suffix}", truncate(project.name(), name_width))
                 } else {
-                    " Papers".into()
+                    "Papers".into()
                 };
                 frame.render_widget(Line::styled(title, title_style), heading);
-                let selected = self.selected_project_paper().is_some();
-                self.project_papers.draw_controls(frame, body, selected);
-
-                let list = below_header(body, if body.height >= 5 { 2 } else { 1 });
-                if selected {
+                if self.selected_project_paper().is_some() {
                     let mut thumbnails = self.dashboard.thumbnails.borrow_mut();
                     let previews = (!self.overlay_open()).then_some(&mut *thumbnails);
                     self.project_papers.browser.draw(
                         frame,
-                        list,
+                        body,
                         &self.dashboard,
                         focused,
                         previews,
@@ -294,37 +295,15 @@ impl Workspace {
                 } else {
                     frame.render_widget(
                         Line::styled("No papers in this project", theme::muted()),
-                        list,
+                        Rect {
+                            x: heading.x,
+                            width: heading.width,
+                            ..body
+                        },
                     );
                 }
             }
             _ => {}
-        }
-    }
-}
-
-impl ProjectPapers {
-    fn draw_controls(&self, frame: &mut Frame, body: Rect, selected: bool) {
-        let line = Rect {
-            height: body.height.min(1),
-            ..body
-        };
-        if selected {
-            self.controls.draw(
-                frame,
-                line,
-                &[
-                    ("Enter", "Open", KeyCode::Enter),
-                    ("a", "Add papers", KeyCode::Char('a')),
-                    ("Del", "Remove", KeyCode::Delete),
-                ],
-            );
-        } else {
-            self.controls.draw(
-                frame,
-                line,
-                &[("a", "Browse saved papers", KeyCode::Char('a'))],
-            );
         }
     }
 }

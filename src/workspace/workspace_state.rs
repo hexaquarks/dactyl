@@ -3,7 +3,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tempfile::NamedTempFile;
 
 const SAVE_DELAY: Duration = Duration::from_millis(250);
@@ -20,56 +20,68 @@ impl PaneSizes {
         // The library treats JSON files at its root as saved papers.
         library.join("workspace").join("pane-sizes.json")
     }
-
-    pub(super) fn load(path: &Path) -> Self {
-        File::open(path)
-            .ok()
-            .and_then(|file| serde_json::from_reader(file).ok())
-            .unwrap_or_default()
-    }
-
-    pub(super) fn save(self, path: &Path) -> io::Result<()> {
-        let directory = path.parent().expect("pane sizes have a profile directory");
-        fs::create_dir_all(directory)?;
-
-        let mut file = NamedTempFile::new_in(directory)?;
-        serde_json::to_writer(file.as_file_mut(), &self)?;
-        file.persist(path)?;
-
-        Ok(())
-    }
 }
 
-/// Keep repeated input in memory until the divider settles or the workspace closes.
-pub(super) struct PaneSizeSave {
-    submitted: PaneSizes,
-    pending: Option<(PaneSizes, Instant)>,
+pub(super) fn load<T: DeserializeOwned + Default>(path: &Path) -> T {
+    File::open(path)
+        .ok()
+        .and_then(|file| serde_json::from_reader(file).ok())
+        .unwrap_or_default()
 }
 
-impl PaneSizeSave {
-    pub(super) fn new(loaded: PaneSizes) -> Self {
+pub(super) fn save<T: Serialize>(path: &Path, state: &T) -> io::Result<()> {
+    let directory = path
+        .parent()
+        .expect("workspace state has a profile directory");
+    fs::create_dir_all(directory)?;
+
+    let mut file = NamedTempFile::new_in(directory)?;
+    serde_json::to_writer(file.as_file_mut(), state)?;
+    file.persist(path)?;
+
+    Ok(())
+}
+
+/// Keep repeated input in memory until it settles or the workspace closes.
+pub(super) struct WorkspaceSave<T> {
+    submitted: T,
+    pending: Option<(T, Instant)>,
+}
+
+impl<T: Clone + PartialEq> WorkspaceSave<T> {
+    pub(super) fn new(loaded: T) -> Self {
         Self {
             submitted: loaded,
             pending: None,
         }
     }
 
-    pub(super) fn remember(&mut self, sizes: PaneSizes, now: Instant) {
-        if sizes == self.submitted {
+    pub(super) fn current(&self) -> &T {
+        &self.submitted
+    }
+
+    pub(super) fn remember(&mut self, state: T, now: Instant) {
+        if state == self.submitted {
             self.pending = None;
-        } else if self.pending.is_none_or(|(pending, _)| pending != sizes) {
-            self.pending = Some((sizes, now + SAVE_DELAY));
+        } else if self
+            .pending
+            .as_ref()
+            .is_none_or(|(pending, _)| pending != &state)
+        {
+            self.pending = Some((state, now + SAVE_DELAY));
         }
     }
 
     pub(super) fn is_due(&self, now: Instant) -> bool {
-        self.pending.is_some_and(|(_, deadline)| now >= deadline)
+        self.pending
+            .as_ref()
+            .is_some_and(|(_, deadline)| now >= *deadline)
     }
 
-    pub(super) fn take(&mut self) -> Option<PaneSizes> {
-        let (sizes, _) = self.pending.take()?;
-        self.submitted = sizes;
-        Some(sizes)
+    pub(super) fn take(&mut self) -> Option<T> {
+        let (state, _) = self.pending.take()?;
+        self.submitted = state.clone();
+        Some(state)
     }
 }
 
@@ -88,7 +100,7 @@ mod tests {
             sidebar: Some(44),
             ..initial
         };
-        let mut save = PaneSizeSave::new(initial);
+        let mut save = WorkspaceSave::new(initial);
         let start = Instant::now();
         let later = start + SAVE_DELAY / 2;
 

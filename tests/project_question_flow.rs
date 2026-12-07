@@ -185,7 +185,7 @@ fn following_a_link_from_edit_preview_cannot_restore_stale_editable_text() {
     key(&mut workspace, KeyCode::Esc);
     wait_for_text(&mut workspace, external);
     key(&mut workspace, KeyCode::Esc);
-    wait_for_text(&mut workspace, "Agent evaluations / Papers");
+    wait_for_text(&mut workspace, "Agent evaluations | Papers");
     assert_eq!(
         fs::read_to_string(fixture.notebook_path()).unwrap(),
         external
@@ -240,7 +240,7 @@ fn opening_the_same_notebook_after_appending_returns_to_its_existing_view() {
     key(&mut workspace, KeyCode::Esc);
     wait_for_text(&mut workspace, "Notes on a replication.");
     key(&mut workspace, KeyCode::Esc);
-    wait_for_text(&mut workspace, "Agent evaluations / Papers");
+    wait_for_text(&mut workspace, "Agent evaluations | Papers");
     assert!(workspace.active_document().is_none());
 }
 
@@ -723,7 +723,12 @@ fn compact_evidence_chooser_attaches_the_displayed_page_and_returns_to_detail() 
 
     let tiny = Rect::new(0, 0, 36, 7);
     let frame = draw(&workspace, tiny);
-    let footer = frame.lines().last().unwrap();
+    let (row, footer) = frame
+        .lines()
+        .enumerate()
+        .find(|(_, line)| line.contains("Attach this page"))
+        .unwrap();
+    assert!((row as u16) < tiny.bottom() - 1);
     assert!(footer.contains("Cancel"), "{footer}");
     let attach = footer.find("Attach this page").unwrap();
     let column = Line::raw(&footer[..attach]).width() as u16;
@@ -731,7 +736,7 @@ fn compact_evidence_chooser_attaches_the_displayed_page_and_returns_to_detail() 
         MouseEvent {
             kind: MouseEventKind::Down(MouseButton::Left),
             column,
-            row: tiny.bottom() - 1,
+            row: row as u16,
             modifiers: KeyModifiers::NONE,
         },
         tiny
@@ -840,7 +845,10 @@ fn reopening_the_evidence_edition_through_browse_preserves_each_back_stop() {
 
     open_browse_result(&mut workspace, &fixture.b);
     let frame = wait_for_text(&mut workspace, "Attach this page");
-    let footer = frame.lines().last().unwrap();
+    let footer = frame
+        .lines()
+        .find(|line| line.contains("Attach this page"))
+        .unwrap();
     assert!(footer.contains("Cancel"));
     assert!(!footer.contains("Esc"), "{footer}");
     key(&mut workspace, KeyCode::Esc);

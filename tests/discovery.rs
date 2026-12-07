@@ -3057,8 +3057,8 @@ fn actions_saves_metadata_and_the_pdf_downloads_when_the_reader_opens() {
     loop {
         workspace.poll();
         let screen = render(&workspace, 55, 13);
-        let status = screen.lines().last().unwrap();
-        if status.contains("Saved") && !status.contains("PDF downloads on open") {
+        let footer = screen.lines().rev().nth(1).unwrap();
+        if footer.contains("Saved") && !footer.contains("PDF downloads on open") {
             break;
         }
 

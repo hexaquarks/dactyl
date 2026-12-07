@@ -10,12 +10,14 @@ use ratatui::{
     Frame,
     layout::{Alignment, Margin, Position, Rect},
     style::Style,
-    text::Line,
-    widgets::{Paragraph, Wrap},
+    text::{Line, Span},
+    widgets::Paragraph,
 };
 
+use serde::{Deserialize, Serialize};
+
 use crate::{
-    library::{SavedPaper, SavedPapers, UNCATEGORIZED},
+    library::{SavedPapers, UNCATEGORIZED},
     math::render_prose,
     paper::{Paper, PaperId},
     scrollbar::{ListPosition, ListRows, ListScroll, Scroll, clamp_selection},
@@ -24,12 +26,13 @@ use crate::{
     workspace::{
         input::{is_list_navigation, move_list_selection},
         pdf_loading::{PdfLoading, Surface},
+        queue::IN_READING_QUEUE,
         text::wrapped_excerpt,
     },
 };
 
 use super::{
-    Dashboard, row,
+    Dashboard, METADATA_SEPARATOR, row,
     thumbnails::{Status, Thumbnails},
 };
 
@@ -40,8 +43,14 @@ const ROW_PADDING: u16 = 2;
 const TEXT_TOP_PADDING: u16 = 1;
 const MIN_PREVIEW_ROW_WIDTH: u16 =
     4 * ROW_PADDING + row::CONTENT_INSET + THUMBNAIL_WIDTH + MIN_TITLE_WIDTH_WITH_PREVIEW;
-const ROW_GAP: u16 = 1;
 const COMPACT_HEIGHT: u16 = 3;
+const PREVIEW_CARD_HEIGHT: u16 = THUMBNAIL_HEIGHT + 2 * TEXT_TOP_PADDING;
+const COMPACT_CARD_HEIGHT: u16 = 4;
+const COMPACT_BODY_FOR_TWO_TITLES: u16 = 2 * COMPACT_CARD_HEIGHT;
+const MAX_TITLE_ROWS: usize = 2;
+const MAX_SUBJECT_ROWS: usize = 2;
+const PAPER_SELECTION_BAR: &str = "▌";
+const COMPACT_METADATA_SEPARATOR: &str = " | ";
 const MIN_PREVIEW_BODY_HEIGHT: u16 = 2 * COMPACT_HEIGHT + 1;
 
 #[derive(Default)]
@@ -62,7 +71,7 @@ struct SearchRow {
     fields: Vec<String>,
 }
 
-#[derive(Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub(super) struct Filters {
     pub(super) subject: Option<String>,
     pub(super) query: String,
@@ -72,6 +81,51 @@ pub(super) struct Filters {
 pub(in crate::workspace) struct Origin {
     filters: Filters,
     cursor: Cursor,
+}
+
+#[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
+pub(in crate::workspace) struct Bookmark {
+    filters: Filters,
+    selected: RowAnchor,
+    top: RowAnchor,
+    skipped_lines: usize,
+    detached: bool,
+}
+
+#[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
+struct RowAnchor {
+    id: PaperId,
+    index: usize,
+}
+
+impl RowAnchor {
+    fn at(ids: &[PaperId], index: usize) -> Option<Self> {
+        let id = ids.get(index)?.clone();
+        Some(Self { id, index })
+    }
+
+    fn resolve(&self, ids: &[PaperId]) -> usize {
+        ids.iter()
+            .position(|id| *id == self.id)
+            .unwrap_or_else(|| self.index.min(ids.len().saturating_sub(1)))
+    }
+}
+
+impl Origin {
+    pub(super) fn bookmark(&self) -> Option<Bookmark> {
+        let cursor = &self.cursor;
+        let selected = RowAnchor::at(&cursor.ids, cursor.selected)?;
+        let viewport = cursor.viewport;
+        let top = RowAnchor::at(&cursor.ids, viewport.record).unwrap_or_else(|| selected.clone());
+
+        Some(Bookmark {
+            filters: self.filters.clone(),
+            selected,
+            top,
+            skipped_lines: viewport.skipped_lines,
+            detached: viewport.detached,
+        })
+    }
 }
 
 #[derive(Clone, Default)]
@@ -84,6 +138,18 @@ struct Cursor {
 impl Browser {
     pub(super) fn subjects(&self) -> &[String] {
         &self.subjects
+    }
+
+    pub(super) fn restore_bookmark(&mut self, bookmark: Bookmark, saved: &SavedPapers) {
+        self.filter(bookmark.filters, saved);
+        self.selected = bookmark.selected.resolve(&self.ids);
+
+        let viewport = ListPosition {
+            record: bookmark.top.resolve(&self.ids),
+            skipped_lines: bookmark.skipped_lines,
+            detached: bookmark.detached,
+        };
+        *self.scroll.get_mut() = ListScroll::at(viewport);
     }
 
     pub(super) fn filters(&self) -> &Filters {
@@ -245,16 +311,15 @@ impl Browser {
         }
 
         let saved = dashboard.saved();
-        let rows = CardRows::new(area);
-        let heights = ListRows::with_trailing_gap(
-            std::iter::repeat_n(usize::from(rows.height + rows.gap), self.indices.len()),
+        let card_height = card_height(area);
+        let heights = ListRows::new(
+            std::iter::repeat_n(usize::from(card_height), self.indices.len()),
             area.height,
-            usize::from(rows.gap),
         )
         .with_clipped_records();
         let mut scroll = self.scroll.borrow_mut();
         let window = scroll.visible(&heights, Some(self.selected));
-        let body = CardRows::padded_body(area, &heights);
+        let body = padded_body(area, &heights);
         self.visible_rows.set(window.len());
 
         let mut hits = self.hits.borrow_mut();
@@ -264,7 +329,7 @@ impl Browser {
             let entry = &saved.entries()[self.indices[index]];
             let (area, visible) = scroll.clip_record(&heights, body, window.start, index);
             let start = visible.start as u16;
-            let end = (visible.end as u16).min(rows.height);
+            let end = (visible.end as u16).min(card_height);
             if start >= end {
                 continue;
             }
@@ -273,15 +338,12 @@ impl Browser {
                 ..area
             };
 
-            draw_row(
+            draw_paper_card(
                 frame,
-                row::Slice::new(row, rows.height, start..end),
-                entry,
-                dashboard.queue.is_finished(&entry.paper.id),
-                row::Focus {
-                    selected: index == self.selected,
-                    focused,
-                },
+                row::Slice::new(row, card_height, start..end),
+                &entry.paper,
+                dashboard,
+                index == self.selected,
                 thumbnails.as_deref_mut(),
                 loading,
             );
@@ -331,120 +393,156 @@ impl Cursor {
     }
 }
 
-struct CardRows {
-    height: u16,
-    gap: u16,
-}
-
-impl CardRows {
-    fn new(area: Rect) -> Self {
-        if area.height >= MIN_PREVIEW_BODY_HEIGHT && area.width >= MIN_PREVIEW_ROW_WIDTH {
-            Self {
-                height: THUMBNAIL_HEIGHT,
-                gap: ROW_GAP,
-            }
-        } else if area.height >= COMPACT_HEIGHT {
-            Self {
-                height: COMPACT_HEIGHT,
-                gap: 0,
-            }
-        } else {
-            Self { height: 1, gap: 0 }
-        }
-    }
-
-    fn padded_body(area: Rect, heights: &ListRows) -> Rect {
-        let padded = if area.width > ROW_PADDING * 2 {
-            area.inner(Margin::new(ROW_PADDING, 0))
-        } else {
-            area
-        };
-
-        padded.intersection(heights.body(area))
+fn card_height(area: Rect) -> u16 {
+    if area.height >= MIN_PREVIEW_BODY_HEIGHT && area.width >= MIN_PREVIEW_ROW_WIDTH {
+        PREVIEW_CARD_HEIGHT
+    } else if area.height >= COMPACT_BODY_FOR_TWO_TITLES {
+        COMPACT_CARD_HEIGHT
+    } else if area.height >= COMPACT_HEIGHT {
+        COMPACT_HEIGHT
+    } else {
+        1
     }
 }
 
-fn draw_row(
+fn padded_body(area: Rect, heights: &ListRows) -> Rect {
+    let padded = if area.width > ROW_PADDING * 2 {
+        area.inner(Margin::new(ROW_PADDING, 0))
+    } else {
+        area
+    };
+
+    padded.intersection(heights.body(area))
+}
+
+fn draw_paper_card(
     frame: &mut Frame,
     slice: row::Slice,
-    entry: &SavedPaper,
-    finished: bool,
-    focus: row::Focus,
+    paper: &Paper,
+    dashboard: &Dashboard,
+    selected: bool,
     thumbnails: Option<&mut Thumbnails>,
     loading: &PdfLoading,
 ) {
-    let (content, title_style) = row::prepare(frame, slice.area, focus);
+    let area = slice.area;
+    if selected {
+        frame
+            .buffer_mut()
+            .set_style(area, Style::new().bg(theme::SELECTION));
+        let rail = Rect { width: 1, ..area };
+        for line in rail.rows() {
+            frame.render_widget(
+                Line::styled(PAPER_SELECTION_BAR, Style::new().fg(theme::ACCENT)),
+                line,
+            );
+        }
+    }
 
-    let paper = &entry.paper;
+    let inset = row::CONTENT_INSET.min(area.width.saturating_sub(1));
+    let mut text = Rect::new(area.x + inset, area.y, area.width - inset, area.height);
     let title = render_prose(&paper.title);
-    let title = if finished {
-        format!("Finished   {title}")
-    } else {
-        title.into_owned()
-    };
+
     if slice.height == 1 {
         let line = format!("{}  {title}", paper.id);
-        frame.render_widget(Line::styled(line, title_style), content);
+        let excerpt = wrapped_excerpt(&line, usize::from(text.width), 1);
+        if let Some(line) = excerpt.into_iter().next() {
+            frame.render_widget(
+                Line::styled(line, Style::new().fg(theme::TEXT).bold()),
+                text,
+            );
+        }
         return;
     }
 
-    let preview = if slice.height > COMPACT_HEIGHT && content.width >= THUMBNAIL_WIDTH + ROW_PADDING
-    {
+    let with_preview = slice.height == PREVIEW_CARD_HEIGHT;
+    let top = u16::from(with_preview) * TEXT_TOP_PADDING;
+    if with_preview {
         let columns = Rect {
             width: THUMBNAIL_WIDTH,
-            ..content
+            ..text
         };
-        if let Some((area, rows)) = slice.region(columns, 0..THUMBNAIL_HEIGHT) {
+        if let Some((area, rows)) = slice.region(columns, top..top + THUMBNAIL_HEIGHT) {
             draw_thumbnail(frame, area, rows, &paper.id, thumbnails, loading);
         }
-        THUMBNAIL_WIDTH + ROW_PADDING
-    } else {
-        0
-    };
-    let text = Rect {
-        x: content.x + preview,
-        width: content.width - preview,
-        ..content
-    };
-    let title_height = if preview > 0 { 2 } else { 1 };
-    let metadata_start = TEXT_TOP_PADDING + title_height;
-    if let Some((area, lines)) = slice.region(text, TEXT_TOP_PADDING..metadata_start) {
-        frame.render_widget(
-            Paragraph::new(title)
-                .style(title_style)
-                .wrap(Wrap { trim: true })
-                .scroll((lines.start, 0)),
-            area,
-        );
+
+        let preview_columns = THUMBNAIL_WIDTH + ROW_PADDING;
+        text.x += preview_columns;
+        text.width -= preview_columns;
     }
 
-    let Some((metadata_area, visible)) = slice.region(text, metadata_start..slice.height) else {
-        return;
-    };
-    let metadata_color = if focus.selected {
-        theme::TEXT
-    } else {
-        theme::MUTED
-    };
-    let labels = categories(paper)
+    let width = usize::from(text.width);
+    let title_rows = usize::from(slice.height - top - 2).min(MAX_TITLE_ROWS);
+    let mut lines: Vec<_> = wrapped_excerpt(&title, width, title_rows)
+        .into_iter()
+        .map(|row| Line::styled(row, Style::new().fg(theme::TEXT).bold()))
+        .collect();
+
+    let remaining = usize::from(slice.height - top).saturating_sub(lines.len());
+    let metadata = paper_metadata(paper, dashboard, width, remaining >= 3);
+    let subject_rows = remaining
+        .saturating_sub(metadata.len())
+        .min(MAX_SUBJECT_ROWS);
+    let subjects = categories(paper)
         .map(|code| Taxonomy::bundled().subject_label(code))
         .collect::<Vec<_>>()
-        .join(", ");
-    let metadata = format!("{}   {labels}", paper.id);
-    let lines = wrapped_excerpt(
-        &metadata,
-        usize::from(metadata_area.width),
-        usize::from(slice.height - metadata_start),
-    )
-    .into_iter()
-    .skip(usize::from(visible.start))
-    .take(visible.len())
-    .map(Line::raw)
-    .collect::<Vec<_>>();
-    frame.render_widget(
-        Paragraph::new(lines).style(Style::new().fg(metadata_color)),
-        metadata_area,
+        .join(METADATA_SEPARATOR);
+    lines.extend(
+        wrapped_excerpt(&subjects, width, subject_rows)
+            .into_iter()
+            .map(|row| Line::styled(row, Style::new().fg(theme::BROWSE_METADATA))),
     );
+    lines.extend(metadata);
+
+    let end = top + lines.len() as u16;
+    if let Some((area, visible)) = slice.region(text, top..end) {
+        let visible = lines.drain(usize::from(visible.start)..usize::from(visible.end));
+        frame.render_widget(Paragraph::new(visible.collect::<Vec<_>>()), area);
+    }
+}
+
+fn paper_metadata(
+    paper: &Paper,
+    dashboard: &Dashboard,
+    width: usize,
+    can_stack: bool,
+) -> Vec<Line<'static>> {
+    let id = &paper.id;
+    let mut metadata = Line::default();
+    let queue = &dashboard.queue;
+    if queue.contains(id) {
+        metadata.push_span(Span::styled(IN_READING_QUEUE, theme::pane_title(true)));
+    } else if queue.is_finished(id) {
+        metadata.push_span(Span::styled("Finished", theme::muted()));
+    }
+
+    if let Some(page) = dashboard.resume_page(id) {
+        let progress = Span::styled(format!("Last read p. {page}"), theme::pane_title(true));
+        if metadata.width() > 0 {
+            let status_width = metadata.width() + progress.width();
+            let separator = if status_width + METADATA_SEPARATOR.len() <= width {
+                METADATA_SEPARATOR
+            } else {
+                COMPACT_METADATA_SEPARATOR
+            };
+            if status_width + separator.len() > width && queue.contains(id) {
+                metadata = Line::styled("In queue", theme::pane_title(true));
+            }
+            metadata.push_span(Span::styled(separator, theme::muted()));
+        }
+        metadata.push_span(progress);
+    }
+
+    let arxiv = format!("arXiv {id}");
+    if metadata.width() == 0 {
+        metadata.push_span(Span::styled(arxiv, theme::muted()));
+    } else if metadata.width() + METADATA_SEPARATOR.len() + Line::raw(&arxiv).width() <= width {
+        metadata.push_span(Span::styled(METADATA_SEPARATOR, theme::muted()));
+        metadata.push_span(Span::styled(arxiv, theme::muted()));
+    } else if can_stack {
+        return vec![metadata, Line::styled(arxiv, theme::muted())];
+    }
+
+    vec![metadata]
 }
 
 fn draw_thumbnail(

@@ -33,16 +33,21 @@ fn compact_saved_queue_result_preserves_actions_and_the_queue_link() {
     click(&mut workspace, &menu, "Add to queue", 55, 13);
 
     let saved = wait_at(&mut workspace, "Added to reading queue", 55, 13);
-    assert!(saved.contains("Enter  Open"), "{saved}");
+    assert!(saved.contains("Enter  Resume p. 9"), "{saved}");
     assert!(saved.contains("Open queue"), "{saved}");
-    assert!(saved.contains("Help"), "{saved}");
+    let status = saved.lines().last().unwrap();
+    assert!(status.contains("Settings"), "{saved}");
+    assert!(
+        !status.contains("Open queue") && !status.contains("Resume"),
+        "{saved}"
+    );
     click(&mut workspace, &saved, "Actions", 55, 13);
     let menu = wait_at(&mut workspace, "╭ Actions", 55, 13);
     assert!(menu.contains("Open queue"), "{menu}");
     key(&mut workspace, KeyCode::Esc);
 
     let tiny = wait_at(&mut workspace, "Added to reading queue", 36, 7);
-    assert!(tiny.contains("❯  2611.34934v1"), "{tiny}");
+    assert!(tiny.contains("▌   2611.34934v1"), "{tiny}");
     assert!(tiny.contains("Actions"), "{tiny}");
     assert!(tiny.contains("Ctrl-x ?"), "{tiny}");
     assert!(tiny.contains("Open queue"), "{tiny}");

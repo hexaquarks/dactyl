@@ -11,7 +11,7 @@ use dactyl::assistant::{
 use dactyl::library::{Library, ReadingPosition};
 use dactyl::paper::{Paper, PaperId};
 use dactyl::workspace::Workspace;
-use ratatui::{Terminal, backend::TestBackend, layout::Rect};
+use ratatui::{Terminal, backend::TestBackend, layout::Rect, text::Line};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use time::OffsetDateTime;
@@ -362,13 +362,24 @@ fn clicking_before_a_word_in_the_compact_composer_inserts_there() {
         press(&mut workspace, KeyCode::Char(character));
     }
 
+    let screen = Rect::new(0, 0, 60, 20);
+    let rendered = render_at(&workspace, screen.width, screen.height);
+    let (row, prefix) = rendered
+        .lines()
+        .enumerate()
+        .find_map(|(row, line)| {
+            let (prefix, _) = line.trim_start_matches('"').split_once("photons")?;
+            Some((row, prefix))
+        })
+        .expect("The compact composer shows the draft");
+
     let click = MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
-        column: 12,
-        row: 14,
+        column: Line::raw(prefix).width() as u16,
+        row: row as u16,
         modifiers: KeyModifiers::NONE,
     };
-    workspace.handle_mouse(click, Rect::new(0, 0, 60, 20));
+    workspace.handle_mouse(click, screen);
     for character in "only ".chars() {
         press(&mut workspace, KeyCode::Char(character));
     }

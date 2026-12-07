@@ -5,6 +5,7 @@ mod search;
 pub(super) mod thumbnails;
 mod view;
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::io;
@@ -20,15 +21,16 @@ use crate::paper::{Paper, PaperId};
 use crate::pdf::PdfCache;
 
 pub(super) use browser::Origin;
-use browser::{Browser, Filters};
+use browser::{Bookmark, Browser, Filters};
 use search::Search;
 use thumbnails::Thumbnails;
+pub(super) use view::paper_list_areas;
 
 use super::library_worker::{LibraryWorker, ProjectReply, Reply, Request};
-use super::pane_sizes::PaneSizes;
 use super::projects::ProjectWrite;
 use super::questions::QuestionMutation;
 use super::research::SavedMemberships;
+use super::workspace_state::PaneSizes;
 use super::{
     queue::QueueView,
     queue_worker::{QueueJob, QueueReply},
@@ -36,6 +38,7 @@ use super::{
 use crate::projects::ProjectId;
 
 pub(super) const TITLE: &str = "Saved papers";
+const METADATA_SEPARATOR: &str = "  |  ";
 pub(super) const SAVED_STATUS: &str = "Saved";
 pub(super) const NOTE_MEMBERSHIP_ERROR: &str = "Note saved locally. Retry adding paper to library";
 const WORKER_UNAVAILABLE: &str = "Library worker is unavailable";
@@ -48,6 +51,7 @@ pub(super) struct Dashboard {
     pub(super) queue: QueueView,
     project_replies: Vec<ProjectReply>,
     browser: Browser,
+    restore_bookmark: Option<Bookmark>,
     field: Option<Field>,
     controls: RefCell<Vec<(Rect, KeyEvent)>>,
     pub(super) thumbnails: RefCell<Thumbnails>,
@@ -141,6 +145,12 @@ impl ChatCheckpoint {
     }
 }
 
+impl Drop for Dashboard {
+    fn drop(&mut self) {
+        self.remember_saved_list(Instant::now());
+    }
+}
+
 impl Dashboard {
     pub(super) fn new(
         directory: PathBuf,
@@ -156,11 +166,10 @@ impl Dashboard {
             sizes,
             pdfs.clone(),
         )?;
-        let mut dashboard = Self {
-            worker: Some(worker),
-            thumbnails: RefCell::new(Thumbnails::with_cache(pdfs)),
-            ..Self::default()
-        };
+        let mut dashboard = Self::default();
+        dashboard.restore_bookmark = worker.saved_list.current().clone();
+        dashboard.worker = Some(worker);
+        dashboard.thumbnails = RefCell::new(Thumbnails::with_cache(pdfs));
         dashboard.queue_job(QueueJob::Refresh);
 
         Ok(dashboard)
@@ -367,14 +376,36 @@ impl Dashboard {
         }
     }
 
+    fn remember_saved_list(&mut self, now: Instant) {
+        if !self.initialized {
+            return;
+        }
+
+        let bookmark = match &self.field {
+            Some(Field::Search(search)) => search.previous.bookmark(),
+            _ => self.origin().bookmark(),
+        };
+        if let Some(worker) = &mut self.worker {
+            worker.saved_list.remember(bookmark, now);
+        }
+    }
+
     pub(super) fn poll(
         &mut self,
         dragging_divider: bool,
         mut on_chat_loaded: impl FnMut(PaperId, Vec<CompletedTurn>),
     ) -> bool {
+        let now = Instant::now();
+        self.remember_saved_list(now);
+        if let Some(worker) = &mut self.worker
+            && worker.saved_list.is_due(now)
+        {
+            worker.submit_saved_list();
+        }
+
         if !dragging_divider
             && let Some(worker) = &mut self.worker
-            && worker.pane_save.is_due(Instant::now())
+            && worker.pane_save.is_due(now)
         {
             worker.submit_pane_sizes();
         }
@@ -387,6 +418,7 @@ impl Dashboard {
         {
             match reply {
                 Reply::Project(reply) => self.project_replies.push(reply),
+                Reply::SavedListWritten => continue,
                 Reply::PaneSizesSaved(result) => self.pane_save_failed = result.is_err(),
                 Reply::Loaded(result) => self.finish_load(result),
                 Reply::Queue(reply) => self.finish_queue_job(*reply),
@@ -590,6 +622,18 @@ impl Dashboard {
             .unwrap_or_default()
     }
 
+    pub(super) fn resume_page(&self, id: &PaperId) -> Option<usize> {
+        let position = self.position(id);
+        (position != ReadingPosition::default()).then_some(position.page)
+    }
+
+    pub(super) fn open_label(&self, id: &PaperId) -> Cow<'static, str> {
+        match self.resume_page(id) {
+            Some(page) => Cow::Owned(format!("Resume p. {page}")),
+            None => Cow::Borrowed("Open"),
+        }
+    }
+
     pub(super) fn save(&mut self, paper: Paper, position: ReadingPosition) {
         self.submit_save(paper, Some(position), SaveKind::Position);
     }
@@ -783,6 +827,9 @@ impl Dashboard {
                 });
                 self.saved = saved;
                 self.refresh_browser();
+                if let Some(bookmark) = self.restore_bookmark.take() {
+                    self.browser.restore_bookmark(bookmark, &self.saved);
+                }
                 self.initialized = true;
                 self.load_error = None;
             }
@@ -1254,11 +1301,9 @@ mod tests {
             PdfCache::new(directory.path().join("pdf")),
         )
         .unwrap();
-        let mut dashboard = Dashboard {
-            saved,
-            worker: Some(worker),
-            ..Dashboard::default()
-        };
+        let mut dashboard = Dashboard::default();
+        dashboard.saved = saved;
+        dashboard.worker = Some(worker);
 
         // Only the membership write fails. The separate conversation store is writable.
         let lock = directory.path().join(".lock");
