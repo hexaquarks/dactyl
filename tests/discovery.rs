@@ -1420,10 +1420,12 @@ fn wide_browse_fills_the_content_area_beside_the_sidebar() {
 
     let mut workspace = Workspace::with_profile(profile.path().join("library"), cache).unwrap();
     let request = browse_galaxies(&mut workspace);
+    let mut terminal = Terminal::new(TestBackend::new(160, 44)).unwrap();
+    let loading_sort = find_label_after_draw(&workspace, &mut terminal, "Recent");
+    let loading_date = find_label(terminal.backend().buffer(), "Any date");
+
     complete(&mut workspace, request, PAPERS);
     wait_for_thumbnail(&mut workspace, 160, 44);
-
-    let mut terminal = Terminal::new(TestBackend::new(160, 44)).unwrap();
     terminal.draw(|frame| workspace.draw(frame)).unwrap();
 
     let buffer = terminal.backend().buffer();
@@ -1431,12 +1433,21 @@ fn wide_browse_fills_the_content_area_beside_the_sidebar() {
     let browse = find_heading(buffer, "Browse arXiv", &["", "⚲"]);
     let subjects = find_heading(buffer, "Subjects", &[""]);
     let papers = find_label(buffer, "Papers  1 of 2");
+    let sort = find_label(buffer, "Recent");
+    let date = find_label(buffer, "Any date");
     let preview = find_heading(buffer, "Preview", &[""]);
     let pdf_page = find_label(buffer, "PDF page 1");
 
     assert!(sidebar.x < subjects.x);
     assert_eq!(browse.x, subjects.x);
     assert_eq!(browse.y, buffer.area.y + 2);
+    assert_eq!(papers.y, browse.y + 2);
+    assert_eq!(sort.y, papers.y);
+    assert_eq!(date.y, papers.y);
+    assert!(papers.x < sort.x && sort.x < date.x);
+    assert_eq!(sort, loading_sort);
+    assert_eq!(date, loading_date);
+    assert_eq!(subjects.y, papers.y + 2);
     let border = Position::new(browse.x - 1 - theme::PANEL_PADDING, buffer.area.y);
     assert_eq!(buffer[border].symbol(), "┌");
     assert_eq!(buffer[border].fg, theme::ACCENT);
@@ -1480,6 +1491,38 @@ fn wide_browse_fills_the_content_area_beside_the_sidebar() {
     terminal.draw(|frame| workspace.draw(frame)).unwrap();
     assert_eq!(terminal.backend().buffer()[border].fg, theme::ACCENT);
     assert_eq!(workspace.selected_paper().unwrap().id, paper_id);
+}
+
+#[test]
+fn narrow_browse_stacks_the_count_and_keeps_both_controls_clickable() {
+    let mut workspace = Workspace::default();
+    let request = browse_galaxies(&mut workspace);
+    complete_numbered_results(&mut workspace, request, 25, 10);
+    let mut terminal = Terminal::new(TestBackend::new(39, 19)).unwrap();
+
+    let count = find_label_after_draw(&workspace, &mut terminal, "Papers  1 of 25");
+    let buffer = terminal.backend().buffer();
+    let sort = find_label(buffer, "Recent");
+    let date = find_label(buffer, "Any date");
+    assert!(count.y < sort.y);
+    assert_eq!(sort.y, date.y);
+
+    assert!(mouse_at(
+        &mut workspace,
+        &mut terminal,
+        "Recent",
+        LEFT_CLICK
+    ));
+    let popular = workspace.take_discovery_update().unwrap();
+    assert!(mouse_at(
+        &mut workspace,
+        &mut terminal,
+        "Any date",
+        LEFT_CLICK
+    ));
+    let week = workspace.take_discovery_update().unwrap();
+    assert!(week.generation > popular.generation);
+    assert!(parameter(&week, "search_query").contains("submittedDate"));
 }
 
 #[test]
@@ -1618,16 +1661,18 @@ fn aligned_browse_headings_keep_their_spacer_when_details_just_fit() {
         result: Ok(FeedResults::Announcements(parse_feed(PAPERS).unwrap())),
     });
 
-    for height in [27, 28] {
+    for height in [25, 26, 27, 28] {
         let mut terminal = Terminal::new(TestBackend::new(160, height)).unwrap();
         let preview = find_label_after_draw(&workspace, &mut terminal, "Preview");
         let buffer = terminal.backend().buffer();
         let subjects = find_label(buffer, "Subjects");
+        let favorites = find_label(buffer, "Favorites");
         let scope = find_label(buffer, "Astrophysics of Galaxies");
         let paper = find_label(buffer, "Galaxies & their neighbors");
 
         assert_eq!(preview.y, subjects.y);
         assert_eq!(scope.y, subjects.y);
+        assert_eq!(favorites.y + 2, subjects.y);
         assert_eq!(paper.y, subjects.y + 2, "160 by {height}");
         assert_eq!(buffer[(paper.x, paper.y - 1)].symbol(), " ");
     }
@@ -1921,9 +1966,11 @@ fn discover_leaves_a_blank_row_after_standalone_headings() {
     let papers = find_label(buffer, "Papers");
     let feed = find_label(buffer, "Recent");
     assert_eq!(favorites.y, categories.y + 2);
-    assert_eq!(feed.y, papers.y + 2);
+    assert_eq!(feed.y, papers.y);
+    let scope = find_label(buffer, "Astrophysics of Galaxies");
+    assert_eq!(scope.y, feed.y + 2);
 
-    let mut compact = Terminal::new(TestBackend::new(55, 15)).unwrap();
+    let mut compact = Terminal::new(TestBackend::new(39, 19)).unwrap();
     let papers = find_label_after_draw(&workspace, &mut compact, "Papers");
     let feed = find_label_after_draw(&workspace, &mut compact, "Recent");
     assert_eq!(feed.y, papers.y + 2);

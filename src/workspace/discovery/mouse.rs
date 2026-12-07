@@ -36,6 +36,10 @@ pub(super) struct HitAreas {
 }
 
 impl HitAreas {
+    pub(super) fn findings_button(&self) -> Rect {
+        self.buttons[2]
+    }
+
     pub(super) fn reset(&mut self, screen: Rect, buttons: [Rect; 4]) {
         if self.screen != screen {
             self.findings.end_drag();

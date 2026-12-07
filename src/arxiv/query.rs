@@ -1,7 +1,7 @@
 use reqwest::Url;
 use time::{Date, Duration, OffsetDateTime};
 
-pub(super) const MAX_RESULTS: usize = 25;
+pub(crate) const MAX_RESULTS: usize = 25;
 pub(super) const RANKING_SAMPLE_SIZE: usize = 100;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
