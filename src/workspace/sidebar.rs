@@ -175,6 +175,10 @@ pub(super) struct Origin {
 }
 
 impl Sidebar {
+    pub(super) fn inbox_icon(&self) -> &'static str {
+        self.icons.inbox
+    }
+
     pub(super) fn update_projects(&mut self, projects: &Projects) {
         self.active_projects = projects
             .records()

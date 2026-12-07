@@ -16,7 +16,7 @@ use crate::{
 use super::{
     EventId, Follow, InboxState, RefreshStatus,
     store::InboxStore,
-    view::{BROWSE_CURRENT, CoverageProblem, InboxView, Status},
+    view::{BROWSE_CURRENT, InboxView, Status},
 };
 
 const STALE_AFTER: Duration = Duration::minutes(15);
@@ -113,11 +113,6 @@ impl Inbox {
 
     pub fn toggle_read(&mut self, id: EventId) {
         self.submit_edit(Edit::Toggle(id));
-    }
-
-    pub fn next_problem(&mut self) {
-        self.view
-            .next_problem(self.problems.len() + self.write_failures.len());
     }
 
     fn submit_edit(&mut self, edit: Edit) {
@@ -401,8 +396,9 @@ impl Inbox {
         }
 
         let mut status = Vec::new();
+        let mut errors = Vec::new();
         if let Some(error) = &self.storage_error {
-            status.push(error.clone());
+            errors.push(error.clone());
         }
 
         let checking = if !self.running.is_empty() {
@@ -428,38 +424,34 @@ impl Inbox {
         }
 
         let mut limited = false;
+        let mut failed = !self.write_failures.is_empty();
         let mut offline = None;
         let mut problems: Vec<_> = self
             .write_failures
             .iter()
-            .map(|(subject, reason)| CoverageProblem {
-                subject: subject.clone(),
-                message: format!("Check failed for {subject}. {reason}"),
-                short_kind: "Failed",
-            })
+            .map(|(subject, reason)| format!("Check failed for {subject}. {reason}"))
             .collect();
         for (subject, problem) in &self.problems {
-            let (kind, short_kind, reason) = match problem {
+            let (kind, reason) = match problem {
                 RefreshStatus::Limited(reason) => {
                     limited = true;
-                    ("Limited coverage", "Limited", reason)
+                    ("Limited coverage", reason)
                 }
-                RefreshStatus::Failed(reason) => ("Check failed", "Failed", reason),
+                RefreshStatus::Failed(reason) => {
+                    failed = true;
+                    ("Check failed", reason)
+                }
                 RefreshStatus::Offline(reason) if self.state.events().is_empty() => {
                     offline = Some("Offline");
-                    ("Offline", "Offline", reason)
+                    ("Offline", reason)
                 }
                 RefreshStatus::Offline(reason) => {
-                    offline = Some("Offline, showing cached papers");
-                    ("Offline, showing cached papers", "Offline", reason)
+                    offline = Some("Offline. Cached papers");
+                    ("Offline", reason)
                 }
                 _ => unreachable!("only failures are kept as problems"),
             };
-            problems.push(CoverageProblem {
-                subject: subject.clone(),
-                message: format!("{kind} for {subject}. {reason}"),
-                short_kind,
-            });
+            problems.push(format!("{kind} for {subject}. {reason}"));
         }
 
         if self.imported {
@@ -486,7 +478,13 @@ impl Inbox {
                     date_and_minute(since)
                 ));
             }
-            Some(format!("Last success {}", date_and_minute(last)))
+            let utc = last.to_offset(UtcOffset::UTC);
+            let (hour, minute, _) = utc.time().as_hms();
+            if utc.date() == OffsetDateTime::now_utc().date() {
+                Some(format!("✓ Checked {hour:02}:{minute:02} UTC"))
+            } else {
+                Some(format!("✓ Checked {}", date_and_minute(last)))
+            }
         } else {
             if self.state.follows.is_empty() && status.is_empty() {
                 status.push("No followed subjects".into());
@@ -496,11 +494,16 @@ impl Inbox {
 
         Status {
             lines: status,
+            errors,
             problems,
+            failed,
             limited,
             offline,
             checking,
             last_success,
+            retry: self.storage_error.is_some()
+                || !self.problems.is_empty()
+                || !self.write_failures.is_empty(),
         }
     }
 }

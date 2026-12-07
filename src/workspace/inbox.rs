@@ -1,3 +1,4 @@
+mod feed;
 pub(super) mod routes;
 pub(super) mod session;
 pub mod store;
@@ -127,30 +128,6 @@ impl InboxState {
             ReadState::Unread
         };
         true
-    }
-
-    pub(super) fn ordered_events(
-        &self,
-        unread_only: bool,
-        pinned: Option<&EventId>,
-    ) -> Vec<EventId> {
-        let mut events: Vec<_> = self
-            .events
-            .iter()
-            .filter_map(|(base, event)| {
-                let id = EventId::NewPaper(base.clone());
-                (!unread_only || !event.is_read() || pinned == Some(&id)).then_some((id, event))
-            })
-            .collect();
-
-        events.sort_by(|(left_id, left), (right_id, right)| {
-            right
-                .event_time()
-                .cmp(&left.event_time())
-                .then_with(|| left_id.cmp(right_id))
-        });
-
-        events.into_iter().map(|(id, _)| id).collect()
     }
 
     pub(super) fn unread_count(&self) -> usize {

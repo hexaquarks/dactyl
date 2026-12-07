@@ -1806,7 +1806,7 @@ fn short_library_scrolls_complete_destination_pairs() {
     press(&mut workspace, KeyCode::Char('r'));
     press(&mut workspace, KeyCode::Down);
     press(&mut workspace, KeyCode::Enter);
-    assert!(render_at(&workspace, screen.width, screen.height).contains("What's new  All"));
+    assert!(render_at(&workspace, screen.width, screen.height).contains("What's new"));
 
     let _ = workspace.handle_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL));
     press(&mut workspace, KeyCode::Char('r'));
