@@ -1080,8 +1080,34 @@ fn overlapping_refreshes_show_mixed_results_and_only_commit_complete_coverage() 
     assert_eq!(failed.subject(), "cs.AI");
     assert_eq!(limited.subject(), "cs.LG");
     let checking = render(&workspace, 160, 44);
-    assert!(checking.contains("Checking 1 of 3 subjects"), "{checking}");
+    let progress = "Checking 1 of 3 subjects";
+    let spinner = |screen: &str| {
+        screen
+            .lines()
+            .find(|line| line.contains(progress))
+            .and_then(|line| line.chars().find(|glyph| "◐◓◑◒".contains(*glyph)))
+    };
+    let first_frame = spinner(&checking).expect(&checking);
+    assert!(checking.contains("Details"), "{checking}");
     assert!(checking.contains("• Galaxies"), "{checking}");
+
+    let started = Instant::now();
+    let animation_deadline = Duration::from_secs(2);
+    let next_frame = loop {
+        assert!(
+            started.elapsed() < animation_deadline,
+            "Checking spinner did not redraw"
+        );
+        if workspace.poll() {
+            let screen = render(&workspace, 160, 44);
+            if spinner(&screen).is_some_and(|glyph| glyph != first_frame) {
+                break screen;
+            }
+        }
+
+        thread::sleep(Duration::from_millis(5));
+    };
+    assert!(next_frame.contains("Details"), "{next_frame}");
 
     press(&mut workspace, KeyCode::Char('r'), KeyModifiers::NONE);
     press(&mut workspace, KeyCode::Char('m'), KeyModifiers::NONE);

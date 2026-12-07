@@ -38,6 +38,7 @@ const MIN_ROWS_WITH_SECTION_RULES: u16 = 18;
 #[derive(Clone, Copy)]
 struct Heading {
     title: &'static str,
+    count: usize,
     leading_gap: u16,
     show_rule: bool,
 }
@@ -50,11 +51,15 @@ impl Heading {
     fn draw(self, frame: &mut Frame, area: Rect, visible: &Range<u16>, focused: bool) {
         let title = self.leading_gap;
         if visible.contains(&title) {
-            let line = Rect::new(area.x, area.y + title - visible.start, area.width, 1);
-            frame.render_widget(
-                Line::styled(self.title, theme::pane_title(focused).bold()),
-                line,
-            );
+            let bounds = Rect::new(area.x, area.y + title - visible.start, area.width, 1);
+            let title = Span::styled(self.title, theme::pane_title(focused).bold());
+            let mut line = Line::from(title);
+            let count = Span::styled(format!("  {}", self.count), theme::muted());
+            if line.width() + count.width() <= usize::from(bounds.width) {
+                line.push_span(count);
+            }
+
+            frame.render_widget(line, bounds);
         }
 
         let rule = title + 1;
@@ -197,6 +202,7 @@ impl QueueView {
             preview_rows += up_next_heading_rows + up_next_rows;
         }
         let show_preview = area.height >= preview_rows && area.width > MIN_PREVIEW_COLUMNS;
+        let up_next_count = self.paper_ids.len() - self.reading_count;
 
         self.paper_ids
             .iter()
@@ -206,14 +212,15 @@ impl QueueView {
                 let preview = reading && show_preview;
                 let first_up_next = index == self.reading_count;
                 let heading = if show_headings && (index == 0 || first_up_next) {
-                    let title = if reading {
-                        "Continue reading"
+                    let (title, count) = if reading {
+                        ("Continue reading", self.reading_count)
                     } else {
-                        "Up next"
+                        ("Up next", up_next_count)
                     };
                     let follows_reading = first_up_next && self.reading_count > 0;
                     Some(Heading {
                         title,
+                        count,
                         leading_gap: u16::from(show_rules && follows_reading),
                         show_rule: show_rules,
                     })
