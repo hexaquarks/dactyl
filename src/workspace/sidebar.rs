@@ -633,7 +633,12 @@ impl Entry {
             return bounds.x.saturating_sub(1).max(sidebar_left);
         }
 
-        bounds.x + (indent as u16).min(bounds.width - 1)
+        if indent >= usize::from(bounds.width) {
+            // The viewport ends in the guides before reaching the entry's indentation.
+            return bounds.x;
+        }
+
+        bounds.x + indent as u16
     }
 
     fn disclosure(self, sidebar: &Sidebar, width: usize) -> Option<&'static str> {
@@ -1554,6 +1559,43 @@ mod tests {
             assert_ne!(buffer[(marker - 1, y)].bg, theme::SELECTION);
             assert_eq!(buffer[(project.right() - 1, y)].bg, theme::SELECTION);
         }
+    }
+
+    #[test]
+    fn active_leaf_preserves_the_ancestor_guide_in_an_overflowing_sidebar() {
+        let mut projects = Projects::default();
+        let first = projects.create("Observational data").unwrap();
+        projects.create("Zeta").unwrap();
+        let destination = Destination::ProjectQuestions(first);
+        let mut sidebar = Sidebar {
+            selected: Entry::Leaf(destination),
+            expanded_projects: HashSet::from([first]),
+            ..Sidebar::default()
+        };
+        sidebar.update_projects(&projects);
+
+        let mut terminal = Terminal::new(TestBackend::new(8, 7)).unwrap();
+        terminal
+            .draw(|frame| {
+                sidebar.draw(
+                    frame,
+                    frame.area(),
+                    &[],
+                    Presentation {
+                        active: destination,
+                        focused: true,
+                        ..Presentation::default()
+                    },
+                );
+            })
+            .unwrap();
+
+        let row = bounds(&sidebar, Entry::Leaf(destination));
+        let buffer = terminal.backend().buffer();
+        let guide_column = row.x + ROOT_TITLE_COLUMN as u16;
+        assert_eq!(buffer[(guide_column, row.y)].symbol(), "│");
+        assert_eq!(buffer[(row.x, row.y)].fg, theme::ACCENT);
+        assert_eq!(buffer[(row.x, row.y)].symbol(), "▏");
     }
 
     fn draw(sidebar: &Sidebar, width: u16, height: u16, favorites: &[&'static str]) -> Buffer {
