@@ -9,8 +9,8 @@ use pulldown_cmark::{
 use ratatui::{
     Frame,
     layout::{Alignment, Constraint, Layout, Margin, Position, Rect},
-    style::{Modifier, Style},
-    text::Line,
+    style::Style,
+    text::{Line, Span},
     widgets::{Block, BorderType, Clear, Paragraph, Wrap},
 };
 use ratatui_textarea::TextArea;
@@ -183,7 +183,7 @@ impl Capture {
 
     fn new(content: Content, targets: Vec<Target>) -> Self {
         let step = content.initial_step();
-        Self {
+        let mut capture = Self {
             content,
             targets,
             step,
@@ -196,7 +196,10 @@ impl Capture {
             attempt: None,
             pending: false,
             error: None,
-        }
+        };
+        capture.focus(None);
+
+        capture
     }
 
     pub(super) fn failed(&mut self, message: String) {
@@ -347,7 +350,7 @@ impl Capture {
 
         if let Some(excerpt) = self.content.excerpt_mut() {
             let cursor = if button.is_none() {
-                Style::default().add_modifier(Modifier::REVERSED)
+                Style::new().fg(theme::CANVAS).bg(theme::FOCUS)
             } else {
                 Style::default()
             };
@@ -535,13 +538,16 @@ impl Capture {
         frame.render_widget(
             Block::bordered()
                 .border_type(BorderType::Rounded)
-                .title(format!(" {} ", self.title()))
+                .title(Line::styled(
+                    format!(" {} ", self.title()),
+                    theme::title(true),
+                ))
                 .style(theme::dialog())
-                .border_style(theme::dialog_title()),
+                .border_style(theme::focus_rail(true)),
             layout.area,
         );
         frame.render_widget(
-            Paragraph::new(self.context()).style(theme::dialog_title()),
+            Paragraph::new(self.context()).style(theme::muted()),
             layout.context,
         );
         self.draw_body(frame, layout.body);
@@ -611,14 +617,14 @@ impl Capture {
     fn draw_button(&self, frame: &mut Frame, button: Button, area: Rect) {
         let label = self.button_label(button);
         let focused = self.button == Some(button) && !self.pending;
-        let style = if focused {
-            theme::dialog().bg(theme::ACCENT).fg(theme::BACKGROUND)
-        } else if self.pending {
-            theme::dialog().fg(theme::MUTED)
+        let style = if self.pending {
+            theme::muted()
         } else if button == Button::Primary {
-            theme::dialog_title().bg(theme::SELECTION)
+            theme::primary_action()
+        } else if focused {
+            theme::focus_rail(true).bg(theme::SELECTION)
         } else {
-            theme::dialog().bg(theme::SELECTION)
+            theme::title(false).bg(theme::KEYCAP)
         };
         let label = if focused {
             format!("{} {label}", theme::LIST_POINTER)
@@ -665,16 +671,20 @@ impl Capture {
 
         for (offset, index) in window.clone().enumerate() {
             let row = Rect::new(body.x, body.y + offset as u16, body.width, 1);
-            let (marker, style) = if index == self.selection() {
-                (
-                    theme::LIST_POINTER,
-                    theme::dialog_title().bg(theme::SELECTION),
-                )
-            } else {
-                (" ", theme::dialog())
-            };
-            let text = format!("{marker} {}", self.choice_label(index));
-            frame.render_widget(Paragraph::new(text).style(style), row);
+            let selected = index == self.selection();
+            let focused = selected && self.button.is_none() && !self.pending;
+            let mut style = theme::title(focused);
+            if selected {
+                style = style.bg(theme::SELECTION);
+            }
+
+            let marker = if selected { theme::LIST_POINTER } else { " " };
+            let label = Line::from(vec![
+                Span::styled(marker, theme::focus_rail(focused)),
+                Span::raw(format!(" {}", self.choice_label(index))),
+            ])
+            .style(style);
+            frame.render_widget(label, row);
         }
 
         view.scroll

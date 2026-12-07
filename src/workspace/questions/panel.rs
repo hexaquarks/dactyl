@@ -5,7 +5,7 @@ use ratatui::{
     Frame,
     layout::{Position, Rect},
     style::Style,
-    text::Line,
+    text::{Line, Span},
     widgets::{Block, BorderType, Borders},
 };
 use uuid::Uuid;
@@ -401,7 +401,11 @@ impl<K: Copy + Eq> Panel<K> {
 
         let block = Block::bordered()
             .border_type(BorderType::Rounded)
-            .border_style(theme::pane_title(focused));
+            .border_style(if focused {
+                theme::focus_rail(true)
+            } else {
+                Style::new().fg(theme::DIVIDER)
+            });
         let inner = block.inner(area);
         let mut content = inner.inner(theme::pane_inset(inner));
         frame.render_widget(block, area);
@@ -421,7 +425,7 @@ impl<K: Copy + Eq> Panel<K> {
             " / ",
             title,
             heading.width,
-            theme::pane_title(focused).bold(),
+            theme::title(focused),
         );
         frame.render_widget(title, heading);
 
@@ -457,7 +461,7 @@ impl<K: Copy + Eq> Panel<K> {
             frame.render_widget(
                 Block::new()
                     .borders(Borders::LEFT)
-                    .border_style(theme::muted()),
+                    .border_style(Style::new().fg(theme::DIVIDER)),
                 divider,
             );
             if let Some(question) = selected {
@@ -491,8 +495,8 @@ impl<K: Copy + Eq> Panel<K> {
         hits: &mut Hits,
     ) {
         let filter_actions = [
-            ("Open", Click::Filter(QuestionState::Open)),
-            ("Resolved", Click::Filter(QuestionState::Resolved)),
+            (None, "Open", Click::Filter(QuestionState::Open)),
+            (None, "Resolved", Click::Filter(QuestionState::Resolved)),
         ];
         let filter_row = take_row(&mut area);
         draw_controls(
@@ -563,13 +567,9 @@ impl<K: Copy + Eq> Panel<K> {
             let position = Rect::new(body.x, body.y + row as u16, body.width, 1);
 
             if let Some(source) = line.source {
-                let style = selection_style(self.source == Some(source), focused);
-                let marker = if self.source == Some(source) {
-                    theme::LIST_POINTER
-                } else {
-                    " "
-                };
-                label(frame, position, format!("{marker} {}", line.label), style);
+                let selected = self.source == Some(source);
+                let line = selection_line(&line.label, position.width, selected, focused);
+                frame.render_widget(line, position);
                 hits.controls.push((
                     position,
                     Click::Source {
@@ -593,16 +593,12 @@ impl<K: Copy + Eq> Panel<K> {
     ) {
         let mut controls = Vec::new();
         if self.detail {
-            controls.push(("Esc Back", Click::Back));
+            controls.push((Some("Esc"), "Back", Click::Back));
         } else {
-            controls.push(("n New", Click::New));
+            controls.push((Some("n"), "New", Click::New));
             if let Some(question) = selected {
-                let details_label = if area.width < SHORT_FOOTER_WIDTH {
-                    "Details"
-                } else {
-                    "Enter Details"
-                };
-                controls.push((details_label, Click::Details(question.id())));
+                let key = (area.width >= SHORT_FOOTER_WIDTH).then_some("Enter");
+                controls.push((key, "Details", Click::Details(question.id())));
             }
         }
 
@@ -610,11 +606,12 @@ impl<K: Copy + Eq> Panel<K> {
             && let Some(question) = selected
         {
             let (label, action) = if question.state() == QuestionState::Open {
-                ("r Resolve", QuestionAction::Resolve)
+                ("Resolve", QuestionAction::Resolve)
             } else {
-                ("r Reopen", QuestionAction::Reopen)
+                ("Reopen", QuestionAction::Reopen)
             };
             controls.push((
+                Some("r"),
                 label,
                 Click::QuestionAction {
                     question: question.id(),
@@ -622,7 +619,11 @@ impl<K: Copy + Eq> Panel<K> {
                 },
             ));
         }
-        controls.push(("Actions", Click::Actions(selected.map(ProjectQuestion::id))));
+        controls.push((
+            None,
+            "Actions",
+            Click::Actions(selected.map(ProjectQuestion::id)),
+        ));
 
         draw_controls(frame, area, &controls, hits, |_| false);
     }
@@ -631,24 +632,29 @@ impl<K: Copy + Eq> Panel<K> {
 fn draw_controls(
     frame: &mut Frame,
     mut area: Rect,
-    controls: &[(&str, Click)],
+    controls: &[(Option<&str>, &str, Click)],
     hits: &mut Hits,
     active: impl Fn(Click) -> bool,
 ) {
-    for (value, click) in controls {
-        let width = (value.len() + 2) as u16;
+    for &(key, label, click) in controls {
+        let line = if let Some(key) = key {
+            theme::shortcuts(&[(key, label)])
+        } else {
+            let style = if matches!(click, Click::Filter(_)) {
+                theme::active_tab(active(click))
+            } else {
+                theme::title(false)
+            };
+            Line::styled(format!(" {label} "), style)
+        };
+        let width = line.width() as u16;
         if width > area.width || area.height == 0 {
             break;
         }
 
         let button = Rect { width, ..area };
-        let style = if active(*click) {
-            theme::text().bg(theme::ACCENT).fg(theme::BACKGROUND)
-        } else {
-            theme::text().bg(theme::BUTTON)
-        };
-        label(frame, button, format!(" {value} "), style);
-        hits.controls.push((button, *click));
+        frame.render_widget(line, button);
+        hits.controls.push((button, click));
 
         let used = width.saturating_add(1).min(area.width);
         area.x += used;
@@ -663,26 +669,22 @@ fn draw_question(
     selected: bool,
     focused: bool,
 ) {
-    let style = selection_style(selected, focused);
-    let marker = if selected { theme::LIST_POINTER } else { " " };
     let count = source_count(question);
     let count_label = if count == 1 {
         "1 source".to_owned()
     } else {
         format!("{count} sources")
     };
-    let text_width = usize::from(area.width).saturating_sub(count_label.len() + 3);
+    let title_width = area.width.saturating_sub(count_label.len() as u16 + 1);
+    let show_count = title_width > 5;
+    let width = if show_count { title_width } else { area.width };
+    let title = selection_line(&question_label(question), width, selected, focused);
 
-    if text_width > 3 {
-        let title = text::truncate(&question_label(question), text_width);
-        label(frame, area, format!("{marker} {title}"), style);
-        frame.render_widget(Line::styled(count_label, style).right_aligned(), area);
-    } else {
-        label(
-            frame,
+    frame.render_widget(title, area);
+    if show_count {
+        frame.render_widget(
+            Line::from(Span::styled(count_label, Style::new().fg(theme::METADATA))).right_aligned(),
             area,
-            format!("{marker} {}", question_label(question)),
-            style,
         );
     }
 }
@@ -781,14 +783,20 @@ fn list_key(code: KeyCode, current: usize, count: usize, scroll: &mut ListScroll
     }
 }
 
-fn selection_style(selected: bool, focused: bool) -> Style {
+fn selection_line(text: &str, width: u16, selected: bool, focused: bool) -> Line<'static> {
+    let row_focused = selected && focused;
+    let mut style = theme::title(row_focused);
     if selected {
-        theme::text()
-            .bg(theme::SELECTION)
-            .fg(if focused { theme::ACCENT } else { theme::TEXT })
-    } else {
-        theme::text()
+        style = style.bg(theme::SELECTION);
     }
+
+    let marker = if selected { theme::LIST_POINTER } else { " " };
+    let text = text::truncate(text, usize::from(width.saturating_sub(2)));
+    Line::from(vec![
+        Span::styled(marker, theme::focus_rail(row_focused)),
+        Span::raw(format!(" {text}")),
+    ])
+    .style(style)
 }
 
 fn label(frame: &mut Frame, area: Rect, value: impl AsRef<str>, style: Style) {

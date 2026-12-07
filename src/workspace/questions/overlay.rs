@@ -467,8 +467,8 @@ impl<K: Copy + Eq> Overlay<K> {
         };
         let block = Block::bordered()
             .border_type(BorderType::Rounded)
-            .border_style(theme::pane_title(true))
-            .title(Line::styled(format!(" {title} "), theme::dialog_title()))
+            .border_style(theme::focus_rail(true))
+            .title(Line::styled(format!(" {title} "), theme::title(true)))
             .style(theme::dialog());
         let padded = block.inner(dock).inner(Margin::new(HORIZONTAL_PADDING, 0));
 

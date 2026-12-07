@@ -4,6 +4,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent,
 use ratatui::{
     Frame,
     layout::{Position, Rect},
+    text::{Line, Span},
 };
 use uuid::Uuid;
 
@@ -249,7 +250,7 @@ impl<K: Copy + Eq> Picker<K> {
         if body.height > 1 {
             body.height -= 1;
             cancel = Rect::new(body.x, body.bottom(), body.width.min(12), 1);
-            line(frame, cancel, " Esc Cancel", theme::dialog());
+            frame.render_widget(theme::shortcuts(&[("Esc", "Cancel")]), cancel);
         }
 
         let rows = ListRows::single_lines(self.entries.len(), body.height);
@@ -260,22 +261,19 @@ impl<K: Copy + Eq> Picker<K> {
             line(frame, visible_body, self.empty_message(), theme::muted());
         }
         for (row, index) in visible.clone().enumerate() {
-            let style = if index == self.selected {
-                theme::dialog().bg(theme::SELECTION).fg(theme::ACCENT)
+            let selected = index == self.selected;
+            let style = if selected {
+                theme::title(true).bg(theme::SELECTION)
             } else {
-                theme::dialog()
+                theme::title(false)
             };
-            let marker = if index == self.selected {
-                theme::LIST_POINTER
-            } else {
-                " "
-            };
-            line(
-                frame,
-                cell_row(visible_body, row),
-                format!("{marker} {}", self.entries[index].label()),
-                style,
-            );
+            let marker = if selected { theme::LIST_POINTER } else { " " };
+            let choice = Line::from(vec![
+                Span::styled(marker, theme::focus_rail(selected)),
+                Span::raw(format!(" {}", self.entries[index].label())),
+            ])
+            .style(style);
+            frame.render_widget(choice, cell_row(visible_body, row));
         }
         scroll.draw(frame, body, rows, visible.start, true);
 
