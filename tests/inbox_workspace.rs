@@ -104,18 +104,22 @@ fn grouped_inbox_selects_wrapped_titles_without_selecting_headings() {
     assert_eq!(filters, header + 2, "{screen}");
     assert!(lines[filters].contains("Details"), "{screen}");
     assert!(lines[filters].contains("Actions"), "{screen}");
-    assert_eq!(buffer[(3, header as u16)].fg, dactyl::theme::ACCENT);
-    assert_eq!(buffer[(5, header as u16)].fg, dactyl::theme::ACCENT);
+    assert_eq!(buffer[(3, header as u16)].fg, dactyl::theme::TEXT);
+    assert_eq!(buffer[(5, header as u16)].fg, dactyl::theme::TEXT);
 
     let subject = lines
         .iter()
         .position(|line| line.contains("Astrophysics of Galaxies"))
         .unwrap();
-    assert_eq!(buffer[(7, subject as u16)].fg, dactyl::theme::ACCENT);
+    assert_eq!(buffer[(7, subject as u16)].fg, dactyl::theme::METADATA);
     let code = lines[subject].find("astro-ph.GA").unwrap() - 1;
     assert_eq!(
         buffer[(code as u16, subject as u16)].bg,
-        dactyl::theme::SELECTION
+        dactyl::theme::ELEVATED
+    );
+    assert_eq!(
+        buffer[(code as u16, subject as u16)].fg,
+        dactyl::theme::REFERENCE_TEXT
     );
     assert!(!lines[subject - 1].contains('─'), "{screen}");
     assert_eq!(title, subject + 2, "{screen}");
@@ -132,8 +136,14 @@ fn grouped_inbox_selects_wrapped_titles_without_selecting_headings() {
     assert_eq!(first.fg, dactyl::theme::ACCENT);
     assert_eq!(continuation.fg, first.fg);
     assert_eq!(first.bg, dactyl::theme::SELECTION);
+    assert_eq!(buffer[(5, title as u16)].fg, dactyl::theme::ATTENTION);
     assert!(
         buffer[(7, title as u16)]
+            .modifier
+            .contains(ratatui::style::Modifier::BOLD)
+    );
+    assert!(
+        !buffer[(7, another_paper as u16)]
             .modifier
             .contains(ratatui::style::Modifier::BOLD)
     );

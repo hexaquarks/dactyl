@@ -1223,10 +1223,10 @@ fn sidebar_focus_moves_without_activating_another_saved_destination() {
     assert_eq!(moved[active].symbol(), "▏");
     for row in queue.y..queue.y + 2 {
         assert_eq!(moved[(active.x, row)].symbol(), "▏");
-        assert_eq!(moved[(active.x, row)].fg, dactyl::theme::MUTED);
+        assert_eq!(moved[(active.x, row)].fg, dactyl::theme::FOCUS);
     }
-    assert_eq!(moved[active].fg, dactyl::theme::ACCENT);
-    assert_eq!(moved[queue].bg, dactyl::theme::ELEVATED);
-    assert_ne!(moved[active].bg, moved[queue].bg);
+    assert_eq!(moved[active].fg, dactyl::theme::MUTED);
+    assert_eq!(moved[active].bg, dactyl::theme::SELECTION);
+    assert_eq!(moved[queue].bg, dactyl::theme::SELECTION);
     assert!(text(&moved).contains("No saved papers"));
 }
