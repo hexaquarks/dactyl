@@ -4,7 +4,7 @@ use ratatui::{
     text::{Line, Span},
 };
 
-pub const CANVAS: Color = Color::Rgb(21, 22, 28);
+pub const CANVAS: Color = Color::Rgb(0, 0, 0);
 pub const BACKGROUND: Color = CANVAS;
 pub const EDITOR: Color = BACKGROUND;
 pub const PREVIEW: Color = CANVAS;
