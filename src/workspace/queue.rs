@@ -404,7 +404,7 @@ impl QueueView {
             return;
         }
 
-        let title = Line::styled(TITLE, theme::title(focused));
+        let title = Line::styled(TITLE, theme::page_title(focused));
         frame.render_widget(Destination::ReadingQueue.heading(title, area.width), area);
         let heading_rows = if area.height > HEADING_ROWS {
             HEADING_ROWS

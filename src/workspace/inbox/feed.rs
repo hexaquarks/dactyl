@@ -266,7 +266,7 @@ fn subject_heading(code: Option<&str>, width: usize) -> Line<'static> {
 
     let prefix = "  ◇ ";
     let remaining = width.saturating_sub(Span::raw(prefix).width());
-    let badge_style = Style::new().fg(theme::REFERENCE_TEXT).bg(theme::ELEVATED);
+    let badge_style = Style::new().fg(theme::ACCENT).bg(theme::ELEVATED);
     let badge = if remaining > 2 {
         format!(" {} ", truncate(code, remaining - 2))
     } else {

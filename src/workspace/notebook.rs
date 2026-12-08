@@ -642,7 +642,7 @@ impl Notebook {
             " / ",
             "Notebook",
             area.width,
-            theme::title(focused),
+            theme::page_title(focused),
         );
         frame.render_widget(heading, Rect { height: 1, ..area });
         let gap = u16::from(area.height > 3 + u16::from(doc.feedback.is_some()));

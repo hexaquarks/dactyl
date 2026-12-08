@@ -20,7 +20,7 @@ pub const TEXT: Color = Color::Rgb(228, 229, 237);
 pub const MUTED: Color = Color::Rgb(145, 151, 171);
 pub const METADATA: Color = Color::Rgb(162, 168, 189);
 pub const REFERENCE_TEXT: Color = Color::Rgb(154, 183, 226);
-pub const FOCUS: Color = Color::Rgb(137, 207, 251);
+pub const FOCUS: Color = Color::Rgb(104, 226, 251);
 pub const ACCENT: Color = FOCUS;
 const FOCUS_TINT: Color = Color::Rgb(53, 76, 102);
 pub const PRIMARY_ACTION: Color = Color::Rgb(161, 222, 112);
@@ -57,6 +57,10 @@ pub fn title(focused: bool) -> Style {
     let style = Style::new().fg(TEXT);
 
     if focused { style.bold() } else { style }
+}
+
+pub(crate) fn page_title(focused: bool) -> Style {
+    title(focused).fg(ACCENT)
 }
 
 pub fn focus_rail(focused: bool) -> Style {

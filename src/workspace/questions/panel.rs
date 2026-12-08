@@ -435,7 +435,7 @@ impl<K: Copy + Eq> Panel<K> {
             " / ",
             title,
             heading.width,
-            theme::title(focused),
+            theme::page_title(focused),
         );
         frame.render_widget(title, heading);
 

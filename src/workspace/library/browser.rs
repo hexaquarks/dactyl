@@ -34,6 +34,7 @@ use crate::{
 use super::{
     Dashboard, METADATA_SEPARATOR, row,
     thumbnails::{HEIGHT as THUMBNAIL_HEIGHT, WIDTH as THUMBNAIL_WIDTH, draw_thumbnail},
+    view::{subject_excerpt, subject_label_is_code},
 };
 
 const MIN_TITLE_WIDTH_WITH_PREVIEW: u16 = 12;
@@ -483,15 +484,27 @@ fn draw_paper_card(
     let subject_rows = remaining
         .saturating_sub(metadata.len())
         .min(MAX_SUBJECT_ROWS);
-    let subjects = categories(paper)
-        .map(|code| Taxonomy::bundled().subject_label(code))
-        .collect::<Vec<_>>()
-        .join(METADATA_SEPARATOR);
-    lines.extend(
-        wrapped_excerpt(&subjects, width, subject_rows)
-            .into_iter()
-            .map(|row| Line::styled(row, Style::new().fg(theme::METADATA))),
-    );
+    let mut subjects = String::new();
+    let mut code_ranges = Vec::new();
+    for (index, code) in categories(paper).enumerate() {
+        if index > 0 {
+            subjects.push_str(METADATA_SEPARATOR);
+        }
+
+        let label = Taxonomy::bundled().subject_label(code);
+        let start = subjects.len();
+        subjects.push_str(&label);
+        if subject_label_is_code(&label, code) {
+            code_ranges.push(start..subjects.len());
+        }
+    }
+    lines.extend(subject_excerpt(
+        &subjects,
+        &code_ranges,
+        width,
+        subject_rows,
+        Style::new().fg(theme::METADATA),
+    ));
     lines.extend(metadata);
 
     let end = top + lines.len() as u16;

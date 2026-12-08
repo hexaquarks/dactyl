@@ -117,8 +117,8 @@ fn grouped_inbox_selects_wrapped_titles_without_selecting_headings() {
     assert_ne!(filter_label.bg, dactyl::theme::CANVAS);
     assert_eq!(filter_key.bg, dactyl::theme::KEYCAP);
 
-    assert_eq!(buffer[(3, header as u16)].fg, dactyl::theme::TEXT);
-    assert_eq!(buffer[(5, header as u16)].fg, dactyl::theme::TEXT);
+    assert_eq!(buffer[(3, header as u16)].fg, dactyl::theme::ACCENT);
+    assert_eq!(buffer[(5, header as u16)].fg, dactyl::theme::ACCENT);
 
     let subject = lines
         .iter()
@@ -132,7 +132,7 @@ fn grouped_inbox_selects_wrapped_titles_without_selecting_headings() {
     );
     assert_eq!(
         buffer[(code as u16, subject as u16)].fg,
-        dactyl::theme::REFERENCE_TEXT
+        dactyl::theme::ACCENT
     );
     assert!(!lines[subject - 1].contains('─'), "{screen}");
     assert_eq!(title, subject + 2, "{screen}");

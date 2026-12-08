@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use dactyl::library::{Library, ReadingPosition};
 use dactyl::paper::{Paper, PaperId};
+use dactyl::theme;
 use dactyl::workspace::Workspace;
 use ratatui::{
     Terminal,
@@ -108,6 +109,39 @@ fn vim_library_keys_filter_and_clear_unstarred_saved_subjects() {
     let cleared = render_at(&workspace, screen.width, screen.height);
     assert!(!cleared.contains("Nongalactic"), "{cleared}");
     assert!(cleared.contains("Galaxy paper"), "{cleared}");
+}
+
+#[test]
+fn saved_subject_codes_share_the_accent_in_cards_and_filters() {
+    let profile = TestProfile::new();
+    let library = Library::new(profile.library_dir());
+    let mut paper = profile.paper("Cross-listed paper", 1);
+    let unlisted_code = "cs.Fixture";
+    paper.categories = vec!["cs.AI".into(), unlisted_code.into()];
+    library.save(paper, ReadingPosition::default()).unwrap();
+
+    let mut workspace = profile.workspace();
+    press(&mut workspace, KeyCode::Tab);
+    wait_for_screen(&mut workspace, "Cross-listed paper");
+
+    let screen = Rect::new(0, 0, 48, 18);
+    let mut terminal = Terminal::new(TestBackend::new(screen.width, screen.height)).unwrap();
+
+    let mut check = |workspace: &Workspace, label, color| {
+        let position = dashboard_label(workspace, screen, label);
+        terminal.draw(|frame| workspace.draw(frame)).unwrap();
+        assert_eq!(terminal.backend().buffer()[position].fg, color, "{label}");
+    };
+
+    check(&workspace, unlisted_code, theme::ACCENT);
+    check(&workspace, "Artificial Intelligence", theme::METADATA);
+
+    press(&mut workspace, KeyCode::Char('f'));
+    check(&workspace, unlisted_code, theme::ACCENT);
+
+    let code = dashboard_label(&workspace, screen, unlisted_code);
+    click(&mut workspace, screen, code);
+    check(&workspace, unlisted_code, theme::ACCENT);
 }
 
 #[test]

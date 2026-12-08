@@ -44,11 +44,12 @@ fn saved_heading_reuses_the_sidebar_glyph_at_wide_and_compact_widths() {
         };
         assert!(workspace.handle_mouse(click, sidebar.area));
 
-        let screen = text(&draw(&workspace, width, ROWS));
-        assert!(
-            screen.contains(&format!("{glyph} Saved papers")),
-            "{screen}"
-        );
+        let saved = draw(&workspace, width, ROWS);
+        let (icon, title_row) = label_location(&saved, &format!("{glyph} Saved papers"));
+
+        assert_eq!(sidebar[(column, row)].fg, theme::ACCENT);
+        assert_eq!(saved[(icon, title_row)].fg, theme::ACCENT);
+        assert_eq!(saved[(icon + 2, title_row)].fg, theme::ACCENT);
     }
 }
 

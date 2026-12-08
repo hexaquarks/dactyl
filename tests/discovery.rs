@@ -1491,6 +1491,16 @@ fn wide_browse_fills_the_content_area_beside_the_sidebar() {
         1
     );
     let papers = find_heading(buffer, "Astrophysics of Galaxies", &[""]);
+    for (heading, label, color) in [
+        (browse, "Browse arXiv", theme::ACCENT),
+        (subjects, "Subjects", theme::TEXT),
+        (papers, "Astrophysics of Galaxies", theme::TEXT),
+        (preview, "Preview", theme::TEXT),
+    ] {
+        assert_eq!(buffer[heading].fg, color, "{label} icon");
+        assert_eq!(buffer[find_label(buffer, label)].fg, color, "{label}");
+    }
+
     assert!(subjects.x < papers.x && papers.x < preview.x);
     assert!(preview.x > buffer.area.width / 2);
     assert_eq!(preview.x, pdf_page.x);
@@ -2525,7 +2535,7 @@ fn selected_paper_bar_covers_only_visible_record_rows_after_wheeling() {
 }
 
 #[test]
-fn paper_selection_keeps_metadata_muted_and_separates_records_when_there_is_room() {
+fn paper_selection_accents_authors_and_separates_records_when_there_is_room() {
     let mut workspace = Workspace::default();
     let request = browse_galaxies(&mut workspace);
     complete(&mut workspace, request, PAPERS);
@@ -2539,10 +2549,10 @@ fn paper_selection_keeps_metadata_muted_and_separates_records_when_there_is_room
     assert!(title.modifier.contains(Modifier::BOLD));
 
     let authors = find_label(buffer, "Ana Example");
-    let metadata = &buffer[authors];
-    assert_eq!(metadata.bg, theme::SELECTION);
-    assert_eq!(metadata.fg, theme::REFERENCE_TEXT);
-    assert!(!metadata.modifier.contains(Modifier::BOLD));
+    let author = &buffer[authors];
+    assert_eq!(author.bg, theme::SELECTION);
+    assert_eq!(author.fg, theme::ACCENT);
+    assert!(!author.modifier.contains(Modifier::BOLD));
 
     let next = find_label(buffer, "Historical survey of galaxies");
     assert_eq!(next.y, authors.y + 2);
@@ -2674,7 +2684,7 @@ fn an_active_query_has_a_standout_subject_heading_with_room_to_breathe() {
         let relevance = find_label(buffer, "Relevance");
         let date = find_label(buffer, "Any date");
 
-        assert_eq!(buffer[heading].fg, theme::ACCENT);
+        assert_eq!(buffer[heading].fg, theme::TEXT);
         assert!(buffer[heading].modifier.contains(Modifier::BOLD));
         assert_eq!(heading.y, relevance.y + 2, "{width} by {height}");
         assert_eq!(relevance.y, date.y);
@@ -3050,6 +3060,9 @@ fn opening_followed_subject_reveals_its_tree_row_and_keeps_paper_focus() {
             "Following",
             LEFT_CLICK
         ));
+        let sidebar_code = find_label_after_draw(&workspace, &mut terminal, code);
+        assert_eq!(terminal.backend().buffer()[sidebar_code].fg, theme::ACCENT);
+
         assert!(mouse_at(&mut workspace, &mut terminal, code, LEFT_CLICK));
 
         let request = workspace.take_discovery_update().unwrap();
@@ -3059,6 +3072,9 @@ fn opening_followed_subject_reveals_its_tree_row_and_keeps_paper_focus() {
         let tree_row = format!("★  {code}");
         let position = find_label_after_draw(&workspace, &mut terminal, &tree_row);
         assert_ne!(terminal.backend().buffer()[position].bg, theme::SELECTION);
+
+        let browse_code = Position::new(position.x + 3, position.y);
+        assert_eq!(terminal.backend().buffer()[browse_code].fg, theme::ACCENT);
 
         press(&mut workspace, KeyCode::Down);
         assert_eq!(
