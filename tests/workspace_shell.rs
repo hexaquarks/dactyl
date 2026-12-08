@@ -9,6 +9,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent,
 use dactyl::{
     library::Library,
     paper::{Paper, PaperId},
+    theme,
     workspace::Workspace,
 };
 use ratatui::{Terminal, backend::TestBackend, buffer::Buffer, layout::Rect, style::Modifier};
@@ -979,6 +980,43 @@ fn quit_warns_before_discarding_a_chat_draft() {
         workspace.handle_key(KeyEvent::from(KeyCode::Enter)),
         ControlFlow::Break(())
     );
+}
+
+#[test]
+fn nested_confirmation_dims_help_and_workspace_once_across_resize() {
+    let profile = tempfile::tempdir().unwrap();
+    let mut workspace = offline_workspace(profile.path());
+
+    draw(&workspace, COLUMNS, ROWS);
+    prefix(&mut workspace, 'c');
+    press(&mut workspace, KeyCode::Char('x'));
+    let reader = draw(&workspace, COLUMNS, ROWS);
+    let status = label_location(&reader, "Settings");
+
+    prefix(&mut workspace, '?');
+    let help = draw(&workspace, COLUMNS, ROWS);
+    let title = label_location(&help, "Keybindings");
+    assert_eq!(help[title].fg, theme::TEXT);
+    assert_eq!(help[status].symbol(), reader[status].symbol());
+    assert_ne!(help[status].fg, reader[status].fg);
+
+    let quit = KeyEvent::new(KeyCode::Char('q'), KeyModifiers::CONTROL);
+    assert_eq!(workspace.handle_key(quit), ControlFlow::Continue(()));
+    let nested = draw(&workspace, COLUMNS, ROWS);
+    let confirmation = label_location(&nested, "Quit Dactyl?");
+    assert_eq!(nested[confirmation].fg, theme::TEXT);
+    assert_eq!(nested[title].symbol(), help[title].symbol());
+    assert_ne!(nested[title].fg, help[title].fg);
+    assert_eq!(nested[status], help[status]);
+
+    let compact = draw(&workspace, COMPACT_COLUMNS, ROWS);
+    let compact_confirmation = label_location(&compact, "Quit Dactyl?");
+    assert_eq!(compact[compact_confirmation].fg, theme::TEXT);
+
+    press(&mut workspace, KeyCode::Esc);
+    assert_eq!(draw(&workspace, COLUMNS, ROWS), help);
+    press(&mut workspace, KeyCode::Esc);
+    assert_eq!(draw(&workspace, COLUMNS, ROWS), reader);
 }
 
 fn click_tree_action(workspace: &mut Workspace, width: u16, height: u16, label: &str) {
