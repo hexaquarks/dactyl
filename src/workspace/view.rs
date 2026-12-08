@@ -282,6 +282,11 @@ pub(super) fn draw(frame: &mut Frame, workspace: &Workspace) {
         draw_right_pane(frame, &layout, workspace);
     }
     layout.footer.draw(frame);
+    if !workspace.overlay_open() {
+        let hover = workspace.hover.borrow();
+        layout.footer.hover_actions(frame, &hover);
+        hover.paint(frame, layout.browse_note_retry);
+    }
     footer::draw_status_bar(frame, &layout, workspace);
 
     if workspace.focus.get() == Focus::Assistant
@@ -295,6 +300,25 @@ pub(super) fn draw(frame: &mut Frame, workspace: &Workspace) {
     }
 
     overlays::draw(frame, workspace);
+}
+
+pub(super) fn hover_dialog_actions(frame: &mut Frame, workspace: &Workspace) {
+    let hover = workspace.hover.borrow();
+
+    // Use the same precedence as mouse input, including dialogs with no clickable buttons.
+    if let Some(dialog) = &workspace.confirmation {
+        dialog.hover_actions(frame, &hover);
+    } else if workspace.assistant.provider_dialog_open() {
+        workspace.assistant.hover_provider_actions(frame, &hover);
+    } else if workspace.questions.overlay_open() {
+        workspace.questions.hover_overlay_actions(frame, &hover);
+    } else if workspace.project_ui.has_dialog() {
+        workspace.project_ui.hover_dialog_actions(frame, &hover);
+    } else if let Some(capture) = &workspace.notebook.capture {
+        capture.hover_actions(frame, &hover);
+    } else if let Some(menu) = &workspace.actions {
+        menu.hover_actions(frame, &hover);
+    }
 }
 
 pub(super) fn below_header(area: Rect, height: u16) -> Rect {
@@ -351,12 +375,19 @@ fn draw_paper(frame: &mut Frame, layout: &WorkspaceLayout, workspace: &Workspace
     if workspace.question_screen() {
         workspace.dashboard.hide();
         workspace.draw_question_screen(frame, layout.content_pane(area), focused);
+        if !workspace.overlay_open() {
+            workspace
+                .questions
+                .hover_actions(frame, &workspace.hover.borrow());
+        }
         return;
     }
 
     draw_pane_border(frame, area, focused && !workspace.overlay_open());
     let inner = pane_content(layout.footer.body_for(area));
     let inset = inner.inner(theme::pane_inset(inner));
+    let allow_hover = !workspace.overlay_open();
+    let hover = workspace.hover.borrow();
     if workspace.notebook_screen() {
         workspace.dashboard.hide();
         workspace.notebook.draw(frame, inset, focused, |id| {
@@ -364,6 +395,9 @@ fn draw_paper(frame: &mut Frame, layout: &WorkspaceLayout, workspace: &Workspace
                 .notebook_paper(id)
                 .map(|paper| paper.title.clone())
         });
+        if allow_hover {
+            workspace.notebook.hover_actions(frame, &hover);
+        }
     } else if let Some(reader) = &workspace.reader {
         workspace.dashboard.hide();
         let presentation = ReaderPresentation {
@@ -378,6 +412,9 @@ fn draw_paper(frame: &mut Frame, layout: &WorkspaceLayout, workspace: &Workspace
             &mut workspace.graphics.borrow_mut(),
             &workspace.pdf_loading,
         );
+        if allow_hover {
+            reader.hover_actions(frame, &hover);
+        }
     } else if workspace.on_reading_queue() {
         workspace.dashboard.hide();
         workspace
@@ -401,18 +438,30 @@ fn draw_paper(frame: &mut Frame, layout: &WorkspaceLayout, workspace: &Workspace
                 loading: &workspace.pdf_loading,
             },
         );
+        if allow_hover {
+            workspace.inbox.view.hover_actions(frame, &hover);
+        }
     } else if workspace.project_screen() {
         workspace.dashboard.hide();
         workspace.draw_project_screen(frame, paper_list_content(area, inner));
+        if allow_hover && workspace.destination == super::sidebar::Destination::ManageProjects {
+            workspace.project_ui.hover_manager_action(frame, &hover);
+        }
     } else {
         workspace.dashboard.draw(
             frame,
             paper_list_content(area, inner),
-            focused,
-            !workspace.overlay_open(),
+            super::library::browser::CardPresentation {
+                focused,
+                workspace_visible: allow_hover,
+                hover: &hover,
+                loading: &workspace.pdf_loading,
+            },
             layout.footer.saved_warning,
-            &workspace.pdf_loading,
         );
+        if allow_hover {
+            workspace.dashboard.hover_actions(frame, &hover);
+        }
     }
 }
 
@@ -455,7 +504,21 @@ fn draw_right_pane(frame: &mut Frame, layout: &WorkspaceLayout, workspace: &Work
     }
 
     if let Some(page) = current_page {
-        paper_side::draw_heading(frame, paper_side_heading(workspace, area), active, page);
+        let heading = paper_side_heading(workspace, area);
+        paper_side::draw_heading(frame, heading, active, page);
+        if !workspace.overlay_open() {
+            let hover = workspace.hover.borrow();
+            hover.paint_all(
+                frame,
+                paper_side::segments(heading).map(|(_, bounds)| bounds),
+            );
+            if workspace.notes.visible {
+                let notice = note_error_in_side_pane(layout, workspace);
+                workspace
+                    .notes
+                    .hover_action(frame, notes_content(area, notice), notice, &hover);
+            }
+        }
     }
 }
 

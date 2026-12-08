@@ -54,14 +54,25 @@ pub(super) fn mode_at(area: Rect, point: Position) -> Option<PaperSideMode> {
         return None;
     }
 
-    let column = point.x - area.x;
-    if column < CHAT_WIDTH {
-        Some(PaperSideMode::Chat)
-    } else if (NOTES_OFFSET..SEGMENTS_WIDTH).contains(&column) {
-        Some(PaperSideMode::Notes)
-    } else {
-        None
-    }
+    segments(area)
+        .into_iter()
+        .find(|(_, bounds)| bounds.contains(point))
+        .map(|(mode, _)| mode)
+}
+
+pub(super) fn segments(area: Rect) -> [(PaperSideMode, Rect); 2] {
+    let chat = Rect::new(area.x, area.y, CHAT_WIDTH, area.height);
+    let notes = Rect::new(
+        area.x.saturating_add(NOTES_OFFSET),
+        area.y,
+        segment_width(PaperSideMode::Notes),
+        area.height,
+    );
+
+    [
+        (PaperSideMode::Chat, chat.intersection(area)),
+        (PaperSideMode::Notes, notes.intersection(area)),
+    ]
 }
 
 pub(super) fn draw_heading(frame: &mut Frame, area: Rect, active: PaperSideMode, page: usize) {

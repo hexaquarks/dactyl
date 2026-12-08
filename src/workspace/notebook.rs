@@ -757,6 +757,18 @@ impl Notebook {
         Navigation::Stay
     }
 
+    pub(super) fn hover_actions(&self, frame: &mut Frame, hover: &theme::Hover) {
+        if let Some(sources) = self.document.as_ref().and_then(|doc| doc.sources.as_ref()) {
+            let state = sources.state.borrow();
+            hover.paint_all(frame, [state.back, state.open]);
+            hover.paint_rows(frame, state.hits.iter().map(|&(area, _)| area));
+            return;
+        }
+
+        let controls = self.controls.borrow();
+        hover.paint_all(frame, controls.iter().map(|&(area, _)| area));
+    }
+
     pub(super) fn cancel_drag(&mut self) {
         if let Some(doc) = &mut self.document {
             doc.preview.get_mut().cancel_drag();

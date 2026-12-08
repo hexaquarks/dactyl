@@ -25,6 +25,15 @@ const PROJECT_ROWS: RowLayout = RowLayout { height: 2, gap: 1 };
 const PROJECT_LIST_TOP_PADDING: u16 = 1;
 
 impl ProjectUi {
+    pub(in crate::workspace) fn hover_manager_action(
+        &self,
+        frame: &mut Frame,
+        hover: &theme::Hover,
+    ) {
+        hover.paint(frame, self.new_project_control.get());
+        self.manager_cursor().hover_rows(frame, hover);
+    }
+
     pub(super) fn manager_header_key(&self, mouse: MouseEvent) -> Option<KeyEvent> {
         let point = Position::new(mouse.column, mouse.row);
         let clicked = mouse.kind == MouseEventKind::Down(MouseButton::Left)
@@ -156,6 +165,18 @@ impl ProjectUi {
         frame.render_widget(title, heading);
 
         paper_list_body(area, heading_rows)
+    }
+
+    pub(in crate::workspace) fn hover_dialog_actions(
+        &self,
+        frame: &mut Frame,
+        hover: &theme::Hover,
+    ) {
+        if !self.pending
+            && let Some(dialog) = &self.dialog
+        {
+            dialog.hover_actions(frame, hover, self.projects(), self.error.is_some());
+        }
     }
 
     pub(in crate::workspace) fn draw_dialog(&self, frame: &mut Frame, saved: &SavedPapers) {

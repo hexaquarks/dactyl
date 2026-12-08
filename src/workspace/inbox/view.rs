@@ -130,6 +130,12 @@ struct HitTargets {
 }
 
 impl InboxView {
+    pub(in crate::workspace) fn hover_actions(&self, frame: &mut Frame, hover: &theme::Hover) {
+        let hits = self.hits.borrow();
+        hover.paint_all(frame, hits.commands.iter().map(|&(_, area)| area));
+        hover.paint_rows(frame, hits.rows.iter().map(|&(_, area)| area));
+    }
+
     pub(in crate::workspace) fn selected(&self) -> Option<&EventId> {
         if self.more_selected {
             return None;

@@ -1,6 +1,7 @@
 use std::{
     cell::{Cell, RefCell},
     collections::{BTreeSet, HashMap, HashSet},
+    ops::Range,
     sync::Arc,
 };
 
@@ -32,9 +33,7 @@ use crate::{
 
 use super::{
     Dashboard, METADATA_SEPARATOR, row,
-    thumbnails::{
-        HEIGHT as THUMBNAIL_HEIGHT, Thumbnails, WIDTH as THUMBNAIL_WIDTH, draw_thumbnail,
-    },
+    thumbnails::{HEIGHT as THUMBNAIL_HEIGHT, WIDTH as THUMBNAIL_WIDTH, draw_thumbnail},
 };
 
 const MIN_TITLE_WIDTH_WITH_PREVIEW: u16 = 12;
@@ -50,6 +49,13 @@ const MAX_TITLE_ROWS: usize = 2;
 const MAX_SUBJECT_ROWS: usize = 2;
 const COMPACT_METADATA_SEPARATOR: &str = " | ";
 const MIN_PREVIEW_BODY_HEIGHT: u16 = 2 * COMPACT_HEIGHT + 1;
+
+pub(in crate::workspace) struct CardPresentation<'a> {
+    pub focused: bool,
+    pub workspace_visible: bool,
+    pub hover: &'a theme::Hover,
+    pub loading: &'a PdfLoading,
+}
 
 #[derive(Default)]
 pub(in crate::workspace) struct Browser {
@@ -299,9 +305,7 @@ impl Browser {
         frame: &mut Frame,
         area: Rect,
         dashboard: &Dashboard,
-        focused: bool,
-        mut thumbnails: Option<&mut Thumbnails>,
-        loading: &PdfLoading,
+        presentation: CardPresentation<'_>,
     ) {
         if area.is_empty() || self.indices.is_empty() {
             self.clear_hits();
@@ -309,6 +313,9 @@ impl Browser {
         }
 
         let saved = dashboard.saved();
+        let mut thumbnails = presentation
+            .workspace_visible
+            .then(|| dashboard.thumbnails.borrow_mut());
         let card_height = card_height(area);
         let heights = ListRows::new(
             std::iter::repeat_n(usize::from(card_height), self.indices.len()),
@@ -336,19 +343,32 @@ impl Browser {
                 ..area
             };
 
-            draw_paper_card(
+            let image = draw_paper_card(
                 frame,
                 row::Slice::new(row, card_height, start..end),
                 &entry.paper,
                 dashboard,
-                row::Selection::new(index == self.selected, focused),
-                thumbnails.as_deref_mut(),
-                loading,
+                row::Selection::new(index == self.selected, presentation.focused),
             );
             hits.push((row, index));
+
+            if presentation.workspace_visible {
+                presentation.hover.paint_row(frame, row);
+            }
+            // The thumbnail can render as colored cells, so draw it over the row tint.
+            if let Some((area, rows)) = image {
+                draw_thumbnail(
+                    frame,
+                    area,
+                    rows,
+                    &entry.paper.id,
+                    thumbnails.as_deref_mut(),
+                    presentation.loading,
+                );
+            }
         }
 
-        scroll.draw(frame, area, heights, window.start, focused);
+        scroll.draw(frame, area, heights, window.start, presentation.focused);
     }
 }
 
@@ -419,9 +439,7 @@ fn draw_paper_card(
     paper: &Paper,
     dashboard: &Dashboard,
     selection: row::Selection,
-    thumbnails: Option<&mut Thumbnails>,
-    loading: &PdfLoading,
-) {
+) -> Option<(Rect, Range<u16>)> {
     let area = slice.area;
     selection.draw(frame, area);
 
@@ -435,24 +453,23 @@ fn draw_paper_card(
         if let Some(line) = excerpt.into_iter().next() {
             frame.render_widget(Line::styled(line, selection.title()), text);
         }
-        return;
+        return None;
     }
 
     let with_preview = slice.height == PREVIEW_CARD_HEIGHT;
     let top = u16::from(with_preview) * TEXT_TOP_PADDING;
-    if with_preview {
+    let image = if with_preview {
         let columns = Rect {
             width: THUMBNAIL_WIDTH,
             ..text
         };
-        if let Some((area, rows)) = slice.region(columns, top..top + THUMBNAIL_HEIGHT) {
-            draw_thumbnail(frame, area, rows, &paper.id, thumbnails, loading);
-        }
-
         let preview_columns = THUMBNAIL_WIDTH + ROW_PADDING;
         text.x += preview_columns;
         text.width -= preview_columns;
-    }
+        slice.region(columns, top..top + THUMBNAIL_HEIGHT)
+    } else {
+        None
+    };
 
     let width = usize::from(text.width);
     let title_rows = usize::from(slice.height - top - 2).min(MAX_TITLE_ROWS);
@@ -482,6 +499,8 @@ fn draw_paper_card(
         let visible = lines.drain(usize::from(visible.start)..usize::from(visible.end));
         frame.render_widget(Paragraph::new(visible.collect::<Vec<_>>()), area);
     }
+
+    image
 }
 
 fn paper_metadata(

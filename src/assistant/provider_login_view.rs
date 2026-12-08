@@ -57,6 +57,21 @@ impl ProviderDialog {
         self.scroll.borrow().visible(&rows, Some(self.selected))
     }
 
+    pub(in crate::assistant) fn hover_actions(&self, frame: &mut Frame, hover: &theme::Hover) {
+        let (_, body) = self.layout(frame.area());
+        if self.step == Step::Message {
+            hover.paint(frame, self.close_button(body));
+            return;
+        }
+
+        let area = self.choice_area(body);
+        let count = self.choices().len();
+        let window = self.choice_window(area, count);
+        let body = ListRows::single_lines(count, area.height).body(area);
+
+        hover.paint_rows(frame, body.rows().take(window.len()));
+    }
+
     pub(in crate::assistant) fn draw(&self, frame: &mut Frame) {
         self.scroll.borrow_mut().clear_geometry();
         let (area, body) = self.layout(frame.area());

@@ -210,6 +210,12 @@ impl Assistant {
         true
     }
 
+    pub(crate) fn hover_provider_actions(&self, frame: &mut Frame, hover: &crate::theme::Hover) {
+        if let Some(dialog) = &self.provider_dialog {
+            dialog.hover_actions(frame, hover);
+        }
+    }
+
     pub(crate) fn draw_provider_dialog(&self, frame: &mut Frame) {
         if let Some(dialog) = &self.provider_dialog {
             dialog.draw(frame);

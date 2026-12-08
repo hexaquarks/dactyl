@@ -268,15 +268,17 @@ impl Workspace {
         let title = project_heading(project.name(), " | ", "Papers", heading.width, title_style);
         frame.render_widget(title, heading);
         if self.selected_project_paper().is_some() {
-            let mut thumbnails = self.dashboard.thumbnails.borrow_mut();
-            let previews = (!self.overlay_open()).then_some(&mut *thumbnails);
+            let hover = self.hover.borrow();
             self.project_papers.browser.draw(
                 frame,
                 body,
                 &self.dashboard,
-                focused,
-                previews,
-                &self.pdf_loading,
+                crate::workspace::library::browser::CardPresentation {
+                    focused,
+                    workspace_visible: !self.overlay_open(),
+                    hover: &hover,
+                    loading: &self.pdf_loading,
+                },
             );
         } else {
             frame.render_widget(

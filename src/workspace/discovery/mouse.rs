@@ -59,6 +59,32 @@ impl HitAreas {
         self.papers.clear();
     }
 
+    pub(super) fn hover_actions(&self, frame: &mut ratatui::Frame, hover: &crate::theme::Hover) {
+        let controls = [
+            self.pane_toggle,
+            self.clear_query,
+            self.papers.feed,
+            self.papers.date,
+        ];
+        let tabs = self.category_tabs.iter().map(|&(area, _)| area);
+        let stars = self.stars.iter().map(|&(area, _)| area);
+
+        hover.paint_all(
+            frame,
+            self.buttons
+                .into_iter()
+                .chain(controls)
+                .chain(tabs)
+                .chain(stars),
+        );
+
+        let rows = self
+            .panels()
+            .into_iter()
+            .flat_map(|(_, panel)| panel.choices.iter().map(|hit| hit.area));
+        hover.paint_rows(frame, rows);
+    }
+
     pub(super) fn target(&self, mouse: MouseEvent, screen: Rect) -> Option<Target> {
         if self.screen != screen {
             return None;

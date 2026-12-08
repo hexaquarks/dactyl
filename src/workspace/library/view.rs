@@ -8,9 +8,8 @@ use ratatui::{
 
 use crate::{taxonomy::Taxonomy, theme};
 
-use super::{Dashboard, Field, Filters, METADATA_SEPARATOR, TITLE};
+use super::{Dashboard, Field, Filters, METADATA_SEPARATOR, TITLE, browser::CardPresentation};
 use crate::workspace::{
-    pdf_loading::PdfLoading,
     sidebar::Destination,
     text::wrapped_excerpt,
     view::{below_header, draw_empty_state},
@@ -28,11 +27,10 @@ impl Dashboard {
         &self,
         frame: &mut Frame,
         area: Rect,
-        focused: bool,
-        previews_visible: bool,
+        presentation: CardPresentation<'_>,
         warning_in_footer: bool,
-        loading: &PdfLoading,
     ) {
+        let focused = presentation.focused;
         self.controls.borrow_mut().clear();
         let content = self.draw_heading(frame, area, focused);
 
@@ -43,7 +41,7 @@ impl Dashboard {
         }
 
         let warning = self.load_warning();
-        let mut body = self.draw_filters(frame, content, focused && previews_visible);
+        let mut body = self.draw_filters(frame, content, focused && presentation.workspace_visible);
         let has_results = self.browser.counts().0 > 0;
 
         if !has_results {
@@ -72,15 +70,7 @@ impl Dashboard {
             draw_empty_state(frame, notice, warning);
         }
 
-        let mut thumbnails = previews_visible.then(|| self.thumbnails.borrow_mut());
-        self.browser.draw(
-            frame,
-            body,
-            self,
-            focused,
-            thumbnails.as_deref_mut(),
-            loading,
-        );
+        self.browser.draw(frame, body, self, presentation);
     }
 
     fn draw_heading(&self, frame: &mut Frame, area: Rect, focused: bool) -> Rect {
