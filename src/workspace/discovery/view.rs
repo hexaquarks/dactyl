@@ -447,7 +447,11 @@ fn draw_category_tabs(
         .zip([all_area, favorites_area])
         .enumerate()
     {
-        let style = theme::active_tab(list == current);
+        let style = if list == current {
+            theme::title(true).bg(theme::FOCUS_TINT)
+        } else {
+            theme::muted()
+        };
 
         let line = if list == CategoryList::Favorites && show_star {
             favorites_with_star.clone()

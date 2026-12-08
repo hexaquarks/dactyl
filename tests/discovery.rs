@@ -1455,8 +1455,11 @@ fn wide_browse_fills_the_content_area_beside_the_sidebar() {
     let open = find_label(buffer, "› Open");
 
     assert_eq!(buffer[all].fg, theme::TEXT);
-    assert_eq!(buffer[all].bg, theme::CANVAS);
-    assert!(buffer[all].modifier.contains(Modifier::UNDERLINED));
+    assert_ne!(buffer[all].bg, theme::CANVAS);
+    assert_eq!(buffer[(all.x - 1, all.y)].bg, buffer[all].bg);
+    assert!(buffer[all].modifier.contains(Modifier::BOLD));
+    assert!(!buffer[all].modifier.contains(Modifier::UNDERLINED));
+    assert_eq!(buffer[favorites].bg, theme::CANVAS);
     assert!(!buffer[favorites].modifier.contains(Modifier::UNDERLINED));
     assert_eq!(buffer[open].fg, theme::ON_PRIMARY_ACTION);
     assert_eq!(buffer[open].bg, theme::PRIMARY_ACTION);
@@ -3561,12 +3564,36 @@ fn favorites_tabs_are_visible_and_clickable_at_sixteen_columns() {
     open_shortcut(&mut workspace);
     let mut terminal = Terminal::new(TestBackend::new(16, 15)).unwrap();
 
+    let all = find_label_after_draw(&workspace, &mut terminal, "All");
+    let favorites = find_label(terminal.backend().buffer(), "Favorites");
+    let buffer = terminal.backend().buffer();
+    let active_fill = buffer[all].bg;
+    let inactive_fill = buffer[favorites].bg;
+
+    assert_ne!(active_fill, inactive_fill);
+    assert_eq!(buffer[all].fg, theme::TEXT);
+    assert!(buffer[all].modifier.contains(Modifier::BOLD));
+    assert!(!buffer[all].modifier.contains(Modifier::UNDERLINED));
+
     assert!(mouse_at(
         &mut workspace,
         &mut terminal,
         "Favorites",
         LEFT_CLICK
     ));
+
+    let favorites_position = find_label_after_draw(&workspace, &mut terminal, "Favorites");
+    let buffer = terminal.backend().buffer();
+    assert_eq!(buffer[all].bg, inactive_fill);
+    assert_eq!(buffer[favorites_position].bg, active_fill);
+    assert_eq!(buffer[favorites_position].fg, theme::TEXT);
+    assert!(buffer[favorites_position].modifier.contains(Modifier::BOLD));
+    assert!(
+        !buffer[favorites_position]
+            .modifier
+            .contains(Modifier::UNDERLINED)
+    );
+
     let favorites = render(&workspace, 16, 15);
     assert!(
         screen_text(&favorites).contains("No favorites yet"),
