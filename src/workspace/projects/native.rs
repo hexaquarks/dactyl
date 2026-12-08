@@ -241,7 +241,7 @@ impl Workspace {
             return;
         }
 
-        let title_style = theme::title(focused);
+        let title_style = theme::page_title(focused);
         let heading = paper_list_heading(area);
         let body = below_header(area, if area.height >= 6 { 2 } else { 1 });
         let heading = Rect {

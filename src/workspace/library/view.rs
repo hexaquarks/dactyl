@@ -1,12 +1,15 @@
+use std::ops::Range;
+
 use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::{
     Frame,
     layout::{Margin, Rect},
+    style::Style,
     text::{Line, Span},
     widgets::Paragraph,
 };
 
-use crate::{taxonomy::Taxonomy, theme};
+use crate::{library::UNCATEGORIZED, taxonomy::Taxonomy, theme};
 
 use super::{Dashboard, Field, Filters, METADATA_SEPARATOR, TITLE, browser::CardPresentation};
 use crate::workspace::{
@@ -86,7 +89,7 @@ impl Dashboard {
         } else {
             TITLE
         };
-        let title = Line::styled(title, theme::title(focused));
+        let title = Line::styled(title, theme::page_title(focused));
         let mut title_row = row(header);
         let keys = self.heading_controls();
         let bindings: Vec<_> = keys
@@ -221,6 +224,12 @@ impl Dashboard {
             subject = code.as_str().into();
         }
 
+        let code_range = filters
+            .subject
+            .as_deref()
+            .filter(|code| subject_label_is_code(&subject, code))
+            .map(|code| 0..code.len());
+
         let summary = if show_query && !filters.query.is_empty() {
             format!("{subject}{METADATA_SEPARATOR}{}", filters.query)
         } else {
@@ -248,7 +257,13 @@ impl Dashboard {
         }
 
         let max_lines = usize::from(area.height.saturating_sub(1 + extra_row)).min(2);
-        let lines = wrapped_excerpt(&summary, usize::from(text_width), max_lines);
+        let lines = subject_excerpt(
+            &summary,
+            code_range.as_slice(),
+            usize::from(text_width),
+            max_lines,
+            Style::default(),
+        );
         let height = lines.len().max(1) as u16;
         if stacked_count {
             count_y += height;
@@ -259,7 +274,6 @@ impl Dashboard {
         frame.render_widget(Line::styled(count, theme::muted()), count_area);
 
         let bounds = Rect::new(text_x, header.y, text_width, height);
-        let lines: Vec<_> = lines.into_iter().map(Line::raw).collect();
         frame.render_widget(Paragraph::new(lines).style(theme::muted()), bounds);
         below_header(area, height + extra_row)
     }
@@ -390,4 +404,58 @@ fn row(area: Rect) -> Rect {
         height: area.height.min(1),
         ..area
     }
+}
+
+pub(super) fn subject_label_is_code(label: &str, code: &str) -> bool {
+    label == code && code != UNCATEGORIZED
+}
+
+pub(super) fn subject_excerpt(
+    text: &str,
+    code_ranges: &[Range<usize>],
+    width: usize,
+    rows: usize,
+    style: Style,
+) -> Vec<Line<'static>> {
+    let lines = wrapped_excerpt(text, width, rows);
+    if code_ranges.is_empty() {
+        return lines
+            .into_iter()
+            .map(|line| Line::styled(line, style))
+            .collect();
+    }
+
+    // Keep the usual wrapping and ellipsis, and map each visible fragment back to its
+    // source so only the subject codes receive the accent.
+    let mut offset = 0;
+    lines
+        .into_iter()
+        .map(|row| {
+            let fragment = row.strip_suffix('…').unwrap_or(&row);
+            let Some(start) = text[offset..].find(fragment).map(|start| offset + start) else {
+                return Line::styled(row, style);
+            };
+
+            offset = start + fragment.len();
+            let mut line = Line::default().style(style);
+            let mut cursor = 0;
+            for code in code_ranges {
+                let left = code.start.max(start);
+                let right = code.end.min(offset);
+                if left >= right {
+                    continue;
+                }
+
+                line.push_span(Span::raw(row[cursor..left - start].to_owned()));
+                line.push_span(Span::styled(
+                    row[left - start..right - start].to_owned(),
+                    Style::new().fg(theme::ACCENT),
+                ));
+                cursor = right - start;
+            }
+            line.push_span(Span::raw(row[cursor..].to_owned()));
+
+            line
+        })
+        .collect()
 }

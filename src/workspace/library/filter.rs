@@ -19,6 +19,8 @@ use super::super::{
     text::wrapped_excerpt,
 };
 
+use super::view::subject_label_is_code;
+
 const ALL: &str = "All subjects";
 
 #[derive(Default)]
@@ -148,6 +150,12 @@ impl Picker {
             } else {
                 title
             };
+
+            let style = index
+                .checked_sub(1)
+                .and_then(|subject_index| subjects.get(subject_index))
+                .filter(|code| subject_label_is_code(&labels[index], code))
+                .map_or(style, |_| style.fg(theme::ACCENT));
 
             let lines = row_lines
                 .into_iter()

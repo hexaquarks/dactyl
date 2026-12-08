@@ -59,6 +59,10 @@ pub fn title(focused: bool) -> Style {
     if focused { style.bold() } else { style }
 }
 
+pub(crate) fn page_title(focused: bool) -> Style {
+    title(focused).fg(ACCENT)
+}
+
 pub fn focus_rail(focused: bool) -> Style {
     Style::new().fg(if focused { FOCUS } else { MUTED })
 }

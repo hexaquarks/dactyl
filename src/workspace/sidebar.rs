@@ -60,7 +60,7 @@ pub(super) enum Destination {
 
 impl Destination {
     pub(super) fn heading(self, mut title: Line<'static>, width: u16) -> Line<'static> {
-        let prefix = self.heading_prefix();
+        let prefix = self.heading_prefix().style(Style::new().fg(theme::ACCENT));
 
         if title.width() + prefix.width() <= usize::from(width) {
             title.spans.insert(0, prefix);
@@ -749,7 +749,7 @@ impl Entry {
             }
             Self::Leaf(Destination::Followed(code)) => {
                 let label = Taxonomy::bundled().subject_label(code);
-                let code_style = secondary.fg(theme::REFERENCE_TEXT);
+                let code_style = secondary.fg(theme::ACCENT);
                 TreeBranch::sibling(favorites.last() == Some(&code))
                     .lines(width, &label, code, 0, code_style)
             }
@@ -870,7 +870,7 @@ fn destination_lines(
     [
         Line::from(vec![
             Span::raw(" ".repeat(ROOT_ICON_COLUMN)),
-            Span::styled(icon, Style::new().bold()),
+            Span::styled(icon, Style::new().fg(theme::ACCENT).bold()),
             Span::raw(format!("{:icon_gap$}{title}", "")),
         ]),
         subtitle,

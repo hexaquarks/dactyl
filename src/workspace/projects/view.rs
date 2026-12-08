@@ -120,7 +120,7 @@ impl ProjectUi {
             return area;
         }
 
-        let style = theme::title(focused);
+        let style = theme::page_title(focused);
         let title = "Manage projects";
         let archived_title = "Manage projects / Archived";
         let prefix_width = Destination::ManageProjects.heading_prefix().width();

@@ -456,7 +456,7 @@ impl InboxView {
     ) -> Rect {
         let title = Line::styled(
             format!("{} {TITLE}", controls.icon),
-            theme::title(controls.focused),
+            theme::page_title(controls.focused),
         );
         let title_width = title.width() as u16;
         frame.render_widget(title, line_at(area, 0));

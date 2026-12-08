@@ -537,7 +537,7 @@ fn tree_item(
     let mut max_rows = usize::from(area.height.saturating_sub(gap));
     let mut lines = Vec::new();
     if node.kind == Kind::Subject {
-        let code = Span::styled(node.code, Style::new().fg(theme::REFERENCE_TEXT).bold());
+        let code = Span::styled(node.code, Style::new().fg(theme::ACCENT).bold());
         let code_width = code.width();
         let code_columns = MIN_SUBJECT_CODE_COLUMNS.max(code_width) + SUBJECT_CODE_GAP;
         let available = usize::from(area.width).saturating_sub(prefix.width());
@@ -1157,7 +1157,7 @@ fn scope_label(discovery: &Discovery) -> Cow<'static, str> {
 
 fn scope_line(discovery: &Discovery, announcements: bool) -> Line<'static> {
     let scope = scope_label(discovery);
-    let heading_style = Style::new().fg(theme::ACCENT).add_modifier(Modifier::BOLD);
+    let heading_style = theme::title(true);
     let heading = Span::styled(scope, heading_style);
     let ranking = match discovery.feed {
         Feed::Recent => None,
@@ -1397,7 +1397,7 @@ fn draw_paper_details(
         Constraint::Min(0),
     ])
     .areas(area);
-    let heading_line = Line::styled("Preview", theme::muted().add_modifier(Modifier::BOLD));
+    let heading_line = Line::styled("Preview", theme::title(true));
     let heading_line = with_heading_icon(
         heading_line,
         PREVIEW_ICON,
