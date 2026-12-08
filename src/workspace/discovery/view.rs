@@ -1567,8 +1567,14 @@ fn paper_item(
 }
 
 fn paper_metadata(paper: &Paper, width: usize) -> Line<'static> {
-    let author_style = Style::new().fg(theme::REFERENCE_TEXT);
+    let author_color = if paper.authors.is_empty() {
+        theme::REFERENCE_TEXT
+    } else {
+        theme::ACCENT
+    };
+    let author_style = Style::new().fg(author_color);
     let authors = author_label(paper);
+
     let date = paper
         .published_at
         .map(|published| published.date().to_string());
