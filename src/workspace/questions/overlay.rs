@@ -450,7 +450,7 @@ impl<K: Copy + Eq> Overlay<K> {
 
         let hits = self.hits.get();
         hover.paint_all(frame, [hits.cancel, hits.submit]);
-        hover.paint_all(frame, hits.body.rows().take(hits.visible_choice_count));
+        hover.paint_rows(frame, hits.body.rows().take(hits.visible_choice_count));
     }
 
     pub(super) fn draw(&self, frame: &mut Frame, screen: Rect) {

@@ -69,7 +69,7 @@ impl ProviderDialog {
         let window = self.choice_window(area, count);
         let body = ListRows::single_lines(count, area.height).body(area);
 
-        hover.paint_all(frame, body.rows().take(window.len()));
+        hover.paint_rows(frame, body.rows().take(window.len()));
     }
 
     pub(in crate::assistant) fn draw(&self, frame: &mut Frame) {

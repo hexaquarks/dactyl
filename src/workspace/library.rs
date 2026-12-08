@@ -361,6 +361,9 @@ impl Dashboard {
     pub(super) fn hover_actions(&self, frame: &mut ratatui::Frame, hover: &crate::theme::Hover) {
         let controls = self.controls.borrow();
         hover.paint_all(frame, controls.iter().map(|&(area, _)| area));
+        if let Some(Field::Subject(picker)) = &self.field {
+            picker.hover_rows(frame, hover);
+        }
     }
 
     pub(super) fn begin_frame(&self) {

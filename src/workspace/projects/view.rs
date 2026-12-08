@@ -31,6 +31,7 @@ impl ProjectUi {
         hover: &theme::Hover,
     ) {
         hover.paint(frame, self.new_project_control.get());
+        self.manager_cursor().hover_rows(frame, hover);
     }
 
     pub(super) fn manager_header_key(&self, mouse: MouseEvent) -> Option<KeyEvent> {

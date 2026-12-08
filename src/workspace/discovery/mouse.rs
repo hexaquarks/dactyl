@@ -77,6 +77,12 @@ impl HitAreas {
                 .chain(tabs)
                 .chain(stars),
         );
+
+        let rows = self
+            .panels()
+            .into_iter()
+            .flat_map(|(_, panel)| panel.choices.iter().map(|hit| hit.area));
+        hover.paint_rows(frame, rows);
     }
 
     pub(super) fn target(&self, mouse: MouseEvent, screen: Rect) -> Option<Target> {

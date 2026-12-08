@@ -4150,3 +4150,85 @@ fn favorites_and_rank_controls_keep_the_paper_scrollbar_in_sync() {
     assert!(filtered.contains("No papers found"), "{filtered}");
     assert!(!filtered.contains(['▐', '▕']), "{filtered}");
 }
+
+#[test]
+fn browse_hover_follows_visible_records_without_moving_selection() {
+    let mut workspace = Workspace::default();
+    let request = browse_galaxies(&mut workspace);
+    complete_numbered_results(&mut workspace, request, 18, 0);
+    let mut terminal = Terminal::new(TestBackend::new(132, 32)).unwrap();
+
+    for (width, height) in [(132, 32), (61, 23)] {
+        terminal.backend_mut().resize(width, height);
+        press(&mut workspace, KeyCode::Home);
+        terminal.draw(|frame| workspace.draw(frame)).unwrap();
+
+        let baseline = terminal.backend().buffer().clone();
+        let selected = workspace.selected_paper().unwrap().id.clone();
+        let first = find_label(&baseline, "Author 1");
+        let second = find_label(&baseline, "Author 2");
+        let title = find_label(&baseline, "Paper 2 is short");
+        let separator = Position::new(second.x, second.y - 2);
+
+        assert!(send_mouse(
+            &mut workspace,
+            baseline.area,
+            second,
+            MouseEventKind::Moved
+        ));
+        terminal.draw(|frame| workspace.draw(frame)).unwrap();
+        let hovered = terminal.backend().buffer();
+
+        assert_ne!(hovered[second].bg, baseline[second].bg);
+        assert_eq!(hovered[title].bg, hovered[second].bg);
+        assert_eq!(hovered[first], baseline[first]);
+        assert_eq!(workspace.selected_paper().unwrap().id, selected);
+
+        assert!(send_mouse(
+            &mut workspace,
+            baseline.area,
+            separator,
+            MouseEventKind::Moved
+        ));
+        terminal.draw(|frame| workspace.draw(frame)).unwrap();
+        assert_eq!(terminal.backend().buffer(), &baseline);
+    }
+}
+
+#[test]
+fn browse_subject_star_and_wrapped_row_have_separate_hover_feedback() {
+    let mut workspace = Workspace::default();
+    open_shortcut(&mut workspace);
+    press(&mut workspace, KeyCode::Right);
+    let mut terminal = Terminal::new(TestBackend::new(110, 28)).unwrap();
+    terminal.draw(|frame| workspace.draw(frame)).unwrap();
+
+    let baseline = terminal.backend().buffer().clone();
+    let star = find_label(&baseline, "☆  cs.AI");
+    let title = find_label(&baseline, "Artificial");
+    let continuation = find_label(&baseline, "Intelligence");
+
+    assert!(send_mouse(
+        &mut workspace,
+        baseline.area,
+        star,
+        MouseEventKind::Moved
+    ));
+    terminal.draw(|frame| workspace.draw(frame)).unwrap();
+    let star_hovered = terminal.backend().buffer();
+    assert_ne!(star_hovered[star].fg, baseline[star].fg);
+    assert_eq!(star_hovered[title], baseline[title]);
+
+    assert!(send_mouse(
+        &mut workspace,
+        baseline.area,
+        continuation,
+        MouseEventKind::Moved
+    ));
+    terminal.draw(|frame| workspace.draw(frame)).unwrap();
+    let row_hovered = terminal.backend().buffer();
+    assert_eq!(row_hovered[star].bg, row_hovered[title].bg);
+    assert_ne!(row_hovered[title].bg, baseline[title].bg);
+    assert_eq!(row_hovered[title].bg, row_hovered[continuation].bg);
+    assert!(workspace.take_discovery_update().is_none());
+}

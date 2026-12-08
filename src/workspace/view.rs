@@ -451,10 +451,13 @@ fn draw_paper(frame: &mut Frame, layout: &WorkspaceLayout, workspace: &Workspace
         workspace.dashboard.draw(
             frame,
             paper_list_content(area, inner),
-            focused,
-            !workspace.overlay_open(),
+            super::library::browser::CardPresentation {
+                focused,
+                workspace_visible: allow_hover,
+                hover: &hover,
+                loading: &workspace.pdf_loading,
+            },
             layout.footer.saved_warning,
-            &workspace.pdf_loading,
         );
         if allow_hover {
             workspace.dashboard.hover_actions(frame, &hover);

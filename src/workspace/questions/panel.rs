@@ -346,7 +346,12 @@ impl<K: Copy + Eq> Panel<K> {
 
     pub(super) fn hover_actions(&self, frame: &mut Frame, hover: &theme::Hover) {
         let hits = self.hits.borrow();
-        hover.paint_all(frame, hits.controls.iter().map(|&(area, _)| area));
+        for &(area, target) in &hits.controls {
+            match target {
+                Click::Question(_) | Click::Source { .. } => hover.paint_row(frame, area),
+                _ => hover.paint(frame, area),
+            }
+        }
     }
 
     fn click(&mut self, hit: Click, selected: Option<&ProjectQuestion>) -> Option<ClickResult> {

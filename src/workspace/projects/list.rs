@@ -112,6 +112,11 @@ impl<K: Clone + Eq> Cursor<K> {
         self.selected.clone()
     }
 
+    pub(super) fn hover_rows(&self, frame: &mut Frame, hover: &theme::Hover) {
+        let hits = self.hits.borrow();
+        hover.paint_rows(frame, hits.iter().map(|(area, _)| *area));
+    }
+
     pub(super) fn draw(&self, frame: &mut Frame, area: Rect, rows: &[(K, String)], focused: bool) {
         self.draw_rows(
             frame,

@@ -291,6 +291,12 @@ impl Dialog {
         if can_submit {
             hover.paint(frame, layout.submit);
         }
+
+        match self {
+            Self::Destinations(picker) => picker.cursor.hover_rows(frame, hover),
+            Self::Add(picker) => picker.cursor.hover_rows(frame, hover),
+            Self::Name(_) | Self::Confirm(_) => {}
+        }
     }
 
     pub(super) fn draw(

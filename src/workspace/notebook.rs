@@ -761,6 +761,7 @@ impl Notebook {
         if let Some(sources) = self.document.as_ref().and_then(|doc| doc.sources.as_ref()) {
             let state = sources.state.borrow();
             hover.paint_all(frame, [state.back, state.open]);
+            hover.paint_rows(frame, state.hits.iter().map(|&(area, _)| area));
             return;
         }
 

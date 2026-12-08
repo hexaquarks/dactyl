@@ -118,8 +118,9 @@ impl QueueView {
         .with_clipped_records();
         let body = heights.body(area);
         let window = geometry.scroll.visible(&heights, Some(self.selected));
-        let mut previews =
-            (!workspace.overlay_open()).then(|| workspace.dashboard.thumbnails.borrow_mut());
+        let show_workspace = !workspace.overlay_open();
+        let mut previews = show_workspace.then(|| workspace.dashboard.thumbnails.borrow_mut());
+        let hover = show_workspace.then(|| workspace.hover.borrow());
 
         for index in window.clone() {
             let (area, visible) = geometry
@@ -157,18 +158,17 @@ impl QueueView {
             let selection = row::Selection::new(index == self.selected, focused);
             selection.draw(frame, row_area);
 
-            let text = row_text_area(frame, &slice, layout.number, number_columns);
+            let content = row_text_area(frame, &slice, layout.number, number_columns);
             let text = if layout.preview {
-                draw_preview(
-                    frame,
-                    &slice,
-                    text,
-                    &record.paper,
-                    previews.as_deref_mut(),
-                    workspace,
+                let offset = thumbnails::WIDTH + PREVIEW_GAP;
+                Rect::new(
+                    content.x + offset,
+                    content.y,
+                    content.width - offset,
+                    content.height,
                 )
             } else {
-                text
+                content
             };
 
             let page = workspace.dashboard.position(id).page;
@@ -176,6 +176,20 @@ impl QueueView {
             let title = Span::styled(render_prose(&record.paper.title), selection.title());
             draw_text(frame, &slice, layout, text, title, page, details);
             geometry.hits.push((row_area, index));
+
+            if let Some(hover) = &hover {
+                hover.paint_row(frame, row_area);
+            }
+            if layout.preview {
+                draw_preview(
+                    frame,
+                    &slice,
+                    content,
+                    &record.paper,
+                    previews.as_deref_mut(),
+                    workspace,
+                );
+            }
         }
 
         geometry
@@ -293,7 +307,7 @@ fn draw_preview(
     paper: &Paper,
     previews: Option<&mut thumbnails::Thumbnails>,
     workspace: &Workspace,
-) -> Rect {
+) {
     let columns = Rect {
         width: thumbnails::WIDTH,
         ..text
@@ -311,9 +325,6 @@ fn draw_preview(
             &workspace.pdf_loading,
         );
     }
-
-    let offset = thumbnails::WIDTH + PREVIEW_GAP;
-    Rect::new(text.x + offset, text.y, text.width - offset, text.height)
 }
 
 fn draw_text(

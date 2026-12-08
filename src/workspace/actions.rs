@@ -215,7 +215,7 @@ impl Menu {
             .zip(&self.commands[visible])
             .filter_map(|(area, command)| command.enabled().then_some(area));
 
-        hover.paint_all(frame, enabled_rows);
+        hover.paint_rows(frame, enabled_rows);
     }
 
     pub(super) fn draw(&self, frame: &mut Frame) {

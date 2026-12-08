@@ -7,9 +7,12 @@ use ratatui::{
 };
 
 use super::{
-    ACCENT, ATTENTION, BUTTON, CANVAS, ERROR, KEYCAP, METADATA, MUTED, PRIMARY_ACTION, TEXT,
+    ACCENT, ATTENTION, BUTTON, CANVAS, DIALOG_BACKGROUND, ERROR, KEYCAP, METADATA, MUTED,
+    PRIMARY_ACTION, TEXT,
 };
 
+const HOVER_ROW: Color = Color::Rgb(26, 28, 36);
+const HOVER_DIALOG_ROW: Color = Color::Rgb(37, 39, 52);
 const HOVER_KEYCAP: Color = Color::Rgb(53, 57, 66);
 const HOVER_BUTTON: Color = Color::Rgb(44, 46, 52);
 const HOVER_TEXT: Color = Color::Rgb(248, 249, 255);
@@ -67,16 +70,53 @@ impl Hover {
         }
     }
 
-    pub(crate) fn paint(&self, frame: &mut Frame, area: Rect) {
-        let area = area.intersection(frame.area());
-        if area.is_empty() {
+    pub(crate) fn paint_rows(&self, frame: &mut Frame, areas: impl IntoIterator<Item = Rect>) {
+        for area in areas {
+            self.paint_row(frame, area);
+        }
+    }
+
+    pub(crate) fn paint_row(&self, frame: &mut Frame, area: Rect) {
+        let Some(area) = self.register(area, frame.area()) else {
             return;
+        };
+
+        let buffer = frame.buffer_mut();
+        for position in area.positions() {
+            let cell = &mut buffer[position];
+            // Keep keyboard selection fills and rails visible inside the hovered row.
+            cell.bg = match cell.bg {
+                CANVAS => HOVER_ROW,
+                DIALOG_BACKGROUND => HOVER_DIALOG_ROW,
+                color => color,
+            };
+            cell.fg = match cell.fg {
+                MUTED if cell.bg != super::SELECTION => METADATA,
+                METADATA => TEXT,
+                TEXT => HOVER_TEXT,
+                color => color,
+            };
+        }
+    }
+
+    fn register(&self, area: Rect, screen: Rect) -> Option<Rect> {
+        let area = area.intersection(screen);
+        if area.is_empty() {
+            return None;
         }
 
+        // Register embedded controls before their rows so the smaller target owns hover.
+        let hovered = self.pointer.is_some_and(|point| area.contains(point))
+            && self.control_at(self.pointer).is_none();
         self.controls.borrow_mut().push(area);
-        if !self.pointer.is_some_and(|point| area.contains(point)) {
+
+        hovered.then_some(area)
+    }
+
+    pub(crate) fn paint(&self, frame: &mut Frame, area: Rect) {
+        let Some(area) = self.register(area, frame.area()) else {
             return;
-        }
+        };
 
         let buffer = frame.buffer_mut();
         let has_keycap = area

@@ -80,6 +80,11 @@ impl Picker {
         self.scroll.get_mut().cancel_drag();
     }
 
+    pub(super) fn hover_rows(&self, frame: &mut Frame, hover: &theme::Hover) {
+        let hits = self.hits.borrow();
+        hover.paint_rows(frame, hits.iter().map(|&(area, _)| area));
+    }
+
     pub(super) fn clear_hits(&self) {
         self.hits.borrow_mut().clear();
         self.visible_rows.set(0);
