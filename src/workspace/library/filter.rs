@@ -4,7 +4,6 @@ use crossterm::event::{KeyCode, MouseEvent};
 use ratatui::{
     Frame,
     layout::{Position, Rect},
-    style::Style,
     text::Line,
     widgets::Paragraph,
 };
@@ -137,10 +136,12 @@ impl Picker {
         for index in window.clone() {
             let (row, visible) = scroll.clip_record(&rows, body, window.start, index);
             let row_lines = std::mem::take(&mut lines[index]);
-            let style = if index == self.selected {
-                theme::pane_title(focused).bg(theme::SELECTION).bold()
+            let selected = index == self.selected;
+            let title = theme::title(selected && focused);
+            let style = if selected {
+                title.bg(theme::SELECTION)
             } else {
-                Style::new().fg(theme::TEXT)
+                title
             };
 
             let lines = row_lines

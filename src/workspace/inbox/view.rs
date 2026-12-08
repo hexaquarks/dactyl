@@ -450,7 +450,7 @@ impl InboxView {
     ) -> Rect {
         let title = Line::styled(
             format!("{} {TITLE}", controls.icon),
-            theme::pane_title(controls.focused).bold(),
+            theme::title(controls.focused),
         );
         let title_width = title.width() as u16;
         frame.render_widget(title, line_at(area, 0));
@@ -571,10 +571,9 @@ impl InboxView {
             line = theme::shortcuts(&[("f", updates)]);
         }
         if line.width() > available {
-            line = Line::styled(
-                truncate(updates, available),
-                theme::muted().bg(theme::BUTTON),
-            );
+            line = Line::styled(truncate(updates, available), theme::active_tab(true));
+        } else if let Some(label) = line.spans.last_mut() {
+            label.style = theme::active_tab(true);
         }
 
         let bounds = Rect {
@@ -775,6 +774,12 @@ impl InboxView {
                 continue;
             }
 
+            if matches!(command, Command::Open)
+                && let Some(action) = text.spans.last_mut()
+            {
+                action.style = theme::primary_action();
+            }
+
             let width = text.width() as u16;
             let bounds = Rect::new(x, area.y, width, 1);
             frame.render_widget(text, bounds);
@@ -799,16 +804,20 @@ fn draw_more(
 
     let key = if selected { "↵" } else { "+" };
     let count = remaining.min(feed::PAPERS_PER_EXPANSION);
-    let action = |label| {
-        Line::from(vec![
-            theme::keycap(key),
-            Span::styled(format!(" {label}"), theme::muted().fg(theme::ACCENT)),
-        ])
+    let action = |label: &str| {
+        let mut line = theme::shortcuts(&[(key, label)]);
+        if selected
+            && focused
+            && let Some(action) = line.spans.last_mut()
+        {
+            action.style = theme::primary_action();
+        }
+        line
     };
     let gutter = u16::from(selected && area.width > 1);
-    let mut line = action(format!("Show {count} more"));
+    let mut line = action(&format!("Show {count} more"));
     if line.width() > usize::from(area.width - gutter) {
-        line = action("More".to_owned());
+        line = action("More");
     }
 
     let indent = usize::from(area.width)
@@ -832,26 +841,23 @@ fn draw_paper(frame: &mut Frame, area: Rect, lines: Vec<Line<'_>>, selected: boo
         title_area.width -= 1;
     }
 
-    let style = if selected {
-        draw_selection(frame, area, focused)
-    } else {
-        theme::text()
-    };
-    frame.render_widget(Paragraph::new(lines).style(style), title_area);
+    if selected {
+        draw_selection(frame, area, focused);
+    }
+
+    let title = theme::title(selected && focused);
+    frame.render_widget(Paragraph::new(lines).style(title), title_area);
 }
 
-fn draw_selection(frame: &mut Frame, area: Rect, focused: bool) -> ratatui::style::Style {
+fn draw_selection(frame: &mut Frame, area: Rect, focused: bool) {
     let style = theme::text().bg(theme::SELECTION);
     frame.render_widget(Block::default().style(style), area);
     if area.width > 1 {
-        let color = if focused { theme::ACCENT } else { theme::MUTED };
-        let bar = Line::styled("▌", style.fg(color));
+        let bar = Line::styled("▌", theme::focus_rail(focused));
         for row in 0..area.height {
             frame.render_widget(bar.clone(), line_at(Rect { width: 1, ..area }, row));
         }
     }
-
-    style
 }
 
 fn divider(width: u16) -> Line<'static> {
@@ -875,7 +881,10 @@ fn draw_header_button(
     }
 
     let button = Rect::new(slot.right() - width, slot.y, width, 1);
-    frame.render_widget(Line::styled(label, theme::text().bg(theme::BUTTON)), button);
+    frame.render_widget(
+        Line::styled(label, theme::title(false).bg(theme::ELEVATED)),
+        button,
+    );
     hits.commands.push((command, button));
     slot.width -= width + 1;
     true
@@ -908,7 +917,7 @@ fn draw_status(
         && Span::raw(message).width() + SPINNER_COLUMNS <= message_width;
     let spinner = show_spinner.then(|| {
         let glyph = loading.text_glyph(Surface::Inbox, area);
-        Span::styled(format!("{glyph} "), theme::muted().fg(theme::ACCENT))
+        Span::styled(format!("{glyph} "), theme::muted())
     });
 
     let style = if error {
@@ -966,7 +975,7 @@ fn draw_browse_status(frame: &mut Frame, area: Rect, message: &str, hits: &mut H
     frame.render_widget(
         Line::from(vec![
             Span::styled(prefix, theme::muted()),
-            Span::styled(label, theme::muted().fg(theme::ACCENT)),
+            Span::styled(label, theme::primary_action()),
         ]),
         area,
     );

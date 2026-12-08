@@ -145,7 +145,6 @@ pub(super) struct Counts {
 pub(super) struct Presentation {
     pub counts: Counts,
     pub active: Destination,
-    pub browse_visible: bool,
     pub focused: bool,
     pub allow_hover: bool,
 }
@@ -500,13 +499,7 @@ impl Sidebar {
                 && self.pointer.is_some_and(|point| bounds.contains(point));
             let width = usize::from(bounds.width);
             let expander = entry.disclosure(self, width);
-            let lines = entry.lines(
-                width,
-                &presentation.counts,
-                self,
-                favorites,
-                secondary_style(selected && active),
-            );
+            let lines = entry.lines(width, &presentation.counts, self, favorites);
             let disclosure = if first_entry_line == 0 {
                 expander.map(|glyph| (Position::new(bounds.right() - 1, bounds.y), glyph))
             } else {
@@ -524,11 +517,7 @@ impl Sidebar {
                 .take(usize::from(bounds.height))
                 .collect::<Vec<_>>();
 
-            let style = if presentation.browse_visible && (selected || active) {
-                theme::title(selected).bg(theme::SELECTION)
-            } else {
-                entry_style(selected, active, hovered)
-            };
+            let style = entry_style(selected, active, hovered);
             let marker_column = entry.marker_column(bounds, area.x);
             if let Some(color) = style.bg {
                 let tint_start = marker_column.max(bounds.x);
@@ -545,12 +534,7 @@ impl Sidebar {
             let text_style = Style { bg: None, ..style };
             frame.render_widget(Paragraph::new(visible_lines).style(text_style), bounds);
             if selected || active {
-                let rail_focused = if presentation.browse_visible {
-                    selected
-                } else {
-                    active
-                };
-                draw_selection_rail(frame, bounds, marker_column, rail_focused);
+                draw_selection_rail(frame, bounds, marker_column, selected);
             }
             if let Some((point, glyph)) = disclosure {
                 let control = Rect::new(point.x, point.y, 1, 1);
@@ -667,8 +651,11 @@ impl Entry {
         counts: &Counts,
         sidebar: &Sidebar,
         favorites: &[&'static str],
-        secondary: Style,
     ) -> [Line<'static>; 2] {
+        let secondary = Style::new()
+            .fg(theme::METADATA)
+            .remove_modifier(Modifier::BOLD);
+
         match self {
             Self::Leaf(Destination::Saved) => destination_lines(
                 width,
@@ -739,7 +726,7 @@ impl Entry {
             Self::Leaf(Destination::ProjectPapers(id)) => {
                 let branch = TreeBranch::project_child(sidebar, id, false);
                 [
-                    branch.title_line(width, PROJECT_PAPERS_LABEL, None, secondary),
+                    branch.title_line(width, PROJECT_PAPERS_LABEL, None),
                     Line::default(),
                 ]
             }
@@ -752,21 +739,19 @@ impl Entry {
                 let count = Span::styled(format!("  {count}"), secondary);
                 let branch = TreeBranch::project_child(sidebar, id, false);
                 [
-                    branch.title_line(width, "Open questions", Some(count), secondary),
+                    branch.title_line(width, "Open questions", Some(count)),
                     Line::default(),
                 ]
             }
             Self::Leaf(Destination::ProjectNotebook(id)) => {
                 let branch = TreeBranch::project_child(sidebar, id, true);
-                [
-                    branch.title_line(width, "Notebook", None, secondary),
-                    Line::default(),
-                ]
+                [branch.title_line(width, "Notebook", None), Line::default()]
             }
             Self::Leaf(Destination::Followed(code)) => {
                 let label = Taxonomy::bundled().subject_label(code);
+                let code_style = secondary.fg(theme::REFERENCE_TEXT);
                 TreeBranch::sibling(favorites.last() == Some(&code))
-                    .lines(width, &label, code, 0, secondary)
+                    .lines(width, &label, code, 0, code_style)
             }
         }
     }
@@ -795,12 +780,7 @@ impl TreeBranch {
         trailing_columns: usize,
         secondary: Style,
     ) -> [Line<'static>; 2] {
-        let title = self.title_line(
-            width.saturating_sub(trailing_columns),
-            title,
-            None,
-            secondary,
-        );
+        let title = self.title_line(width.saturating_sub(trailing_columns), title, None);
         let mut continuation = self.prefix(false);
         if Span::raw(&continuation).width() + Span::raw(subtitle).width() > width {
             // Reclaim the extra branch padding before shortening a subject code or count.
@@ -814,7 +794,7 @@ impl TreeBranch {
         [
             title,
             Line::from(vec![
-                Span::styled(continuation, secondary),
+                Span::styled(continuation, guide_style()),
                 Span::styled(subtitle, secondary),
             ]),
         ]
@@ -825,9 +805,8 @@ impl TreeBranch {
         width: usize,
         title: &str,
         trailing: Option<Span<'static>>,
-        secondary: Style,
     ) -> Line<'static> {
-        let prefix = Span::styled(self.prefix(true), secondary);
+        let prefix = Span::styled(self.prefix(true), guide_style());
         let label_width = width.saturating_sub(prefix.width());
         let Some(count) = trailing.filter(|count| count.width() < label_width) else {
             let title = truncate_with_suffix(title, label_width, SIDEBAR_TRUNCATION_SUFFIX);
@@ -922,10 +901,7 @@ fn draw_brand(frame: &mut Frame, mut area: Rect, grouped_height: u16) -> Rect {
         area.width -= 1;
     }
     if area.height >= BRAND_ROWS + grouped_height {
-        frame.render_widget(
-            Line::styled(" dactyl", theme::pane_title(true).bold()),
-            area,
-        );
+        frame.render_widget(Line::styled(" dactyl", theme::title(true)), area);
         return below_header(area, BRAND_ROWS);
     }
 
@@ -946,28 +922,19 @@ fn draw_selection_rail(frame: &mut Frame, bounds: Rect, column: u16, focused: bo
 }
 
 fn entry_style(selected: bool, active: bool, hovered: bool) -> Style {
-    let text = Style::new().fg(theme::TEXT);
+    let title = theme::title(selected);
 
-    if selected && active {
-        text.bg(theme::DIVIDER).bold()
-    } else if selected {
-        text.bg(theme::ELEVATED).bold()
-    } else if active {
-        text.bg(theme::SELECTION).bold()
+    if selected || active {
+        title.bg(theme::SELECTION)
     } else if hovered {
-        text.bg(theme::DIVIDER)
+        title.bg(theme::DIVIDER)
     } else {
-        text
+        title
     }
 }
 
-fn secondary_style(selected_destination: bool) -> Style {
-    let color = if selected_destination {
-        theme::TEXT
-    } else {
-        theme::MUTED
-    };
-    Style::new().fg(color).remove_modifier(Modifier::BOLD)
+fn guide_style() -> Style {
+    theme::muted().remove_modifier(Modifier::BOLD)
 }
 
 #[cfg(test)]
@@ -1004,8 +971,8 @@ mod tests {
             Some(Action::Navigate(Destination::Browse))
         ));
         let selected = draw(&sidebar, 24, 28, &[]);
-        assert_eq!(selected[title].bg, theme::ELEVATED);
-        assert_eq!(selected[blank].bg, theme::ELEVATED);
+        assert_eq!(selected[title].bg, theme::SELECTION);
+        assert_eq!(selected[blank].bg, theme::SELECTION);
         assert_eq!(bounds(&sidebar, entry), browse);
 
         sidebar.handle_key(KeyCode::Down, &[]);
@@ -1200,8 +1167,8 @@ mod tests {
         let saved = bounds(&sidebar, Entry::Leaf(Destination::Saved));
         assert_eq!(buffer[expander].symbol(), "▾");
         for (row, marker, shade) in [
-            (saved, theme::ACCENT, theme::SELECTION),
-            (following, theme::MUTED, theme::ELEVATED),
+            (saved, theme::MUTED, theme::SELECTION),
+            (following, theme::FOCUS, theme::SELECTION),
         ] {
             assert_eq!(row.height, 2);
             for y in row.y..row.bottom() {
@@ -1298,7 +1265,10 @@ mod tests {
                 .modifier
                 .contains(Modifier::BOLD)
         );
-        assert_eq!(buffer[(saved.right() - 1, title.y + 1)].bg, theme::DIVIDER);
+        assert_eq!(
+            buffer[(saved.right() - 1, title.y + 1)].bg,
+            theme::SELECTION
+        );
     }
 
     #[test]
@@ -1325,7 +1295,7 @@ mod tests {
 
         for y in first.y + 1..first.bottom() {
             assert_eq!(buffer[(rail, y)].symbol(), "│");
-            assert_eq!(buffer[(first.right() - 1, y)].bg, theme::ELEVATED);
+            assert_eq!(buffer[(first.right() - 1, y)].bg, theme::SELECTION);
         }
 
         let last_entry = Entry::Leaf(Destination::Followed(FAVORITES[1]));
@@ -1486,7 +1456,7 @@ mod tests {
         let row = bounds(&sidebar, destination);
         assert_eq!(row.height, 1);
         assert_eq!(sidebar.hits.borrow().len(), 1);
-        assert_eq!(buffer[(row.right() - 1, row.y)].bg, theme::ELEVATED);
+        assert_eq!(buffer[(row.right() - 1, row.y)].bg, theme::SELECTION);
         assert_eq!(buffer[(row.x, row.y)].symbol(), "▏");
         assert!(matches!(
             sidebar.click(Position::new(row.x, row.y), &[]),
@@ -1558,7 +1528,7 @@ mod tests {
         for y in project.y..project.bottom() {
             let marker = rail - 1;
             assert_eq!(buffer[(marker, y)].symbol(), "▏");
-            assert_eq!(buffer[(marker, y)].fg, theme::ACCENT);
+            assert_eq!(buffer[(marker, y)].fg, theme::MUTED);
             assert_eq!(buffer[(marker, y)].bg, theme::SELECTION);
             assert_ne!(buffer[(marker - 1, y)].bg, theme::SELECTION);
             assert_eq!(buffer[(project.right() - 1, y)].bg, theme::SELECTION);

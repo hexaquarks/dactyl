@@ -341,7 +341,7 @@ impl Browser {
                 row::Slice::new(row, card_height, start..end),
                 &entry.paper,
                 dashboard,
-                index == self.selected,
+                row::Selection::new(index == self.selected, focused),
                 thumbnails.as_deref_mut(),
                 loading,
             );
@@ -418,12 +418,12 @@ fn draw_paper_card(
     slice: row::Slice,
     paper: &Paper,
     dashboard: &Dashboard,
-    selected: bool,
+    selection: row::Selection,
     thumbnails: Option<&mut Thumbnails>,
     loading: &PdfLoading,
 ) {
     let area = slice.area;
-    row::draw_paper_selection(frame, area, selected);
+    selection.draw(frame, area);
 
     let inset = row::CONTENT_INSET.min(area.width.saturating_sub(1));
     let mut text = Rect::new(area.x + inset, area.y, area.width - inset, area.height);
@@ -433,10 +433,7 @@ fn draw_paper_card(
         let line = format!("{}  {title}", paper.id);
         let excerpt = wrapped_excerpt(&line, usize::from(text.width), 1);
         if let Some(line) = excerpt.into_iter().next() {
-            frame.render_widget(
-                Line::styled(line, Style::new().fg(theme::TEXT).bold()),
-                text,
-            );
+            frame.render_widget(Line::styled(line, selection.title()), text);
         }
         return;
     }
@@ -461,7 +458,7 @@ fn draw_paper_card(
     let title_rows = usize::from(slice.height - top - 2).min(MAX_TITLE_ROWS);
     let mut lines: Vec<_> = wrapped_excerpt(&title, width, title_rows)
         .into_iter()
-        .map(|row| Line::styled(row, Style::new().fg(theme::TEXT).bold()))
+        .map(|row| Line::styled(row, selection.title()))
         .collect();
 
     let remaining = usize::from(slice.height - top).saturating_sub(lines.len());
@@ -497,13 +494,16 @@ fn paper_metadata(
     let mut metadata = Line::default();
     let queue = &dashboard.queue;
     if queue.contains(id) {
-        metadata.push_span(Span::styled(IN_READING_QUEUE, theme::pane_title(true)));
+        metadata.push_span(Span::styled(IN_READING_QUEUE, theme::muted()));
     } else if queue.is_finished(id) {
         metadata.push_span(Span::styled("Finished", theme::muted()));
     }
 
     if let Some(page) = dashboard.resume_page(id) {
-        let progress = Span::styled(format!("Last read p. {page}"), theme::pane_title(true));
+        let progress = Span::styled(
+            format!("Last read p. {page}"),
+            Style::new().fg(theme::METADATA),
+        );
         if metadata.width() > 0 {
             let status_width = metadata.width() + progress.width();
             let separator = if status_width + METADATA_SEPARATOR.len() <= width {
@@ -512,7 +512,7 @@ fn paper_metadata(
                 COMPACT_METADATA_SEPARATOR
             };
             if status_width + separator.len() > width && queue.contains(id) {
-                metadata = Line::styled("In queue", theme::pane_title(true));
+                metadata = Line::styled("In queue", theme::muted());
             }
             metadata.push_span(Span::styled(separator, theme::muted()));
         }

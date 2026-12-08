@@ -254,19 +254,19 @@ fn date_heading(date: Date, width: usize, year: i32) -> Line<'static> {
         label.push_str(&format!(", {}", date.year()));
     }
 
-    let label = Span::styled(truncate(&label, width), theme::text().bold());
+    let label = Span::styled(truncate(&label, width), theme::title(true));
     ruled(vec![label], width)
 }
 
 fn subject_heading(code: Option<&str>, width: usize) -> Line<'static> {
-    let heading = theme::muted().fg(theme::ACCENT).bold();
+    let heading = Style::new().fg(theme::METADATA);
     let Some(code) = code else {
         return ruled(vec![Span::styled("  Other papers", heading)], width);
     };
 
     let prefix = "  ◇ ";
     let remaining = width.saturating_sub(Span::raw(prefix).width());
-    let badge_style = theme::text().fg(theme::ACCENT).bg(theme::SELECTION);
+    let badge_style = Style::new().fg(theme::REFERENCE_TEXT).bg(theme::ELEVATED);
     let badge = if remaining > 2 {
         format!(" {} ", truncate(code, remaining - 2))
     } else {
@@ -304,21 +304,20 @@ fn ruled(mut spans: Vec<Span<'static>>, width: usize) -> Line<'static> {
 fn paper_lines(event: &InboxEvent, width: usize, height: usize) -> Vec<Line<'static>> {
     let indent = TITLE_INDENT.min(width.saturating_sub(1));
     let columns = width - indent;
-    let text = Style::default().fg(theme::TEXT);
-    let title_style = if event.is_read() { text } else { text.bold() };
+    let unread = !event.is_read();
     let title_rows = height.min(MAX_TITLE_ROWS);
     let mut lines: Vec<_> = wrapped_excerpt(&event.paper.title, columns, title_rows)
         .into_iter()
         .enumerate()
         .map(|(index, title)| {
-            let prefix = if index == 0 && !event.is_read() && indent == TITLE_INDENT {
+            let prefix = if index == 0 && unread && indent == TITLE_INDENT {
                 " • ".to_owned()
             } else {
                 " ".repeat(indent)
             };
             Line::from(vec![
-                Span::styled(prefix, theme::muted().fg(theme::ACCENT)),
-                Span::styled(title, title_style),
+                Span::styled(prefix, theme::attention(unread)),
+                Span::raw(title),
             ])
         })
         .collect();

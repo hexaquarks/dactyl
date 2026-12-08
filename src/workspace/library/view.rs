@@ -96,7 +96,7 @@ impl Dashboard {
         } else {
             TITLE
         };
-        let title = Line::styled(title, theme::pane_title(focused).bold());
+        let title = Line::styled(title, theme::title(focused));
         let mut title_row = row(header);
         let keys = self.heading_controls();
         let bindings: Vec<_> = keys
@@ -266,7 +266,7 @@ impl Dashboard {
 
         let count_width = count.len().min(usize::from(header.width)) as u16;
         let count_area = Rect::new(header.right() - count_width, count_y, count_width, 1);
-        frame.render_widget(Line::styled(count, theme::text().bold()), count_area);
+        frame.render_widget(Line::styled(count, theme::muted()), count_area);
 
         let bounds = Rect::new(text_x, header.y, text_width, height);
         let lines: Vec<_> = lines.into_iter().map(Line::raw).collect();
@@ -358,7 +358,13 @@ impl Dashboard {
         let mut hits = self.controls.borrow_mut();
 
         for &(key, binding, label) in controls {
-            let line = theme::shortcuts(&[(binding, label)]);
+            let mut line = theme::shortcuts(&[(binding, label)]);
+            if key == KeyCode::Enter
+                && let Some(action) = line.spans.last_mut()
+            {
+                action.style = theme::primary_action();
+            }
+
             let width = line.width() as u16;
             if area.is_empty() || x + width > area.right() {
                 break;
