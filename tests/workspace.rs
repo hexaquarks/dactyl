@@ -1,8 +1,14 @@
 use std::ops::ControlFlow;
 
-use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use dactyl::workspace::Workspace;
-use ratatui::{Terminal, backend::TestBackend};
+use crossterm::event::{
+    KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
+use dactyl::{theme, workspace::Workspace};
+use ratatui::{
+    Terminal,
+    backend::TestBackend,
+    layout::{Position, Rect},
+};
 
 const WIDE_COLUMNS: u16 = 120;
 const WIDE_ROWS: u16 = 24;
@@ -196,4 +202,106 @@ fn render(workspace: &Workspace, width: u16, height: u16) -> String {
     terminal.draw(|frame| workspace.draw(frame)).unwrap();
 
     terminal.backend().to_string()
+}
+
+#[test]
+fn hovering_either_span_of_a_global_action_preserves_the_label_background() {
+    let mut workspace = Workspace::default();
+    let mut terminal = Terminal::new(TestBackend::new(WIDE_COLUMNS, WIDE_ROWS)).unwrap();
+    let screen = Rect::new(0, 0, WIDE_COLUMNS, WIDE_ROWS);
+    let status = screen.bottom() - 1;
+    let key = Position::new(1, status);
+    let label = Position::new(11, status);
+
+    terminal.draw(|frame| workspace.draw(frame)).unwrap();
+    let baseline = terminal.backend().buffer().clone();
+    assert_eq!(baseline[key].bg, theme::KEYCAP);
+    assert_eq!(baseline[label].symbol(), "H");
+
+    for point in [key, label] {
+        workspace.handle_mouse(mouse_at(point, MouseEventKind::Moved), screen);
+        terminal.draw(|frame| workspace.draw(frame)).unwrap();
+
+        let buffer = terminal.backend().buffer();
+        assert_ne!(buffer[key].bg, baseline[key].bg);
+        assert_eq!(buffer[key].fg, baseline[key].fg);
+        assert_ne!(buffer[label].fg, baseline[label].fg);
+        assert_eq!(buffer[label].bg, baseline[label].bg);
+        assert_eq!(buffer[label].symbol(), baseline[label].symbol());
+    }
+
+    let blank = Position::new(WIDE_COLUMNS / 2, status);
+    assert!(workspace.handle_mouse(mouse_at(blank, MouseEventKind::Moved), screen));
+    terminal.draw(|frame| workspace.draw(frame)).unwrap();
+    assert_eq!(terminal.backend().buffer(), &baseline);
+
+    workspace.handle_mouse(
+        mouse_at(label, MouseEventKind::Down(MouseButton::Left)),
+        screen,
+    );
+    terminal.draw(|frame| workspace.draw(frame)).unwrap();
+    assert!(terminal.backend().to_string().contains("Show tree"));
+}
+
+fn mouse_at(point: Position, kind: MouseEventKind) -> MouseEvent {
+    MouseEvent {
+        kind,
+        column: point.x,
+        row: point.y,
+        modifiers: KeyModifiers::NONE,
+    }
+}
+
+#[test]
+fn modal_focus_and_layout_changes_do_not_leave_stale_footer_hover() {
+    let mut workspace = Workspace::default();
+    let mut terminal = Terminal::new(TestBackend::new(WIDE_COLUMNS, WIDE_ROWS)).unwrap();
+    let screen = Rect::new(0, 0, WIDE_COLUMNS, WIDE_ROWS);
+    let key = Position::new(1, screen.bottom() - 1);
+    let status = Position::new(WIDE_COLUMNS - 2, key.y);
+
+    terminal.draw(|frame| workspace.draw(frame)).unwrap();
+    assert!(workspace.handle_mouse(mouse_at(key, MouseEventKind::Moved), screen));
+    terminal.draw(|frame| workspace.draw(frame)).unwrap();
+    let hovered_background = terminal.backend().buffer()[key].bg;
+    assert_ne!(hovered_background, theme::KEYCAP);
+
+    press(&mut workspace, KeyCode::Char('?'));
+    terminal.draw(|frame| workspace.draw(frame)).unwrap();
+    assert_ne!(terminal.backend().buffer()[key].bg, hovered_background);
+    assert!(!workspace.handle_mouse(mouse_at(status, MouseEventKind::Moved), screen));
+
+    workspace.handle_mouse(
+        mouse_at(key, MouseEventKind::Down(MouseButton::Left)),
+        screen,
+    );
+    terminal.draw(|frame| workspace.draw(frame)).unwrap();
+    let text = terminal.backend().to_string();
+    assert!(text.contains("Hide tree"));
+    assert!(!text.contains("Keybindings"));
+
+    assert!(workspace.handle_mouse(mouse_at(status, MouseEventKind::Moved), screen));
+    let narrow = Rect::new(0, 0, 8, WIDE_ROWS);
+    let mut terminal = Terminal::new(TestBackend::new(narrow.width, narrow.height)).unwrap();
+    let compact_key = Position::new(narrow.x, narrow.bottom() - 1);
+
+    terminal.draw(|frame| workspace.draw(frame)).unwrap();
+    assert_eq!(terminal.backend().buffer()[compact_key].bg, theme::KEYCAP);
+
+    assert!(workspace.handle_mouse(mouse_at(compact_key, MouseEventKind::Moved), narrow));
+    terminal.draw(|frame| workspace.draw(frame)).unwrap();
+    assert_ne!(terminal.backend().buffer()[compact_key].bg, theme::KEYCAP);
+    let empty = Position::new(narrow.x, narrow.y);
+
+    assert!(workspace.handle_mouse(
+        mouse_at(empty, MouseEventKind::Drag(MouseButton::Left)),
+        narrow
+    ));
+    terminal.draw(|frame| workspace.draw(frame)).unwrap();
+    assert_eq!(terminal.backend().buffer()[compact_key].bg, theme::KEYCAP);
+
+    assert!(workspace.handle_mouse(mouse_at(compact_key, MouseEventKind::Moved), narrow));
+    workspace.cancel_pending_input();
+    terminal.draw(|frame| workspace.draw(frame)).unwrap();
+    assert_eq!(terminal.backend().buffer()[compact_key].bg, theme::KEYCAP);
 }

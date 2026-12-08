@@ -358,6 +358,11 @@ impl Dashboard {
             && self.saved.unreadable_records() == 0
     }
 
+    pub(super) fn hover_actions(&self, frame: &mut ratatui::Frame, hover: &crate::theme::Hover) {
+        let controls = self.controls.borrow();
+        hover.paint_all(frame, controls.iter().map(|&(area, _)| area));
+    }
+
     pub(super) fn begin_frame(&self) {
         self.thumbnails.borrow_mut().begin_frame();
     }

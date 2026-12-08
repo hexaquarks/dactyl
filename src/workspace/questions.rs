@@ -248,6 +248,16 @@ impl<K: Copy + Eq> QuestionWorkspace<K> {
         self.panel.draw(frame, area, projects, focused);
     }
 
+    pub(super) fn hover_actions(&self, frame: &mut Frame, hover: &crate::theme::Hover) {
+        self.panel.hover_actions(frame, hover);
+    }
+
+    pub(super) fn hover_overlay_actions(&self, frame: &mut Frame, hover: &crate::theme::Hover) {
+        if let Some(overlay) = &self.overlay {
+            overlay.hover_actions(frame, hover);
+        }
+    }
+
     pub fn draw_overlay(&self, frame: &mut Frame, area: Rect) {
         if let Some(overlay) = &self.overlay {
             overlay.draw(frame, area);

@@ -475,6 +475,11 @@ impl Reader {
         frame.render_widget(details, info);
     }
 
+    pub(super) fn hover_actions(&self, frame: &mut Frame, hover: &theme::Hover) {
+        let controls = self.toolbar_keys.borrow();
+        hover.paint_all(frame, controls.iter().map(|&(area, _)| area));
+    }
+
     pub(super) fn toolbar_key(&self, point: Position) -> Option<KeyCode> {
         self.toolbar_keys
             .borrow()

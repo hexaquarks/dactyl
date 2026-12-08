@@ -1,3 +1,6 @@
+mod hover;
+pub(crate) use hover::Hover;
+
 use ratatui::{
     layout::{Margin, Rect},
     style::{Color, Style},

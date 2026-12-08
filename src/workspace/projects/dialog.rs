@@ -270,6 +270,29 @@ impl Dialog {
         field.insert_str(text)
     }
 
+    pub(super) fn hover_actions(
+        &self,
+        frame: &mut Frame,
+        hover: &theme::Hover,
+        projects: &Projects,
+        has_status: bool,
+    ) {
+        let layout = self.layout(frame.area(), has_status);
+        hover.paint(frame, layout.cancel);
+        let can_submit = match self {
+            Self::Add(picker) => !picker.selected.is_empty(),
+            Self::Destinations(picker) => {
+                let rows = picker.rows(projects);
+                picker.cursor.selected(&rows).is_some()
+            }
+            Self::Name(_) | Self::Confirm(_) => true,
+        };
+
+        if can_submit {
+            hover.paint(frame, layout.submit);
+        }
+    }
+
     pub(super) fn draw(
         &self,
         frame: &mut Frame,

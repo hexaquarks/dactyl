@@ -185,6 +185,12 @@ impl Confirmation {
         None
     }
 
+    pub(super) fn hover_actions(&self, frame: &mut Frame, hover: &theme::Hover) {
+        let (_, submit_label) = self.labels();
+        let layout = FormLayout::new(frame.area(), &self.message, submit_label);
+        hover.paint_all(frame, layout.buttons);
+    }
+
     pub(super) fn draw(&self, frame: &mut Frame) {
         let (title, submit_label) = self.labels();
         let layout = FormLayout::new(frame.area(), &self.message, submit_label);

@@ -532,6 +532,20 @@ impl Capture {
         })
     }
 
+    pub(super) fn hover_actions(&self, frame: &mut Frame, hover: &theme::Hover) {
+        if self.pending {
+            return;
+        }
+
+        let layout = self.dialog_layout(frame.area());
+        hover.paint_all(
+            frame,
+            self.button_areas(layout.buttons)
+                .into_iter()
+                .map(|(_, area)| area),
+        );
+    }
+
     pub(super) fn draw(&self, frame: &mut Frame) {
         let layout = self.dialog_layout(frame.area());
         frame.render_widget(Clear, layout.area);

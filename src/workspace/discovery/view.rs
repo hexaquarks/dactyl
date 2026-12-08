@@ -119,7 +119,7 @@ pub(in crate::workspace) fn draw(
 ) {
     let discovery = &workspace.discovery;
     let focused = workspace.discovery_has_focus();
-    let thumbnail_visible = !workspace.overlay_open();
+    let workspace_visible = !workspace.overlay_open();
     let loading = &workspace.pdf_loading;
 
     let pane = discovery.visible_pane();
@@ -157,6 +157,9 @@ pub(in crate::workspace) fn draw(
         hits.abstract_body = body;
         discovery.abstract_scroll.set(Some(scroll));
         FormLayout::draw_buttons(frame, buttons, back, action, findings);
+        if workspace_visible {
+            hits.hover_actions(frame, &workspace.hover.borrow());
+        }
         preview.hide();
         return;
     }
@@ -190,7 +193,11 @@ pub(in crate::workspace) fn draw(
         results.column_rows,
     );
     FormLayout::draw_buttons(frame, buttons, back, action, findings);
-    if thumbnail_visible
+    if workspace_visible {
+        hits.hover_actions(frame, &workspace.hover.borrow());
+    }
+
+    if workspace_visible
         && let Some([image, caption]) = results.thumbnail
         && let Some(paper) = discovery.selected_paper()
     {

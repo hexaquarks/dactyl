@@ -443,6 +443,16 @@ impl<K: Copy + Eq> Overlay<K> {
         }
     }
 
+    pub(super) fn hover_actions(&self, frame: &mut Frame, hover: &theme::Hover) {
+        if self.writing {
+            return;
+        }
+
+        let hits = self.hits.get();
+        hover.paint_all(frame, [hits.cancel, hits.submit]);
+        hover.paint_all(frame, hits.body.rows().take(hits.visible_choice_count));
+    }
+
     pub(super) fn draw(&self, frame: &mut Frame, screen: Rect) {
         if screen.width < 2 || screen.height < 2 {
             self.hits.set(DialogHits::default());

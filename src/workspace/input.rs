@@ -397,6 +397,7 @@ impl Workspace {
 
     pub fn cancel_pending_input(&mut self) {
         self.sidebar.hover(None);
+        self.hover.get_mut().clear();
         self.prefix.cancel();
         self.pane_drag = None;
         self.graphics.get_mut().end_drag();
@@ -420,11 +421,28 @@ impl Workspace {
     /// Route mouse events through the topmost dialog before the workspace. Returns whether to redraw.
     pub fn handle_mouse(&mut self, mouse: MouseEvent, screen: Rect) -> bool {
         if mouse.kind == MouseEventKind::Moved {
-            let sidebar_available = self.screen.get() == screen && !self.overlay_open();
-            let point = sidebar_available.then_some(Position::new(mouse.column, mouse.row));
-            return self.sidebar.hover(point);
+            return self.update_mouse_hover(mouse, screen);
         }
 
+        // A click or scroll can arrive without hover support, such as from a terminal
+        // that reports button events only. Follow non-move events after tracking starts.
+        let hover_changed =
+            self.hover.get_mut().has_pointer() && self.update_mouse_hover(mouse, screen);
+
+        self.handle_mouse_action(mouse, screen) || hover_changed
+    }
+
+    fn update_mouse_hover(&mut self, mouse: MouseEvent, screen: Rect) -> bool {
+        let position = Position::new(mouse.column, mouse.row);
+        let point = (self.screen.get() == screen && screen.contains(position)).then_some(position);
+        let controls_changed = self.hover.get_mut().move_to(point);
+        let sidebar_point = if self.overlay_open() { None } else { point };
+        let sidebar_changed = self.sidebar.hover(sidebar_point);
+
+        controls_changed || sidebar_changed
+    }
+
+    fn handle_mouse_action(&mut self, mouse: MouseEvent, screen: Rect) -> bool {
         let prefix_was_armed = self.prefix.armed;
         self.prefix.cancel();
 

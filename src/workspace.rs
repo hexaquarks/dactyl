@@ -63,6 +63,7 @@ pub struct Workspace {
     sidebar: Sidebar,
     wide_tree_visible: bool,
     screen: Cell<Rect>,
+    hover: RefCell<crate::theme::Hover>,
     pane_sizes: PaneSizes,
     pane_drag: Option<PaneDrag>,
     zoom: Option<Focus>,
@@ -103,6 +104,7 @@ impl Default for Workspace {
             sidebar: Sidebar::default(),
             wide_tree_visible: true,
             screen: Cell::default(),
+            hover: RefCell::default(),
             pane_sizes: PaneSizes::default(),
             pane_drag: None,
             zoom: None,
@@ -551,7 +553,8 @@ impl Workspace {
 
     pub fn draw(&self, frame: &mut Frame) {
         let area = frame.area();
-        self.screen.set(area);
+        let resized = self.screen.replace(area) != area;
+        self.hover.borrow_mut().begin_frame(resized);
 
         // A Library visit in compact mode can end by expanding to a hidden wide sidebar.
         if view::fits_wide_panes(area)
@@ -563,6 +566,7 @@ impl Workspace {
 
         self.pdf_loading.begin_frame(Instant::now());
         view::draw(frame, self);
+        view::hover_dialog_actions(frame, self);
         self.pdf_loading.end_frame();
     }
 

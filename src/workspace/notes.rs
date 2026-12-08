@@ -306,6 +306,18 @@ impl Notes {
         None
     }
 
+    pub(super) fn hover_action(
+        &self,
+        frame: &mut Frame,
+        area: Rect,
+        membership_error: Option<&str>,
+        hover: &theme::Hover,
+    ) {
+        if let Some((bounds, _)) = self.action(area, membership_error) {
+            hover.paint(frame, bounds);
+        }
+    }
+
     pub(super) fn action_at(
         &self,
         area: Rect,

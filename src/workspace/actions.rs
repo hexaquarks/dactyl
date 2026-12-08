@@ -205,6 +205,19 @@ impl Menu {
         None
     }
 
+    pub(super) fn hover_actions(&self, frame: &mut Frame, hover: &theme::Hover) {
+        let (_, inner) = self.layout(frame.area());
+        let list = self.list_area(inner);
+        let geometry = ListRows::single_lines(self.commands.len(), list.height);
+        let visible = self.scroll.borrow().visible(&geometry, Some(self.selected));
+        let rows = geometry.body(list).rows();
+        let enabled_rows = rows
+            .zip(&self.commands[visible])
+            .filter_map(|(area, command)| command.enabled().then_some(area));
+
+        hover.paint_all(frame, enabled_rows);
+    }
+
     pub(super) fn draw(&self, frame: &mut Frame) {
         let (area, inner) = self.layout(frame.area());
         let list = self.list_area(inner);

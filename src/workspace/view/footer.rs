@@ -103,6 +103,18 @@ impl PaneFooter {
         }
     }
 
+    pub(super) fn hover_actions(&self, frame: &mut Frame, hover: &theme::Hover) {
+        for &(row, start, end, _) in &self.actions {
+            let bounds = Rect::new(
+                self.area.x + start,
+                self.area.y + row as u16,
+                end - start,
+                1,
+            );
+            hover.paint(frame, bounds.intersection(self.area));
+        }
+    }
+
     pub(super) fn command_at(&self, point: Position) -> Option<StatusCommand> {
         if !self.area.contains(point) {
             return None;
@@ -709,6 +721,11 @@ impl GlobalStatus {
         status
     }
 
+    fn settings_area(&self, controls: Rect) -> Rect {
+        let width = self.settings_width.min(controls.width);
+        Rect::new(controls.right() - width, controls.y, width, controls.height)
+    }
+
     fn areas(&self, area: Rect) -> [Rect; 3] {
         Layout::horizontal([
             Constraint::Length(self.tree.width() as u16),
@@ -733,8 +750,7 @@ pub(super) fn global_command(
     if tree.contains(point) {
         return Some(StatusCommand::Prefix('t'));
     }
-    if controls.contains(point) && point.x >= controls.right().saturating_sub(status.settings_width)
-    {
+    if status.settings_area(controls).contains(point) {
         return Some(StatusCommand::Prefix('?'));
     }
 
@@ -750,6 +766,13 @@ pub(super) fn draw_status_bar(frame: &mut Frame, layout: &WorkspaceLayout, works
     let status = GlobalStatus::new(layout, workspace);
     let [tree, _, controls] = status.areas(area);
     frame.render_widget(Block::default().style(theme::text()), area);
+    let settings = status.settings_area(controls);
     frame.render_widget(Paragraph::new(status.tree), tree);
     frame.render_widget(Paragraph::new(status.controls), controls);
+
+    if !workspace.overlay_open() {
+        let hover = workspace.hover.borrow();
+        hover.paint(frame, tree);
+        hover.paint(frame, settings);
+    }
 }
