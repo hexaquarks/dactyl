@@ -1,7 +1,6 @@
 use ratatui::{
     Frame,
     layout::{Alignment, Constraint, Layout, Margin, Rect},
-    style::Modifier,
     text::Line,
     widgets::Paragraph,
 };
@@ -235,18 +234,12 @@ fn button_from_right(row: Rect, right: u16, width: u16) -> Rect {
     Rect::new(right.saturating_sub(width), row.y, width, row.height)
 }
 
-fn draw_button(frame: &mut Frame, area: Rect, label: &str, focused: bool) {
+fn draw_button(frame: &mut Frame, area: Rect, label: &str, primary: bool) {
     // A full-cell background keeps the visible button aligned with its hit area.
-    let (label, style) = if focused {
-        (
-            format!("› {label}"),
-            theme::dialog()
-                .bg(theme::ACCENT)
-                .fg(theme::BACKGROUND)
-                .add_modifier(Modifier::BOLD),
-        )
+    let (label, style) = if primary {
+        (format!("› {label}"), theme::primary_action())
     } else {
-        (label.to_owned(), theme::dialog().bg(theme::SELECTION))
+        (label.to_owned(), theme::title(false).bg(theme::SELECTION))
     };
 
     frame.render_widget(

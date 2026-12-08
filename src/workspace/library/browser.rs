@@ -476,7 +476,7 @@ fn draw_paper_card(
     lines.extend(
         wrapped_excerpt(&subjects, width, subject_rows)
             .into_iter()
-            .map(|row| Line::styled(row, Style::new().fg(theme::BROWSE_METADATA))),
+            .map(|row| Line::styled(row, Style::new().fg(theme::METADATA))),
     );
     lines.extend(metadata);
 

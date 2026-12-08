@@ -194,10 +194,6 @@ pub(in crate::workspace) fn draw(
         && let Some([image, caption]) = results.thumbnail
         && let Some(paper) = discovery.selected_paper()
     {
-        frame.render_widget(
-            Block::default().style(Style::new().bg(theme::BROWSE_SURFACE)),
-            image,
-        );
         let label = match preview.draw(frame, image, paper) {
             Status::Ready => "PDF page 1",
             Status::Loading { active } => {
@@ -428,11 +424,9 @@ fn draw_category_tabs(
         return;
     }
 
-    let favorites_with_star = Line::from(vec![
-        subject_star(true),
-        Span::raw(" "),
-        Span::raw(favorites),
-    ]);
+    let tab_star =
+        subject_star(true).patch_style(theme::attention(current == CategoryList::Favorites));
+    let favorites_with_star = Line::from(vec![tab_star, Span::raw(" "), Span::raw(favorites)]);
     let marker_width = favorites_with_star.width() as u16 - favorites_width;
     let show_star = body.width >= label_width + marker_width;
     let marker_columns = if show_star { marker_width } else { 0 };
@@ -453,13 +447,7 @@ fn draw_category_tabs(
         .zip([all_area, favorites_area])
         .enumerate()
     {
-        let style = if list == current {
-            theme::dialog_title()
-                .bg(theme::SELECTION)
-                .add_modifier(Modifier::BOLD)
-        } else {
-            theme::muted()
-        };
+        let style = theme::active_tab(list == current);
 
         let line = if list == CategoryList::Favorites && show_star {
             favorites_with_star.clone()
@@ -489,7 +477,7 @@ fn subject_star(favorite: bool) -> Span<'static> {
         (false, false) => PORTABLE_UNSTARRED,
     };
 
-    Span::styled(glyph, Style::new().add_modifier(Modifier::BOLD))
+    Span::styled(glyph, theme::attention(favorite).bold())
 }
 
 fn tree_item(
@@ -506,19 +494,16 @@ fn tree_item(
     let favorite = tree.is_favorite(index);
     let child = tree.list == CategoryList::All && node.kind != Kind::Group;
     let style = if active {
-        Style::new().fg(theme::ACCENT).add_modifier(Modifier::BOLD)
+        theme::title(true)
     } else if current {
-        Style::new().fg(theme::ACCENT)
+        Style::new().fg(theme::REFERENCE_TEXT)
     } else if child && node.kind != Kind::Subject {
         theme::muted()
     } else {
-        Style::new().fg(theme::TEXT)
+        theme::title(false)
     };
 
     let marker = match node.kind {
-        Kind::Subject if favorite && child => {
-            subject_star(true).patch_style(Style::new().fg(theme::ACCENT))
-        }
         Kind::Subject => subject_star(favorite),
         _ if !filter.trim().is_empty() || tree.is_expanded(index) => Span::raw("−"),
         _ => Span::raw("+"),
@@ -545,10 +530,7 @@ fn tree_item(
     let mut max_rows = usize::from(area.height.saturating_sub(gap));
     let mut lines = Vec::new();
     if node.kind == Kind::Subject {
-        let code = Span::styled(
-            node.code,
-            Style::new().fg(theme::ACCENT).add_modifier(Modifier::BOLD),
-        );
+        let code = Span::styled(node.code, Style::new().fg(theme::REFERENCE_TEXT).bold());
         let code_width = code.width();
         let code_columns = MIN_SUBJECT_CODE_COLUMNS.max(code_width) + SUBJECT_CODE_GAP;
         let available = usize::from(area.width).saturating_sub(prefix.width());
@@ -1155,10 +1137,7 @@ fn feed_control(key: Option<&str>, label: &str) -> Line<'static> {
         control.push_span(theme::keycap(key));
     }
 
-    control.push_span(Span::styled(
-        format!(" {label} "),
-        theme::dialog_title().bg(theme::SELECTION),
-    ));
+    control.push_span(Span::styled(format!(" {label} "), theme::title(false)));
     control
 }
 
@@ -1421,10 +1400,7 @@ fn draw_paper_details(
     frame.render_widget(heading_line, heading);
 
     let title = title.into_iter().map(Line::raw).collect::<Vec<_>>();
-    frame.render_widget(
-        Paragraph::new(title).style(Style::new().fg(theme::TEXT).add_modifier(Modifier::BOLD)),
-        title_area,
-    );
+    frame.render_widget(Paragraph::new(title).style(theme::title(true)), title_area);
     if !paper.summary.is_empty() {
         draw_preview_abstract(frame, abstract_area, &paper.summary, abstract_scroll);
     }
@@ -1457,12 +1433,10 @@ fn draw_choices<'a>(
         return;
     }
 
-    let surface = theme::text().bg(theme::BROWSE_SURFACE);
-    frame.render_widget(Block::default().style(surface), area);
-    let (highlight, gap_style) = match pane {
-        Pane::Categories if !focused => (Style::default(), surface),
-        Pane::Categories => (Style::new().bg(theme::SELECTION), surface),
-        Pane::Papers => (Style::new().bg(theme::SELECTION), theme::text()),
+    let highlight = if pane == Pane::Papers || focused {
+        Style::new().bg(theme::SELECTION)
+    } else {
+        Style::default()
     };
     let list = List::default().highlight_style(highlight);
 
@@ -1533,7 +1507,7 @@ fn draw_choices<'a>(
 
     // Clear the selection tint from gaps before drawing the scrollbar.
     for gap in gaps {
-        frame.render_widget(Block::default().style(gap_style), gap);
+        frame.render_widget(Block::default().style(theme::text()), gap);
     }
     panel.scroll.draw(frame, area, rows, visible.start, focused);
 }
@@ -1556,16 +1530,12 @@ fn paper_item(
     let title_rows = available_rows
         .saturating_sub(metadata_rows)
         .min(title_limit);
-    let title_style = if selected && focused {
-        Style::new().fg(theme::TEXT).add_modifier(Modifier::BOLD)
-    } else {
-        Style::default()
-    };
+    let title_style = theme::title(selected && focused);
     // Give every content row the same prefix so clipped records keep the selection bar.
     let prefix = if selected {
         Span::styled(
             format!("{PAPER_SELECTION_BAR} "),
-            Style::new().fg(theme::ACCENT),
+            theme::focus_rail(focused),
         )
     } else {
         Span::raw(" ".repeat(PAPER_CURSOR_WIDTH))
@@ -1577,7 +1547,9 @@ fn paper_item(
         .collect();
 
     if metadata_rows > 0 {
-        lines.push(content_line(paper_metadata(paper, width)));
+        let mut metadata = paper_metadata(paper, width);
+        metadata.spans.insert(0, prefix);
+        lines.push(metadata);
     }
 
     if gap > 0 {
@@ -1587,20 +1559,24 @@ fn paper_item(
     lines
 }
 
-fn paper_metadata(paper: &Paper, width: usize) -> Span<'static> {
-    let style = Style::new().fg(theme::BROWSE_METADATA);
+fn paper_metadata(paper: &Paper, width: usize) -> Line<'static> {
+    let author_style = Style::new().fg(theme::REFERENCE_TEXT);
     let authors = author_label(paper);
     let date = paper
         .published_at
         .map(|published| published.date().to_string());
     let Some(date) = date.filter(|date| date.len() <= width) else {
-        return Span::styled(truncate(&authors, width), style);
+        return Line::styled(truncate(&authors, width), author_style);
     };
 
     let leading_columns = width - date.len();
     let authors = truncate(&authors, leading_columns.saturating_sub(PAPER_METADATA_GAP));
     let padding = leading_columns - Span::raw(&authors).width();
-    Span::styled(format!("{authors}{:padding$}{date}", ""), style)
+    Line::from(vec![
+        Span::styled(authors, author_style),
+        Span::raw(" ".repeat(padding)),
+        Span::styled(date, Style::new().fg(theme::METADATA)),
+    ])
 }
 
 fn draw_preview(frame: &mut Frame, area: Rect, paper: &Paper, abstract_scroll: &mut ListScroll) {

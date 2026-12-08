@@ -145,6 +145,7 @@ pub(super) struct Counts {
 pub(super) struct Presentation {
     pub counts: Counts,
     pub active: Destination,
+    pub browse_visible: bool,
     pub focused: bool,
     pub allow_hover: bool,
 }
@@ -451,7 +452,6 @@ impl Sidebar {
         )
         .with_clipped_records();
         let body = rows.body(content);
-
         let window = scroll.visible(&rows, Some(selected));
         for index in window.clone() {
             let entry = entries[index];
@@ -524,7 +524,11 @@ impl Sidebar {
                 .take(usize::from(bounds.height))
                 .collect::<Vec<_>>();
 
-            let style = entry_style(selected, active, hovered);
+            let style = if presentation.browse_visible && (selected || active) {
+                theme::title(selected).bg(theme::SELECTION)
+            } else {
+                entry_style(selected, active, hovered)
+            };
             let marker_column = entry.marker_column(bounds, area.x);
             if let Some(color) = style.bg {
                 let tint_start = marker_column.max(bounds.x);
@@ -541,7 +545,12 @@ impl Sidebar {
             let text_style = Style { bg: None, ..style };
             frame.render_widget(Paragraph::new(visible_lines).style(text_style), bounds);
             if selected || active {
-                draw_selection_rail(frame, bounds, marker_column, active);
+                let rail_focused = if presentation.browse_visible {
+                    selected
+                } else {
+                    active
+                };
+                draw_selection_rail(frame, bounds, marker_column, rail_focused);
             }
             if let Some((point, glyph)) = disclosure {
                 let control = Rect::new(point.x, point.y, 1, 1);
@@ -698,7 +707,7 @@ impl Entry {
                 sidebar.icons.destination(Destination::Inbox),
                 super::inbox::view::TITLE,
                 Some(&format!("{} unread", counts.inbox_unread)),
-                secondary,
+                theme::attention(counts.inbox_unread > 0).remove_modifier(Modifier::BOLD),
             ),
             Self::Leaf(Destination::ManageProjects) => {
                 let count = sidebar.active_projects.len();
@@ -923,16 +932,16 @@ fn draw_brand(frame: &mut Frame, mut area: Rect, grouped_height: u16) -> Rect {
     area
 }
 
-fn draw_selection_rail(frame: &mut Frame, bounds: Rect, column: u16, active: bool) {
+fn draw_selection_rail(frame: &mut Frame, bounds: Rect, column: u16, focused: bool) {
     if bounds.width == 1 && column == bounds.x {
         return;
     }
 
-    let color = if active { theme::ACCENT } else { theme::MUTED };
+    let style = theme::focus_rail(focused);
     for row in bounds.y..bounds.bottom() {
         frame.buffer_mut()[(column, row)]
             .set_symbol("▏")
-            .set_fg(color);
+            .set_style(style);
     }
 }
 

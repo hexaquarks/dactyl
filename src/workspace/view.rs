@@ -258,6 +258,7 @@ pub(super) fn draw(frame: &mut Frame, workspace: &Workspace) {
                 up_next: workspace.dashboard.queue.up_next_count(),
             },
             active: workspace.destination,
+            browse_visible: workspace.browse.is_some(),
             focused: workspace.focus.get() == Focus::Navigation,
             allow_hover: !workspace.overlay_open(),
         },

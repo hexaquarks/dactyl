@@ -7,9 +7,9 @@ use ratatui::{
 };
 
 #[test]
-fn workspace_and_shortcuts_use_the_texo_palette() {
-    assert_eq!(theme::text().bg, Some(Color::Rgb(0, 0, 0)));
-    assert_eq!(theme::pane_title(true).fg, Some(Color::Rgb(137, 180, 250)));
+fn workspace_and_shortcuts_use_the_approved_palette() {
+    assert_eq!(theme::text().bg, Some(Color::Rgb(24, 25, 34)));
+    assert_eq!(theme::pane_title(true).fg, Some(Color::Rgb(143, 197, 232)));
 
     let mut buffer = Buffer::empty(Rect::new(0, 0, 30, 1));
     Paragraph::new(theme::shortcuts(&[("Ctrl+x", "Prefix")]))
