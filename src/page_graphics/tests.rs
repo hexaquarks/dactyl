@@ -332,7 +332,10 @@ fn scrolled_iterm_rows_stay_within_the_pane() {
         })
         .collect();
 
-    let mut page = PreparedPage::Fixed(SlicedProtocol::Sliced(rows));
+    let mut page = PreparedPage::Fixed {
+        protocol: SlicedProtocol::Sliced(rows),
+        fallback: Default::default(),
+    };
     let mut terminal = new_terminal();
     terminal.draw(|frame| page.draw(frame, area, 2, 0)).unwrap();
 
@@ -373,7 +376,7 @@ fn fallback_draws_both_image_only_pages_in_one_frame() {
 }
 
 #[test]
-fn overlay_keeps_uncovered_placeholders_and_the_same_uploaded_ids() {
+fn overlay_shows_cell_pixels_and_restores_the_same_native_images() {
     let pdf = load_fixture();
     let mut terminal = new_terminal();
     let mut graphics = PageGraphics::for_test();
@@ -383,6 +386,9 @@ fn overlay_keeps_uncovered_placeholders_and_the_same_uploaded_ids() {
     };
 
     wait_for_frame(&mut terminal, &mut graphics, &pdf.document, position);
+    // The first frame contains the upload commands as well as the placeholders.
+    wait_for_frame(&mut terminal, &mut graphics, &pdf.document, position);
+    let native_pixels = terminal.backend().buffer().clone();
     let mut before = graphics
         .prepared
         .iter()
@@ -401,11 +407,15 @@ fn overlay_keeps_uncovered_placeholders_and_the_same_uploaded_ids() {
         .unwrap();
 
     let buffer = terminal.backend().buffer();
-    assert!(buffer[(4, 2)].symbol().contains(PLACEHOLDER));
-    assert!(!buffer[(5, 2)].symbol().contains(PLACEHOLDER));
-    let beside_dialog = buffer[(15, 2)].symbol();
-    assert!(beside_dialog.contains(PLACEHOLDER));
-    assert_eq!(beside_dialog.chars().count(), 4);
+    assert!(
+        !buffer
+            .content()
+            .iter()
+            .any(|cell| cell.symbol().contains(PLACEHOLDER))
+    );
+    assert_eq!(buffer[(5, 2)].symbol(), " ");
+    assert!(matches!(buffer[(4, 2)].bg, Color::Rgb(..)));
+    assert!(matches!(buffer[(15, 2)].bg, Color::Rgb(..)));
 
     let mut deletes = Vec::new();
     graphics.flush(&mut deletes).unwrap();
@@ -413,6 +423,7 @@ fn overlay_keeps_uncovered_placeholders_and_the_same_uploaded_ids() {
 
     graphics.set_occluded(false);
     wait_for_frame(&mut terminal, &mut graphics, &pdf.document, position);
+    assert_eq!(terminal.backend().buffer(), &native_pixels);
     let mut after = graphics
         .prepared
         .iter()

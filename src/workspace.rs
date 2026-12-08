@@ -566,16 +566,6 @@ impl Workspace {
         self.pdf_loading.end_frame();
     }
 
-    fn overlay_open(&self) -> bool {
-        self.actions.is_some()
-            || self.project_ui.has_dialog()
-            || self.questions.overlay_open()
-            || self.notebook.capture.is_some()
-            || self.shortcuts.is_some()
-            || self.confirmation.is_some()
-            || self.assistant.provider_dialog_open()
-    }
-
     fn reset_reader(&mut self) {
         self.reader = None;
         self.last_work_pane = Focus::Content;

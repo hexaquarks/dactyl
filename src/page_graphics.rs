@@ -335,8 +335,8 @@ impl PageGraphics {
             return GraphicsStatus::Pdf;
         }
 
-        // The workspace paints dialogs after the reader. Draw only already displayed
-        // pages while an overlay is open so it cannot eat a pending Kitty upload.
+        // Keep the last displayed pages ready underneath the dialog. The cell
+        // raster can be dimmed without changing Kitty's image-addressing colors.
         if self.occluded {
             return self.paint_displayed(frame, area);
         }
@@ -406,12 +406,16 @@ impl PageGraphics {
         };
 
         for slice in &displayed.slices {
+            let slice_area = slice.area(area);
             let image = self
                 .prepared
                 .get_mut(&slice.key)
                 .expect("displayed page retained");
-            if !self.occluded || image.can_paint_behind_dialog() {
-                image.draw(frame, slice.area(area), slice.skip, slice.left);
+
+            if self.occluded {
+                image.draw_cell_raster(frame, slice_area, slice.skip, slice.left);
+            } else {
+                image.draw(frame, slice_area, slice.skip, slice.left);
             }
         }
 

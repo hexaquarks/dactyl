@@ -131,6 +131,7 @@ impl GraphicsBackend {
                 // Kitty scales the upload to the cell grid and addresses each visible cell.
                 let bounds = bitmap_bounds(cells, font);
                 let image = fit_bitmap(raster, cells, font, bounds, None);
+                let fallback = native_image_fallback(&image, cells)?;
                 let id = rand::random::<NonZeroU32>();
                 let kitty = Kitty::new(
                     image,
@@ -144,6 +145,7 @@ impl GraphicsBackend {
 
                 Ok(PreparedPage::Kitty {
                     protocol: SlicedProtocol::Kitty(kitty),
+                    fallback,
                     id,
                     uploaded: false,
                     recovery: terminal.recovery_client.clone().map(UploadRecovery::new),
@@ -160,10 +162,11 @@ impl GraphicsBackend {
                     u32::from(cells.height) * u32::from(font.height),
                 );
                 let image = fit_bitmap(raster, cells, font, bounds, crop);
+                let fallback = native_image_fallback(&image, visible_cells)?;
                 let protocol = SlicedProtocol::new(picker, image, Some(visible_cells))
                     .map_err(io::Error::other)?;
 
-                Ok(PreparedPage::Fixed(protocol))
+                Ok(PreparedPage::Fixed { protocol, fallback })
             }
         }
     }
@@ -173,8 +176,21 @@ fn prepare_halfblocks(raster: &DynamicImage, cells: Size, font: FontSize) -> io:
     let halfblocks = FontSize::new(1, HALF_BLOCKS_PER_CELL);
     let bounds = bitmap_bounds(cells, halfblocks);
     let image = fit_bitmap(raster, cells, font, bounds, None);
-    let encoded = Halfblocks::new(image, cells).map_err(io::Error::other)?;
 
+    encode_halfblocks(image, cells)
+}
+
+fn native_image_fallback(image: &DynamicImage, cells: Size) -> io::Result<Buffer> {
+    // The native bitmap already includes the viewport crop and page padding.
+    let halfblocks = FontSize::new(1, HALF_BLOCKS_PER_CELL);
+    let (width, height) = bitmap_bounds(cells, halfblocks);
+    let reduced = image.resize_exact(width, height, imageops::FilterType::Triangle);
+
+    encode_halfblocks(reduced, cells)
+}
+
+fn encode_halfblocks(image: DynamicImage, cells: Size) -> io::Result<Buffer> {
+    let encoded = Halfblocks::new(image, cells).map_err(io::Error::other)?;
     let area = Rect::from((Default::default(), cells));
     let mut buffer = Buffer::empty(area);
     Image::new(&Protocol::Halfblocks(encoded)).render(area, &mut buffer);
@@ -239,6 +255,7 @@ fn fit_bitmap(
 pub(super) enum PreparedPage {
     Kitty {
         protocol: SlicedProtocol,
+        fallback: Buffer,
         id: NonZeroU32,
         uploaded: bool,
         recovery: Option<UploadRecovery>,
@@ -248,7 +265,10 @@ pub(super) enum PreparedPage {
         fallback: Buffer,
     },
     Halfblocks(Buffer),
-    Fixed(SlicedProtocol),
+    Fixed {
+        protocol: SlicedProtocol,
+        fallback: Buffer,
+    },
 }
 
 #[derive(PartialEq, Eq)]
@@ -319,26 +339,20 @@ impl PreparedPage {
         }
 
         match self {
-            Self::Herdr {
-                fallback: cells, ..
+            Self::Herdr { .. } | Self::Halfblocks(_) => {
+                self.draw_cell_raster(frame, area, skip, left);
             }
-            | Self::Halfblocks(cells) => {
-                let buffer = frame.buffer_mut();
-                for row in 0..area.height {
-                    for column in 0..area.width {
-                        buffer[(area.x + column, area.y + row)] =
-                            cells[(left + column, skip + row)].clone();
-                    }
-                }
-            }
-            Self::Fixed(SlicedProtocol::Sliced(rows)) => {
+            Self::Fixed {
+                protocol: SlicedProtocol::Sliced(rows),
+                ..
+            } => {
                 // Each iTerm2 row has its own image. Limit the count after skipping
                 // so a scrolled page cannot paint past the bottom of the pane.
                 for (row_area, image) in area.rows().zip(rows.iter().skip(usize::from(skip))) {
                     frame.render_widget(Image::new(image), row_area);
                 }
             }
-            Self::Fixed(protocol) | Self::Kitty { protocol, .. } => {
+            Self::Fixed { protocol, .. } | Self::Kitty { protocol, .. } => {
                 let image = SlicedImage::new(protocol, (0, -(skip as i16)).into());
                 frame.render_widget(image, area);
                 if let Self::Kitty {
@@ -362,11 +376,21 @@ impl PreparedPage {
         }
     }
 
-    pub(super) fn can_paint_behind_dialog(&self) -> bool {
-        matches!(
-            self,
-            Self::Kitty { .. } | Self::Herdr { .. } | Self::Halfblocks(_)
-        )
+    pub(super) fn draw_cell_raster(&self, frame: &mut Frame, area: Rect, skip: u16, left: u16) {
+        let cells = match self {
+            Self::Kitty { fallback, .. }
+            | Self::Herdr { fallback, .. }
+            | Self::Fixed { fallback, .. }
+            | Self::Halfblocks(fallback) => fallback,
+        };
+
+        let buffer = frame.buffer_mut();
+        for row in 0..area.height {
+            for column in 0..area.width {
+                buffer[(area.x + column, area.y + row)] =
+                    cells[(left + column, skip + row)].clone();
+            }
+        }
     }
 
     pub(super) fn check_upload(

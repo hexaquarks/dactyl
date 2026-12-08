@@ -1,4 +1,5 @@
 mod footer;
+mod overlays;
 
 pub(super) use footer::StatusCommand;
 
@@ -292,24 +293,8 @@ pub(super) fn draw(frame: &mut Frame, workspace: &Workspace) {
             .assistant
             .draw_command_suggestions(frame, chat_suggestions_area(workspace, chat));
     }
-    workspace.assistant.draw_provider_dialog(frame);
 
-    if let Some(capture) = &workspace.notebook.capture {
-        capture.draw(frame);
-    }
-    if let Some(help) = &workspace.shortcuts {
-        help.draw(frame);
-    }
-    if let Some(menu) = &workspace.actions {
-        menu.draw(frame);
-    }
-    workspace.questions.draw_overlay(frame, area);
-    workspace
-        .project_ui
-        .draw_dialog(frame, workspace.dashboard.saved());
-    if let Some(dialog) = &workspace.confirmation {
-        dialog.draw(frame);
-    }
+    overlays::draw(frame, workspace);
 }
 
 pub(super) fn below_header(area: Rect, height: u16) -> Rect {
