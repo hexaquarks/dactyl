@@ -220,6 +220,11 @@ impl SubjectTree {
         self.cursor = self.cursor.or_else(|| visible.first().copied());
     }
 
+    pub(super) fn reveal_subject(&mut self, index: usize) {
+        self.expanded.extend(self.taxonomy.ancestors(index));
+        self.cursor = Some(index);
+    }
+
     pub(super) fn handle_key(&mut self, key: KeyCode) -> Option<usize> {
         match key {
             KeyCode::Up | KeyCode::Char('k') => self.move_cursor(false),
@@ -240,7 +245,7 @@ impl SubjectTree {
                 let index = self.cursor?;
                 if self.node(index).kind == Kind::Subject {
                     // The chosen subject stays reachable after clearing a filter.
-                    self.expanded.extend(self.taxonomy.ancestors(index));
+                    self.reveal_subject(index);
                     return Some(index);
                 }
 
