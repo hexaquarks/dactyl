@@ -1158,22 +1158,27 @@ fn draw_controls(
     let mut column = area.x;
     for (index, &(key, label, code)) in buttons.iter().enumerate() {
         let focused = selected == Some(index);
-        let mut line = if key.is_empty() {
+        let line = if key.is_empty() {
             let style = match code {
                 Control::Key(KeyCode::Null) => theme::muted(),
+                Control::Save if focused => theme::selected_control(theme::PRIMARY_ACTION),
                 Control::Save => theme::primary_action(),
+                _ if focused => theme::selected_control(theme::TEXT),
                 _ => theme::title(false),
             };
             Line::styled(label.to_owned(), style)
         } else {
-            theme::shortcuts(&[(key, label)])
+            let mut shortcut = theme::shortcuts(&[(key, label)]);
+            if focused && let Some(description) = shortcut.spans.last_mut() {
+                description.style = theme::selected_control(theme::TEXT);
+            }
+
+            shortcut
         };
+
         let width = area.right().saturating_sub(column).min(line.width() as u16);
         if width == 0 {
             break;
-        }
-        if focused {
-            line.style = line.style.underlined();
         }
 
         let bounds = Rect::new(column, area.y, width, area.height);

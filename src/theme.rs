@@ -4,7 +4,7 @@ use ratatui::{
     text::{Line, Span},
 };
 
-pub const CANVAS: Color = Color::Rgb(21, 22, 28);
+pub const CANVAS: Color = Color::Rgb(0, 0, 0);
 pub const BACKGROUND: Color = CANVAS;
 pub const EDITOR: Color = BACKGROUND;
 pub const PREVIEW: Color = CANVAS;
@@ -16,12 +16,13 @@ pub const DIVIDER: Color = Color::Rgb(60, 62, 73);
 pub const TEXT: Color = Color::Rgb(228, 229, 237);
 pub const MUTED: Color = Color::Rgb(145, 151, 171);
 pub const METADATA: Color = Color::Rgb(162, 168, 189);
-pub const REFERENCE_TEXT: Color = Color::Rgb(164, 187, 218);
-pub const FOCUS: Color = Color::Rgb(143, 197, 232);
+pub const REFERENCE_TEXT: Color = Color::Rgb(154, 183, 226);
+pub const FOCUS: Color = Color::Rgb(137, 207, 251);
 pub const ACCENT: Color = FOCUS;
-pub const PRIMARY_ACTION: Color = Color::Rgb(169, 215, 126);
+const FOCUS_TINT: Color = Color::Rgb(53, 76, 102);
+pub const PRIMARY_ACTION: Color = Color::Rgb(161, 222, 112);
 pub const ON_PRIMARY_ACTION: Color = CANVAS;
-pub const ATTENTION: Color = Color::Rgb(232, 182, 106);
+pub const ATTENTION: Color = Color::Rgb(249, 188, 96);
 pub const SYNTAX_COMMAND: Color = ACCENT;
 pub const SYNTAX_ARGUMENT: Color = LAVENDER;
 pub const BUTTON: Color = Color::Rgb(32, 32, 32);
@@ -63,9 +64,13 @@ pub fn primary_action() -> Style {
     Style::new().fg(ON_PRIMARY_ACTION).bg(PRIMARY_ACTION).bold()
 }
 
+pub(crate) fn selected_control(foreground: Color) -> Style {
+    Style::new().fg(foreground).bg(FOCUS_TINT).bold()
+}
+
 pub fn active_tab(active: bool) -> Style {
     if active {
-        title(true).underlined()
+        selected_control(TEXT)
     } else {
         muted()
     }

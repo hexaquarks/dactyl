@@ -357,10 +357,14 @@ fn assert_mode_header(screen: &Buffer, active: &str) -> (u16, u16) {
         for x in start..end {
             let cell = &screen[(x, row)];
             assert_eq!(cell.fg, foreground, "{label} at {x}");
-            assert_eq!(cell.bg, BACKGROUND, "{label} at {x}");
+            assert_eq!(cell.bg != BACKGROUND, is_active, "{label} at {x}");
             assert_eq!(
-                cell.modifier.contains(Modifier::UNDERLINED),
+                cell.modifier.contains(Modifier::BOLD),
                 is_active,
+                "{label} at {x}"
+            );
+            assert!(
+                !cell.modifier.contains(Modifier::UNDERLINED),
                 "{label} at {x}"
             );
         }

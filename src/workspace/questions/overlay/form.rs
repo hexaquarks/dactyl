@@ -492,24 +492,19 @@ impl<K: Copy + Eq> Form<K> {
         let cancel = button_rect(footer, submit.width.saturating_add(2), "Cancel");
         let submit_style = if writing {
             theme::muted()
+        } else if self.focus == Field::Submit {
+            theme::selected_control(theme::PRIMARY_ACTION)
         } else {
             theme::primary_action()
         };
-        button(
-            frame,
-            submit,
-            submit_label,
-            submit_style,
-            self.focus == Field::Submit && !writing,
-        );
+        button(frame, submit, submit_label, submit_style);
 
-        let cancel_focused = self.focus == Field::Cancel;
-        let cancel_style = if cancel_focused {
-            theme::focus_rail(true).bg(theme::SELECTION)
+        let cancel_style = if self.focus == Field::Cancel {
+            theme::selected_control(theme::TEXT)
         } else {
             theme::title(false).bg(theme::KEYCAP)
         };
-        button(frame, cancel, "Cancel", cancel_style, cancel_focused);
+        button(frame, cancel, "Cancel", cancel_style);
 
         DialogHits {
             editor: body,
@@ -536,7 +531,6 @@ fn button_rect(footer: Rect, offset: u16, label: &str) -> Rect {
     Rect::new(footer.x + offset, footer.y, width, footer.height)
 }
 
-fn button(frame: &mut Frame, area: Rect, label: &str, style: Style, focused: bool) {
-    let style = if focused { style.underlined() } else { style };
+fn button(frame: &mut Frame, area: Rect, label: &str, style: Style) {
     line(frame, area, format!(" {label} "), style);
 }
