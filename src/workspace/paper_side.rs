@@ -37,11 +37,7 @@ impl PaperSideMode {
     }
 
     fn segment(self, active: Self) -> Span<'static> {
-        let style = if self == active {
-            theme::text().fg(theme::BACKGROUND).bg(theme::ACCENT).bold()
-        } else {
-            theme::text()
-        };
+        let style = theme::active_tab(self == active);
         Span::styled(
             format!("{SEGMENT_PADDING}{}{SEGMENT_PADDING}", self.label()),
             style,
@@ -103,7 +99,7 @@ pub(super) fn draw_heading(frame: &mut Frame, area: Rect, active: PaperSideMode,
     if has_shortcut {
         let destination = format!(" {}", active.opposite().label());
         let switch =
-            Line::from(vec![keycap, Span::styled(destination, theme::text())]).right_aligned();
+            Line::from(vec![keycap, Span::styled(destination, theme::muted())]).right_aligned();
         frame.render_widget(switch, area);
     }
 }

@@ -341,7 +341,7 @@ fn assert_same_notes_viewport(actual: &Buffer, expected: &Buffer, header: (u16, 
 }
 
 fn assert_mode_header(screen: &Buffer, active: &str) -> (u16, u16) {
-    use dactyl::theme::{ACCENT, BACKGROUND, TEXT};
+    use dactyl::theme::{BACKGROUND, MUTED, TEXT};
 
     let title = "AI Chat  |  Notes";
     let screenshot = text(screen);
@@ -351,15 +351,18 @@ fn assert_mode_header(screen: &Buffer, active: &str) -> (u16, u16) {
     for label in ["AI Chat", "Notes"] {
         let start = column + title.find(label).unwrap() as u16;
         let end = start + label.len() as u16;
-        let (foreground, background) = if label == active {
-            (BACKGROUND, ACCENT)
-        } else {
-            (TEXT, BACKGROUND)
-        };
+        let is_active = label == active;
+        let foreground = if is_active { TEXT } else { MUTED };
 
-        for x in start - 1..=end {
-            assert_eq!(screen[(x, row)].fg, foreground, "{label} at {x}");
-            assert_eq!(screen[(x, row)].bg, background, "{label} at {x}");
+        for x in start..end {
+            let cell = &screen[(x, row)];
+            assert_eq!(cell.fg, foreground, "{label} at {x}");
+            assert_eq!(cell.bg, BACKGROUND, "{label} at {x}");
+            assert_eq!(
+                cell.modifier.contains(Modifier::UNDERLINED),
+                is_active,
+                "{label} at {x}"
+            );
         }
     }
 

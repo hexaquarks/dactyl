@@ -396,8 +396,12 @@ impl Notes {
             line = theme::shortcuts(&[("^X v", label)]);
         }
         if line.width() > usize::from(area.width) {
-            line = Line::styled(label, theme::pane_title(true));
+            line = Line::raw(label);
         }
+        if let Some(description) = line.spans.last_mut() {
+            description.style = theme::title(false);
+        }
+
         let bounds = Rect {
             width: area.width.min(line.width() as u16),
             height: 1,
@@ -656,7 +660,7 @@ pub(super) fn editor_widget(text: &str) -> TextArea<'static> {
 
 pub(super) fn draw_editor(frame: &mut Frame, area: Rect, widget: &mut TextArea<'_>, focused: bool) {
     let cursor = if focused {
-        Style::default().fg(theme::BACKGROUND).bg(theme::ACCENT)
+        Style::new().fg(theme::CANVAS).bg(theme::FOCUS)
     } else {
         Style::default()
     };

@@ -4,7 +4,7 @@ use crossterm::event::MouseEvent;
 use ratatui::{
     Frame,
     layout::Rect,
-    text::Line,
+    text::{Line, Span},
     widgets::{Clear, Paragraph},
 };
 
@@ -140,32 +140,28 @@ impl Suggestions {
         let heights = ListRows::single_lines(choices.len(), area.height);
         let window = scroll.visible(&heights, Some(selected));
 
-        let rows: Vec<_> = choices
-            .iter()
-            .enumerate()
-            .skip(window.start)
-            .take(window.len())
-            .map(|(index, choice)| {
-                let active = index == selected;
-                let marker = if active { "›" } else { " " };
-                let style = if active {
-                    theme::text().fg(theme::ACCENT).bg(theme::SELECTION)
-                } else {
-                    theme::muted().bg(theme::ELEVATED)
-                };
-
-                Line::styled(
-                    format!(" {marker} {}  {}", choice.name(), choice.description()),
-                    style,
-                )
-            })
-            .collect();
-
         frame.render_widget(Clear, area);
-        frame.render_widget(
-            Paragraph::new(rows).style(theme::dialog()),
-            heights.body(area),
-        );
+        let choices = choices.iter().enumerate().skip(window.start);
+        for ((index, choice), row) in choices.zip(heights.body(area).rows()) {
+            let active = index == selected;
+            let marker = if active { " › " } else { "   " };
+            let background = if active {
+                theme::SELECTION
+            } else {
+                theme::DIALOG_BACKGROUND
+            };
+            let line = Line::from(vec![
+                Span::styled(marker, theme::focus_rail(active)),
+                Span::styled(choice.name(), theme::title(active)),
+                Span::styled(format!("  {}", choice.description()), theme::muted()),
+            ]);
+
+            frame.render_widget(
+                Paragraph::new(line).style(theme::dialog().bg(background)),
+                row,
+            );
+        }
+
         scroll.draw(frame, area, heights, window.start, true);
     }
 }

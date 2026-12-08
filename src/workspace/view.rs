@@ -18,6 +18,7 @@ use super::{
     discovery,
     pane_navigation::{MIN_CHAT_HEIGHT, MIN_CHAT_WIDTH, MIN_PANE_WIDTH, clamp_split_size},
     paper_side,
+    reader::ReaderPresentation,
 };
 
 const MULTIPANE_WIDTH: u16 = 100;
@@ -368,7 +369,7 @@ fn draw_paper(frame: &mut Frame, layout: &WorkspaceLayout, workspace: &Workspace
         return;
     }
 
-    draw_pane_border(frame, area, focused);
+    draw_pane_border(frame, area, focused && !workspace.overlay_open());
     let inner = pane_content(layout.footer.body_for(area));
     let inset = inner.inner(theme::pane_inset(inner));
     if workspace.notebook_screen() {
@@ -380,11 +381,14 @@ fn draw_paper(frame: &mut Frame, layout: &WorkspaceLayout, workspace: &Workspace
         });
     } else if let Some(reader) = &workspace.reader {
         workspace.dashboard.hide();
-        let stacked_above_chat = !layout.chat.is_empty() && area.bottom() == layout.chat.y;
+        let presentation = ReaderPresentation {
+            focused: focused && !workspace.overlay_open(),
+            stacked_above_chat: !layout.chat.is_empty() && area.bottom() == layout.chat.y,
+        };
         reader.draw(
             frame,
             inner,
-            stacked_above_chat,
+            presentation,
             &workspace.dashboard,
             &mut workspace.graphics.borrow_mut(),
             &workspace.pdf_loading,
@@ -442,7 +446,7 @@ fn draw_right_pane(frame: &mut Frame, layout: &WorkspaceLayout, workspace: &Work
     let active = workspace.paper_side_mode();
     let inner = right_pane_inner(workspace, area);
     if inner != area {
-        draw_pane_border(frame, layout.chat, focused);
+        draw_pane_border(frame, layout.chat, focused && !workspace.overlay_open());
     }
 
     let current_page = workspace.active_document().map(|(_, _, requested)| {

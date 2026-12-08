@@ -2,7 +2,8 @@ use crossterm::event::{Event, KeyCode, KeyEventKind, MouseButton, MouseEventKind
 use ratatui::{
     Frame,
     layout::{Alignment, Margin, Position, Rect},
-    style::Modifier,
+    style::{Modifier, Style},
+    text::Line,
     widgets::{Block, BorderType, Borders, Clear, Paragraph, Wrap},
 };
 
@@ -192,9 +193,9 @@ impl Confirmation {
         frame.render_widget(
             Block::bordered()
                 .border_type(BorderType::Rounded)
-                .title(title)
+                .title(Line::styled(title, theme::title(true)))
                 .style(theme::dialog())
-                .border_style(theme::dialog_title()),
+                .border_style(theme::focus_rail(true)),
             layout.area,
         );
         frame.render_widget(
@@ -212,7 +213,7 @@ impl Confirmation {
             frame.render_widget(
                 Block::default()
                     .borders(Borders::TOP)
-                    .border_style(theme::muted()),
+                    .border_style(Style::new().fg(theme::DIVIDER)),
                 rule,
             );
             let shortcuts = |enter_label| {
@@ -230,10 +231,10 @@ impl Confirmation {
 
 fn draw_button(frame: &mut Frame, area: Rect, label: &str, focused: bool, destructive: bool) {
     let style = match (destructive, focused) {
-        (true, true) => theme::dialog().bg(theme::ERROR).fg(theme::BACKGROUND),
-        (true, false) => theme::dialog().bg(theme::SELECTION).fg(theme::ERROR),
-        (false, true) => theme::dialog().bg(theme::ACCENT).fg(theme::BACKGROUND),
-        (false, false) => theme::dialog().bg(theme::SELECTION),
+        (true, true) => Style::new().bg(theme::ERROR).fg(theme::CANVAS),
+        (true, false) => Style::new().fg(theme::ERROR),
+        (false, true) => theme::focus_rail(true).bg(theme::SELECTION),
+        (false, false) => theme::title(false),
     };
     let label = if focused {
         format!("› {label}")

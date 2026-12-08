@@ -98,7 +98,10 @@ fn completed_answers_render_math_and_diagrams_before_validated_citations() {
     let citation = lines.iter().position(|line| line == "[PDF p. 3]").unwrap();
 
     assert!(diagram < citation);
-    assert_eq!(rows[citation].spans[0].style.fg, Some(theme::ACCENT));
+    assert_eq!(
+        rows[citation].spans[0].style.fg,
+        Some(theme::REFERENCE_TEXT)
+    );
     assert!(
         !lines
             .iter()
@@ -262,7 +265,7 @@ fn citation_stays_outside_an_unclosed_fence() {
         .find(|row| contents(row) == "Evidence limit")
         .unwrap();
 
-    assert_eq!(citation.spans[0].style.fg, Some(theme::ACCENT));
+    assert_eq!(citation.spans[0].style.fg, Some(theme::REFERENCE_TEXT));
     assert_eq!(citation.spans[0].style.bg, None);
     assert_eq!(evidence_limit.spans[0].style.fg, Some(theme::MUTED));
     assert!(
