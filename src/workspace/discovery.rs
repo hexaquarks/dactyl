@@ -224,6 +224,20 @@ impl Discovery {
 
         self.pane = Pane::Papers;
         self.input = None;
+
+        let Some(index) = Taxonomy::bundled()
+            .nodes()
+            .iter()
+            .position(|node| node.kind == Kind::Subject && node.code == code)
+        else {
+            return;
+        };
+
+        self.tree.filter.clear();
+        self.tree.show_list(CategoryList::All);
+        self.tree.reveal_subject(index);
+        self.hits.get_mut().categories.scroll.reveal_selection();
+
         let is_recent_subject = self.subject_code() == Some(code)
             && self.text.is_empty()
             && self.feed == Feed::default()
@@ -232,16 +246,10 @@ impl Discovery {
             return;
         }
 
-        if let Some(index) = Taxonomy::bundled()
-            .nodes()
-            .iter()
-            .position(|node| node.kind == Kind::Subject && node.code == code)
-        {
-            self.text.clear();
-            self.feed = Feed::default();
-            self.publication_window = PublicationWindow::default();
-            self.choose_subject(index);
-        }
+        self.text.clear();
+        self.feed = Feed::default();
+        self.publication_window = PublicationWindow::default();
+        self.choose_subject(index);
     }
 
     fn select_scope(&mut self, scope: Option<&'static str>) {

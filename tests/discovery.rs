@@ -3021,6 +3021,69 @@ fn favorites_inset_keeps_wrapped_subjects_and_star_clicks_aligned() {
 }
 
 #[test]
+fn opening_followed_subject_reveals_its_tree_row_and_keeps_paper_focus() {
+    for (code, subject, ancestors) in [
+        ("cs.PL", "Programming Languages", &["Computer Science"][..]),
+        (
+            "astro-ph.GA",
+            "Astrophysics of Galaxies",
+            &["Astrophysics", "Physics"][..],
+        ),
+    ] {
+        let profile = tempfile::tempdir().unwrap();
+        let library = profile.path().join("library");
+        let settings = library.join("workspace");
+        std::fs::create_dir_all(&settings).unwrap();
+        std::fs::write(
+            settings.join("discover-favorites.json"),
+            format!(r#"["{code}"]"#),
+        )
+        .unwrap();
+
+        let mut workspace = Workspace::with_profile(library, profile.path().join("pdf")).unwrap();
+        let mut terminal = Terminal::new(TestBackend::new(160, 24)).unwrap();
+
+        prefix(&mut workspace, 'r');
+        assert!(mouse_at(
+            &mut workspace,
+            &mut terminal,
+            "Following",
+            LEFT_CLICK
+        ));
+        assert!(mouse_at(&mut workspace, &mut terminal, code, LEFT_CLICK));
+
+        let request = workspace.take_discovery_update().unwrap();
+        assert_eq!(parameter(&request, "search_query"), format!("cat:{code}"));
+        complete(&mut workspace, request, PAPERS);
+
+        let tree_row = format!("★  {code}");
+        let position = find_label_after_draw(&workspace, &mut terminal, &tree_row);
+        assert_ne!(terminal.backend().buffer()[position].bg, theme::SELECTION);
+
+        press(&mut workspace, KeyCode::Down);
+        assert_eq!(
+            workspace.selected_paper().unwrap().id.to_string(),
+            "astro-ph/9901234v2"
+        );
+
+        press(&mut workspace, KeyCode::Tab);
+        let position = find_label_after_draw(&workspace, &mut terminal, &tree_row);
+        assert_eq!(
+            terminal.backend().buffer()[position].bg,
+            theme::SELECTION,
+            "{subject}"
+        );
+
+        press(&mut workspace, KeyCode::Left);
+        terminal.draw(|frame| workspace.draw(frame)).unwrap();
+        let buffer = terminal.backend().buffer();
+        for ancestor in ancestors {
+            find_label(buffer, &format!("− {ancestor}"));
+        }
+    }
+}
+
+#[test]
 fn following_uses_live_favorites_and_opens_unfiltered_papers_after_restart() {
     for (width, height) in [(160, 44), (80, 24)] {
         let profile = tempfile::tempdir().unwrap();
