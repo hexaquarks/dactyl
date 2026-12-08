@@ -9,7 +9,8 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent,
 use ratatui::{
     Frame,
     layout::{Position, Rect},
-    text::Line,
+    style::Style,
+    text::{Line, Span},
     widgets::{Paragraph, Wrap},
 };
 use ratatui_textarea::{CursorMove, TextArea};
@@ -641,7 +642,7 @@ impl Notebook {
             " / ",
             "Notebook",
             area.width,
-            theme::pane_title(focused),
+            theme::title(focused),
         );
         frame.render_widget(heading, Rect { height: 1, ..area });
         let gap = u16::from(area.height > 3 + u16::from(doc.feedback.is_some()));
@@ -652,7 +653,7 @@ impl Notebook {
             if area.height <= 4 {
                 body = below_header(area, 1);
             }
-            sources.draw(frame, body, title);
+            sources.draw(frame, body, focused, title);
             return;
         }
         if body.is_empty() {
@@ -662,7 +663,7 @@ impl Notebook {
         let buttons = doc.buttons(self.editor_blocked());
         let footer = Rect::new(body.x, body.bottom() - 1, body.width, 1);
         body.height -= 1;
-        let selected = (doc.edit.is_some() && !doc.typing && !self.editor_blocked())
+        let selected = (focused && doc.edit.is_some() && !doc.typing && !self.editor_blocked())
             .then_some(doc.selected_control);
         draw_controls(frame, footer, &buttons, &mut controls, selected);
 
@@ -672,7 +673,7 @@ impl Notebook {
             let style = if doc.failed {
                 theme::text().fg(theme::ERROR)
             } else {
-                theme::text()
+                theme::muted()
             };
             let reserved = u16::from(doc.loaded);
             let rows = feedback_rows(message, body.width).min(body.height.saturating_sub(reserved));
@@ -1004,13 +1005,19 @@ impl Document {
 }
 
 impl Sources {
-    fn draw(&self, frame: &mut Frame, area: Rect, title: impl Fn(&PaperId) -> Option<String>) {
+    fn draw(
+        &self,
+        frame: &mut Frame,
+        area: Rect,
+        focused: bool,
+        title: impl Fn(&PaperId) -> Option<String>,
+    ) {
         if area.height < 2 {
             return;
         }
 
         frame.render_widget(
-            Line::styled("Sources", theme::pane_title(true)),
+            Line::styled("Sources", theme::title(focused)),
             Rect { height: 1, ..area },
         );
         let gap = u16::from(area.height > 4);
@@ -1037,7 +1044,7 @@ impl Sources {
         state.hits.clear();
         state.scroll.clear_geometry();
         if self.entries.is_empty() {
-            frame.render_widget("No notebook citations", body);
+            frame.render_widget(Line::styled("No notebook citations", theme::muted()), body);
             return;
         }
 
@@ -1045,7 +1052,7 @@ impl Sources {
         let list_body = rows.body(body);
         let selection = state.selection;
         let window = state.scroll.visible(&rows, Some(selection));
-        state.scroll.draw(frame, body, rows, window.start, true);
+        state.scroll.draw(frame, body, rows, window.start, focused);
 
         for (row, index) in window.enumerate() {
             let source = &self.entries[index];
@@ -1053,19 +1060,17 @@ impl Sources {
             let location = source
                 .page()
                 .map_or_else(|| "Paper only".into(), |page| format!("p. {page}"));
-            let name = title(id).map_or_else(String::new, |name| format!("  {name}"));
             let row = Rect::new(list_body.x, list_body.y + row as u16, list_body.width, 1);
-            let mut style = theme::text();
-            if index == selection {
-                style = style.bg(theme::SELECTION).fg(theme::ACCENT);
-            }
-            frame.render_widget(
-                Line::styled(
-                    truncate(&format!("{id}  {location}{name}"), row.width.into()),
-                    style,
-                ),
-                row,
+            let name = title(id);
+            let selected = index == selection;
+            let line = notebook_source_line(
+                &format!("{id}  {location}"),
+                name.as_deref(),
+                row.width,
+                selected,
+                focused,
             );
+            frame.render_widget(line, row);
             state.hits.push((row, index));
         }
     }
@@ -1114,6 +1119,35 @@ impl Sources {
     }
 }
 
+fn notebook_source_line(
+    reference: &str,
+    name: Option<&str>,
+    width: u16,
+    selected: bool,
+    focused: bool,
+) -> Line<'static> {
+    let row_focused = selected && focused;
+    let mut style = theme::title(row_focused);
+    if selected {
+        style = style.bg(theme::SELECTION);
+    }
+
+    let marker = if selected { theme::LIST_POINTER } else { " " };
+    let available = usize::from(width.saturating_sub(2));
+    let reference = truncate(reference, available);
+    let remaining = available.saturating_sub(Line::raw(&reference).width() + 2);
+    let mut spans = vec![
+        Span::styled(marker, theme::focus_rail(row_focused)),
+        Span::raw(" "),
+        Span::styled(reference, Style::new().fg(theme::REFERENCE_TEXT)),
+    ];
+    if let Some(name) = name.filter(|_| remaining > 0) {
+        spans.push(Span::raw(format!("  {}", truncate(name, remaining))));
+    }
+
+    Line::from(spans).style(style)
+}
+
 fn draw_controls(
     frame: &mut Frame,
     area: Rect,
@@ -1123,9 +1157,14 @@ fn draw_controls(
 ) {
     let mut column = area.x;
     for (index, &(key, label, code)) in buttons.iter().enumerate() {
+        let focused = selected == Some(index);
         let mut line = if key.is_empty() {
-            let clickable = !matches!(code, Control::Key(KeyCode::Null));
-            Line::styled(label.to_owned(), theme::pane_title(clickable))
+            let style = match code {
+                Control::Key(KeyCode::Null) => theme::muted(),
+                Control::Save => theme::primary_action(),
+                _ => theme::title(false),
+            };
+            Line::styled(label.to_owned(), style)
         } else {
             theme::shortcuts(&[(key, label)])
         };
@@ -1133,8 +1172,8 @@ fn draw_controls(
         if width == 0 {
             break;
         }
-        if selected == Some(index) {
-            line = line.style(theme::text().bg(theme::SELECTION));
+        if focused {
+            line.style = line.style.underlined();
         }
 
         let bounds = Rect::new(column, area.y, width, area.height);

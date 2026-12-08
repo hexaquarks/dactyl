@@ -4,8 +4,7 @@ use crossterm::event::{KeyCode, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::{
     Frame,
     layout::{Position, Rect},
-    style::Style,
-    text::Line,
+    text::{Line, Span},
 };
 
 use crate::{
@@ -170,14 +169,16 @@ impl<K: Clone + Eq> Cursor<K> {
 }
 
 fn row_line(label: &str, selected: bool, focused: bool) -> Line<'static> {
+    let row_focused = selected && focused;
     let marker = if selected { theme::LIST_POINTER } else { " " };
-    let mut style = Style::new().fg(theme::TEXT);
+    let mut style = theme::title(row_focused);
     if selected {
         style = style.bg(theme::SELECTION);
-        if focused {
-            style = style.fg(theme::ACCENT).bold();
-        }
     }
 
-    Line::styled(format!("{marker} {label}"), style)
+    Line::from(vec![
+        Span::styled(marker, theme::focus_rail(row_focused)),
+        Span::raw(format!(" {label}")),
+    ])
+    .style(style)
 }

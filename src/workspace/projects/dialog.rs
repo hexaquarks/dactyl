@@ -3,7 +3,7 @@ use ratatui::{
     Frame,
     layout::{Margin, Position, Rect},
     style::Style,
-    text::Line,
+    text::{Line, Span},
     widgets::{Block, BorderType, Clear, Paragraph},
 };
 use ratatui_textarea::{CursorMove, TextArea};
@@ -20,6 +20,8 @@ use super::{ProjectSourceSave, ProjectWrite, list::Cursor};
 const DIALOG_WIDTH: u16 = 80;
 const LIST_HEIGHT: u16 = 20;
 const FORM_HEIGHT: u16 = 10;
+const BUTTON_PADDING: u16 = 2;
+const CANCEL_LABEL: &str = "Cancel";
 
 pub(super) enum Dialog {
     Name(Box<NameForm>),
@@ -279,10 +281,13 @@ impl Dialog {
         frame.render_widget(Clear, layout.panel);
         frame.render_widget(
             Block::bordered()
-                .title(format!(" {} ", self.title(projects)))
+                .title(Line::styled(
+                    format!(" {} ", self.title(projects)),
+                    theme::title(true),
+                ))
                 .border_type(BorderType::Rounded)
                 .style(theme::dialog())
-                .border_style(theme::dialog_title()),
+                .border_style(theme::focus_rail(true)),
             layout.panel,
         );
 
@@ -310,13 +315,13 @@ impl Dialog {
     }
 
     fn layout(&self, screen: Rect, status: bool) -> Layout {
-        let (height, field) = match self {
-            Self::Name(_) => (FORM_HEIGHT, true),
-            Self::Destinations(_) => (LIST_HEIGHT, false),
-            Self::Add(_) => (LIST_HEIGHT, true),
-            Self::Confirm(_) => (FORM_HEIGHT, false),
+        let (height, field, submit_label) = match self {
+            Self::Name(form) => (FORM_HEIGHT, true, form.submit_label().into()),
+            Self::Destinations(_) => (LIST_HEIGHT, false, "Select".into()),
+            Self::Add(picker) => (LIST_HEIGHT, true, picker.submit_label()),
+            Self::Confirm(confirm) => (FORM_HEIGHT, false, confirm.label.into()),
         };
-        Layout::new(screen, height, field, status)
+        Layout::new(screen, height, field, status, button_width(&submit_label))
     }
 }
 
@@ -370,12 +375,15 @@ impl NameForm {
         })
     }
 
-    fn draw(&self, frame: &mut Frame, layout: Layout) {
-        let label = match self.target {
+    fn submit_label(&self) -> &'static str {
+        match self.target {
             NameTarget::Create => "Create",
             NameTarget::Rename(_) => "Save",
             NameTarget::CreateAndAdd(_) => "Create & add",
-        };
+        }
+    }
+
+    fn draw(&self, frame: &mut Frame, layout: Layout) {
         frame.render_widget(Line::styled("Project name", theme::muted()), layout.label);
         if let NameTarget::CreateAndAdd(picker) = &self.target {
             let source = format!("{}  {}", picker.source.paper.id, picker.source.paper.title);
@@ -390,14 +398,16 @@ impl NameForm {
         draw_button(
             frame,
             layout.cancel,
-            "Cancel",
+            CANCEL_LABEL,
+            ActionStyle::Secondary,
             self.focused == NameFocus::Cancel,
         );
         draw_button(
             frame,
             layout.submit,
-            label,
-            self.focused != NameFocus::Cancel,
+            self.submit_label(),
+            ActionStyle::Primary,
+            self.focused == NameFocus::Submit,
         );
     }
 }
@@ -488,9 +498,15 @@ impl Destinations {
         let rows = self.rows(projects);
         frame.render_widget(Line::styled(source, theme::muted()), title);
         self.cursor.draw(frame, list, &rows, true);
-        draw_button(frame, layout.cancel, "Cancel", false);
+        draw_button(
+            frame,
+            layout.cancel,
+            CANCEL_LABEL,
+            ActionStyle::Secondary,
+            false,
+        );
         if self.cursor.selected(&rows).is_some() {
-            draw_button(frame, layout.submit, "Select", true);
+            draw_button(frame, layout.submit, "Select", ActionStyle::Primary, false);
         }
     }
 }
@@ -627,9 +643,16 @@ impl AddPicker {
         })
     }
 
+    fn submit_label(&self) -> String {
+        format!("Add selected ({})", self.selected.len())
+    }
+
     fn draw(&self, frame: &mut Frame, layout: Layout, saved: &SavedPapers, projects: &Projects) {
         frame.render_widget(
-            Line::styled("Search saved papers  Tab", theme::muted()),
+            Line::from(vec![
+                Span::styled("Search saved papers  ", theme::muted()),
+                theme::keycap("Tab"),
+            ]),
             layout.label,
         );
         draw_field(frame, layout.field, &self.search, self.search_focused);
@@ -645,9 +668,25 @@ impl AddPicker {
             };
             frame.render_widget(Line::styled(empty, theme::muted()), layout.body);
         }
-        let label = format!("Add selected ({})", self.selected.len());
-        draw_button(frame, layout.cancel, "Cancel", false);
-        draw_button(frame, layout.submit, &label, !self.selected.is_empty());
+        let submit_style = if self.selected.is_empty() {
+            ActionStyle::Disabled
+        } else {
+            ActionStyle::Primary
+        };
+        draw_button(
+            frame,
+            layout.cancel,
+            CANCEL_LABEL,
+            ActionStyle::Secondary,
+            false,
+        );
+        draw_button(
+            frame,
+            layout.submit,
+            &self.submit_label(),
+            submit_style,
+            false,
+        );
     }
 }
 
@@ -695,8 +734,20 @@ impl Confirm {
             ),
             layout.body,
         );
-        draw_button(frame, layout.cancel, "Cancel", !self.submit);
-        draw_button(frame, layout.submit, self.label, self.submit);
+        draw_button(
+            frame,
+            layout.cancel,
+            CANCEL_LABEL,
+            ActionStyle::Secondary,
+            !self.submit,
+        );
+        draw_button(
+            frame,
+            layout.submit,
+            self.label,
+            ActionStyle::Destructive,
+            self.submit,
+        );
     }
 }
 
@@ -712,7 +763,13 @@ struct Layout {
 }
 
 impl Layout {
-    fn new(screen: Rect, preferred_height: u16, field: bool, status: bool) -> Self {
+    fn new(
+        screen: Rect,
+        preferred_height: u16,
+        field: bool,
+        status: bool,
+        submit_width: u16,
+    ) -> Self {
         let width = screen.width.min(DIALOG_WIDTH);
         let height = screen.height.min(preferred_height);
         let panel = Rect::new(
@@ -733,8 +790,9 @@ impl Layout {
         let footer_y = inner
             .y
             .saturating_add(inner.height.saturating_sub(footer_rows));
-        let cancel_width = inner.width.min(12).min(inner.width / 2);
-        let submit_x = inner.x.saturating_add(cancel_width);
+        let cancel_width = button_width(CANCEL_LABEL).min(inner.width / 2);
+        let submit_width = submit_width.min(inner.width - cancel_width);
+        let submit_x = inner.right() - submit_width;
         Self {
             panel,
             label: Rect::new(inner.x, inner.y, inner.width, label_rows),
@@ -747,7 +805,7 @@ impl Layout {
             ),
             status: Rect::new(inner.x, footer_y - status_rows, inner.width, status_rows),
             cancel: Rect::new(inner.x, footer_y, cancel_width, footer_rows),
-            submit: Rect::new(submit_x, footer_y, inner.width - cancel_width, footer_rows),
+            submit: Rect::new(submit_x, footer_y, submit_width, footer_rows),
         }
     }
 }
@@ -770,8 +828,9 @@ fn separated_heading(area: Rect) -> [Rect; 2] {
 
 fn field(text: &str) -> TextArea<'static> {
     let mut editor = TextArea::new(vec![text.to_owned()]);
-    editor.set_style(theme::dialog().bg(theme::SELECTION));
+    editor.set_style(theme::text());
     editor.set_cursor_line_style(Style::default());
+    editor.set_cursor_style(Style::new().fg(theme::CANVAS).bg(theme::FOCUS));
     editor.move_cursor(ratatui_textarea::CursorMove::End);
     editor
 }
@@ -820,22 +879,30 @@ fn draw_field(frame: &mut Frame, area: Rect, field: &TextArea<'_>, focused: bool
     if focused {
         frame.render_widget(field, area);
     } else {
-        frame.render_widget(
-            Line::styled(value(field), theme::dialog().bg(theme::SELECTION)),
-            area,
-        );
+        frame.render_widget(Line::styled(value(field), theme::text()), area);
     }
 }
 
-fn draw_button(frame: &mut Frame, area: Rect, label: &str, focused: bool) {
-    let style = if focused {
-        theme::dialog()
-            .bg(theme::ACCENT)
-            .fg(theme::BACKGROUND)
-            .bold()
-    } else {
-        theme::dialog().bg(theme::SELECTION)
+enum ActionStyle {
+    Primary,
+    Secondary,
+    Destructive,
+    Disabled,
+}
+
+fn button_width(label: &str) -> u16 {
+    Line::raw(label).width() as u16 + BUTTON_PADDING
+}
+
+fn draw_button(frame: &mut Frame, area: Rect, label: &str, action: ActionStyle, focused: bool) {
+    let style = match action {
+        ActionStyle::Primary => theme::primary_action(),
+        ActionStyle::Secondary if focused => theme::focus_rail(true).bg(theme::SELECTION),
+        ActionStyle::Secondary => theme::title(false).bg(theme::KEYCAP),
+        ActionStyle::Destructive => Style::new().fg(theme::ERROR).bg(theme::KEYCAP),
+        ActionStyle::Disabled => theme::muted(),
     };
+    let label_style = if focused { style.underlined() } else { style };
     frame.buffer_mut().set_style(area, style);
-    frame.render_widget(Line::styled(label, style).centered(), area);
+    frame.render_widget(Line::styled(label, label_style).centered(), area);
 }

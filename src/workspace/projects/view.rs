@@ -94,7 +94,7 @@ impl ProjectUi {
             PROJECT_ROWS,
             focused,
             |frame, area, (_, project), selected| {
-                draw_project_row(frame, area, project, selected);
+                draw_project_row(frame, area, project, selected, focused);
             },
         );
     }
@@ -111,7 +111,7 @@ impl ProjectUi {
             return area;
         }
 
-        let style = theme::pane_title(focused).bold();
+        let style = theme::title(focused);
         let title = "Manage projects";
         let archived_title = "Manage projects / Archived";
         let prefix_width = Destination::ManageProjects.heading_prefix().width();
@@ -175,8 +175,19 @@ impl ProjectUi {
     }
 }
 
-fn draw_project_row(frame: &mut Frame, area: Rect, project: &Project, selected: bool) {
+fn draw_project_row(
+    frame: &mut Frame,
+    area: Rect,
+    project: &Project,
+    selected: bool,
+    focused: bool,
+) {
     row::draw_paper_selection(frame, area, selected);
+
+    if selected && !focused {
+        let rail = Rect { width: 1, ..area };
+        frame.buffer_mut().set_style(rail, theme::focus_rail(false));
+    }
 
     if selected && area.width == 1 {
         return;
@@ -195,7 +206,7 @@ fn draw_project_row(frame: &mut Frame, area: Rect, project: &Project, selected: 
     let indent = u16::from(show_icon) * icon_width;
     let title = Rect::new(columns.x + indent, columns.y, columns.width - indent, 1);
     let name = truncate(project.name(), usize::from(title.width));
-    frame.render_widget(Line::styled(name, foreground.bold()), title);
+    frame.render_widget(Line::styled(name, theme::title(selected && focused)), title);
 
     if area.height > 1 {
         let details = Rect {
@@ -203,7 +214,10 @@ fn draw_project_row(frame: &mut Frame, area: Rect, project: &Project, selected: 
             ..title
         };
         let metadata = project_metadata(project, usize::from(details.width));
-        frame.render_widget(Line::styled(metadata, theme::muted()), details);
+        frame.render_widget(
+            Line::styled(metadata, Style::new().fg(theme::METADATA)),
+            details,
+        );
     }
 }
 

@@ -447,7 +447,7 @@ impl<K: Copy + Eq> Form<K> {
         for label in self.context.iter().take(
             usize::from(context_limit).saturating_sub(usize::from(self.current_value.is_some())),
         ) {
-            line(frame, take_row(&mut body), label.as_str(), theme::dialog());
+            line(frame, take_row(&mut body), label.as_str(), theme::muted());
         }
         if let Some(current) = self.current_value.as_ref().filter(|_| context_limit > 0) {
             line(
@@ -473,9 +473,9 @@ impl<K: Copy + Eq> Form<K> {
         if let Some(editor) = &self.editor {
             let mut widget = editor.borrow_mut();
             let cursor = if self.focus == Field::Text && !writing {
-                theme::dialog().bg(theme::ACCENT).fg(theme::BACKGROUND)
+                Style::new().bg(theme::FOCUS).fg(theme::CANVAS)
             } else {
-                theme::dialog()
+                Style::new()
             };
             widget.set_cursor_style(cursor);
             frame.render_widget(&*widget, body);
@@ -490,8 +490,26 @@ impl<K: Copy + Eq> Form<K> {
         };
         let submit = button_rect(footer, 0, submit_label);
         let cancel = button_rect(footer, submit.width.saturating_add(2), "Cancel");
-        button(frame, submit, submit_label, self.focus == Field::Submit);
-        button(frame, cancel, "Cancel", self.focus == Field::Cancel);
+        let submit_style = if writing {
+            theme::muted()
+        } else {
+            theme::primary_action()
+        };
+        button(
+            frame,
+            submit,
+            submit_label,
+            submit_style,
+            self.focus == Field::Submit && !writing,
+        );
+
+        let cancel_focused = self.focus == Field::Cancel;
+        let cancel_style = if cancel_focused {
+            theme::focus_rail(true).bg(theme::SELECTION)
+        } else {
+            theme::title(false).bg(theme::KEYCAP)
+        };
+        button(frame, cancel, "Cancel", cancel_style, cancel_focused);
 
         DialogHits {
             editor: body,
@@ -518,11 +536,7 @@ fn button_rect(footer: Rect, offset: u16, label: &str) -> Rect {
     Rect::new(footer.x + offset, footer.y, width, footer.height)
 }
 
-fn button(frame: &mut Frame, area: Rect, label: &str, selected: bool) {
-    let style = if selected {
-        theme::dialog().bg(theme::ACCENT).fg(theme::BACKGROUND)
-    } else {
-        theme::dialog().bg(theme::BUTTON)
-    };
+fn button(frame: &mut Frame, area: Rect, label: &str, style: Style, focused: bool) {
+    let style = if focused { style.underlined() } else { style };
     line(frame, area, format!(" {label} "), style);
 }

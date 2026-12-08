@@ -300,8 +300,8 @@ fn a_stale_reopen_button_cannot_reopen_a_different_question() {
     key(&mut workspace, KeyCode::Char('f'), &projects);
 
     let wide = screen(&workspace, &projects, 160, 44);
-    let reopen = click_text(&wide, "r Reopen");
-    let details = click_text(&wide, "Enter Details");
+    let reopen = click_text(&wide, "r  Reopen");
+    let details = click_text(&wide, "Enter  Details");
     let actions = click_text(&wide, "Actions");
 
     questions[0].reopen(OffsetDateTime::UNIX_EPOCH);
@@ -311,8 +311,8 @@ fn a_stale_reopen_button_cannot_reopen_a_different_question() {
     assert!(workspace.mouse(actions, &projects).is_none());
 
     let wide = screen(&workspace, &projects, 160, 44);
-    assert!(wide.contains("Enter Details"));
-    let current = click_text(&wide, "r Reopen");
+    assert!(wide.contains("Enter  Details"));
+    let current = click_text(&wide, "r  Reopen");
     assert!(matches!(
         workspace.mouse(current, &projects),
         Some(QuestionEffect::Write(QuestionMutation::Reopen { question, .. }))
