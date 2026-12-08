@@ -19,7 +19,7 @@ pub const METADATA: Color = Color::Rgb(162, 168, 189);
 pub const REFERENCE_TEXT: Color = Color::Rgb(154, 183, 226);
 pub const FOCUS: Color = Color::Rgb(137, 207, 251);
 pub const ACCENT: Color = FOCUS;
-pub(crate) const FOCUS_TINT: Color = Color::Rgb(53, 76, 102);
+const FOCUS_TINT: Color = Color::Rgb(53, 76, 102);
 pub const PRIMARY_ACTION: Color = Color::Rgb(161, 222, 112);
 pub const ON_PRIMARY_ACTION: Color = CANVAS;
 pub const ATTENTION: Color = Color::Rgb(249, 188, 96);
@@ -64,9 +64,13 @@ pub fn primary_action() -> Style {
     Style::new().fg(ON_PRIMARY_ACTION).bg(PRIMARY_ACTION).bold()
 }
 
+pub(crate) fn selected_control(foreground: Color) -> Style {
+    Style::new().fg(foreground).bg(FOCUS_TINT).bold()
+}
+
 pub fn active_tab(active: bool) -> Style {
     if active {
-        title(true).underlined()
+        selected_control(TEXT)
     } else {
         muted()
     }

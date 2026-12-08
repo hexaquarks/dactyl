@@ -896,13 +896,17 @@ fn button_width(label: &str) -> u16 {
 
 fn draw_button(frame: &mut Frame, area: Rect, label: &str, action: ActionStyle, focused: bool) {
     let style = match action {
+        ActionStyle::Primary if focused => theme::selected_control(theme::PRIMARY_ACTION),
         ActionStyle::Primary => theme::primary_action(),
-        ActionStyle::Secondary if focused => theme::focus_rail(true).bg(theme::SELECTION),
+        ActionStyle::Secondary if focused => theme::selected_control(theme::TEXT),
         ActionStyle::Secondary => theme::title(false).bg(theme::KEYCAP),
+        ActionStyle::Destructive if focused => {
+            Style::new().fg(theme::CANVAS).bg(theme::ERROR).bold()
+        }
         ActionStyle::Destructive => Style::new().fg(theme::ERROR).bg(theme::KEYCAP),
         ActionStyle::Disabled => theme::muted(),
     };
-    let label_style = if focused { style.underlined() } else { style };
+
     frame.buffer_mut().set_style(area, style);
-    frame.render_widget(Line::styled(label, label_style).centered(), area);
+    frame.render_widget(Line::styled(label, style).centered(), area);
 }

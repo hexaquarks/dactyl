@@ -104,6 +104,19 @@ fn grouped_inbox_selects_wrapped_titles_without_selecting_headings() {
     assert_eq!(filters, header + 2, "{screen}");
     assert!(lines[filters].contains("Details"), "{screen}");
     assert!(lines[filters].contains("Actions"), "{screen}");
+
+    let filter_row = filters as u16;
+    let key_column = (0..buffer.area.width)
+        .find(|&column| buffer[(column, filter_row)].symbol() == "f")
+        .unwrap();
+    let filter_key = &buffer[(key_column, filter_row)];
+    let filter_label = &buffer[(key_column + 3, filter_row)];
+
+    assert_eq!(filter_label.symbol(), "A");
+    assert_eq!(filter_label.fg, dactyl::theme::TEXT);
+    assert_ne!(filter_label.bg, dactyl::theme::CANVAS);
+    assert_eq!(filter_key.bg, dactyl::theme::KEYCAP);
+
     assert_eq!(buffer[(3, header as u16)].fg, dactyl::theme::TEXT);
     assert_eq!(buffer[(5, header as u16)].fg, dactyl::theme::TEXT);
 
