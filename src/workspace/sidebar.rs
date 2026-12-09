@@ -901,7 +901,8 @@ fn draw_brand(frame: &mut Frame, mut area: Rect, grouped_height: u16) -> Rect {
         area.width -= 1;
     }
     if area.height >= BRAND_ROWS + grouped_height {
-        frame.render_widget(Line::styled(" dactyl", theme::title(true)), area);
+        let brand_style = theme::title(true).fg(theme::ACCENT);
+        frame.render_widget(Line::styled(" dactyl", brand_style), area);
         return below_header(area, BRAND_ROWS);
     }
 
@@ -944,6 +945,18 @@ mod tests {
     use super::*;
 
     const FAVORITES: &[&str] = &["astro-ph.IM", "cs.CL"];
+
+    #[test]
+    fn brand_uses_bold_accent_text() {
+        let buffer = draw(&Sidebar::default(), 24, 28, &[]);
+
+        for (offset, letter) in "dactyl".chars().enumerate() {
+            let cell = &buffer[(2 + offset as u16, 0)];
+            assert_eq!(cell.symbol(), letter.to_string());
+            assert_eq!(cell.fg, theme::ACCENT);
+            assert!(cell.modifier.contains(Modifier::BOLD));
+        }
+    }
 
     #[test]
     fn browse_uses_two_rows_as_one_item() {
