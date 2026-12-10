@@ -757,6 +757,47 @@ fn drag_divider(workspace: &mut Workspace, screen: Rect, start: u16, end: u16) {
 }
 
 #[test]
+fn armed_prefix_adds_a_highlight_at_the_left_of_the_existing_status() {
+    for width in [COLUMNS, 28] {
+        let mut workspace = Workspace::default();
+        let idle = draw(&workspace, width, ROWS);
+        let idle_text = text(&idle);
+        assert!(!idle_text.lines().last().unwrap().contains("PREFIX"));
+
+        let arm = KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL);
+        let _ = workspace.handle_key(arm);
+        let armed = draw(&workspace, width, ROWS);
+        let armed_text = text(&armed);
+        let status = armed_text.lines().last().unwrap();
+
+        assert!(status.starts_with(" PREFIX "), "{status}");
+        assert!(status.contains("Ctrl-x ?  Settings"), "{status}");
+        if width == COLUMNS {
+            assert!(status.contains("Ctrl-x t  Hide tree"), "{status}");
+        }
+        assert_eq!(armed[(1, ROWS - 1)].bg, dactyl::theme::ACCENT);
+
+        press(&mut workspace, KeyCode::Esc);
+        assert_eq!(draw(&workspace, width, ROWS), idle);
+    }
+}
+
+#[test]
+fn the_tree_control_remains_clickable_with_prefix_visible() {
+    let mut workspace = Workspace::default();
+    draw(&workspace, COLUMNS, ROWS);
+
+    let arm = KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL);
+    let _ = workspace.handle_key(arm);
+    click_tree_action(&mut workspace, COLUMNS, ROWS, "Hide tree");
+
+    let after = text(&draw(&workspace, COLUMNS, ROWS));
+    let status = after.lines().last().unwrap();
+    assert!(status.contains("Ctrl-x t  Show tree"), "{status}");
+    assert!(!status.contains("PREFIX"), "{status}");
+}
+
+#[test]
 fn prefix_feedback_and_searchable_help_keep_the_workspace_underneath() {
     let mut workspace = Workspace::default();
     let initial = draw(&workspace, COLUMNS, ROWS);
