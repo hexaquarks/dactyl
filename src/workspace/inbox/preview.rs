@@ -4,7 +4,6 @@ use crossterm::event::{Event, KeyCode, KeyModifiers, MouseButton, MouseEvent, Mo
 use ratatui::{
     Frame,
     layout::{Constraint, Margin, Position, Rect},
-    text::Line,
     widgets::{Block, Clear},
 };
 
@@ -26,8 +25,7 @@ const DIALOG_HEIGHT: u16 = 29;
 const MIN_FEED_COLUMNS: u16 = 49;
 const MIN_PREVIEW_COLUMNS: u16 = 27;
 const MIN_WIDE_ROWS: u16 = 13;
-const DIVIDER_GUTTER: u16 = 2;
-const FEED_GUTTER: u16 = 1;
+const PREVIEW_GAP: u16 = 3;
 const COLUMNS_PER_PREVIEW_SHARE: u16 = 4;
 
 #[derive(Default)]
@@ -36,8 +34,8 @@ pub(super) struct Details {
     scroll: ListScroll,
 }
 
-pub(super) fn split(area: Rect) -> Option<(Rect, Rect, Rect)> {
-    if area.width < MIN_FEED_COLUMNS + MIN_PREVIEW_COLUMNS + DIVIDER_GUTTER + FEED_GUTTER
+pub(super) fn split(area: Rect) -> Option<(Rect, Rect)> {
+    if area.width < MIN_FEED_COLUMNS + MIN_PREVIEW_COLUMNS + PREVIEW_GAP
         || area.height < MIN_WIDE_ROWS
     {
         return None;
@@ -45,13 +43,12 @@ pub(super) fn split(area: Rect) -> Option<(Rect, Rect, Rect)> {
 
     let width = (area.width / COLUMNS_PER_PREVIEW_SHARE).max(MIN_PREVIEW_COLUMNS);
     let preview = Rect::new(area.right() - width, area.y, width, area.height);
-    let divider = Rect::new(preview.x - DIVIDER_GUTTER, area.y, 1, area.height);
     let feed = Rect {
-        width: divider.x - area.x - FEED_GUTTER,
+        width: area.width - width - PREVIEW_GAP,
         ..area
     };
 
-    Some((feed, divider, preview))
+    Some((feed, preview))
 }
 
 pub(super) struct Panel<'a> {
@@ -78,13 +75,6 @@ impl Details {
         }
 
         let bounds = draw_paper_details(frame, area, paper, &mut self.scroll);
-        if area.height >= 2 {
-            let rule = Line::styled(
-                "─".repeat(usize::from(area.width)),
-                theme::muted().fg(theme::DIVIDER),
-            );
-            frame.render_widget(rule, Rect::new(area.x, area.y + 1, area.width, 1));
-        }
 
         if visible {
             let mut preview = panel.preview.borrow_mut();

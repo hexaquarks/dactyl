@@ -539,9 +539,9 @@ impl InboxView {
             frame.render_widget(Line::styled(message, theme::muted()), line_at(body, 0));
         }
 
-        if let Some((feed_area, divider, details)) = preview::split(body) {
+        if let Some((feed_area, details)) = preview::split(body) {
             self.draw_rows(frame, feed_area, state, controls.focused, &mut hits);
-            self.draw_details(frame, divider, details, state, &controls);
+            self.draw_details(frame, details, state, &controls);
         } else {
             self.draw_rows(frame, body, state, controls.focused, &mut hits);
             if self.preview_dialog.is_none() {
@@ -556,16 +556,10 @@ impl InboxView {
     fn draw_details(
         &self,
         frame: &mut Frame,
-        divider: Rect,
         area: Rect,
         state: &InboxState,
         controls: &Controls<'_>,
     ) {
-        let rule = Line::styled("│", theme::muted().fg(theme::DIVIDER));
-        for row in 0..divider.height {
-            frame.render_widget(rule.clone(), line_at(divider, row));
-        }
-
         if let Some(event) = self.selected().and_then(|id| state.event(id)) {
             let panel = preview::Panel {
                 preview: controls.preview,
@@ -582,7 +576,6 @@ impl InboxView {
                 Line::styled("Preview", theme::title(true)),
                 line_at(area, 0),
             );
-            frame.render_widget(self::divider(area.width), line_at(area, 1));
             frame.render_widget(
                 Line::styled("No paper selected", theme::muted()),
                 line_at(area, 2),
