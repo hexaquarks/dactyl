@@ -7,10 +7,10 @@ use ratatui::{
     text::{Line, Span},
     widgets::{Block, Paragraph},
 };
-use time::OffsetDateTime;
+use time::{Date, OffsetDateTime};
 
 use crate::{
-    scrollbar::{ListRows, ListScroll, Scroll, clamp_selection},
+    scrollbar::{ListPosition, ListRows, ListScroll, Scroll, clamp_selection},
     theme,
     workspace::{
         input::{is_list_navigation, move_list_selection},
@@ -20,13 +20,16 @@ use crate::{
     },
 };
 
-use super::{EventId, InboxState, feed};
+use super::{EventId, InboxState, feed, picker::Picker, preview};
 
 pub(in crate::workspace) const TITLE: &str = "What's new";
 pub(super) const BROWSE_CURRENT: &str = "Browse current papers";
 const MIN_ROWS_FOR_FILTERS: u16 = 5;
 const MIN_ROWS_FOR_TITLE_GAP: u16 = 14;
-const MIN_ROWS_FOR_FILTER_GAP: u16 = 16;
+const MIN_ROWS_FOR_HEADER_RULE: u16 = 16;
+const MIN_ROWS_FOR_NAVIGATION: u16 = 9;
+const MIN_ROWS_FOR_DAY_SPACING: u16 = 18;
+const MIN_COLUMNS_FOR_WIDE_TOOLS: u16 = 54;
 const CONTROL_GAP: u16 = 2;
 const MIN_COLUMNS_FOR_FILTER: u16 = 15;
 const MIN_COLUMNS_FOR_STATUS_TEXT: u16 = 14;
@@ -39,6 +42,8 @@ pub(in crate::workspace) struct Controls<'a> {
     pub focused: bool,
     pub actions_available: bool,
     pub loading: &'a PdfLoading,
+    pub preview: &'a RefCell<crate::workspace::discovery::preview::Preview>,
+    pub visible: bool,
 }
 
 #[derive(Default)]
@@ -95,10 +100,14 @@ impl Status {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Eq, PartialEq)]
 pub(in crate::workspace) enum Command {
     Open,
     Filter,
+    Subject,
+    Jump,
+    Preview,
+    ToggleDay(Date),
     ToggleRead,
     Refresh,
     Browse,
@@ -107,16 +116,20 @@ pub(in crate::workspace) enum Command {
     ShowMore(usize),
 }
 
-#[derive(Default)]
 pub(in crate::workspace) struct InboxView {
-    rows: Vec<feed::Entry>,
-    expanded: BTreeMap<feed::Group, usize>,
+    rows: Vec<feed::Row>,
+    expanded: BTreeMap<Date, usize>,
+    collapsed: BTreeMap<Date, usize>,
+    remembered: BTreeMap<Date, EventId>,
+    open_newest: bool,
     selected: usize,
-    more_selected: bool,
     unread_only: bool,
-    pinned: Option<EventId>,
+    subject: Option<String>,
     marked_last: bool,
     inspected_problem: Option<usize>,
+    pub(super) picker: Option<Picker>,
+    pub(super) preview_dialog: Option<preview::Dialog>,
+    details: RefCell<preview::Details>,
     hits: RefCell<HitTargets>,
     scroll: RefCell<ListScroll>,
 }
@@ -126,7 +139,28 @@ struct HitTargets {
     area: Rect,
     rows: Vec<(usize, Rect)>,
     commands: Vec<(Command, Rect)>,
-    feed_height: u16,
+}
+
+impl Default for InboxView {
+    fn default() -> Self {
+        Self {
+            rows: Vec::new(),
+            expanded: BTreeMap::new(),
+            collapsed: BTreeMap::new(),
+            remembered: BTreeMap::new(),
+            open_newest: true,
+            selected: 0,
+            unread_only: false,
+            subject: None,
+            marked_last: false,
+            inspected_problem: None,
+            picker: None,
+            preview_dialog: None,
+            details: RefCell::default(),
+            hits: RefCell::default(),
+            scroll: RefCell::default(),
+        }
+    }
 }
 
 impl InboxView {
@@ -137,124 +171,207 @@ impl InboxView {
     }
 
     pub(in crate::workspace) fn selected(&self) -> Option<&EventId> {
-        if self.more_selected {
-            return None;
+        match &self.rows.get(self.selected)?.key {
+            feed::Key::Paper(id) => Some(id),
+            _ => None,
         }
+    }
 
-        self.rows.get(self.selected).map(|row| &row.id)
+    pub(super) fn dates(&self) -> impl Iterator<Item = Date> + '_ {
+        self.rows.iter().filter_map(|row| match row.key {
+            feed::Key::Day(date) => Some(date),
+            _ => None,
+        })
+    }
+
+    pub(super) fn subject(&self) -> Option<&str> {
+        self.subject.as_deref()
     }
 
     pub(in crate::workspace) fn update(&mut self, state: &InboxState) {
-        let entries = feed::entries(state, self.unread_only, self.pinned.as_ref());
-        let selected = if self.more_selected {
-            None
-        } else {
-            self.rows.get(self.selected).map(|row| &row.id)
-        };
+        let days = feed::days(state, self.unread_only, self.subject());
+        let current = self.rows.get(self.selected);
         let mut viewport = self.scroll.get_mut().position();
-        let anchor = self
-            .rows
-            .get(viewport.record)
-            .filter(|_| viewport.detached)
-            .map(|row| &row.id);
-        let rows = feed::visible_entries(&entries, &mut self.expanded, selected, anchor);
+        let anchor = self.rows.get(viewport.record);
+        let first_open = self.open_newest && !days.is_empty();
+        if first_open {
+            self.expanded
+                .entry(days[0].date)
+                .or_insert(feed::INITIAL_PAPERS_PER_DAY);
+            self.open_newest = false;
+        }
+
+        for retained in [current, anchor.filter(|_| viewport.detached)]
+            .into_iter()
+            .flatten()
+        {
+            let Some(shown) = self.expanded.get_mut(&retained.date) else {
+                continue;
+            };
+
+            if let Some(rank) = days
+                .iter()
+                .find(|day| day.date == retained.date)
+                .and_then(|day| day.rank(&retained.key))
+            {
+                // Keep a selected or wheel-anchored paper visible when newer arrivals push it down.
+                *shown = (*shown).max(rank + 1);
+            }
+        }
+
+        let rows = feed::rows(&days, &self.expanded);
         if rows == self.rows {
             return;
         }
 
-        let position_of = |index: usize| {
-            let id = &self.rows.get(index)?.id;
-            rows.iter().position(|candidate| candidate.id == *id)
+        let index_of = |key: &feed::Key| rows.iter().position(|row| row.key == *key);
+        let previous = current.and_then(|row| index_of(&row.key));
+        let selected = match (first_open, previous) {
+            (_, Some(index)) => index,
+            (true, None) => rows
+                .iter()
+                .position(|row| row.kind == feed::Kind::Paper)
+                .unwrap_or(0),
+            (false, None) => self.selected.min(rows.len().saturating_sub(1)),
         };
-        let more_index = if self.more_selected {
-            self.rows.get(self.selected).and_then(|current| {
-                rows.iter()
-                    .position(|row| row.group == current.group && row.remaining > 0)
-            })
-        } else {
-            None
-        };
-        self.more_selected = more_index.is_some();
-        let previous_selection = more_index.or_else(|| position_of(self.selected));
-        self.selected =
-            previous_selection.unwrap_or_else(|| self.selected.min(rows.len().saturating_sub(1)));
 
-        let scroll = self.scroll.get_mut();
-        if let Some(anchor) = position_of(viewport.record) {
-            if viewport.detached {
-                let height = self.hits.get_mut().feed_height;
-                let old_headings =
-                    feed::GroupHeadings::at(&self.rows, viewport.record, height).len();
-                let new_headings = feed::GroupHeadings::at(&rows, anchor, height).len();
-
-                // A new first paper can take over the group's headings. Keep the same title
-                // line at the top of a wheel-scrolled viewport when that happens.
-                if viewport.skipped_lines >= old_headings {
-                    viewport.skipped_lines = new_headings + (viewport.skipped_lines - old_headings);
-                } else {
-                    viewport.skipped_lines = viewport.skipped_lines.min(new_headings);
-                }
-            }
-            viewport.record = anchor;
+        if first_open && previous.is_none() {
+            // Start at the day heading with its first paper selected.
+            viewport = ListPosition::default();
+        } else if let Some(index) = anchor.and_then(|row| index_of(&row.key)) {
+            viewport.record = index;
         } else {
-            viewport.record = self.selected;
+            viewport.record = anchor
+                .and_then(|row| index_of(&feed::Key::Day(row.date)))
+                .unwrap_or(selected);
             viewport.skipped_lines = 0;
         }
 
-        *scroll = ListScroll::at(viewport);
-        if previous_selection.is_none() {
-            scroll.reveal_selection();
+        *self.scroll.get_mut() = ListScroll::at(viewport);
+        if previous.is_none() {
+            self.scroll.get_mut().reveal_selection();
         }
-
+        self.selected = selected;
         self.rows = rows;
+        self.remember_selection();
         let hits = self.hits.get_mut();
         hits.rows.clear();
-        hits.commands
-            .retain(|(command, _)| !matches!(command, Command::ShowMore(_)));
+        hits.commands.retain(|(command, _)| {
+            !matches!(command, Command::ShowMore(_) | Command::ToggleDay(_))
+        });
+    }
+
+    pub(super) fn toggle_day(&mut self, date: Date, state: &InboxState) {
+        if let Some(shown) = self.expanded.remove(&date) {
+            self.collapsed.insert(date, shown);
+            self.select_key(&feed::Key::Day(date));
+            self.update(state);
+            return;
+        }
+
+        self.expand_day(date, state);
+        let remembered = self.remembered.get(&date).cloned();
+        if let Some(id) = remembered {
+            self.select_key(&feed::Key::Paper(id));
+        }
+    }
+
+    pub(super) fn jump_to(&mut self, date: Date, state: &InboxState) {
+        self.expand_day(date, state);
+        self.select_key(&feed::Key::Day(date));
+
+        // Start the viewport at the requested heading, even when it was already visible.
+        *self.scroll.get_mut() = ListScroll::at(ListPosition {
+            record: self.selected,
+            ..ListPosition::default()
+        });
+    }
+
+    fn expand_day(&mut self, date: Date, state: &InboxState) {
+        let shown = self
+            .collapsed
+            .remove(&date)
+            .unwrap_or(feed::INITIAL_PAPERS_PER_DAY);
+        self.expanded.entry(date).or_insert(shown);
+        if let Some(id) = self.remembered.get(&date)
+            && let Some(rank) = feed::days(state, self.unread_only, self.subject())
+                .iter()
+                .find(|day| day.date == date)
+                .and_then(|day| day.rank(&feed::Key::Paper(id.clone())))
+        {
+            self.expanded
+                .entry(date)
+                .and_modify(|shown| *shown = (*shown).max(rank + 1));
+        }
+        self.update(state);
     }
 
     pub(super) fn show_more(&mut self, index: usize, state: &InboxState) {
-        let Some(row) = self.rows.get(index).filter(|row| row.remaining > 0) else {
+        let Some(row) = self
+            .rows
+            .get(index)
+            .filter(|row| matches!(row.kind, feed::Kind::More { .. }))
+        else {
             return;
         };
 
-        let shown = self
-            .expanded
-            .entry(row.group.clone())
-            .or_insert(feed::INITIAL_PAPERS_PER_GROUP);
-        *shown += feed::PAPERS_PER_EXPANSION;
+        if let Some(shown) = self.expanded.get_mut(&row.date) {
+            *shown += feed::PAPERS_PER_EXPANSION;
+            self.update(state);
+            self.select(index);
+        }
+    }
 
-        self.more_selected = false;
-        self.update(state);
-        self.selected = index + 1;
+    fn select_key(&mut self, key: &feed::Key) {
+        if let Some(index) = self.rows.iter().position(|row| row.key == *key) {
+            self.select(index);
+        }
+    }
+
+    fn select(&mut self, index: usize) {
+        self.selected = index;
+        self.remember_selection();
         self.scroll.get_mut().reveal_selection();
     }
 
+    fn remember_selection(&mut self) {
+        if let Some(row) = self.rows.get(self.selected)
+            && let feed::Key::Paper(id) = &row.key
+        {
+            self.remembered.insert(row.date, id.clone());
+        }
+    }
+
     fn more_for_selection(&self) -> Option<usize> {
-        let group = &self.rows.get(self.selected)?.group;
+        let date = self.rows.get(self.selected)?.date;
         self.rows
             .iter()
-            .enumerate()
-            .skip(self.selected)
-            .take_while(|(_, row)| row.group == *group)
-            .find_map(|(index, row)| (row.remaining > 0).then_some(index))
+            .position(|row| row.key == feed::Key::More(date))
     }
 
     pub(in crate::workspace) fn toggle_filter(&mut self, state: &InboxState) {
         self.unread_only = !self.unread_only;
         self.marked_last = false;
+        self.open_newest = self.selected().is_none_or(|id| {
+            self.unread_only && state.event(id).is_some_and(|event| event.is_read())
+        });
         self.update(state);
         self.scroll.get_mut().reveal_selection();
     }
 
-    pub(in crate::workspace) fn pin(&mut self, id: EventId, state: &InboxState) {
-        self.pinned = Some(id);
-        self.update(state);
-    }
+    pub(super) fn filter_subject(&mut self, subject: Option<String>, state: &InboxState) {
+        if self.subject == subject {
+            return;
+        }
 
-    pub(in crate::workspace) fn unpin(&mut self, state: &InboxState) {
-        self.pinned = None;
-        self.after_read(state);
+        self.subject = subject;
+        self.marked_last = false;
+        self.open_newest = true;
+        self.expanded.clear();
+        self.collapsed.clear();
+        self.rows.clear();
+        *self.scroll.get_mut() = ListScroll::default();
+        self.update(state);
     }
 
     pub(super) fn after_read(&mut self, state: &InboxState) {
@@ -266,9 +383,30 @@ impl InboxView {
     pub(in crate::workspace) fn key(&mut self, key: KeyCode) -> Option<Command> {
         self.scroll.get_mut().cancel_drag();
         let command = match key {
-            KeyCode::Enter if self.more_selected => Command::ShowMore(self.selected),
-            KeyCode::Enter => Command::Open,
+            KeyCode::Enter => match self.rows.get(self.selected)?.key {
+                feed::Key::Day(date) => Command::ToggleDay(date),
+                feed::Key::Paper(_) => Command::Open,
+                feed::Key::More(_) => Command::ShowMore(self.selected),
+            },
+            KeyCode::Left
+                if self
+                    .expanded
+                    .contains_key(&self.rows.get(self.selected)?.date) =>
+            {
+                Command::ToggleDay(self.rows[self.selected].date)
+            }
+            KeyCode::Right
+                if matches!(
+                    self.rows.get(self.selected)?.kind,
+                    feed::Kind::Day { open: false, .. }
+                ) =>
+            {
+                Command::ToggleDay(self.rows[self.selected].date)
+            }
             KeyCode::Char('f') => Command::Filter,
+            KeyCode::Char('s') => Command::Subject,
+            KeyCode::Char('g') => Command::Jump,
+            KeyCode::Char('p') => Command::Preview,
             KeyCode::Char('m') => Command::ToggleRead,
             KeyCode::Char('r') => Command::Refresh,
             KeyCode::Char('b') => Command::Browse,
@@ -284,49 +422,25 @@ impl InboxView {
                     .get_mut()
                     .page(self.selected, key == KeyCode::PageDown);
                 if let Some(next) = next {
-                    self.more_selected &= next == self.selected;
-                    self.selected = next;
+                    self.select(next);
                 }
                 return None;
             }
             _ if is_list_navigation(key) => {
-                self.navigate(key);
+                let visible = self.hits.get_mut().rows.len();
+                let next = move_list_selection(key, self.selected, self.rows.len(), visible);
+                self.select(next);
                 return None;
             }
             _ => return None,
         };
+
         Some(command)
-    }
-
-    fn navigate(&mut self, key: KeyCode) {
-        self.scroll.get_mut().reveal_selection();
-        let up = matches!(key, KeyCode::Up | KeyCode::Char('k'));
-        let down = matches!(key, KeyCode::Down | KeyCode::Char('j'));
-
-        if up && self.more_selected {
-            self.more_selected = false;
-            return;
-        }
-        if down && !self.more_selected && self.has_more_at(self.selected) {
-            self.more_selected = true;
-            return;
-        }
-
-        let visible = self.hits.get_mut().rows.len();
-        let next = move_list_selection(key, self.selected, self.rows.len(), visible);
-        let moving_back_into_group = up && next != self.selected;
-        let at_last_action = down && next == self.selected && self.more_selected;
-        self.more_selected = at_last_action
-            || (moving_back_into_group || key == KeyCode::End) && self.has_more_at(next);
-        self.selected = next;
-    }
-
-    fn has_more_at(&self, index: usize) -> bool {
-        self.rows.get(index).is_some_and(|row| row.remaining > 0)
     }
 
     pub(in crate::workspace) fn cancel_drag(&mut self) {
         self.scroll.get_mut().cancel_drag();
+        self.details.get_mut().cancel_drag();
     }
 
     pub(super) fn next_problem(&mut self, count: usize) {
@@ -348,15 +462,17 @@ impl InboxView {
             return (false, None);
         }
 
+        if self.details.get_mut().mouse(mouse) {
+            return (true, None);
+        }
         let scroll = self.scroll.get_mut();
         if scroll.wheel(mouse) {
             return (true, None);
         }
         if let Some(scroll) = scroll.mouse(mouse) {
             if let Scroll::To(window) = scroll {
-                let next = clamp_selection(self.selected, &window);
-                self.more_selected &= next == self.selected;
-                self.selected = next;
+                self.selected = clamp_selection(self.selected, &window);
+                self.remember_selection();
             }
             return (true, None);
         }
@@ -374,9 +490,14 @@ impl InboxView {
             return (true, Some(*command));
         }
         if let Some((index, _)) = hits.rows.iter().find(|(_, bounds)| bounds.contains(point)) {
+            let command = match self.rows[*index].key {
+                feed::Key::Day(date) => Some(Command::ToggleDay(date)),
+                feed::Key::More(_) => Some(Command::ShowMore(*index)),
+                feed::Key::Paper(_) => None,
+            };
             self.selected = *index;
-            self.more_selected = false;
-            return (true, None);
+            self.remember_selection();
+            return (true, command);
         }
 
         (false, None)
@@ -395,8 +516,12 @@ impl InboxView {
             area,
             ..HitTargets::default()
         };
+        self.details.borrow_mut().begin_frame();
         if area.is_empty() {
             self.scroll.borrow_mut().clear_geometry();
+            if self.preview_dialog.is_none() {
+                controls.preview.borrow_mut().hide();
+            }
             return;
         }
 
@@ -414,16 +539,50 @@ impl InboxView {
             frame.render_widget(Line::styled(message, theme::muted()), line_at(body, 0));
         }
 
-        self.draw_rows(frame, body, state, controls.focused, &mut hits);
+        if let Some((feed_area, details)) = preview::split(body) {
+            self.draw_rows(frame, feed_area, state, controls.focused, &mut hits);
+            self.draw_details(frame, details, state, &controls);
+        } else {
+            self.draw_rows(frame, body, state, controls.focused, &mut hits);
+            if self.preview_dialog.is_none() {
+                controls.preview.borrow_mut().hide();
+            }
+        }
         if footer_height > 0 {
-            self.draw_footer(
-                frame,
-                footer,
-                state,
-                status.retry,
-                area.height < MIN_ROWS_FOR_FILTERS,
-                &mut hits,
+            self.draw_footer(frame, footer, state, status.retry, &mut hits);
+        }
+    }
+
+    fn draw_details(
+        &self,
+        frame: &mut Frame,
+        area: Rect,
+        state: &InboxState,
+        controls: &Controls<'_>,
+    ) {
+        if let Some(event) = self.selected().and_then(|id| state.event(id)) {
+            let panel = preview::Panel {
+                preview: controls.preview,
+                loading: controls.loading,
+            };
+            self.details
+                .borrow_mut()
+                .draw(frame, area, &event.paper, panel, controls.visible);
+            if !controls.visible && self.preview_dialog.is_none() {
+                controls.preview.borrow_mut().hide();
+            }
+        } else {
+            frame.render_widget(
+                Line::styled("Preview", theme::title(true)),
+                line_at(area, 0),
             );
+            frame.render_widget(
+                Line::styled("No paper selected", theme::muted()),
+                line_at(area, 2),
+            );
+            if self.preview_dialog.is_none() {
+                controls.preview.borrow_mut().hide();
+            }
         }
     }
 
@@ -433,6 +592,14 @@ impl InboxView {
         }
         if self.marked_last {
             return Some("Marked read");
+        }
+
+        if self.subject.is_some() {
+            return Some(if self.unread_only {
+                "No unread papers for this subject"
+            } else {
+                "No papers for this subject"
+            });
         }
 
         if self.unread_only && !state.events.is_empty() {
@@ -508,11 +675,17 @@ impl InboxView {
                 hits,
             );
 
-        let status_start = if filters {
+        let mut status_start = if filters {
             self.draw_filters(frame, actions, hits)
         } else {
             area.x + title_width + CONTROL_GAP
         };
+        let inline_tools =
+            filters && actions.right().saturating_sub(status_start) >= MIN_COLUMNS_FOR_WIDE_TOOLS;
+        if inline_tools {
+            let tools = Rect::new(status_start, actions.y, actions.right() - status_start, 1);
+            status_start = self.draw_navigation(frame, tools, status.retry, true, hits);
+        }
         let mut used = controls_offset + 1;
         if let Some(message) = message {
             let x = status_start.min(actions.right());
@@ -556,7 +729,13 @@ impl InboxView {
             }
         }
 
-        if area.height >= MIN_ROWS_FOR_FILTER_GAP {
+        if !inline_tools && area.height >= MIN_ROWS_FOR_NAVIGATION && area.height - used >= 3 {
+            self.draw_navigation(frame, line_at(area, used), status.retry, false, hits);
+            used += 1;
+        }
+
+        if area.height >= MIN_ROWS_FOR_HEADER_RULE {
+            frame.render_widget(divider(area.width), line_at(area, used));
             used += 1;
         }
 
@@ -591,6 +770,51 @@ impl InboxView {
         bounds.right().saturating_add(CONTROL_GAP)
     }
 
+    fn draw_navigation(
+        &self,
+        frame: &mut Frame,
+        area: Rect,
+        retry: bool,
+        full: bool,
+        hits: &mut HitTargets,
+    ) -> u16 {
+        let subject = self.subject().unwrap_or(if area.width < 31 {
+            "Subjects"
+        } else {
+            "All subjects"
+        });
+        let date_label = if area.width < 31 {
+            "Date"
+        } else {
+            "Jump to date"
+        };
+        let refresh_label = if retry { "Retry" } else { "Refresh" };
+        let mut subject_line = theme::shortcuts(&[("s", &format!("{subject} ▾"))]);
+        if let Some(label) = subject_line.spans.last_mut() {
+            label.style = theme::active_tab(true);
+        }
+
+        let mut x = area.x;
+        let actions = [
+            (Command::Subject, subject_line),
+            (Command::Jump, theme::shortcuts(&[("g", date_label)])),
+            (Command::Refresh, theme::shortcuts(&[("r", refresh_label)])),
+        ];
+        for (command, line) in actions {
+            let width = line.width() as u16;
+            if (full || !matches!(command, Command::Refresh))
+                && width <= area.right().saturating_sub(x)
+            {
+                let bounds = Rect::new(x, area.y, width, 1);
+                frame.render_widget(line, bounds);
+                hits.commands.push((command, bounds));
+                x += width + CONTROL_GAP;
+            }
+        }
+
+        x
+    }
+
     fn draw_rows(
         &self,
         frame: &mut Frame,
@@ -605,30 +829,58 @@ impl InboxView {
             return;
         }
 
-        hits.feed_height = area.height;
         let year = OffsetDateTime::now_utc().year();
-        let render_rows = |width| {
+        let render_rows = |width: u16| {
             self.rows
                 .iter()
                 .enumerate()
-                .map(|(index, entry)| {
-                    let event = state
-                        .event(&entry.id)
-                        .expect("inbox view and state updated together");
-                    let headings = feed::GroupHeadings::at(&self.rows, index, area.height);
-                    feed::row(
-                        entry,
-                        headings,
-                        event,
-                        usize::from(width),
-                        usize::from(area.height),
-                        year,
-                    )
+                .map(|(index, row)| {
+                    let columns = usize::from(width.saturating_sub(1));
+                    match (&row.kind, &row.key) {
+                        (
+                            feed::Kind::Day {
+                                open,
+                                total,
+                                unread,
+                            },
+                            _,
+                        ) => {
+                            let line =
+                                feed::day_line(row.date, *open, *total, *unread, year, columns);
+                            let separated = area.height >= MIN_ROWS_FOR_DAY_SPACING;
+                            let previous = index.checked_sub(1).map(|index| &self.rows[index]);
+                            let after_papers = previous
+                                .is_some_and(|row| !matches!(row.kind, feed::Kind::Day { .. }));
+                            let mut lines = Vec::new();
+                            if separated && after_papers {
+                                lines.push(Line::default());
+                            }
+                            lines.push(line);
+                            if separated && *open {
+                                lines.push(Line::default());
+                            }
+
+                            lines
+                        }
+                        (feed::Kind::Paper, feed::Key::Paper(id)) => {
+                            let event = state
+                                .event(id)
+                                .expect("inbox view and state updated together");
+                            feed::paper_lines(
+                                state,
+                                event,
+                                self.subject(),
+                                columns,
+                                usize::from(area.height),
+                            )
+                        }
+                        _ => vec![Line::default()],
+                    }
                 })
                 .collect::<Vec<_>>()
         };
-        let layout_for = |rows: &[feed::Row]| {
-            ListRows::new(rows.iter().map(feed::Row::height), area.height).with_clipped_records()
+        let layout_for = |rows: &[Vec<Line<'static>>]| {
+            ListRows::new(rows.iter().map(Vec::len), area.height).with_clipped_records()
         };
 
         let mut rows = render_rows(area.width);
@@ -642,75 +894,41 @@ impl InboxView {
         let window = scroll.visible(&layout, Some(self.selected));
         for index in window.clone() {
             let (bounds, visible) = scroll.clip_record(&layout, body, window.start, index);
-            let row = &mut rows[index];
-            let more_line = row.more_line();
-            let more_selected = self.more_selected && index == self.selected;
-            if more_selected && more_line.is_none() {
-                // A one-row body can still show the focused action.
-                draw_more(
-                    frame,
-                    bounds,
-                    index,
-                    self.rows[index].remaining,
-                    true,
-                    focused,
-                    hits,
-                );
-                continue;
+            let selected = index == self.selected;
+            match self.rows[index].kind {
+                feed::Kind::More { remaining } => {
+                    draw_more(frame, bounds, remaining, selected, focused)
+                }
+                feed::Kind::Day { .. } => {
+                    let lines = &rows[index];
+                    let heading = lines
+                        .iter()
+                        .position(|line| !line.spans.is_empty())
+                        .unwrap_or(0);
+                    if visible.contains(&heading) {
+                        let heading_area = line_at(bounds, (heading - visible.start) as u16);
+                        draw_feed_entry(
+                            frame,
+                            heading_area,
+                            vec![lines[heading].clone()],
+                            selected,
+                            focused,
+                        );
+                        hits.rows.push((index, heading_area));
+                    }
+                    continue;
+                }
+                feed::Kind::Paper => {
+                    let lines = std::mem::take(&mut rows[index])
+                        .into_iter()
+                        .skip(visible.start)
+                        .take(visible.len())
+                        .collect();
+                    draw_feed_entry(frame, bounds, lines, selected, focused);
+                }
             }
 
-            let heading_height = row.headings.len();
-            let visible_headings = visible
-                .end
-                .min(heading_height)
-                .saturating_sub(visible.start);
-            if visible_headings > 0 {
-                let heading_bounds = Rect {
-                    height: visible_headings as u16,
-                    ..bounds
-                };
-                let headings = std::mem::take(&mut row.headings)
-                    .into_iter()
-                    .skip(visible.start)
-                    .take(visible_headings)
-                    .collect::<Vec<_>>();
-                frame.render_widget(Paragraph::new(headings), heading_bounds);
-            }
-
-            let paper_end = heading_height + row.paper.len();
-            let visible_papers = visible
-                .end
-                .min(paper_end)
-                .saturating_sub(visible.start.max(heading_height));
-            if visible_papers > 0 {
-                let paper_bounds = Rect {
-                    y: bounds.y + visible_headings as u16,
-                    height: visible_papers as u16,
-                    ..bounds
-                };
-                let lines = std::mem::take(&mut row.paper)
-                    .into_iter()
-                    .skip(visible.start.saturating_sub(heading_height))
-                    .take(visible_papers)
-                    .collect();
-
-                let paper_selected = !self.more_selected && index == self.selected;
-                draw_paper(frame, paper_bounds, lines, paper_selected, focused);
-                hits.rows.push((index, paper_bounds));
-            }
-
-            if let Some(line) = more_line.filter(|line| visible.contains(line)) {
-                let area = line_at(bounds, (line - visible.start) as u16);
-                draw_more(
-                    frame,
-                    area,
-                    index,
-                    self.rows[index].remaining,
-                    more_selected,
-                    focused,
-                    hits,
-                );
-            }
+            hits.rows.push((index, bounds));
         }
 
         scroll.draw(frame, area, layout, window.start, focused);
@@ -722,7 +940,6 @@ impl InboxView {
         area: Rect,
         state: &InboxState,
         retry: bool,
-        filter_in_footer: bool,
         hits: &mut HitTargets,
     ) {
         if area.is_empty() {
@@ -739,13 +956,25 @@ impl InboxView {
         };
         let mut controls = Vec::new();
         let event = self.selected().and_then(|id| state.event(id));
-        if self.more_selected {
-            controls.push(("↵", "Show more", Command::ShowMore(self.selected)));
-        } else if event.is_some() {
-            controls.push(("↵", "Open", Command::Open));
+        if let Some(row) = self.rows.get(self.selected) {
+            match row.kind {
+                feed::Kind::Day { open, .. } => {
+                    let label = if open { "Collapse day" } else { "Expand day" };
+                    controls.push(("↵", label, Command::ToggleDay(row.date)));
+                }
+                feed::Kind::Paper => controls.push(("↵", "Open", Command::Open)),
+                feed::Kind::More { .. } => {
+                    controls.push(("↵", "Show more", Command::ShowMore(self.selected)))
+                }
+            }
         }
 
-        if filter_in_footer {
+        let is_drawn = |command| {
+            hits.commands
+                .iter()
+                .any(|&(existing, _)| existing == command)
+        };
+        if !is_drawn(Command::Filter) {
             controls.push(("f", filter, Command::Filter));
         }
 
@@ -756,7 +985,9 @@ impl InboxView {
         } else {
             "Refresh"
         };
-        controls.push(("r", refresh, Command::Refresh));
+        if !is_drawn(Command::Refresh) && retry {
+            controls.push(("r", refresh, Command::Refresh));
+        }
         if let Some(event) = event {
             let mark = if event.is_read() {
                 "Mark unread"
@@ -764,9 +995,20 @@ impl InboxView {
                 "Mark read"
             };
             controls.push(("m", mark, Command::ToggleRead));
+            controls.push(("p", "Preview", Command::Preview));
         } else if self.rows.is_empty() && state.follows.is_empty() {
             let browse = if compact { "Browse" } else { "Browse subjects" };
             controls.push(("b", browse, Command::Browse));
+        }
+
+        if !is_drawn(Command::Refresh) && !retry {
+            controls.push(("r", refresh, Command::Refresh));
+        }
+        if !is_drawn(Command::Subject) {
+            controls.push(("s", "Subjects", Command::Subject));
+        }
+        if !is_drawn(Command::Jump) {
+            controls.push(("g", "Date", Command::Jump));
         }
 
         let mut x = area.x;
@@ -795,52 +1037,26 @@ impl InboxView {
     }
 }
 
-fn draw_more(
-    frame: &mut Frame,
-    area: Rect,
-    index: usize,
-    remaining: usize,
-    selected: bool,
-    focused: bool,
-    hits: &mut HitTargets,
-) {
+fn draw_more(frame: &mut Frame, area: Rect, remaining: usize, selected: bool, focused: bool) {
     if selected {
         draw_selection(frame, area, focused);
     }
 
-    let key = if selected { "↵" } else { "+" };
-    let count = remaining.min(feed::PAPERS_PER_EXPANSION);
-    let action = |label: &str| {
-        let mut line = theme::shortcuts(&[(key, label)]);
-        if selected
-            && focused
-            && let Some(action) = line.spans.last_mut()
-        {
-            action.style = theme::primary_action();
-        }
-        line
-    };
-    let gutter = u16::from(selected && area.width > 1);
-    let mut line = action(&format!("Show {count} more"));
-    if line.width() > usize::from(area.width - gutter) {
-        line = action("More");
-    }
-
+    let line = feed::draw_more_line(remaining, selected, focused);
     let indent = usize::from(area.width)
         .saturating_sub(line.width())
         .min(feed::PAPER_TEXT_INDENT) as u16;
-    let indent = indent.max(gutter);
-    let bounds = Rect::new(
-        area.x + indent,
-        area.y,
-        (line.width() as u16).min(area.width - indent),
-        1,
-    );
+    let bounds = Rect::new(area.x + indent, area.y, area.width - indent, 1);
     frame.render_widget(line, bounds);
-    hits.commands.push((Command::ShowMore(index), bounds));
 }
 
-fn draw_paper(frame: &mut Frame, area: Rect, lines: Vec<Line<'_>>, selected: bool, focused: bool) {
+fn draw_feed_entry(
+    frame: &mut Frame,
+    area: Rect,
+    lines: Vec<Line<'_>>,
+    selected: bool,
+    focused: bool,
+) {
     let mut title_area = area;
     if area.width > 1 {
         title_area.x += 1;

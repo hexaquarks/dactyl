@@ -44,7 +44,6 @@ pub(in crate::workspace) struct Inbox {
 #[derive(Clone)]
 enum Edit {
     Follow(String),
-    Mark { id: EventId, read: bool },
     Toggle(EventId),
 }
 
@@ -105,10 +104,6 @@ impl Inbox {
 
     pub fn following_changed(&mut self, subject: String) {
         self.submit_edit(Edit::Follow(subject));
-    }
-
-    pub fn mark(&mut self, id: EventId, read: bool) {
-        self.submit_edit(Edit::Mark { id, read });
     }
 
     pub fn toggle_read(&mut self, id: EventId) {
@@ -252,7 +247,7 @@ impl Inbox {
             Ok((state, ())) => {
                 self.retriable_edits
                     .retain(|failed| !failed.same_record(&edit));
-                if matches!(edit, Edit::Mark { .. } | Edit::Toggle(_)) {
+                if matches!(edit, Edit::Toggle(_)) {
                     self.view.after_read(&state);
                 }
                 self.replace_state(state);
@@ -519,7 +514,6 @@ fn date_and_minute(at: OffsetDateTime) -> String {
 impl Edit {
     fn same_record(&self, other: &Self) -> bool {
         match (self, other) {
-            (Self::Mark { id, .. }, Self::Mark { id: next, .. }) => id == next,
             (Self::Follow(subject), Self::Follow(next)) => subject == next,
             _ => false,
         }
@@ -588,9 +582,6 @@ fn handle_work(store: &InboxStore, work: Work) -> Reply {
             let data = match &edit {
                 Edit::Follow(_) => store.update_with_following(|state, membership| {
                     sync_follows(state, membership, None);
-                }),
-                Edit::Mark { id, read } => store.update(|state| {
-                    state.set_read(id, *read);
                 }),
                 Edit::Toggle(id) => store.update(|state| {
                     if let Some(event) = state.event(id) {

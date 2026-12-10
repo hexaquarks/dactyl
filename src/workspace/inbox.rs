@@ -1,10 +1,12 @@
 mod feed;
+mod picker;
+mod preview;
 pub(super) mod routes;
 pub(super) mod session;
 pub mod store;
 pub(super) mod view;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
@@ -57,6 +59,30 @@ impl InboxEvent {
 
     pub fn event_time(&self) -> OffsetDateTime {
         self.paper.published_at.unwrap_or(self.observed_at)
+    }
+
+    fn merge_metadata(&mut self, paper: Paper, complete: bool) {
+        if self.paper.id != paper.id {
+            return;
+        }
+
+        if self.paper.published_at.is_none() {
+            self.paper.published_at = paper.published_at;
+        }
+
+        if complete {
+            if self.paper.authors.is_empty() {
+                self.paper.authors = paper.authors;
+            }
+            if self.paper.summary.is_empty() {
+                self.paper.summary = paper.summary;
+            }
+            for category in paper.categories {
+                if !self.paper.categories.contains(&category) {
+                    self.paper.categories.push(category);
+                }
+            }
+        }
     }
 }
 
@@ -193,21 +219,20 @@ impl InboxState {
 
             let published_at = paper.published_at;
             let submitted_after_follow = published_at.is_some_and(|date| date > follow.followed_at);
-            let paper_id = paper.id.clone();
-            let event = self
-                .events
-                .entry(paper.id.arxiv_id().to_owned())
-                .or_insert_with(|| InboxEvent {
+            let event = match self.events.entry(paper.id.arxiv_id().to_owned()) {
+                Entry::Vacant(entry) => entry.insert(InboxEvent {
                     paper,
                     subjects: BTreeSet::new(),
                     announcement_subjects: BTreeSet::new(),
                     observed_at,
                     read_state: ReadState::Baseline,
-                });
-
-            if event.paper.id == paper_id && event.paper.published_at.is_none() {
-                event.paper.published_at = published_at;
-            }
+                }),
+                Entry::Occupied(entry) => {
+                    let event = entry.into_mut();
+                    event.merge_metadata(paper, complete);
+                    event
+                }
+            };
 
             if !complete {
                 if !event.subjects.contains(&request.subject) {

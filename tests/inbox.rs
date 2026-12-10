@@ -7,6 +7,48 @@ use dactyl::{
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 #[test]
+fn same_edition_search_enriches_an_arrival_without_moving_it() {
+    let mut inbox = InboxState::default();
+    let followed_at = timestamp("2025-01-01T00:00:00Z");
+    let observed_at = timestamp("2025-01-03T10:00:00Z");
+    let checked_at = timestamp("2025-01-04T10:00:00Z");
+    let mut announcement = fixture_papers().remove(0);
+    let metadata = announcement.clone();
+    announcement.published_at = None;
+    announcement.authors.clear();
+    announcement.summary.clear();
+    announcement.categories = vec!["astro-ph.GA".into()];
+
+    inbox.follow("astro-ph.GA", followed_at);
+    let request = inbox.refresh_request("astro-ph.GA", observed_at).unwrap();
+    inbox.apply(
+        CoverageCompletion {
+            request,
+            result: CoverageResult::Announcements(vec![announcement]),
+        },
+        observed_at,
+    );
+
+    let request = inbox.refresh_request("astro-ph.GA", checked_at).unwrap();
+    inbox.apply(
+        CoverageCompletion {
+            request,
+            result: CoverageResult::Complete(vec![metadata.clone()]),
+        },
+        checked_at,
+    );
+
+    let event = &inbox.events()[metadata.id.arxiv_id()];
+    assert_eq!(event.observed_at, observed_at);
+    assert_eq!(event.paper.authors, metadata.authors);
+    assert_eq!(event.paper.summary, metadata.summary);
+    assert_eq!(event.paper.published_at, metadata.published_at);
+    for category in metadata.categories {
+        assert!(event.paper.categories.contains(&category));
+    }
+}
+
+#[test]
 fn a_delayed_first_check_uses_the_original_follow_second_and_deduplicates_by_base_id() {
     let mut inbox = InboxState::default();
     let followed_at = timestamp("2025-01-03T12:30:30Z");

@@ -201,21 +201,44 @@ pub(in crate::workspace) fn draw(
         && let Some([image, caption]) = results.thumbnail
         && let Some(paper) = discovery.selected_paper()
     {
-        let label = match preview.draw(frame, image, paper) {
-            Status::Ready => "PDF page 1",
-            Status::Loading { active } => {
-                if active {
-                    loading.draw(frame, image, Surface::Discover, &paper.id, None);
-                }
-                "Loading preview…"
-            }
-            Status::Unavailable if caption.width == COMPACT_THUMBNAIL_WIDTH => "No preview",
-            Status::Unavailable => "PDF preview unavailable",
-        };
-        frame.render_widget(Line::styled(label, theme::muted()), caption);
+        draw_preview_thumbnail(
+            frame,
+            [image, caption],
+            paper,
+            &mut preview,
+            loading,
+            Surface::Discover,
+        );
     } else {
         preview.hide();
     }
+}
+
+pub(in crate::workspace) fn draw_preview_thumbnail(
+    frame: &mut Frame,
+    [image, caption]: [Rect; 2],
+    paper: &Paper,
+    preview: &mut super::preview::Preview,
+    loading: &PdfLoading,
+    surface: Surface,
+) {
+    if image.is_empty() {
+        preview.hide();
+        return;
+    }
+
+    let label = match preview.draw(frame, image, paper) {
+        Status::Ready => "PDF page 1",
+        Status::Loading { active } => {
+            if active {
+                loading.draw(frame, image, surface, &paper.id, None);
+            }
+            "Loading preview…"
+        }
+        Status::Unavailable if caption.width == COMPACT_THUMBNAIL_WIDTH => "No preview",
+        Status::Unavailable => "PDF preview unavailable",
+    };
+    frame.render_widget(Line::styled(label, theme::muted()), caption);
 }
 
 fn inline_findings_button(papers: Rect) -> (Rect, &'static str) {
@@ -1364,7 +1387,7 @@ fn draw_paper_layout(
     (list, Some([image, caption]))
 }
 
-fn draw_paper_details(
+pub(in crate::workspace) fn draw_paper_details(
     frame: &mut Frame,
     area: Rect,
     paper: &Paper,
@@ -1548,7 +1571,7 @@ fn paper_item(
         Span::raw(" ".repeat(PAPER_CURSOR_WIDTH))
     };
     let content_line = |content| Line::from(vec![prefix.clone(), content]);
-    let mut lines: Vec<_> = wrapped_excerpt(&render_prose(&paper.title), width, title_rows)
+    let mut lines: Vec<_> = paper_title_lines(paper, width, title_rows)
         .into_iter()
         .map(|title| content_line(Span::styled(title, title_style)))
         .collect();
@@ -1566,30 +1589,68 @@ fn paper_item(
     lines
 }
 
+pub(in crate::workspace) fn paper_title_lines(
+    paper: &Paper,
+    width: usize,
+    height: usize,
+) -> Vec<String> {
+    wrapped_excerpt(&render_prose(&paper.title), width, height)
+}
+
 fn paper_metadata(paper: &Paper, width: usize) -> Line<'static> {
-    let author_color = if paper.authors.is_empty() {
+    let date = paper
+        .published_at
+        .map(|published| published.date().to_string());
+    paper_metadata_line(paper, None, date, "Unknown author", width)
+}
+
+pub(in crate::workspace) fn paper_metadata_line(
+    paper: &Paper,
+    subject: Option<&str>,
+    date: Option<String>,
+    unavailable: &str,
+    width: usize,
+) -> Line<'static> {
+    let mut spans = Vec::new();
+    let date = date.filter(|date| date.len() <= width);
+    let date_width = date.as_ref().map_or(0, String::len);
+    let leading_columns = width - date_width;
+    let mut columns = leading_columns;
+    if date.is_some() {
+        columns = columns.saturating_sub(PAPER_METADATA_GAP);
+    }
+
+    if let Some(subject) = subject {
+        let code = truncate(subject, columns);
+        let code_width = Span::raw(&code).width();
+        spans.push(Span::styled(code, Style::new().fg(theme::ACCENT)));
+        columns -= code_width;
+        if columns > PAPER_METADATA_GAP {
+            spans.push(Span::raw(" ".repeat(PAPER_METADATA_GAP)));
+            columns -= PAPER_METADATA_GAP;
+        } else {
+            columns = 0;
+        }
+    }
+
+    let authors = author_label(paper, unavailable);
+    let color = if paper.authors.is_empty() {
         theme::REFERENCE_TEXT
     } else {
         theme::ACCENT
     };
-    let author_style = Style::new().fg(author_color);
-    let authors = author_label(paper);
+    spans.push(Span::styled(
+        truncate(&authors, columns),
+        Style::new().fg(color),
+    ));
 
-    let date = paper
-        .published_at
-        .map(|published| published.date().to_string());
-    let Some(date) = date.filter(|date| date.len() <= width) else {
-        return Line::styled(truncate(&authors, width), author_style);
-    };
+    if let Some(date) = date {
+        let used: usize = spans.iter().map(Span::width).sum();
+        spans.push(Span::raw(" ".repeat(leading_columns - used)));
+        spans.push(Span::styled(date, Style::new().fg(theme::METADATA)));
+    }
 
-    let leading_columns = width - date.len();
-    let authors = truncate(&authors, leading_columns.saturating_sub(PAPER_METADATA_GAP));
-    let padding = leading_columns - Span::raw(&authors).width();
-    Line::from(vec![
-        Span::styled(authors, author_style),
-        Span::raw(" ".repeat(padding)),
-        Span::styled(date, Style::new().fg(theme::METADATA)),
-    ])
+    Line::from(spans)
 }
 
 fn draw_preview(frame: &mut Frame, area: Rect, paper: &Paper, abstract_scroll: &mut ListScroll) {
@@ -1850,9 +1911,9 @@ fn compact_shortcuts(bindings: &[Binding], keycaps: bool) -> Line<'static> {
     Line::from(spans)
 }
 
-fn author_label(paper: &Paper) -> String {
+fn author_label(paper: &Paper, unavailable: &str) -> String {
     match paper.authors.as_slice() {
-        [] => "Unknown author".into(),
+        [] => unavailable.into(),
         [author] => author.clone(),
         [first, second] => format!("{first}, {second}"),
         [first, ..] => format!("{first} et al."),
