@@ -676,6 +676,7 @@ fn add_actions(workspace: &Workspace, footer: &mut PaneFooter) {
 }
 
 struct GlobalStatus {
+    indicator: Option<Span<'static>>,
     tree: Line<'static>,
     controls: Line<'static>,
     settings_width: u16,
@@ -695,30 +696,48 @@ impl GlobalStatus {
         let mut tree = theme::shortcuts(&[(&tree_key, tree_label)]);
 
         let width = usize::from(layout.status.width);
+        let indicator = if workspace.prefix.armed && !workspace.overlay_open() {
+            Self::prefix_indicator(width)
+        } else {
+            None
+        };
+        let width = width - indicator.as_ref().map_or(0, Span::width);
+
         let full = theme::shortcuts(&[(prefix, "Prefix"), (&settings_key, "Settings")]);
         let controls = if tree.width() + full.width() <= width {
             full
         } else if settings.width() <= width {
             settings.clone()
         } else {
-            Line::from(theme::keycap(&settings_key))
+            let key = theme::keycap(&settings_key);
+            if indicator.is_some() && key.width() > width {
+                Line::default()
+            } else {
+                Line::from(key)
+            }
         };
 
         if tree.width() + controls.width() > width {
             tree = Line::default();
         }
-        let mut status = Self {
+        Self {
+            indicator,
             tree,
             settings_width: settings.width().min(controls.width()) as u16,
             controls,
-        };
-        if workspace.prefix.armed
-            && let Some(key) = status.controls.spans.first_mut()
-        {
-            key.style = theme::focus_rail(true).bg(theme::KEYCAP).bold();
+        }
+    }
+
+    fn prefix_indicator(width: usize) -> Option<Span<'static>> {
+        const LABEL: &str = "PREFIX";
+
+        let mut indicator = theme::keycap(LABEL);
+        if indicator.width() > width {
+            indicator = Span::raw(LABEL);
         }
 
-        status
+        let style = theme::text().fg(theme::CANVAS).bg(theme::ACCENT).bold();
+        (indicator.width() <= width).then(|| indicator.style(style))
     }
 
     fn settings_area(&self, controls: Rect) -> Rect {
@@ -726,11 +745,18 @@ impl GlobalStatus {
         Rect::new(controls.right() - width, controls.y, width, controls.height)
     }
 
-    fn areas(&self, area: Rect) -> [Rect; 3] {
+    fn areas(&self, area: Rect) -> [Rect; 4] {
+        let indicator_width = self.indicator.as_ref().map_or(0, Span::width) as u16;
+        let controls_width = self
+            .controls
+            .width()
+            .min(usize::from(area.width - indicator_width)) as u16;
+
         Layout::horizontal([
+            Constraint::Length(indicator_width),
             Constraint::Length(self.tree.width() as u16),
             Constraint::Min(0),
-            Constraint::Length(self.controls.width().min(usize::from(area.width)) as u16),
+            Constraint::Length(controls_width),
         ])
         .areas(area)
     }
@@ -746,7 +772,7 @@ pub(super) fn global_command(
     }
 
     let status = GlobalStatus::new(layout, workspace);
-    let [tree, _, controls] = status.areas(layout.status);
+    let [_, tree, _, controls] = status.areas(layout.status);
     if tree.contains(point) {
         return Some(StatusCommand::Prefix('t'));
     }
@@ -764,9 +790,13 @@ pub(super) fn draw_status_bar(frame: &mut Frame, layout: &WorkspaceLayout, works
     }
 
     let status = GlobalStatus::new(layout, workspace);
-    let [tree, _, controls] = status.areas(area);
+    let [indicator, tree, _, controls] = status.areas(area);
     frame.render_widget(Block::default().style(theme::text()), area);
     let settings = status.settings_area(controls);
+    if let Some(label) = status.indicator {
+        frame.render_widget(Line::from(label), indicator);
+    }
+
     frame.render_widget(Paragraph::new(status.tree), tree);
     frame.render_widget(Paragraph::new(status.controls), controls);
 

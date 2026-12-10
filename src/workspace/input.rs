@@ -429,7 +429,12 @@ impl Workspace {
         let hover_changed =
             self.hover.get_mut().has_pointer() && self.update_mouse_hover(mouse, screen);
 
-        self.handle_mouse_action(mouse, screen) || hover_changed
+        // Hit-test the status that was displayed before the mouse event clears the prefix.
+        let prefix_was_armed = self.prefix.armed;
+        let handled = self.handle_mouse_action(mouse, screen);
+        self.prefix.cancel();
+
+        handled || hover_changed || prefix_was_armed
     }
 
     fn update_mouse_hover(&mut self, mouse: MouseEvent, screen: Rect) -> bool {
@@ -443,9 +448,6 @@ impl Workspace {
     }
 
     fn handle_mouse_action(&mut self, mouse: MouseEvent, screen: Rect) -> bool {
-        let prefix_was_armed = self.prefix.armed;
-        self.prefix.cancel();
-
         if matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left)) {
             self.sidebar.cancel_scroll_drag();
             self.dashboard.cancel_scroll_drag();
@@ -500,7 +502,7 @@ impl Workspace {
             return true;
         }
         if self.browse.is_some() {
-            return self.handle_browse_mouse(mouse, screen) || prefix_was_armed;
+            return self.handle_browse_mouse(mouse, screen);
         }
         if filter_focused {
             return self.handle_library_field_mouse(mouse, screen);
@@ -528,9 +530,7 @@ impl Workspace {
             return true;
         }
 
-        self.handle_pdf_drag(mouse)
-            || self.handle_workspace_mouse(mouse, screen)
-            || prefix_was_armed
+        self.handle_pdf_drag(mouse) || self.handle_workspace_mouse(mouse, screen)
     }
 
     fn handle_library_field_mouse(&mut self, mouse: MouseEvent, screen: Rect) -> bool {
