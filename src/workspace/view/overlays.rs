@@ -7,6 +7,7 @@ use crate::workspace::{
 
 enum Overlay<'a> {
     Provider,
+    Inbox,
     NotebookCapture(&'a Capture),
     Shortcuts(&'a ShortcutHelp),
     Actions(&'a Menu),
@@ -26,6 +27,7 @@ impl Workspace {
                 .provider_dialog_open()
                 .then_some(Overlay::Provider),
             self.notebook.capture.as_ref().map(Overlay::NotebookCapture),
+            self.inbox_overlay_open().then_some(Overlay::Inbox),
             self.shortcuts.as_ref().map(Overlay::Shortcuts),
             self.actions.as_ref().map(Overlay::Actions),
             self.questions.overlay_open().then_some(Overlay::Questions),
@@ -48,6 +50,7 @@ pub(super) fn draw(frame: &mut Frame, workspace: &Workspace) {
 
         match overlay {
             Overlay::Provider => workspace.assistant.draw_provider_dialog(frame),
+            Overlay::Inbox => workspace.draw_inbox_overlay(frame),
             Overlay::NotebookCapture(capture) => capture.draw(frame),
             Overlay::Shortcuts(help) => help.draw(frame),
             Overlay::Actions(menu) => menu.draw(frame),

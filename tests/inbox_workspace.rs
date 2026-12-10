@@ -17,170 +17,114 @@ use ratatui::{Terminal, backend::TestBackend};
 use time::{Duration as Span, OffsetDateTime};
 
 #[test]
-fn grouped_inbox_selects_wrapped_titles_without_selecting_headings() {
+fn arrival_days_are_collapsible_and_publication_stays_on_the_paper_row() {
+    let profile = tempfile::tempdir().unwrap();
+    let library = profile.path().join("library");
+    let mut workspace = seeded_arrival_workspace(&library);
+    let (width, height) = (78, 19);
+    wait(&mut workspace, |workspace| {
+        render(workspace, width, height).contains("Recent arrival")
+    });
+
+    let initial = render(&workspace, width, height);
+    assert!(initial.contains("Jan 13, 2025"), "{initial}");
+    assert!(initial.contains("Jan 12, 2025"), "{initial}");
+    assert!(initial.contains("1 unread"), "{initial}");
+    assert!(initial.contains("2025-01-10"), "{initial}");
+    assert!(initial.contains("Fixture Author"), "{initial}");
+    assert!(initial.contains("cs.AI"), "{initial}");
+    assert!(!initial.contains("Cross-listed arrival"), "{initial}");
+
+    press(&mut workspace, KeyCode::Home, KeyModifiers::NONE);
+    press(&mut workspace, KeyCode::Enter, KeyModifiers::NONE);
+    assert!(!render(&workspace, width, height).contains("Recent arrival"));
+
+    press(&mut workspace, KeyCode::Down, KeyModifiers::NONE);
+    press(&mut workspace, KeyCode::Enter, KeyModifiers::NONE);
+    let opened = render(&workspace, width, height);
+    assert_eq!(
+        opened.matches("Cross-listed arrival").count(),
+        1,
+        "{opened}"
+    );
+    assert!(opened.contains("Authors unavailable"), "{opened}");
+    assert!(opened.contains("Date unavailable"), "{opened}");
+
+    press(&mut workspace, KeyCode::Down, KeyModifiers::NONE);
+    press(&mut workspace, KeyCode::Left, KeyModifiers::NONE);
+    assert!(!render(&workspace, width, height).contains("Cross-listed arrival"));
+    press(&mut workspace, KeyCode::Enter, KeyModifiers::NONE);
+    assert!(render(&workspace, width, height).contains("▌ • Cross-listed arrival"));
+}
+
+#[test]
+fn subject_search_and_date_jump_find_deduplicated_cross_listings() {
+    let profile = tempfile::tempdir().unwrap();
+    let mut workspace = seeded_arrival_workspace(&profile.path().join("library"));
+    let (width, height) = (78, 27);
+    wait(&mut workspace, |workspace| {
+        render(workspace, width, height).contains("Recent arrival")
+    });
+
+    press(&mut workspace, KeyCode::Char('s'), KeyModifiers::NONE);
+    assert!(render(&workspace, width, height).contains("Filter subjects"));
+    for character in "machine learning".chars() {
+        press(&mut workspace, KeyCode::Char(character), KeyModifiers::NONE);
+    }
+    press(&mut workspace, KeyCode::Enter, KeyModifiers::NONE);
+    let filtered = render(&workspace, width, height);
+    assert!(filtered.contains("Cross-listed arrival"), "{filtered}");
+    assert!(filtered.contains("cs.LG"), "{filtered}");
+    assert!(!filtered.contains("Recent arrival"), "{filtered}");
+
+    press(&mut workspace, KeyCode::Char('s'), KeyModifiers::NONE);
+    press(&mut workspace, KeyCode::Home, KeyModifiers::NONE);
+    press(&mut workspace, KeyCode::Enter, KeyModifiers::NONE);
+    press(&mut workspace, KeyCode::Char('g'), KeyModifiers::NONE);
+    assert!(render(&workspace, width, height).contains("Jump to date"));
+    for character in "2025-01-12".chars() {
+        press(&mut workspace, KeyCode::Char(character), KeyModifiers::NONE);
+    }
+    press(&mut workspace, KeyCode::Enter, KeyModifiers::NONE);
+    let jumped = render(&workspace, width, height);
+    assert!(jumped.contains("Cross-listed arrival"), "{jumped}");
+    assert_eq!(
+        jumped.matches("Cross-listed arrival").count(),
+        1,
+        "{jumped}"
+    );
+}
+
+#[test]
+fn compact_preview_is_on_demand_and_leaves_the_paper_unread() {
     let profile = tempfile::tempdir().unwrap();
     let library = profile.path().join("library");
     let pdf = profile.path().join("pdf");
-    let now = OffsetDateTime::now_utc();
-    let date = now.replace_time(time::Time::MIDNIGHT) - Span::hours(16);
-    let groups = [
-        ("cs.AI", "Artificial Intelligence"),
-        ("astro-ph.GA", "Astrophysics of Galaxies"),
-    ];
-    let workspace_dir = library.join("workspace");
-    fs::create_dir_all(&workspace_dir).unwrap();
+    seed(&library);
+    fs::create_dir(&pdf).unwrap();
     fs::write(
-        workspace_dir.join("discover-favorites.json"),
-        r#"["cs.AI","astro-ph.GA"]"#,
+        pdf.join("2501.01234v3.pdf"),
+        include_bytes!("fixtures/graphics-pages.pdf"),
     )
     .unwrap();
 
-    InboxStore::new(&library)
-        .update(|state| {
-            for (index, (code, _)) in groups.into_iter().enumerate() {
-                state.follow(code, date - Span::days(4));
-                let request = state.refresh_request(code, date + Span::hours(1)).unwrap();
-                let papers = (0..2)
-                    .map(|paper_index| {
-                        let mut paper = sample_paper();
-                        let id = index * 2 + paper_index;
-                        paper.id = PaperId::new(format!("2501.{id:05}"), 1.try_into().unwrap());
-                        paper.categories = if index == 0 {
-                            vec!["cs.AI".into(), "astro-ph.GA".into()]
-                        } else {
-                            vec!["astro-ph.GA".into()]
-                        };
-                        paper.title = if id == 2 {
-                            "Mapping intergalactic filaments across cosmic time with faint hydrogen signatures"
-                                .into()
-                        } else {
-                            format!("Paper in {code} {paper_index}")
-                        };
-                        paper.published_at = Some(date - Span::minutes(paper_index as i64));
-                        paper
-                    })
-                    .collect();
-                state.apply(CoverageCompletion {
-                    request,
-                    result: CoverageResult::Complete(papers),
-                }, date);
-            }
-        })
-        .unwrap();
-
-    let mut workspace = Workspace::with_profile(library, pdf).unwrap();
+    let mut workspace = Workspace::with_profile(library.clone(), pdf).unwrap();
     open_inbox(&mut workspace);
     wait(&mut workspace, |workspace| {
-        render(workspace, 60, 24).contains("Mapping intergalactic")
+        render(workspace, 72, 24).contains("Galaxies")
     });
 
-    let screen = render(&workspace, 60, 24);
-    for (_, name) in groups {
-        assert_eq!(screen.matches(name).count(), 1, "{screen}");
-    }
-    assert_eq!(
-        screen.matches("Mapping intergalactic").count(),
-        1,
-        "{screen}"
-    );
-    assert!(screen.contains("Mark read"), "{screen}");
-
-    let mut terminal = Terminal::new(TestBackend::new(60, 24)).unwrap();
-    terminal.draw(|frame| workspace.draw(frame)).unwrap();
-    let buffer = terminal.backend().buffer();
-    let title = screen
-        .lines()
-        .position(|line| line.contains("Mapping intergalactic"))
-        .unwrap();
-    let lines: Vec<_> = screen.lines().collect();
-    let header = lines
-        .iter()
-        .position(|line| line.contains("What's new"))
-        .unwrap();
-    let filters = lines
-        .iter()
-        .position(|line| line.contains("All updates"))
-        .unwrap();
-    assert_eq!(filters, header + 2, "{screen}");
-    assert!(lines[filters].contains("Details"), "{screen}");
-    assert!(lines[filters].contains("Actions"), "{screen}");
-
-    let filter_row = filters as u16;
-    let key_column = (0..buffer.area.width)
-        .find(|&column| buffer[(column, filter_row)].symbol() == "f")
-        .unwrap();
-    let filter_key = &buffer[(key_column, filter_row)];
-    let filter_label = &buffer[(key_column + 3, filter_row)];
-
-    assert_eq!(filter_label.symbol(), "A");
-    assert_eq!(filter_label.fg, dactyl::theme::TEXT);
-    assert_ne!(filter_label.bg, dactyl::theme::CANVAS);
-    assert_eq!(filter_key.bg, dactyl::theme::KEYCAP);
-
-    assert_eq!(buffer[(3, header as u16)].fg, dactyl::theme::ACCENT);
-    assert_eq!(buffer[(5, header as u16)].fg, dactyl::theme::ACCENT);
-
-    let subject = lines
-        .iter()
-        .position(|line| line.contains("Astrophysics of Galaxies"))
-        .unwrap();
-    assert_eq!(buffer[(7, subject as u16)].fg, dactyl::theme::METADATA);
-    let code = lines[subject].find("astro-ph.GA").unwrap() - 1;
-    assert_eq!(
-        buffer[(code as u16, subject as u16)].bg,
-        dactyl::theme::ELEVATED
-    );
-    assert_eq!(
-        buffer[(code as u16, subject as u16)].fg,
-        dactyl::theme::ACCENT
-    );
-    assert!(!lines[subject - 1].contains('─'), "{screen}");
-    assert_eq!(title, subject + 2, "{screen}");
-    let another_paper = lines
-        .iter()
-        .position(|line| line.contains("Paper in astro-ph.GA 1"))
-        .unwrap();
-    assert!(another_paper > title + 2, "{screen}");
-    assert_ne!(buffer[(3, another_paper as u16 - 1)].symbol(), "▌");
-    let first = &buffer[(3, title as u16)];
-    let continuation = &buffer[(3, title as u16 + 1)];
-    assert_eq!(first.symbol(), "▌");
-    assert_eq!(continuation.symbol(), first.symbol());
-    assert_eq!(first.fg, dactyl::theme::ACCENT);
-    assert_eq!(continuation.fg, first.fg);
-    assert_eq!(first.bg, dactyl::theme::SELECTION);
-    assert_eq!(buffer[(5, title as u16)].fg, dactyl::theme::ATTENTION);
-    assert!(
-        buffer[(7, title as u16)]
-            .modifier
-            .contains(ratatui::style::Modifier::BOLD)
-    );
-    assert!(
-        !buffer[(7, another_paper as u16)]
-            .modifier
-            .contains(ratatui::style::Modifier::BOLD)
-    );
-
-    let compact = render(&workspace, 36, 13);
-    assert!(compact.contains("Actions"), "{compact}");
-    assert!(compact.contains("Details"), "{compact}");
-
-    press(&mut workspace, KeyCode::Down, KeyModifiers::NONE);
-    let moved = render(&workspace, 60, 24);
-    assert!(
-        moved
-            .lines()
-            .any(|line| line.contains("▌") && line.contains("Paper in astro-ph.GA 1")),
-        "{moved}"
-    );
-    press(&mut workspace, KeyCode::Down, KeyModifiers::NONE);
-    let moved = render(&workspace, 60, 24);
-    assert!(
-        moved
-            .lines()
-            .any(|line| line.contains("▌") && line.contains("Paper in cs.AI 0")),
-        "{moved}"
-    );
+    assert!(!render(&workspace, 72, 24).contains("PDF page 1"));
+    press(&mut workspace, KeyCode::Char('p'), KeyModifiers::NONE);
+    wait(&mut workspace, |workspace| {
+        render(workspace, 72, 24).contains("PDF page 1")
+    });
+    press(&mut workspace, KeyCode::Esc, KeyModifiers::NONE);
+    assert!(render(&workspace, 72, 24).contains("▌ • Galaxies"));
+    assert!(!InboxStore::new(&library).load().unwrap().events()["2501.01234"].is_read());
+    wait(&mut workspace, |workspace| {
+        render(workspace, 150, 40).contains("PDF page 1")
+    });
 }
 
 #[test]
@@ -226,24 +170,7 @@ fn inbox_reveals_five_papers_then_loads_the_next_ten_in_place() {
 fn inbox_expands_the_focused_show_more_row_with_enter() {
     let profile = tempfile::tempdir().unwrap();
     let library = profile.path().join("library");
-    let publication_day = seed_long_inbox(&library);
-    let mut older_paper = sample_paper();
-    older_paper.id = PaperId::new("2501.50000", 1.try_into().unwrap());
-    older_paper.title = "Previous day fixture".into();
-    older_paper.published_at = Some(publication_day - Span::days(1));
-    let checked_at = OffsetDateTime::now_utc() + Span::seconds(1);
-    InboxStore::new(&library)
-        .update(|state| {
-            let request = state.refresh_request("astro-ph.GA", checked_at).unwrap();
-            state.apply(
-                CoverageCompletion {
-                    request,
-                    result: CoverageResult::Complete(vec![older_paper]),
-                },
-                checked_at,
-            )
-        })
-        .unwrap();
+    seed_long_inbox(&library);
 
     let mut workspace = Workspace::with_profile(library, profile.path().join("pdf")).unwrap();
     open_inbox(&mut workspace);
@@ -271,22 +198,13 @@ fn inbox_expands_the_focused_show_more_row_with_enter() {
     );
 
     press(&mut workspace, KeyCode::Down, KeyModifiers::NONE);
-    let next_group = render(&workspace, width, height);
+    let end = render(&workspace, width, height);
     assert!(
-        next_group
-            .lines()
-            .any(|line| line.contains('▌') && line.contains("Previous day fixture")),
-        "{next_group}"
+        end.lines()
+            .any(|line| line.contains('▌') && line.contains("Show 10 more")),
+        "{end}"
     );
 
-    press(&mut workspace, KeyCode::Up, KeyModifiers::NONE);
-    let action_again = render(&workspace, width, height);
-    assert!(
-        action_again
-            .lines()
-            .any(|line| line.contains('▌') && line.contains("Show 10 more")),
-        "{action_again}"
-    );
     press(&mut workspace, KeyCode::Up, KeyModifiers::NONE);
     let previous = render(&workspace, width, height);
     assert!(previous.contains("▌ • Inbox fixture 05"), "{previous}");
@@ -520,14 +438,14 @@ fn inbox_keeps_a_selected_paper_through_refresh_and_toggles_read_independently()
 
     let short = render(&workspace, 36, 7);
     assert!(short.contains("Galaxies"), "{short}");
-    click_label(&mut workspace, 160, 44, "Nearby transient");
-    assert!(render(&workspace, 160, 44).contains("▌ • Nearby transient"));
+    click_label(&mut workspace, 78, 24, "Nearby transient");
+    assert!(render(&workspace, 78, 24).contains("▌ • Nearby transient"));
     assert_no_pdf_requests(&mut workspace, &pdf_requests);
     assert!(!pdf.exists());
 }
 
 #[test]
-fn only_a_ready_pdf_marks_read_and_unread_filter_removes_it_after_back() {
+fn opening_leaves_the_paper_unread_until_an_explicit_mark() {
     let profile = tempfile::tempdir().unwrap();
     let library = profile.path().join("library");
     let pdf = profile.path().join("pdf");
@@ -559,15 +477,14 @@ fn only_a_ready_pdf_marks_read_and_unread_filter_removes_it_after_back() {
     wait(&mut workspace, |workspace| {
         workspace.active_document().is_some()
     });
-    wait(&mut workspace, |_| {
-        store.load().unwrap().events()["2501.01234"].is_read()
-    });
+    assert!(!store.load().unwrap().events()["2501.01234"].is_read());
 
-    assert!(workspace.active_document().is_some());
     press(&mut workspace, KeyCode::Esc, KeyModifiers::NONE);
+    press(&mut workspace, KeyCode::Char('m'), KeyModifiers::NONE);
     wait(&mut workspace, |workspace| {
         render(workspace, 80, 24).contains("Marked read")
     });
+    assert!(store.load().unwrap().events()["2501.01234"].is_read());
     let filtered = render(&workspace, 80, 24);
     assert!(filtered.contains("Marked read"), "{filtered}");
     assert!(!filtered.contains("Galaxies"), "{filtered}");
@@ -577,7 +494,7 @@ fn only_a_ready_pdf_marks_read_and_unread_filter_removes_it_after_back() {
 }
 
 #[test]
-fn opening_an_observed_announcement_keeps_it_read_when_search_confirms_it() {
+fn opening_an_observed_announcement_leaves_it_unread_when_search_confirms_it() {
     let profile = tempfile::tempdir().unwrap();
     let library = profile.path().join("library");
     let pdf = profile.path().join("pdf");
@@ -611,10 +528,10 @@ fn opening_an_observed_announcement_keeps_it_read_when_search_confirms_it() {
     wait(&mut workspace, |workspace| {
         workspace.active_document().is_some()
     });
-    wait(&mut workspace, |_| {
-        store.load().unwrap().events()["2501.01234"].read_state
-            == dactyl::workspace::inbox::ReadState::Read
-    });
+    assert!(!matches!(
+        store.load().unwrap().events()["2501.01234"].read_state,
+        dactyl::workspace::inbox::ReadState::Read
+    ));
 
     press(&mut workspace, KeyCode::Esc, KeyModifiers::NONE);
     press(&mut workspace, KeyCode::Char('r'), KeyModifiers::NONE);
@@ -627,7 +544,7 @@ fn opening_an_observed_announcement_keeps_it_read_when_search_confirms_it() {
     wait(&mut workspace, |_| {
         store.load().unwrap().checkpoint("astro-ph.GA").is_some()
     });
-    assert!(store.load().unwrap().events()["2501.01234"].is_read());
+    assert!(!store.load().unwrap().events()["2501.01234"].is_read());
 }
 
 #[test]
@@ -1452,6 +1369,83 @@ fn sample_paper() -> Paper {
         .remove(0);
     paper.pdf_url = "offline fixture".into();
     paper
+}
+
+fn seeded_arrival_workspace(library: &Path) -> Workspace {
+    use time::format_description::well_known::Rfc3339;
+
+    let at = |iso| OffsetDateTime::parse(iso, &Rfc3339).unwrap();
+
+    let subjects = ["cs.AI", "cs.LG", "cs.PL", "cs.CL", "cs.CV", "astro-ph.GA"];
+    fs::create_dir_all(library.join("workspace")).unwrap();
+    fs::write(
+        library.join("workspace/discover-favorites.json"),
+        serde_json::to_vec(&subjects).unwrap(),
+    )
+    .unwrap();
+
+    let mut recent = sample_paper();
+    recent.title = "Recent arrival".into();
+    recent.authors = vec!["Fixture Author".into()];
+    recent.categories = vec!["cs.AI".into()];
+    recent.published_at = Some(at("2025-01-10T14:00:00Z"));
+
+    let mut cross_listed = sample_paper();
+    cross_listed.id = PaperId::new("2501.99999", 1.try_into().unwrap());
+    cross_listed.title = "Cross-listed arrival".into();
+    cross_listed.authors.clear();
+    cross_listed.published_at = None;
+    cross_listed.categories = vec!["cs.AI".into(), "cs.LG".into()];
+
+    InboxStore::new(library)
+        .update(|state| {
+            for subject in subjects {
+                state.follow(subject, at("2025-01-01T00:00:00Z"));
+            }
+
+            let older = at("2025-01-12T23:00:00Z");
+            let newer = at("2025-01-13T08:00:00Z");
+            for (subject, observed_at, papers) in [
+                ("cs.AI", older, vec![cross_listed.clone()]),
+                ("cs.AI", newer, vec![recent]),
+                ("cs.LG", newer, vec![cross_listed]),
+            ] {
+                let request = state.refresh_request(subject, observed_at).unwrap();
+                state.apply(
+                    CoverageCompletion {
+                        request,
+                        result: CoverageResult::Complete(papers),
+                    },
+                    observed_at,
+                );
+            }
+
+            for index in 1..=12 {
+                let observed_at = older - Span::days(index);
+                let mut paper = sample_paper();
+                paper.id = PaperId::new(format!("2501.{index:05}"), 1.try_into().unwrap());
+                paper.title = format!("Backlog arrival {index}");
+                paper.categories = vec!["astro-ph.GA".into()];
+
+                let request = state.refresh_request("astro-ph.GA", newer).unwrap();
+                state.apply(
+                    CoverageCompletion {
+                        request,
+                        result: CoverageResult::Announcements(vec![paper]),
+                    },
+                    observed_at,
+                );
+            }
+
+            let id = dactyl::workspace::inbox::EventId::NewPaper("2501.99999".into());
+            state.set_read(&id, false);
+        })
+        .unwrap();
+
+    let pdf = library.parent().unwrap().join("pdf");
+    let mut workspace = Workspace::with_profile(library.to_owned(), pdf).unwrap();
+    open_inbox(&mut workspace);
+    workspace
 }
 
 fn seed_long_inbox(library: &Path) -> OffsetDateTime {

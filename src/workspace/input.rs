@@ -36,6 +36,7 @@ impl Workspace {
 
         // Bracket pastes on Discover lists too, so clipboard text cannot trigger picker shortcuts.
         self.actions.is_some()
+            || self.inbox_overlay_open()
             || self.accepts_provider_paste()
             || self.discovery_has_focus()
             || self.library_field_has_focus()
@@ -63,6 +64,10 @@ impl Workspace {
         }
         if self.project_ui.has_dialog() {
             return self.project_ui.paste(&text);
+        }
+
+        if self.inbox_overlay_open() {
+            return self.handle_inbox_overlay(Event::Paste(text));
         }
 
         if self.accepts_provider_paste() {
@@ -155,6 +160,9 @@ impl Workspace {
             if help.handle(Event::Key(key), self.screen.get()) {
                 self.shortcuts = None;
             }
+            return ControlFlow::Continue(());
+        }
+        if self.handle_inbox_overlay(Event::Key(key)) {
             return ControlFlow::Continue(());
         }
         match self.prefix.handle(key) {
@@ -479,6 +487,9 @@ impl Workspace {
             if help.handle(Event::Mouse(mouse), screen) {
                 self.shortcuts = None;
             }
+            return true;
+        }
+        if self.handle_inbox_overlay(Event::Mouse(mouse)) {
             return true;
         }
         let filter_focused = self.library_field_has_focus();

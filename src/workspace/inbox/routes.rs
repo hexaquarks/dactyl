@@ -1,5 +1,5 @@
-use crossterm::event::{KeyCode, MouseEvent};
-use ratatui::layout::Rect;
+use crossterm::event::{Event, KeyCode, MouseEvent};
+use ratatui::{Frame, layout::Rect};
 
 use crate::{
     arxiv::{CoverageCompletion, CoverageRequest},
@@ -8,12 +8,7 @@ use crate::{
     workspace::{Focus, Workspace, navigation::ReaderOrigin, sidebar::Destination},
 };
 
-use super::{EventId, ReadState, view::Command};
-
-pub(in crate::workspace) struct InboxOpen {
-    event: EventId,
-    marked: bool,
-}
+use super::{picker, preview, view::Command};
 
 impl Workspace {
     pub(in crate::workspace) fn inbox_screen(&self) -> bool {
@@ -67,15 +62,28 @@ impl Workspace {
 
     fn handle_inbox_command(&mut self, command: Command) {
         match command {
+            Command::ToggleDay(date) => self.inbox.view.toggle_day(date, &self.inbox.state),
+            Command::Subject => {
+                let subjects = self.discovery.favorite_subjects();
+                let active = self.inbox.view.subject();
+                self.inbox.view.picker = Some(picker::Picker::subjects(subjects, active));
+            }
+            Command::Jump => {
+                let picker = picker::Picker::dates(self.inbox.view.dates());
+                self.inbox.view.picker = Some(picker);
+            }
+            Command::Preview => {
+                if let Some(paper) = self.selected_inbox_paper().cloned() {
+                    self.inbox.view.preview_dialog = Some(preview::Dialog::new(paper));
+                }
+            }
             Command::Filter => self.inbox.view.toggle_filter(&self.inbox.state),
             Command::ShowMore(index) => self.inbox.view.show_more(index, &self.inbox.state),
             Command::Refresh => self.inbox.refresh(true),
             Command::Browse => self.browse_inbox_subjects(),
             Command::Open => {
-                if let Some(id) = self.inbox.view.selected().cloned()
-                    && let Some(event) = self.inbox.state.event(&id)
-                {
-                    self.open_inbox_paper(id, event.paper.clone());
+                if let Some(paper) = self.selected_inbox_paper().cloned() {
+                    self.open_inbox_paper(paper);
                 }
             }
             Command::ToggleRead => {
@@ -91,44 +99,58 @@ impl Workspace {
         }
     }
 
-    pub(in crate::workspace) fn open_inbox_paper(&mut self, id: EventId, paper: Paper) {
+    pub(in crate::workspace) fn inbox_overlay_open(&self) -> bool {
+        self.inbox.view.picker.is_some() || self.inbox.view.preview_dialog.is_some()
+    }
+
+    pub(in crate::workspace) fn draw_inbox_overlay(&self, frame: &mut Frame) {
+        if let Some(picker) = &self.inbox.view.picker {
+            picker.draw(frame);
+        } else if let Some(dialog) = &self.inbox.view.preview_dialog {
+            let panel = preview::Panel {
+                preview: &self.discovery.preview,
+                loading: &self.pdf_loading,
+            };
+            dialog.draw(frame, panel);
+        }
+    }
+
+    pub(in crate::workspace) fn handle_inbox_overlay(&mut self, event: Event) -> bool {
+        if let Some(dialog) = &mut self.inbox.view.preview_dialog {
+            if dialog.dismiss(event) {
+                self.inbox.view.preview_dialog = None;
+            }
+            return true;
+        }
+
+        let Some(picker) = &mut self.inbox.view.picker else {
+            return false;
+        };
+
+        match picker.handle(event) {
+            picker::Result::Keep => return true,
+            picker::Result::Close => {}
+            picker::Result::Choose(picker::Choice::Subject(subject)) => {
+                self.inbox.view.filter_subject(subject, &self.inbox.state);
+            }
+            picker::Result::Choose(picker::Choice::Date(date)) => {
+                self.inbox.view.jump_to(date, &self.inbox.state);
+            }
+        }
+
+        self.inbox.view.picker = None;
+        true
+    }
+
+    fn open_inbox_paper(&mut self, paper: Paper) {
         if !self.prepare_paper_change() {
             return;
         }
 
-        self.inbox.view.pin(id.clone(), &self.inbox.state);
-        let origin = ReaderOrigin::Inbox(InboxOpen {
-            event: id,
-            marked: false,
-        });
-        self.start_reader(paper, origin);
-    }
-
-    pub(in crate::workspace) fn inbox_reader_ready(&mut self) {
-        let Some(open) = self
-            .reader_origin
-            .as_mut()
-            .and_then(ReaderOrigin::inbox_open_mut)
-        else {
-            return;
-        };
-        if open.marked {
-            return;
-        }
-
-        if self
-            .inbox
-            .state
-            .event(&open.event)
-            .is_some_and(|event| event.read_state != ReadState::Read)
-        {
-            self.inbox.mark(open.event.clone(), true);
-        }
-        open.marked = true;
+        self.start_reader(paper, ReaderOrigin::Inbox);
     }
 
     pub(in crate::workspace) fn restore_inbox_origin(&mut self) {
-        self.inbox.view.unpin(&self.inbox.state);
         self.destination = Destination::Inbox;
         self.focus_pane(Focus::Content);
     }

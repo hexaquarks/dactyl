@@ -3,9 +3,7 @@ use crate::paper::{Paper, PaperId};
 use crate::projects::ProjectId;
 
 use super::{
-    Focus, Workspace, discovery,
-    inbox::routes::InboxOpen,
-    library,
+    Focus, Workspace, discovery, library,
     notebook::Document as NotebookDocument,
     notes::Notes,
     pdf_loads::LoadMode,
@@ -16,7 +14,7 @@ use super::{
 pub(super) enum ReaderOrigin {
     Saved(library::Origin),
     ReadingQueue(PaperId),
-    Inbox(InboxOpen),
+    Inbox,
     Browse(Box<BrowseOrigin>),
     ProjectPapers(ProjectId),
     ProjectQuestions(ProjectId),
@@ -55,7 +53,7 @@ pub(super) struct BrowseOrigin {
 
 enum ReopenedReader {
     ReadingQueue(PaperId),
-    Inbox(InboxOpen),
+    Inbox,
     ProjectPapers(ProjectId),
     ProjectQuestions(ProjectId),
     ProjectNotebook(Box<NotebookSourceOrigin>),
@@ -78,17 +76,6 @@ struct PaneOrigin {
 }
 
 impl ReaderOrigin {
-    pub(super) fn inbox_open_mut(&mut self) -> Option<&mut InboxOpen> {
-        match self {
-            Self::Inbox(open) => Some(open),
-            Self::Browse(origin) => match &mut origin.reopened_reader {
-                Some(ReopenedReader::Inbox(open)) => Some(open),
-                _ => None,
-            },
-            _ => None,
-        }
-    }
-
     pub(super) fn notebook_source(&self) -> Option<&NotebookSourceOrigin> {
         match self {
             Self::ProjectNotebook(origin) => Some(origin),
@@ -323,9 +310,9 @@ impl Workspace {
                     visit.behind = origin.visit.behind;
                     (origin.behind, origin.reopened_reader)
                 }
-                Some(ReaderOrigin::Inbox(origin)) if visit.entry == BrowseEntry::Shortcut => {
+                Some(ReaderOrigin::Inbox) if visit.entry == BrowseEntry::Shortcut => {
                     visit.behind.destination = Destination::Inbox;
-                    (None, Some(ReopenedReader::Inbox(origin)))
+                    (None, Some(ReopenedReader::Inbox))
                 }
                 Some(ReaderOrigin::ReadingQueue(id)) if visit.entry == BrowseEntry::Shortcut => {
                     visit.behind.destination = Destination::ReadingQueue;
@@ -423,7 +410,7 @@ impl Workspace {
             Some(ReaderOrigin::Browse(mut origin)) => {
                 self.reader_origin = origin.reopened_reader.take().map(|reader| match reader {
                     ReopenedReader::ReadingQueue(id) => ReaderOrigin::ReadingQueue(id),
-                    ReopenedReader::Inbox(origin) => ReaderOrigin::Inbox(origin),
+                    ReopenedReader::Inbox => ReaderOrigin::Inbox,
                     ReopenedReader::ProjectPapers(id) => ReaderOrigin::ProjectPapers(id),
                     ReopenedReader::ProjectQuestions(id) => ReaderOrigin::ProjectQuestions(id),
                     ReopenedReader::ProjectNotebook(origin) => {
@@ -432,7 +419,7 @@ impl Workspace {
                 });
                 self.restore_browse(*origin);
             }
-            Some(ReaderOrigin::Inbox(_)) => self.restore_inbox_origin(),
+            Some(ReaderOrigin::Inbox) => self.restore_inbox_origin(),
             Some(ReaderOrigin::ProjectQuestions(id)) => self.show_question_project(id),
             Some(ReaderOrigin::ProjectNotebook(origin)) => self.restore_notebook_source(*origin),
             Some(ReaderOrigin::ProjectPapers(id)) => {

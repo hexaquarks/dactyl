@@ -1,4 +1,6 @@
 mod feed;
+mod picker;
+mod preview;
 pub(super) mod routes;
 pub(super) mod session;
 pub mod store;

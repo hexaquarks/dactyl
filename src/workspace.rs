@@ -364,8 +364,9 @@ impl Workspace {
         }
         self.poll_selected_pdf_availability(now);
 
+        let preview_visible = self.browse.is_some() || self.inbox_screen();
         let preview = self.discovery.preview.get_mut();
-        if self.browse.is_none() {
+        if !preview_visible {
             preview.hide();
         }
         let preview_changed = preview.poll(now);
@@ -528,11 +529,7 @@ impl Workspace {
                     ready_at,
                 ));
             }
-            let opened = reader.opened_at.is_some();
             self.attach_notes();
-            if opened {
-                self.inbox_reader_ready();
-            }
             return true;
         }
 
