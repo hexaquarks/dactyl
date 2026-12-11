@@ -104,12 +104,16 @@ fn three_rows_allow_switching_browse_sides_and_returning_with_the_tree() {
 
     press(&mut workspace, KeyCode::Down);
     press(&mut workspace, KeyCode::Enter);
+    let loading = render(&workspace, COMPACT_COLUMNS, SHORT_ROWS);
+    assert!(loading.contains("Loading papers"), "{loading}");
+
+    press(&mut workspace, KeyCode::Tab);
     let categories = render(&workspace, COMPACT_COLUMNS, SHORT_ROWS);
     assert!(categories.contains("Subjects"), "{categories}");
 
     press(&mut workspace, KeyCode::Tab);
     let papers = render(&workspace, COMPACT_COLUMNS, SHORT_ROWS);
-    assert!(papers.contains("Choose a subject"), "{papers}");
+    assert!(papers.contains("Loading papers"), "{papers}");
 
     press(&mut workspace, KeyCode::Esc);
     assert_eq!(render(&workspace, COMPACT_COLUMNS, SHORT_ROWS), papers);
@@ -145,7 +149,6 @@ fn resizing_browse_keeps_its_active_side() {
     press(&mut workspace, KeyCode::Down);
     press(&mut workspace, KeyCode::Down);
     press(&mut workspace, KeyCode::Enter);
-    press(&mut workspace, KeyCode::Tab);
 
     let wide = render(&workspace, WIDE_COLUMNS, WIDE_ROWS);
     assert!(
@@ -154,7 +157,7 @@ fn resizing_browse_keeps_its_active_side() {
     );
 
     let compact = render(&workspace, COMPACT_COLUMNS, ROWS);
-    assert!(compact.contains("Choose a subject"), "{compact}");
+    assert!(compact.contains("Loading papers"), "{compact}");
     assert!(!compact.contains("Computer Science"), "{compact}");
 
     press(&mut workspace, KeyCode::BackTab);

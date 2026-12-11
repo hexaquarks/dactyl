@@ -31,6 +31,9 @@ use self::{
     tree::{CategoryList, SubjectTree},
 };
 
+// Artificial Intelligence is the first subject in the bundled taxonomy.
+const DEFAULT_BROWSE_SUBJECT: &str = "cs.AI";
+
 #[derive(Default)]
 pub(super) struct Discovery {
     scope: Option<&'static str>,
@@ -38,6 +41,7 @@ pub(super) struct Discovery {
     tree: SubjectTree,
     pane: Pane,
     subject: Option<usize>,
+    manually_chosen_unfollowed_subject: bool,
     text: String,
     input: Option<Input>,
     feed: Feed,
@@ -64,6 +68,7 @@ pub(super) struct Origin {
     tree: tree::Origin,
     pane: Pane,
     subject: Option<usize>,
+    manually_chosen_unfollowed_subject: bool,
     text: String,
     input: Option<Input>,
     feed: Feed,
@@ -127,6 +132,7 @@ impl Discovery {
             tree: self.tree.origin(),
             pane: self.pane,
             subject: self.subject,
+            manually_chosen_unfollowed_subject: self.manually_chosen_unfollowed_subject,
             text: self.text.clone(),
             input: self.input.clone(),
             feed: self.feed,
@@ -152,6 +158,7 @@ impl Discovery {
         self.tree.restore(origin.tree);
         self.pane = origin.pane;
         self.subject = origin.subject;
+        self.manually_chosen_unfollowed_subject = origin.manually_chosen_unfollowed_subject;
         self.text = origin.text;
         self.input = origin.input;
         self.feed = origin.feed;
@@ -218,13 +225,37 @@ impl Discovery {
 
     pub(super) fn open_scope(&mut self, scope: Option<&'static str>) {
         self.select_scope(scope);
-        let Some(code) = scope else {
+        if let Some(code) = scope {
+            self.open_recent_subject(code);
+        }
+    }
+
+    pub(super) fn open_general(&mut self, use_default_subject: bool) {
+        self.select_scope(None);
+
+        // Keep explicit searches, drafts, and other subjects the user chose to browse.
+        if self.input.is_some()
+            || !self.text.is_empty()
+            || !self.tree.filter.is_empty()
+            || self.feed != Feed::default()
+            || self.publication_window != PublicationWindow::default()
+            || (self.subject.is_some() && self.manually_chosen_unfollowed_subject)
+        {
             return;
-        };
+        }
 
-        self.pane = Pane::Papers;
-        self.input = None;
+        let subject = self
+            .tree
+            .preferred_favorite()
+            .or(use_default_subject.then_some(DEFAULT_BROWSE_SUBJECT));
+        if let Some(code) = subject
+            && self.subject_code() != Some(code)
+        {
+            self.open_recent_subject(code);
+        }
+    }
 
+    fn open_recent_subject(&mut self, code: &'static str) {
         let Some(index) = Taxonomy::bundled()
             .nodes()
             .iter()
@@ -233,23 +264,17 @@ impl Discovery {
             return;
         };
 
+        self.input = None;
         self.tree.filter.clear();
         self.tree.show_list(CategoryList::All);
         self.tree.reveal_subject(index);
         self.hits.get_mut().categories.scroll.reveal_selection();
 
-        let is_recent_subject = self.subject_code() == Some(code)
-            && self.text.is_empty()
-            && self.feed == Feed::default()
-            && self.publication_window == PublicationWindow::default();
-        if is_recent_subject {
-            return;
-        }
-
         self.text.clear();
         self.feed = Feed::default();
         self.publication_window = PublicationWindow::default();
         self.choose_subject(index);
+        self.manually_chosen_unfollowed_subject = false;
     }
 
     fn select_scope(&mut self, scope: Option<&'static str>) {
@@ -586,6 +611,8 @@ impl Discovery {
     }
 
     fn choose_subject(&mut self, index: usize) {
+        self.tree.remember_browsed_subject(index);
+        self.manually_chosen_unfollowed_subject = !self.tree.is_favorite(index);
         self.subject = Some(index);
         self.pane = Pane::Papers;
         self.queue_query(false);

@@ -361,8 +361,7 @@ impl Workspace {
             && self.browse.is_none()
             && self.destination == Destination::Saved;
         if browse_started {
-            self.apply_sidebar_action(sidebar::Action::Navigate(Destination::Browse));
-            self.discovery.focus_papers();
+            self.start_in_browse();
         }
         self.poll_selected_pdf_availability(now);
 

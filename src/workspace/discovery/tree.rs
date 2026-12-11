@@ -26,6 +26,7 @@ pub(super) struct SubjectTree {
     taxonomy: &'static Taxonomy,
     expanded: HashSet<usize>,
     favorites: Favorites,
+    last_browsed_favorite: Option<usize>,
     all_cursor: Option<usize>,
     pub(super) list: CategoryList,
     pub(super) filter: String,
@@ -46,6 +47,7 @@ impl Default for SubjectTree {
             taxonomy: Taxonomy::bundled(),
             expanded: HashSet::new(),
             favorites: Favorites::default(),
+            last_browsed_favorite: None,
             all_cursor: None,
             list: CategoryList::All,
             filter: String::new(),
@@ -133,6 +135,18 @@ impl SubjectTree {
         node.kind == Kind::Subject && self.favorites.contains(node.code)
     }
 
+    pub(super) fn remember_browsed_subject(&mut self, index: usize) {
+        if self.is_favorite(index) {
+            self.last_browsed_favorite = Some(index);
+        }
+    }
+
+    pub(super) fn preferred_favorite(&self) -> Option<&'static str> {
+        self.last_browsed_favorite
+            .map(|index| self.node(index).code)
+            .or_else(|| self.favorite_codes().next())
+    }
+
     pub(super) fn favorites_error(&self) -> Option<&'static str> {
         self.favorites.error
     }
@@ -181,17 +195,26 @@ impl SubjectTree {
     }
 
     fn update_favorites(&mut self, update: impl FnOnce(&mut Favorites)) {
-        if self.list != CategoryList::Favorites {
-            update(&mut self.favorites);
-            return;
+        let previous_position = self
+            .cursor
+            .filter(|_| self.list == CategoryList::Favorites)
+            .and_then(|cursor| {
+                self.visible(&self.filter)
+                    .iter()
+                    .position(|&index| index == cursor)
+            });
+        update(&mut self.favorites);
+
+        if self
+            .last_browsed_favorite
+            .is_some_and(|index| !self.is_favorite(index))
+        {
+            self.last_browsed_favorite = None;
         }
 
-        let previous_position = self.cursor.and_then(|cursor| {
-            self.visible(&self.filter)
-                .iter()
-                .position(|&index| index == cursor)
-        });
-        update(&mut self.favorites);
+        if self.list != CategoryList::Favorites {
+            return;
+        }
 
         let visible = self.visible(&self.filter);
         if self.cursor.is_none_or(|cursor| !visible.contains(&cursor)) {
