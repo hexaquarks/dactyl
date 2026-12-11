@@ -44,8 +44,9 @@ const BINDINGS: &[(&str, &str, &str)] = &[
     ("Library", "←/→ or h/l", "Collapse or expand Following"),
     ("Library", "Enter", "Open selection or toggle Following"),
     ("Saved papers", "/", "Search title, authors or paper ID"),
-    ("Saved papers", "f", "Choose a saved subject"),
-    ("Saved papers", "x", "Clear search and subject"),
+    ("Saved papers", "f", "Choose saved subjects"),
+    ("Saved papers", "x", "Clear search and subjects"),
+    ("Filter saved papers", "Space", "Toggle the focused subject"),
     (
         "Saved papers",
         "Enter / Esc",

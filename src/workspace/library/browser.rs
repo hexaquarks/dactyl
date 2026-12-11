@@ -78,8 +78,34 @@ struct SearchRow {
 
 #[derive(Clone, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub(super) struct Filters {
-    pub(super) subject: Option<String>,
+    // Keep the existing bookmark field for the first checked subject.
+    subject: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    additional_subjects: BTreeSet<String>,
     pub(super) query: String,
+}
+
+impl Filters {
+    pub(super) fn subjects(&self) -> impl Iterator<Item = &str> {
+        self.subject
+            .iter()
+            .chain(&self.additional_subjects)
+            .map(String::as_str)
+    }
+
+    pub(super) fn subject_count(&self) -> usize {
+        usize::from(self.subject.is_some()) + self.additional_subjects.len()
+    }
+
+    pub(super) fn set_subjects(&mut self, mut subjects: BTreeSet<String>) {
+        self.subject = subjects.pop_first();
+        self.additional_subjects = subjects;
+    }
+
+    fn matches_subject(&self, paper: &Paper) -> bool {
+        self.subject_count() == 0
+            || categories(paper).any(|code| self.subjects().any(|subject| subject == code))
+    }
 }
 
 #[derive(Clone, Default)]
@@ -229,11 +255,7 @@ impl Browser {
 
         for row in &self.rows {
             let paper = &saved.entries()[row.index].paper;
-            let matches_subject = self
-                .filters
-                .subject
-                .as_deref()
-                .is_none_or(|subject| categories(paper).any(|tag| tag == subject));
+            let matches_subject = self.filters.matches_subject(paper);
             let matches_query = terms
                 .iter()
                 .all(|term| row.fields.iter().any(|field| field.contains(term)));

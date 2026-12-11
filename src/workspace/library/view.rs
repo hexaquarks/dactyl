@@ -11,7 +11,7 @@ use ratatui::{
 
 use crate::{library::UNCATEGORIZED, taxonomy::Taxonomy, theme};
 
-use super::{Dashboard, Field, Filters, TITLE, browser::CardPresentation};
+use super::{Dashboard, Field, Filters, TITLE, browser::CardPresentation, filter::ALL};
 use crate::workspace::{
     sidebar::Destination,
     text::{truncate, wrapped_excerpt},
@@ -99,10 +99,15 @@ impl Dashboard {
             .position(|&(key, _, _)| key == KeyCode::Char('f'))
         {
             let available = usize::from(area.width).saturating_sub(control_line(&keys).width());
-            let subject = self.browser.filters().subject.as_deref().map_or_else(
-                || "All subjects".into(),
-                |code| Taxonomy::bundled().subject_label(code),
-            );
+            let filters = self.browser.filters();
+            let subject = match filters.subject_count() {
+                0 => ALL.into(),
+                1 => filters.subjects().next().map_or_else(
+                    || ALL.into(),
+                    |code| Taxonomy::bundled().subject_label(code),
+                ),
+                count => format!("{count} subjects").into(),
+            };
 
             fitted_subject = truncate(&subject, available);
             keys[index].2 = &fitted_subject;
@@ -127,9 +132,9 @@ impl Dashboard {
             let can_wrap = self.heading_can_wrap(area);
             let search_needs_room =
                 can_wrap && area.height <= 4 && matches!(self.field, Some(Field::Search(_)));
-            let compact_dashboard = self.field.is_none() && !can_wrap;
+            let compact_heading = !matches!(self.field, Some(Field::Search(_))) && !can_wrap;
 
-            if search_needs_room || compact_dashboard {
+            if search_needs_room || compact_heading {
                 self.draw_controls(frame, row(controls_area), &keys);
                 title_row.width = 0;
             } else if can_wrap {
@@ -172,11 +177,10 @@ impl Dashboard {
 
     fn heading_controls(&self, width: u16) -> Vec<(KeyCode, &'static str, &str)> {
         match self.field {
-            Some(Field::Search(_)) => vec![
+            Some(Field::Search(_) | Field::Subject(_)) => vec![
                 (KeyCode::Enter, "Enter", "Apply"),
                 (KeyCode::Esc, "Esc", "Cancel"),
             ],
-            Some(Field::Subject(_)) => vec![(KeyCode::Esc, "Esc", "Cancel")],
             None if self.can_filter() => {
                 let search = (KeyCode::Char('/'), "/", "Search");
                 let subject = (KeyCode::Char('f'), "f", "");
@@ -382,7 +386,8 @@ impl Dashboard {
             }
 
             if key == KeyCode::Char('f')
-                && let Some(code) = self.browser.filters().subject.as_deref()
+                && self.browser.filters().subject_count() == 1
+                && let Some(code) = self.browser.filters().subjects().next()
                 && subject_label_is_code(&Taxonomy::bundled().subject_label(code), code)
                 && let Some(action) = line.spans.last_mut()
             {
