@@ -929,6 +929,58 @@ fn failed_editor_settings_save_leaves_the_active_mode_and_allows_retry() {
 }
 
 #[test]
+fn status_bar_opens_keybindings_directly_in_wide_and_compact_terminals() {
+    for (width, label) in [
+        (COLUMNS, "Keybindings"),
+        (COMPACT_COLUMNS, "Help"),
+        (55, "Ctrl-x ?"),
+        (34, "Ctrl-x ?"),
+    ] {
+        let mut workspace = Workspace::default();
+        let before = draw(&workspace, width, ROWS);
+        let initial = text(&before);
+        let status = initial.lines().last().unwrap();
+        assert!(status.contains("Ctrl-x s"), "{status}");
+        assert!(status.contains(label), "{status}");
+        if width == 55 {
+            assert!(status.contains("Hide tree"), "{status}");
+        }
+        click_label(&mut workspace, &before, label);
+
+        press(&mut workspace, KeyCode::Char('/'));
+        for letter in "resize".chars() {
+            press(&mut workspace, KeyCode::Char(letter));
+        }
+        let help = text(&draw(&workspace, width, ROWS));
+        assert!(help.contains("Keybindings"), "{help}");
+        assert!(
+            help.contains("Ctrl-x H/J/K/L") && help.contains("Resize pan"),
+            "{help}"
+        );
+        assert!(!help.contains("Input mode"), "{help}");
+
+        press(&mut workspace, KeyCode::Esc);
+        press(&mut workspace, KeyCode::Esc);
+        assert_eq!(draw(&workspace, width, ROWS), before);
+    }
+}
+
+#[test]
+fn narrow_status_bar_keeps_both_settings_and_keybindings_clickable() {
+    let mut workspace = Workspace::default();
+    let before = draw(&workspace, 28, ROWS);
+
+    click_label(&mut workspace, &before, "Ctrl-x ?");
+    let help = text(&draw(&workspace, 28, ROWS));
+    assert!(help.contains("Keybindings"), "{help}");
+    press(&mut workspace, KeyCode::Esc);
+
+    click_label(&mut workspace, &before, "Ctrl-x s");
+    let settings = text(&draw(&workspace, 28, ROWS));
+    assert!(settings.contains("Input mode"), "{settings}");
+}
+
+#[test]
 fn keybindings_show_chat_level_and_transcript_controls() {
     let mut workspace = Workspace::default();
     draw(&workspace, COLUMNS, ROWS);

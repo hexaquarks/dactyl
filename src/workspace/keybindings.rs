@@ -21,6 +21,7 @@ pub(super) const EDITOR_PREVIEW_HINT: &str = "Ctrl+L";
 pub(super) const EDITOR_RECOVERY_KEY: char = 'z';
 pub(super) const EDITOR_RECOVERY_HINT: &str = "Ctrl+Z";
 pub(super) const SETTINGS_KEY: char = 's';
+pub(super) const KEYBINDINGS_KEY: char = '?';
 pub(super) const OPEN_NOTEBOOK_KEY: char = 'o';
 pub(super) const OPEN_NOTEBOOK_HINT: &str = "Ctrl+O";
 

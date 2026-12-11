@@ -13,7 +13,7 @@ use super::{
     confirmation::{Confirmation, ConfirmedAction, DialogAction},
     keybindings::{
         ACTIONS_KEY, ATTACH_EVIDENCE_KEY, CLEAR_SAVED_FILTERS_KEY, EDITOR_ACTIONS_KEY,
-        OPEN_NOTEBOOK_KEY, PrefixInput, REMOVE_PAPER_KEY, SETTINGS_KEY,
+        KEYBINDINGS_KEY, OPEN_NOTEBOOK_KEY, PrefixInput, REMOVE_PAPER_KEY, SETTINGS_KEY,
     },
     paper_side,
     research::SavedMemberships,
@@ -372,7 +372,7 @@ impl Workspace {
             // The wide workspace has one row of work panes, so both commands use the same zoom.
             'z' | 'u' => self.toggle_workspace_expansion(),
             SETTINGS_KEY => self.open_settings(),
-            '?' => self.open_shortcut_help(),
+            KEYBINDINGS_KEY => self.open_shortcut_help(),
             _ => {}
         }
     }
