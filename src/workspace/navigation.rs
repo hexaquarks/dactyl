@@ -42,6 +42,7 @@ pub(super) struct BrowseVisit {
 enum BrowseEntry {
     Shortcut,
     Destination,
+    Startup,
 }
 
 pub(super) struct BrowseOrigin {
@@ -142,6 +143,11 @@ impl Workspace {
         self.show_browse(Destination::Browse, BrowseEntry::Shortcut);
     }
 
+    pub(super) fn start_in_browse(&mut self) {
+        self.show_browse(Destination::Browse, BrowseEntry::Startup);
+        self.discovery.focus_papers();
+    }
+
     pub(super) fn browse_inbox_subjects(&mut self) {
         let subjects = self.discovery.favorite_subjects();
         let destination = match subjects.as_slice() {
@@ -179,24 +185,21 @@ impl Workspace {
         self.project_ui.clear_feedback();
         let behind = self.pane_origin();
         self.discovery.close_details();
-        if entry == BrowseEntry::Destination {
+        if entry != BrowseEntry::Shortcut {
             self.reader_origin = None;
             self.notes.detach();
             self.reset_reader();
         }
 
-        let followed_subject = match destination {
-            Destination::Followed(code) => Some(code),
-            Destination::Browse
-            | Destination::Saved
-            | Destination::ReadingQueue
-            | Destination::Inbox
-            | Destination::ManageProjects
-            | Destination::ProjectPapers(_)
-            | Destination::ProjectQuestions(_)
-            | Destination::ProjectNotebook(_) => None,
-        };
-        self.discovery.open_scope(followed_subject);
+        match (destination, entry) {
+            (Destination::Followed(code), _) => self.discovery.open_scope(Some(code)),
+            (Destination::Browse, BrowseEntry::Destination | BrowseEntry::Startup) => {
+                let use_default_subject = entry == BrowseEntry::Destination;
+                self.discovery.open_general(use_default_subject);
+            }
+            _ => self.discovery.open_scope(None),
+        }
+
         self.browse = Some(BrowseVisit {
             destination,
             behind,

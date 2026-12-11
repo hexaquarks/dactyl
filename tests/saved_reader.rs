@@ -1895,7 +1895,7 @@ fn sidebar_group_headings_and_gaps_do_not_activate_destinations() {
             screen,
             Position::new(browse.x, browse.y + 1),
         );
-        assert!(render_at(&workspace, width, height).contains("Computer Science"));
+        assert!(render_at(&workspace, width, height).contains("Loading papers"));
     }
 }
 
@@ -1961,7 +1961,7 @@ fn short_library_scrolls_complete_destinations_at_mixed_row_heights() {
         "{browse}"
     );
     press(&mut workspace, KeyCode::Enter);
-    assert!(render_at(&workspace, screen.width, screen.height).contains("Computer Science"));
+    assert!(render_at(&workspace, screen.width, screen.height).contains("Loading papers"));
 
     let _ = workspace.handle_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL));
     press(&mut workspace, KeyCode::Char('r'));

@@ -409,14 +409,104 @@ fn fresh_profile_starts_in_idle_browse_without_fetching() {
             "{screen}"
         );
         assert!(workspace.take_discovery_update().is_none());
+
+        reopen_sidebar_browse(&mut workspace, width, height);
+
+        let request = workspace.take_discovery_update().unwrap();
+        assert_eq!(parameter(&request, "search_query"), "cat:cs.AI");
+        assert!(render(&workspace, width, height).contains("Loading papers"));
     }
+}
+
+#[test]
+fn startup_loads_the_first_followed_subject_in_sidebar_order() {
+    let profile = tempfile::tempdir().unwrap();
+    let library = profile.path().join("library");
+    seed_browse_favorites(&library);
+    let mut workspace = Workspace::with_profile(library, profile.path().join("pdf")).unwrap();
+    let loading = wait_for_discovery_text(&mut workspace, "Loading papers");
+    assert!(loading.contains("Programming Languages"), "{loading}");
+    let request = workspace.take_discovery_update().unwrap();
+    assert_eq!(parameter(&request, "search_query"), "cat:cs.PL");
+
+    reopen_sidebar_browse(&mut workspace, 160, 44);
+    assert!(workspace.take_discovery_update().is_none());
+    complete(&mut workspace, request, PAPERS);
+    assert!(workspace.selected_paper().is_some());
+}
+
+#[test]
+fn reopening_browse_remembers_a_followed_subject_until_it_is_unfollowed() {
+    let profile = tempfile::tempdir().unwrap();
+    let library = profile.path().join("library");
+    seed_browse_favorites(&library);
+    let cache = profile.path().join("pdf");
+    let mut workspace = Workspace::with_profile(library.clone(), cache.clone()).unwrap();
+    let mut terminal = Terminal::new(TestBackend::new(160, 44)).unwrap();
+
+    open_from_navigation(&mut workspace);
+    let initial = workspace.take_discovery_update().unwrap();
+    assert_eq!(parameter(&initial, "search_query"), "cat:cs.PL");
+    complete(&mut workspace, initial, PAPERS);
+
+    prefix(&mut workspace, 'r');
+    assert!(mouse_at(
+        &mut workspace,
+        &mut terminal,
+        "Following",
+        LEFT_CLICK
+    ));
+    assert!(mouse_at(
+        &mut workspace,
+        &mut terminal,
+        "astro-ph.GA",
+        LEFT_CLICK
+    ));
+    let followed = workspace.take_discovery_update().unwrap();
+    assert_eq!(parameter(&followed, "search_query"), "cat:astro-ph.GA");
+    complete(&mut workspace, followed, PAPERS);
+
+    reopen_sidebar_browse(&mut workspace, 160, 44);
+    let remembered = workspace.take_discovery_update().unwrap();
+    assert_eq!(parameter(&remembered, "search_query"), "cat:astro-ph.GA");
+    complete(&mut workspace, remembered, PAPERS);
+
+    let mut restarted = Workspace::with_profile(library, cache).unwrap();
+    open_from_navigation(&mut restarted);
+    let restarted_request = restarted.take_discovery_update().unwrap();
+    assert_eq!(parameter(&restarted_request, "search_query"), "cat:cs.PL");
+
+    press(&mut workspace, KeyCode::Tab);
+    press(&mut workspace, KeyCode::Char('s'));
+    wait_for_discovery_text(&mut workspace, "☆  astro-ph.GA");
+    assert!(workspace.take_discovery_update().is_none());
+
+    assert!(mouse_at(
+        &mut workspace,
+        &mut terminal,
+        "Saved papers",
+        LEFT_CLICK
+    ));
+    reopen_sidebar_browse(&mut workspace, 160, 44);
+    let fallback = workspace.take_discovery_update().unwrap();
+    assert_eq!(parameter(&fallback, "search_query"), "cat:cs.PL");
+}
+
+fn seed_browse_favorites(library: &std::path::Path) {
+    let settings = library.join("workspace");
+    std::fs::create_dir_all(&settings).unwrap();
+    std::fs::write(
+        settings.join("discover-favorites.json"),
+        r#"["astro-ph.GA", "cs.PL"]"#,
+    )
+    .unwrap();
 }
 
 #[test]
 fn fresh_papers_offers_subject_selection_or_search_without_requesting_a_feed() {
     for (width, height) in [(132, 42), (55, 15)] {
         let mut workspace = Workspace::default();
-        open_from_navigation(&mut workspace);
+        open_shortcut(&mut workspace);
         press(&mut workspace, KeyCode::Tab);
         press(&mut workspace, KeyCode::Down);
         press(&mut workspace, KeyCode::Enter);
@@ -851,7 +941,7 @@ fn discovery_paste_filters_categories_only_while_editing() {
 #[test]
 fn s2_global_and_scoped_search_keep_the_scope_and_ignore_a_stale_response() {
     let mut workspace = Workspace::default();
-    open_from_navigation(&mut workspace);
+    open_shortcut(&mut workspace);
     press(&mut workspace, KeyCode::Char('/'));
     type_text(&mut workspace, "galaxy formation");
     press(&mut workspace, KeyCode::Enter);
@@ -1332,6 +1422,13 @@ fn open_from_navigation(workspace: &mut Workspace) {
     press(workspace, KeyCode::Enter);
 }
 
+fn reopen_sidebar_browse(workspace: &mut Workspace, width: u16, height: u16) {
+    prefix(workspace, 'r');
+    render(workspace, width, height);
+    press(workspace, KeyCode::Home);
+    open_from_navigation(workspace);
+}
+
 fn open_shortcut(workspace: &mut Workspace) {
     let key = KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL);
     assert_eq!(workspace.handle_key(key), ControlFlow::Continue(()));
@@ -1346,6 +1443,12 @@ fn browse_galaxies(workspace: &mut Workspace) -> Request {
 
 fn focus_galaxies(workspace: &mut Workspace) {
     open_from_navigation(workspace);
+    press(workspace, KeyCode::Char('g'));
+    workspace.take_discovery_update();
+    press(workspace, KeyCode::Tab);
+    press(workspace, KeyCode::Home);
+    press(workspace, KeyCode::Left);
+
     for _ in 0..4 {
         press(workspace, KeyCode::Down);
     }
@@ -2158,6 +2261,9 @@ fn browse_mouse_activates_subjects_and_navigates_to_saved_in_one_click() {
                 .unwrap();
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
         open_from_navigation(&mut workspace);
+        press(&mut workspace, KeyCode::Tab);
+        press(&mut workspace, KeyCode::Home);
+        press(&mut workspace, KeyCode::Left);
 
         assert!(mouse_at(
             &mut workspace,
@@ -3326,6 +3432,7 @@ fn switching_to_following_and_back_restores_the_active_browse_search() {
 
         let mut workspace = Workspace::with_profile(library, cache).unwrap();
         open_from_navigation(&mut workspace);
+        press(&mut workspace, KeyCode::Char('g'));
         press(&mut workspace, KeyCode::Char('/'));
         type_text(&mut workspace, "galaxy");
         press(&mut workspace, KeyCode::Enter);
@@ -3763,7 +3870,7 @@ fn changing_category_lists_preserves_ranked_scopes_and_active_filters() {
 #[test]
 fn sort_keycap_matches_which_action_the_key_performs() {
     let mut workspace = Workspace::default();
-    open_from_navigation(&mut workspace);
+    open_shortcut(&mut workspace);
 
     let groups = render(&workspace, 132, 32);
     assert!(groups.contains("s  Recent"), "{groups}");
