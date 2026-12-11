@@ -1,9 +1,12 @@
 use std::cell::{Cell, RefCell};
 
-use crossterm::event::{Event, KeyCode, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use crossterm::event::{
+    Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
 use ratatui::{
     Frame,
     layout::{Constraint, Margin, Position, Rect},
+    style::Style,
     text::{Line, Span},
     widgets::{Block, Clear, Paragraph},
 };
@@ -67,14 +70,22 @@ pub(super) enum Result {
     Choose(Choice),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SubjectFocus {
+    List,
+    Search,
+}
+
 pub(super) struct Picker {
     title: &'static str,
+    subject_focus: Option<SubjectFocus>,
     entries: Vec<Entry>,
     search: TextArea<'static>,
     matches: Vec<usize>,
     selected: usize,
     scroll: RefCell<ListScroll>,
     hit_area: Cell<(Rect, usize)>,
+    search_area: Cell<Rect>,
 }
 
 impl Picker {
@@ -94,12 +105,14 @@ impl Picker {
         }));
 
         let selected = active.and_then(|code| entries.iter().position(|entry| entry.code == code));
-        Self::new(
-            "Filter subjects",
+        let mut picker = Self::new(
+            "Followed subjects",
             "Search by name or code",
             entries,
             selected.unwrap_or(0),
-        )
+        );
+        picker.set_subject_focus(SubjectFocus::List);
+        picker
     }
 
     pub fn dates(dates: impl Iterator<Item = Date>) -> Self {
@@ -131,50 +144,26 @@ impl Picker {
 
         Self {
             title,
+            subject_focus: None,
             search,
             selected,
             matches: (0..entries.len()).collect(),
             entries,
             scroll: RefCell::default(),
             hit_area: Cell::default(),
+            search_area: Cell::default(),
         }
     }
 
     pub fn handle(&mut self, event: Event) -> Result {
         match event {
-            Event::Key(key) => match key.code {
-                KeyCode::Esc => return Result::Close,
-                KeyCode::Enter => return self.choose(),
-                KeyCode::PageUp | KeyCode::PageDown => {
-                    if let Some(next) = self
-                        .scroll
-                        .get_mut()
-                        .page(self.selected, key.code == KeyCode::PageDown)
-                    {
-                        self.selected = next;
-                    }
-                }
-                KeyCode::Up | KeyCode::Down | KeyCode::Home | KeyCode::End => {
-                    self.selected =
-                        move_list_selection(key.code, self.selected, self.matches.len(), 0);
-                    self.scroll.get_mut().reveal_selection();
-                }
-                KeyCode::Char(_)
-                | KeyCode::Backspace
-                | KeyCode::Delete
-                | KeyCode::Left
-                | KeyCode::Right => {
-                    let modified = key.modifiers.intersects(
-                        KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER,
-                    );
-                    if !modified && self.search.input(key) {
-                        self.refilter();
-                    }
-                }
-                _ => {}
-            },
+            Event::Key(key) => return self.key(key),
             Event::Mouse(mouse) => return self.mouse(mouse),
             Event::Paste(text) => {
+                if self.subject_focus.is_some() {
+                    self.set_subject_focus(SubjectFocus::Search);
+                }
+
                 self.search
                     .insert_str(text.lines().collect::<Vec<_>>().join(" "));
                 self.refilter();
@@ -183,6 +172,89 @@ impl Picker {
         }
 
         Result::Keep
+    }
+
+    fn key(&mut self, key: KeyEvent) -> Result {
+        match key.code {
+            KeyCode::Esc => return Result::Close,
+            KeyCode::Enter => return self.choose(),
+            KeyCode::PageUp | KeyCode::PageDown => {
+                let forward = key.code == KeyCode::PageDown;
+                if let Some(next) = self.scroll.get_mut().page(self.selected, forward) {
+                    self.selected = next;
+                }
+            }
+            KeyCode::Up | KeyCode::Down | KeyCode::Home | KeyCode::End => {
+                self.move_selection(key.code);
+            }
+            KeyCode::Tab | KeyCode::BackTab if self.subject_focus.is_some() => {
+                let focus = if self.subject_focus == Some(SubjectFocus::List) {
+                    SubjectFocus::Search
+                } else {
+                    SubjectFocus::List
+                };
+                self.set_subject_focus(focus);
+            }
+            KeyCode::Char('/') if self.list_shortcut(key) => {
+                self.set_subject_focus(SubjectFocus::Search);
+            }
+            KeyCode::Char('j' | 'k') if self.list_shortcut(key) => {
+                self.move_selection(key.code);
+            }
+            _ => self.edit_search(key),
+        }
+
+        Result::Keep
+    }
+
+    fn list_shortcut(&self, key: KeyEvent) -> bool {
+        self.subject_focus == Some(SubjectFocus::List) && key.modifiers.is_empty()
+    }
+
+    fn move_selection(&mut self, code: KeyCode) {
+        self.selected = move_list_selection(code, self.selected, self.matches.len(), 0);
+        self.scroll.get_mut().reveal_selection();
+    }
+
+    fn edit_search(&mut self, key: KeyEvent) {
+        let blocked = if self.subject_focus.is_some() {
+            KeyModifiers::CONTROL | KeyModifiers::SUPER
+        } else {
+            KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER
+        };
+        if key.modifiers.intersects(blocked) {
+            return;
+        }
+
+        let changed = match key.code {
+            KeyCode::Char(character) if self.subject_focus.is_some() && !character.is_control() => {
+                self.set_subject_focus(SubjectFocus::Search);
+                self.search.insert_char(character);
+                true
+            }
+            KeyCode::Char(_) if self.subject_focus.is_none() => self.search.input(key),
+            KeyCode::Backspace | KeyCode::Delete | KeyCode::Left | KeyCode::Right
+                if self.subject_focus != Some(SubjectFocus::List) =>
+            {
+                self.search.input(key)
+            }
+            _ => false,
+        };
+        if changed {
+            self.refilter();
+        }
+    }
+
+    fn set_subject_focus(&mut self, focus: SubjectFocus) {
+        self.subject_focus = Some(focus);
+        let caret = match focus {
+            SubjectFocus::Search => Style::new().fg(theme::CANVAS).bg(theme::FOCUS),
+            SubjectFocus::List => {
+                self.scroll.get_mut().reveal_selection();
+                Style::default()
+            }
+        };
+        self.search.set_cursor_style(caret);
     }
 
     fn mouse(&mut self, mouse: MouseEvent) -> Result {
@@ -199,7 +271,13 @@ impl Picker {
 
         let (body, start) = *self.hit_area.get_mut();
         let point = Position::new(mouse.column, mouse.row);
-        if mouse.kind == MouseEventKind::Down(MouseButton::Left) && body.contains(point) {
+        if mouse.kind != MouseEventKind::Down(MouseButton::Left) {
+            return Result::Keep;
+        }
+
+        if self.subject_focus.is_some() && self.search_area.get().contains(point) {
+            self.set_subject_focus(SubjectFocus::Search);
+        } else if body.contains(point) {
             self.selected = start + usize::from(point.y - body.y);
             return self.choose();
         }
@@ -233,12 +311,15 @@ impl Picker {
     pub fn draw(&self, frame: &mut Frame) {
         let height = u16::try_from(self.entries.len())
             .unwrap_or(u16::MAX)
-            .clamp(1, MAX_ROWS);
-        let area = frame.area().centered(
-            Constraint::Length(WIDTH),
-            Constraint::Length(height + CHROME_ROWS),
-        );
+            .clamp(1, MAX_ROWS)
+            + CHROME_ROWS;
+        let area = frame
+            .area()
+            .centered(Constraint::Length(WIDTH), Constraint::Length(height));
+        self.search_area.set(Rect::default());
+        self.hit_area.set((Rect::default(), 0));
         if area.is_empty() {
+            self.clear_scroll_geometry();
             return;
         }
 
@@ -256,15 +337,26 @@ impl Picker {
 
         let mut body = area.inner(Margin::new(2, 1));
         if body.is_empty() {
+            self.clear_scroll_geometry();
             return;
         }
 
-        frame.render_widget(&self.search, Rect { height: 1, ..body });
+        let search = Rect { height: 1, ..body };
+        self.search_area.set(search);
+        frame.render_widget(&self.search, search);
+
         body.y += 1;
         body.height -= 1;
-        if body.height > 2 {
+        let compact_subjects = self.subject_focus.is_some() && area.height < height;
+        let show_footer = !compact_subjects && body.height > 2;
+        if show_footer || (compact_subjects && body.height > 1) {
             body.y += 1;
-            body.height -= 2;
+            body.height -= 1;
+        }
+
+        // Short terminals give the footer row back to the overflowing subject list.
+        if show_footer {
+            body.height -= 1;
             let instructions = theme::shortcuts(&[("↵", "Select"), ("Esc", "Close")]);
             frame.render_widget(
                 instructions,
@@ -276,10 +368,8 @@ impl Picker {
     }
 
     fn draw_matches(&self, frame: &mut Frame, area: Rect) {
-        let mut scroll = self.scroll.borrow_mut();
-        self.hit_area.set((Rect::default(), 0));
         if area.is_empty() || self.matches.is_empty() {
-            scroll.clear_geometry();
+            self.clear_scroll_geometry();
             if !area.is_empty() {
                 frame.render_widget(
                     Line::styled("No matches", theme::muted()),
@@ -289,6 +379,7 @@ impl Picker {
             return;
         }
 
+        let mut scroll = self.scroll.borrow_mut();
         let rows = ListRows::single_lines(self.matches.len(), area.height);
         let body = rows.body(area);
         let window = scroll.visible(&rows, Some(self.selected));
@@ -301,14 +392,206 @@ impl Picker {
         for (row, index) in window.clone().enumerate() {
             let bounds = Rect::new(body.x, body.y + row as u16, body.width, 1);
             let entry = &self.entries[self.matches[index]];
-            let style = if index == self.selected {
-                theme::active_tab(true)
-            } else {
-                theme::dialog()
+            let style = match (index == self.selected, self.subject_focus) {
+                (true, Some(SubjectFocus::Search)) => theme::dialog().bg(theme::SELECTION),
+                (true, _) => theme::active_tab(true),
+                (false, _) => theme::dialog(),
             };
             frame.render_widget(Paragraph::new(entry.line()).style(style), bounds);
         }
 
         scroll.draw(frame, area, rows, window.start, true);
+    }
+
+    fn clear_scroll_geometry(&self) {
+        let mut scroll = self.scroll.borrow_mut();
+        scroll.clear_geometry();
+        scroll.cancel_drag();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::{Terminal, backend::TestBackend, buffer::Buffer};
+
+    #[test]
+    fn subject_focus_switches_between_navigation_and_literal_search() {
+        let mut picker = Picker::subjects(vec!["cs.LG", "math.KT", "cs.NI"], None);
+        assert_eq!(picker.subject_focus, Some(SubjectFocus::List));
+
+        assert!(matches!(
+            press(&mut picker, KeyCode::Char('j')),
+            Result::Keep
+        ));
+        assert_eq!(picker.selected, 1);
+        press(&mut picker, KeyCode::Char('k'));
+        assert_eq!(picker.selected, 0);
+        assert!(picker.search.lines()[0].is_empty());
+
+        press(&mut picker, KeyCode::Char('/'));
+        press(&mut picker, KeyCode::Char('j'));
+        press(&mut picker, KeyCode::Char('k'));
+        assert_eq!(picker.search.lines()[0], "jk");
+        assert!(picker.matches.is_empty());
+        assert!(matches!(press(&mut picker, KeyCode::Enter), Result::Keep));
+
+        let mut picker = Picker::subjects(vec!["cs.LG", "math.KT", "cs.NI"], None);
+        press(&mut picker, KeyCode::Tab);
+        for character in "k-theory".chars() {
+            press(&mut picker, KeyCode::Char(character));
+        }
+        assert_eq!(picker.subject_focus, Some(SubjectFocus::Search));
+        assert_eq!(picker.search.lines()[0], "k-theory");
+        assert!(matches!(
+            press(&mut picker, KeyCode::Enter),
+            Result::Choose(Choice::Subject(Some(code))) if code == "math.KT"
+        ));
+    }
+
+    #[test]
+    fn navigation_works_with_search_focused_or_with_focus_returned_to_the_list() {
+        let mut picker = Picker::subjects(vec!["cs.LG", "cs.NI"], None);
+        for character in "ing".chars() {
+            press(&mut picker, KeyCode::Char(character));
+        }
+        assert_eq!(picker.subject_focus, Some(SubjectFocus::Search));
+
+        press(&mut picker, KeyCode::Down);
+        assert_eq!(picker.selected, 1);
+        assert_eq!(picker.subject_focus, Some(SubjectFocus::Search));
+
+        press(&mut picker, KeyCode::BackTab);
+        press(&mut picker, KeyCode::Char('k'));
+        assert_eq!(picker.selected, 0);
+        assert_eq!(picker.search.lines()[0], "ing");
+        assert!(matches!(press(&mut picker, KeyCode::Esc), Result::Close));
+    }
+
+    #[test]
+    fn compact_scrollbar_tracks_keyboard_wheel_and_drag_before_mouse_selection() {
+        let subjects = [
+            "cs.AI", "cs.AR", "cs.CC", "cs.CE", "cs.CG", "cs.CL", "cs.CV", "cs.CY",
+        ];
+        let mut picker = Picker::subjects(subjects.to_vec(), None);
+        let initial = draw(&picker, 40, 8);
+        let (list, start) = picker.hit_area.get();
+        let track_x = list.right();
+        assert_eq!(start, 0);
+        assert_eq!(list.height, 4);
+        assert_eq!(initial[(track_x, list.y)].symbol(), "▐");
+
+        press(&mut picker, KeyCode::PageDown);
+        let page = draw(&picker, 40, 8);
+        assert_eq!(picker.hit_area.get().1, usize::from(list.height));
+        assert_eq!(page[(track_x, list.y)].symbol(), "▕");
+
+        press(&mut picker, KeyCode::Home);
+        draw(&picker, 40, 8);
+        let wheel = mouse(MouseEventKind::ScrollDown, list.x, list.y);
+        assert!(matches!(picker.handle(wheel), Result::Keep));
+        let wheeled = draw(&picker, 40, 8);
+        assert_eq!(picker.hit_area.get().1, 1);
+        assert_eq!(picker.selected, 0);
+
+        let thumb_y = (list.y..list.bottom())
+            .find(|&row| wheeled[(track_x, row)].symbol() == "▐")
+            .unwrap();
+        let grab = mouse(MouseEventKind::Down(MouseButton::Left), track_x, thumb_y);
+        let drag = mouse(
+            MouseEventKind::Drag(MouseButton::Left),
+            track_x,
+            list.bottom(),
+        );
+        let release = mouse(
+            MouseEventKind::Up(MouseButton::Left),
+            track_x,
+            list.bottom(),
+        );
+        assert!(matches!(picker.handle(grab), Result::Keep));
+        assert!(matches!(picker.handle(drag), Result::Keep));
+        assert!(matches!(picker.handle(release), Result::Keep));
+
+        let bottom = draw(&picker, 40, 8);
+        assert_eq!(
+            picker.hit_area.get().1,
+            subjects.len() + 1 - usize::from(list.height)
+        );
+        assert_eq!(bottom[(track_x, list.bottom() - 1)].symbol(), "▐");
+
+        let click = mouse(
+            MouseEventKind::Down(MouseButton::Left),
+            list.x,
+            list.bottom() - 1,
+        );
+        assert!(matches!(
+            picker.handle(click),
+            Result::Choose(Choice::Subject(Some(code))) if code == "cs.CY"
+        ));
+    }
+
+    #[test]
+    fn clicking_search_focuses_input_and_a_single_match_hides_the_scrollbar() {
+        let mut picker = Picker::subjects(vec!["cs.LG", "math.KT", "cs.NI", "cs.AI"], None);
+        let overflowing = draw(&picker, 40, 8);
+        assert!(
+            overflowing
+                .content()
+                .iter()
+                .any(|cell| cell.symbol() == "▐")
+        );
+
+        let search = picker.search_area.get();
+        let click = mouse(MouseEventKind::Down(MouseButton::Left), search.x, search.y);
+        assert!(matches!(picker.handle(click), Result::Keep));
+        assert_eq!(picker.subject_focus, Some(SubjectFocus::Search));
+        press(&mut picker, KeyCode::Char('k'));
+        press(&mut picker, KeyCode::Char('-'));
+
+        let filtered = draw(&picker, 40, 8);
+        assert!(
+            filtered
+                .content()
+                .iter()
+                .all(|cell| cell.symbol() != "▐" && cell.symbol() != "▕")
+        );
+        assert_eq!(picker.search.lines()[0], "k-");
+        assert!(matches!(
+            press(&mut picker, KeyCode::Enter),
+            Result::Choose(Choice::Subject(Some(code))) if code == "math.KT"
+        ));
+    }
+
+    #[test]
+    fn resizing_until_the_list_is_hidden_clears_previous_mouse_targets() {
+        let mut picker = Picker::subjects(vec!["cs.LG", "math.KT", "cs.NI", "cs.AI"], None);
+        draw(&picker, 40, 8);
+        let (list, _) = picker.hit_area.get();
+
+        draw(&picker, 4, 2);
+        let click = mouse(MouseEventKind::Down(MouseButton::Left), list.x, list.y);
+        assert!(matches!(picker.handle(click), Result::Keep));
+        assert_eq!(picker.hit_area.get(), (Rect::default(), 0));
+        assert!(picker.scroll.get_mut().page(0, true).is_none());
+    }
+
+    fn draw(picker: &Picker, width: u16, height: u16) -> Buffer {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal.draw(|frame| picker.draw(frame)).unwrap();
+        terminal.backend().buffer().clone()
+    }
+
+    fn press(picker: &mut Picker, code: KeyCode) -> Result {
+        let key = KeyEvent::new(code, KeyModifiers::NONE);
+        picker.handle(Event::Key(key))
+    }
+
+    fn mouse(kind: MouseEventKind, column: u16, row: u16) -> Event {
+        Event::Mouse(MouseEvent {
+            kind,
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        })
     }
 }
