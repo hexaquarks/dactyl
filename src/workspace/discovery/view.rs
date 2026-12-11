@@ -75,6 +75,8 @@ const ALIGNED_HEADING_GAP: u16 = 1;
 const MAX_THUMBNAIL_ROWS: u16 = 10;
 const MAX_DETAILS_THUMBNAIL_ROWS: u16 = 10;
 const MIN_DETAILS_ABSTRACT_ROWS: u16 = 2;
+const MAX_INBOX_INLINE_THUMBNAIL_ROWS: u16 = 20;
+const INBOX_INLINE_EXCERPT_AND_GAP_ROWS: u16 = 4;
 const COMPACT_THUMBNAIL_WIDTH: u16 = 16;
 pub(super) const COMPACT_THUMBNAIL_BOUNDS: Size =
     Size::new(COMPACT_THUMBNAIL_WIDTH, MAX_THUMBNAIL_ROWS);
@@ -1354,7 +1356,13 @@ fn draw_paper_layout(
 
             return (
                 list,
-                Some(draw_paper_details(frame, details, paper, abstract_scroll)),
+                Some(draw_paper_details(
+                    frame,
+                    details,
+                    paper,
+                    abstract_scroll,
+                    DetailsThumbnail::Standard,
+                )),
             );
         }
         PaperPreviewLayout::Inline {
@@ -1391,27 +1399,50 @@ fn draw_paper_layout(
     (list, Some([image, caption]))
 }
 
+#[derive(Clone, Copy)]
+pub(in crate::workspace) enum DetailsThumbnail {
+    Standard,
+    InboxInline,
+}
+
 pub(in crate::workspace) fn draw_paper_details(
     frame: &mut Frame,
     area: Rect,
     paper: &Paper,
     abstract_scroll: &mut ListScroll,
+    thumbnail: DetailsThumbnail,
 ) -> [Rect; 2] {
     let title = wrapped_excerpt(
         &render_prose(&paper.title),
         usize::from(area.width),
         MAX_DETAILS_TITLE_ROWS,
     );
+
     let heading_rows = 1;
     let heading_gap = 1;
     let title_rows = title.len() as u16;
     let text_rows = heading_rows + heading_gap + THUMBNAIL_CAPTION_ROWS + title_rows;
     let base_image_rows = (area.height / 2).min(MAX_THUMBNAIL_ROWS);
-    let image_rows = area
+    let standard_image_rows = area
         .height
         .saturating_sub(text_rows + MIN_DETAILS_ABSTRACT_ROWS)
         .min(MAX_DETAILS_THUMBNAIL_ROWS)
         .max(base_image_rows);
+
+    let image_rows = match thumbnail {
+        DetailsThumbnail::Standard => standard_image_rows,
+        DetailsThumbnail::InboxInline => {
+            let available_rows = area
+                .height
+                .saturating_sub(text_rows + INBOX_INLINE_EXCERPT_AND_GAP_ROWS);
+
+            // Keep the standard size when there is no room to grow beside the abstract.
+            available_rows
+                .min(MAX_INBOX_INLINE_THUMBNAIL_ROWS)
+                .max(standard_image_rows)
+        }
+    };
+
     // Spend the row on the abstract when the larger page uses the remaining space.
     let caption_gap = u16::from(area.height > text_rows + image_rows + MIN_DETAILS_ABSTRACT_ROWS);
     let [heading, _, image, caption, _, title_area, abstract_area] = Layout::vertical([
@@ -1424,6 +1455,7 @@ pub(in crate::workspace) fn draw_paper_details(
         Constraint::Min(0),
     ])
     .areas(area);
+
     let heading_line = Line::styled("Preview", theme::title(true));
     let heading_line = with_heading_icon(
         heading_line,

@@ -14,7 +14,7 @@ use crate::{
     workspace::{
         discovery::{
             preview::Preview,
-            view::{draw_paper_details, draw_preview_thumbnail},
+            view::{DetailsThumbnail, draw_paper_details, draw_preview_thumbnail},
         },
         pdf_loading::{PdfLoading, Surface},
     },
@@ -68,13 +68,14 @@ impl Details {
         paper: &Paper,
         panel: Panel<'_>,
         visible: bool,
+        thumbnail: DetailsThumbnail,
     ) {
         if self.paper.as_ref() != Some(&paper.id) {
             self.paper = Some(paper.id.clone());
             self.scroll = ListScroll::default();
         }
 
-        let bounds = draw_paper_details(frame, area, paper, &mut self.scroll);
+        let bounds = draw_paper_details(frame, area, paper, &mut self.scroll, thumbnail);
 
         if visible {
             let mut preview = panel.preview.borrow_mut();
@@ -149,9 +150,14 @@ impl Dialog {
             self.close.set(close);
         }
 
-        self.details
-            .borrow_mut()
-            .draw(frame, body, &self.paper, panel, true);
+        self.details.borrow_mut().draw(
+            frame,
+            body,
+            &self.paper,
+            panel,
+            true,
+            DetailsThumbnail::Standard,
+        );
     }
 
     pub fn dismiss(&mut self, event: Event) -> bool {

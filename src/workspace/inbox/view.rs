@@ -13,7 +13,10 @@ use crate::{
     scrollbar::{ListPosition, ListRows, ListScroll, Scroll, clamp_selection},
     theme,
     workspace::{
-        discovery::preview::{Preview, ResultList},
+        discovery::{
+            preview::{Preview, ResultList},
+            view::DetailsThumbnail,
+        },
         input::{is_list_navigation, move_list_selection},
         pdf_loading::{PdfLoading, Surface},
         text::truncate,
@@ -571,9 +574,15 @@ impl InboxView {
                 preview: controls.preview,
                 loading: controls.loading,
             };
-            self.details
-                .borrow_mut()
-                .draw(frame, area, &event.paper, panel, controls.visible);
+            self.details.borrow_mut().draw(
+                frame,
+                area,
+                &event.paper,
+                panel,
+                controls.visible,
+                DetailsThumbnail::InboxInline,
+            );
+
             if controls.visible {
                 self.preload_previews(state, &mut controls.preview.borrow_mut());
             }
