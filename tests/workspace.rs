@@ -281,7 +281,8 @@ fn modal_focus_and_layout_changes_do_not_leave_stale_footer_hover() {
     terminal.draw(|frame| workspace.draw(frame)).unwrap();
     let text = terminal.backend().to_string();
     assert!(text.contains("Hide tree"));
-    assert!(!text.contains("Keybindings"));
+    assert!(text.lines().last().unwrap().contains("Keybindings"));
+    assert!(!text.contains("Search commands or shortcuts"));
 
     assert!(workspace.handle_mouse(mouse_at(status, MouseEventKind::Moved), screen));
     let narrow = Rect::new(0, 0, 8, WIDE_ROWS);

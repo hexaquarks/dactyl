@@ -756,6 +756,14 @@ impl GlobalStatus {
         let settings = theme::shortcuts(&[(&settings_key, "Settings")]);
         let settings_keycap = Line::from(theme::keycap(&settings_key));
         let keybindings_keycap = Line::from(theme::keycap(&keybindings_key));
+        let (settings_keycap, keybindings_keycap) = if settings_keycap.width() > width {
+            (
+                Line::from(theme::keycap(&SETTINGS_KEY.to_string())),
+                Line::from(theme::keycap(&KEYBINDINGS_KEY.to_string())),
+            )
+        } else {
+            (settings_keycap, keybindings_keycap)
+        };
 
         let both_keycaps = settings_keycap.width() + CONTROL_GAP + keybindings_keycap.width();
         let labeled_settings_and_keycap =
