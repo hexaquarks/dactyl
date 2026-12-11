@@ -181,9 +181,9 @@ impl Dashboard {
             Some(Field::Subject(picker)) => match key.code {
                 KeyCode::Esc => self.field = None,
                 KeyCode::Enter => {
-                    let subject = picker.selection(self.browser.subjects());
-                    self.apply_subject(subject);
+                    self.apply_subjects();
                 }
+                KeyCode::Char(' ') => picker.toggle(self.browser.subjects()),
                 key => picker.handle_key(key, self.browser.subjects()),
             },
             None => return self.handle_list_key(key.code),
@@ -245,9 +245,8 @@ impl Dashboard {
                 self.field = Some(Field::Search(Box::new(Search::new(query, self.origin()))));
             }
             KeyCode::Char('f') if self.can_filter() => {
-                let subject = self.browser.filters().subject.as_deref();
                 self.field = Some(Field::Subject(filter::Picker::new(
-                    subject,
+                    self.browser.filters().subjects().map(str::to_owned),
                     self.browser.subjects(),
                 )));
             }
@@ -261,10 +260,13 @@ impl Dashboard {
         None
     }
 
-    fn apply_subject(&mut self, subject: Option<String>) {
-        self.field = None;
+    fn apply_subjects(&mut self) {
+        let Some(Field::Subject(picker)) = self.field.take() else {
+            return;
+        };
+
         let mut filters = self.browser.filters().clone();
-        filters.subject = subject;
+        filters.set_subjects(picker.into_checked());
         self.browser.filter(filters, &self.saved);
     }
 
@@ -311,8 +313,7 @@ impl Dashboard {
         match &mut self.field {
             Some(Field::Subject(picker)) => {
                 if picker.select_at(point) {
-                    let subject = picker.selection(self.browser.subjects());
-                    self.apply_subject(subject);
+                    picker.toggle(self.browser.subjects());
                 }
             }
             Some(Field::Search(_)) | None => self.browser.select_at(point),
@@ -857,7 +858,9 @@ impl Dashboard {
 
     fn refresh_browser(&mut self) {
         let subject_selection = match &self.field {
-            Some(Field::Subject(picker)) => Some(picker.selection(self.browser.subjects())),
+            Some(Field::Subject(picker)) => picker
+                .focused_subject(self.browser.subjects())
+                .map(str::to_owned),
             _ => None,
         };
         self.browser.refresh(&self.saved);
@@ -868,11 +871,8 @@ impl Dashboard {
             return;
         }
 
-        if let Some(subject) = subject_selection {
-            self.field = Some(Field::Subject(filter::Picker::new(
-                subject.as_deref(),
-                self.browser.subjects(),
-            )));
+        if let Some(Field::Subject(picker)) = &mut self.field {
+            picker.refresh(subject_selection.as_deref(), self.browser.subjects());
         }
     }
 

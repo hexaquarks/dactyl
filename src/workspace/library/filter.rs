@@ -1,4 +1,7 @@
-use std::cell::{Cell, RefCell};
+use std::{
+    cell::{Cell, RefCell},
+    collections::BTreeSet,
+};
 
 use crossterm::event::{KeyCode, MouseEvent};
 use ratatui::{
@@ -21,34 +24,64 @@ use super::super::{
 
 use super::view::subject_label_is_code;
 
-const ALL: &str = "All subjects";
+pub(super) const ALL: &str = "All subjects";
+const CHECKED: &str = "[x] ";
+const UNCHECKED: &str = "[ ] ";
+const CHECKBOX_INDENT: &str = "    ";
 
 #[derive(Default)]
 pub(super) struct Picker {
     selected: usize,
+    checked: BTreeSet<String>,
     hits: RefCell<Vec<(Rect, usize)>>,
     visible_rows: Cell<usize>,
     scroll: RefCell<ListScroll>,
 }
 
 impl Picker {
-    pub(super) fn new(subject: Option<&str>, subjects: &[String]) -> Self {
+    pub(super) fn new(checked: impl Iterator<Item = String>, subjects: &[String]) -> Self {
+        let checked: BTreeSet<_> = checked.collect();
         let selected = subjects
             .iter()
-            .position(|code| Some(code.as_str()) == subject)
+            .position(|code| checked.contains(code))
             .map_or(0, |index| index + 1);
 
         Self {
             selected,
+            checked,
             ..Self::default()
         }
     }
 
-    pub(super) fn selection(&self, subjects: &[String]) -> Option<String> {
+    pub(super) fn focused_subject<'a>(&self, subjects: &'a [String]) -> Option<&'a str> {
         self.selected
             .checked_sub(1)
             .and_then(|index| subjects.get(index))
-            .cloned()
+            .map(String::as_str)
+    }
+
+    pub(super) fn refresh(&mut self, focused: Option<&str>, subjects: &[String]) {
+        self.selected = subjects
+            .iter()
+            .position(|code| Some(code.as_str()) == focused)
+            .map_or(0, |index| index + 1);
+        self.checked.retain(|code| subjects.contains(code));
+        self.scroll.get_mut().reveal_selection();
+        self.clear_hits();
+    }
+
+    pub(super) fn toggle(&mut self, subjects: &[String]) {
+        if self.selected == 0 {
+            self.checked.clear();
+        } else if let Some(code) = self.focused_subject(subjects)
+            && !self.checked.remove(code)
+        {
+            self.checked.insert(code.to_owned());
+        }
+    }
+
+    pub(super) fn into_checked(self) -> BTreeSet<String> {
+        self.checked
     }
 
     pub(super) fn handle_key(&mut self, key: KeyCode, subjects: &[String]) {
@@ -119,9 +152,11 @@ impl Picker {
             .chain(subjects.iter().map(|code| taxonomy.subject_label(code)))
             .collect::<Vec<_>>();
         let wrap = |width| {
+            let label_width = usize::from(width).saturating_sub(CHECKED.len()).max(1);
+
             labels
                 .iter()
-                .map(|label| wrapped_excerpt(label, usize::from(width), usize::from(area.height)))
+                .map(|label| wrapped_excerpt(label, label_width, usize::from(area.height)))
                 .collect::<Vec<_>>()
         };
         let mut lines = wrap(area.width);
@@ -151,18 +186,31 @@ impl Picker {
                 title
             };
 
-            let style = index
-                .checked_sub(1)
-                .and_then(|subject_index| subjects.get(subject_index))
+            let subject = index.checked_sub(1).and_then(|index| subjects.get(index));
+            let style = subject
                 .filter(|code| subject_label_is_code(&labels[index], code))
                 .map_or(style, |_| style.fg(theme::ACCENT));
 
+            let checked = subject.map_or_else(
+                || self.checked.is_empty(),
+                |code| self.checked.contains(code),
+            );
+            let marker = if checked { CHECKED } else { UNCHECKED };
             let lines = row_lines
                 .into_iter()
+                .enumerate()
                 .skip(visible.start)
                 .take(visible.len())
-                .map(Line::raw)
+                .map(|(line_index, line)| {
+                    let prefix = if line_index == 0 {
+                        marker
+                    } else {
+                        CHECKBOX_INDENT
+                    };
+                    Line::raw(format!("{prefix}{line}"))
+                })
                 .collect::<Vec<_>>();
+
             frame.render_widget(Paragraph::new(lines).style(style), row);
             hits.push((row, index));
         }

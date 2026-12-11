@@ -90,6 +90,9 @@ fn vim_library_keys_filter_and_clear_unstarred_saved_subjects() {
     let profile = TestProfile::new();
     let mut workspace = saved_dashboard(&profile, &["Galaxy paper"]);
     let screen = Rect::new(0, 0, 40, 12);
+    let clear_control = "f  All subjects";
+    let unfiltered = render_at(&workspace, screen.width, screen.height);
+    assert!(unfiltered.contains(clear_control), "{unfiltered}");
 
     press(&mut workspace, KeyCode::Char('f'));
     let picker = render_at(&workspace, screen.width, screen.height);
@@ -97,18 +100,120 @@ fn vim_library_keys_filter_and_clear_unstarred_saved_subjects() {
     assert!(picker.contains("All subjects"), "{picker}");
 
     press(&mut workspace, KeyCode::Char('j'));
+    press(&mut workspace, KeyCode::Char(' '));
     press(&mut workspace, KeyCode::Enter);
     let filtered = render_at(&workspace, screen.width, screen.height);
+    let clipped_subject = "Cosmology…";
     assert!(
-        filtered.contains("Cosmology and Nongalactic Astrophysics"),
+        filtered.contains(&format!("f  {clipped_subject}")),
         "{filtered}"
     );
     assert!(filtered.contains("Galaxy paper"), "{filtered}");
 
+    let wide = render_at(&workspace, 120, 24);
+    let subject = "Cosmology and Nongalactic Astrophysics";
+    assert!(wide.contains(&format!("f  {subject}")), "{wide}");
+    let scope = wide.lines().find(|line| line.contains("1 of 1")).unwrap();
+    assert!(!scope.contains(subject), "{wide}");
+
+    let control = dashboard_label(&workspace, screen, clipped_subject);
+    click(&mut workspace, screen, control);
+    let reopened = render_at(&workspace, screen.width, screen.height);
+    assert!(reopened.contains("Filter saved papers"), "{reopened}");
+
+    press(&mut workspace, KeyCode::Esc);
     press(&mut workspace, KeyCode::Char('x'));
     let cleared = render_at(&workspace, screen.width, screen.height);
-    assert!(!cleared.contains("Nongalactic"), "{cleared}");
+    assert!(cleared.contains(clear_control), "{cleared}");
     assert!(cleared.contains("Galaxy paper"), "{cleared}");
+}
+
+#[test]
+fn saved_subject_checklist_combines_subjects_with_search_and_cancels_draft_changes() {
+    let profile = TestProfile::new();
+    let library = Library::new(profile.library_dir());
+    let papers = [
+        ("Survey of clusters", vec!["astro-ph.CO"]),
+        ("Survey of models", vec!["astro-ph.CO", "cs.AI"]),
+        ("Survey of algorithms", vec!["cs.CC"]),
+        ("Learning notes", vec!["cs.AI"]),
+    ];
+
+    for (index, (title, categories)) in papers.into_iter().enumerate() {
+        let mut paper = profile.paper(title, index as u32 + 1);
+        paper.categories = categories.into_iter().map(str::to_owned).collect();
+        library.save(paper, ReadingPosition::default()).unwrap();
+    }
+
+    let mut workspace = profile.workspace();
+    press(&mut workspace, KeyCode::Tab);
+    wait_for_screen(&mut workspace, "Learning notes");
+    let screen = Rect::new(0, 0, 160, 44);
+
+    press(&mut workspace, KeyCode::Char('/'));
+    assert!(workspace.handle_paste("Survey".into()));
+    press(&mut workspace, KeyCode::Enter);
+    press(&mut workspace, KeyCode::Char('f'));
+    press(&mut workspace, KeyCode::Down);
+    press(&mut workspace, KeyCode::Char(' '));
+    let ai = dashboard_label(&workspace, screen, "Artificial Intelligence");
+    click(&mut workspace, screen, ai);
+
+    let checklist = render_at(&workspace, screen.width, screen.height);
+    assert!(
+        checklist.contains("[x] Cosmology and Nongalactic Astrophysics"),
+        "{checklist}"
+    );
+    assert!(
+        checklist.contains("[x] Artificial Intelligence"),
+        "{checklist}"
+    );
+    assert!(checklist.contains("[ ] All subjects"), "{checklist}");
+
+    let apply = dashboard_label(&workspace, screen, "Apply");
+    click(&mut workspace, screen, apply);
+    let filtered = render_at(&workspace, screen.width, screen.height);
+    assert!(
+        filtered.contains("f  2 subjects") && filtered.contains("2 of 4"),
+        "{filtered}"
+    );
+    assert!(filtered.contains("Survey of clusters"), "{filtered}");
+    assert_eq!(
+        filtered.matches("Survey of models").count(),
+        1,
+        "{filtered}"
+    );
+    assert!(!filtered.contains("Survey of algorithms"), "{filtered}");
+    assert!(!filtered.contains("Learning notes"), "{filtered}");
+
+    drop(workspace);
+    let mut workspace = profile.workspace();
+    press(&mut workspace, KeyCode::Tab);
+    wait_until_screen_at(&mut workspace, screen.width, screen.height, |view| {
+        view.contains("f  2 subjects") && view.contains("2 of 4")
+    });
+
+    press(&mut workspace, KeyCode::Char('f'));
+    let all = dashboard_label(&workspace, screen, "All subjects");
+    click(&mut workspace, screen, all);
+    press(&mut workspace, KeyCode::Esc);
+    let unchanged = render_at(&workspace, screen.width, screen.height);
+    assert!(
+        unchanged.contains("f  2 subjects") && unchanged.contains("2 of 4"),
+        "{unchanged}"
+    );
+
+    press(&mut workspace, KeyCode::Char('f'));
+    let all = dashboard_label(&workspace, screen, "All subjects");
+    click(&mut workspace, screen, all);
+    press(&mut workspace, KeyCode::Enter);
+    let cleared = render_at(&workspace, screen.width, screen.height);
+    assert!(
+        cleared.contains("f  All subjects") && cleared.contains("3 of 4"),
+        "{cleared}"
+    );
+    assert!(cleared.contains("Survey of algorithms"), "{cleared}");
+    assert!(!cleared.contains("Learning notes"), "{cleared}");
 }
 
 #[test]
@@ -141,6 +246,7 @@ fn saved_subject_codes_share_the_accent_in_cards_and_filters() {
 
     let code = dashboard_label(&workspace, screen, unlisted_code);
     click(&mut workspace, screen, code);
+    press(&mut workspace, KeyCode::Enter);
     check(&workspace, unlisted_code, theme::ACCENT);
 }
 
@@ -159,12 +265,13 @@ fn compact_saved_scope_preserves_the_full_name_and_mouse_clear() {
             .find(|label| text.contains(label))
             .expect("Saved subject heading has its destination icon");
         let heading = dashboard_label(&workspace, screen, &heading);
-        let all_subjects = dashboard_label(&workspace, screen, "All subjects");
-        assert_eq!(all_subjects.x, heading.x);
+        let checkbox = dashboard_label(&workspace, screen, "[x] All subjects");
+        assert_eq!(checkbox.x, heading.x);
     }
 
     let subject = dashboard_label(&workspace, compact, "Astrophysics of Galaxies");
     click(&mut workspace, compact, subject);
+    press(&mut workspace, KeyCode::Enter);
 
     let filtered = render_at(&workspace, compact.width, compact.height);
     assert!(filtered.contains("Astrophysics of Galaxies"), "{filtered}");
@@ -400,6 +507,7 @@ fn returning_to_a_filtered_saved_list_prefers_a_surviving_neighbor_over_an_inser
     press(&mut workspace, KeyCode::Char('f'));
     let subject = dashboard_label(&workspace, screen, "Artificial Intelligence");
     click(&mut workspace, screen, subject);
+    press(&mut workspace, KeyCode::Enter);
     press(&mut workspace, KeyCode::End);
     assert_selected(&workspace, screen, "Shared architecture");
     press(&mut workspace, KeyCode::Enter);
@@ -575,6 +683,7 @@ fn sidebar_divider_drag_keeps_the_saved_filter_and_its_focus() {
             press(&mut workspace, KeyCode::Esc);
             assert_selected(&workspace, screen, "Atlas");
         } else {
+            press(&mut workspace, KeyCode::Char(' '));
             press(&mut workspace, KeyCode::Enter);
             let filtered = render_at(&workspace, screen.width, screen.height);
             assert!(
@@ -675,11 +784,12 @@ fn a_filtered_result_keeps_the_unreadable_warning_and_actions_at_36_columns() {
     press(&mut workspace, KeyCode::Enter);
     press(&mut workspace, KeyCode::Char('f'));
     press(&mut workspace, KeyCode::Down);
+    press(&mut workspace, KeyCode::Char(' '));
     press(&mut workspace, KeyCode::Enter);
 
     let warning = "Bad records";
     let filtered = render_at(&workspace, screen.width, screen.height);
-    for label in ["1 of 2", "astro-ph.CO", edition, "Enter  Open", warning] {
+    for label in ["1 of 2", "f  Cosmol…", edition, "Enter  Open", warning] {
         assert!(filtered.contains(label), "{filtered}");
     }
     assert_eq!(filtered.matches("Retry").count(), 1, "{filtered}");
@@ -898,6 +1008,7 @@ fn uncategorized_can_be_combined_with_search_and_cleared_from_the_empty_results(
     press(&mut workspace, KeyCode::Char('f'));
     let subject = dashboard_label(&workspace, compact, "Uncategorized");
     click(&mut workspace, compact, subject);
+    press(&mut workspace, KeyCode::Enter);
     press(&mut workspace, KeyCode::Char('/'));
     assert!(workspace.handle_paste("other title".into()));
     press(&mut workspace, KeyCode::Enter);
@@ -1238,10 +1349,11 @@ fn dashboard_lists_each_version_once_and_filters_cross_listed_categories() {
     );
     assert_eq!(full.matches("Binary stars").count(), 1, "{full}");
 
-    let filter = dashboard_label(&workspace, wide, "Subject");
+    let filter = dashboard_label(&workspace, wide, "All subjects");
     click(&mut workspace, wide, filter);
     let topic = dashboard_label(&workspace, wide, "Astrophysics of Galaxies");
     click(&mut workspace, wide, topic);
+    press(&mut workspace, KeyCode::Enter);
     let filtered = render_at(&workspace, wide.width, wide.height);
     assert_eq!(filtered.matches("Atlas of nearby galaxies").count(), 1);
     assert!(!filtered.contains("Binary stars"));
@@ -1335,6 +1447,7 @@ fn saved_paper_math_survives_offline_reopen_and_removal_preview() {
     press(&mut workspace, KeyCode::Char('f'));
     let category = dashboard_label(&workspace, wide, "Astrophysics of Galaxies");
     click(&mut workspace, wide, category);
+    press(&mut workspace, KeyCode::Enter);
 
     let dashboard = render_at(&workspace, wide.width, wide.height);
     assert!(
@@ -1730,13 +1843,15 @@ fn cross_listed_subjects_keep_names_and_click_targets_in_a_compact_library() {
     assert_eq!(continuation.x, start.x);
     assert!(continuation.y > start.y);
     click(&mut workspace, compact, continuation);
+    let checked = render_at(&workspace, compact.width, compact.height);
+    assert!(
+        checked.contains("[x] Computational Engineering,"),
+        "{checked}"
+    );
+    press(&mut workspace, KeyCode::Enter);
 
     let filtered = render_at(&workspace, compact.width, compact.height);
-    assert!(
-        filtered.contains("Computational Engineering,"),
-        "{filtered}"
-    );
-    assert!(filtered.contains("Finance, and Science"), "{filtered}");
+    assert!(filtered.contains("f  Comput…"), "{filtered}");
     assert_eq!(
         filtered.matches("Cross-listed paper").count(),
         1,

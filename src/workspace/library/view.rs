@@ -11,10 +11,10 @@ use ratatui::{
 
 use crate::{library::UNCATEGORIZED, taxonomy::Taxonomy, theme};
 
-use super::{Dashboard, Field, Filters, METADATA_SEPARATOR, TITLE, browser::CardPresentation};
+use super::{Dashboard, Field, Filters, TITLE, browser::CardPresentation, filter::ALL};
 use crate::workspace::{
     sidebar::Destination,
-    text::wrapped_excerpt,
+    text::{truncate, wrapped_excerpt},
     view::{below_header, draw_empty_state},
 };
 
@@ -91,12 +91,29 @@ impl Dashboard {
         };
         let title = Line::styled(title, theme::page_title(focused));
         let mut title_row = row(header);
-        let keys = self.heading_controls();
-        let bindings: Vec<_> = keys
+        let fitted_subject;
+        let mut keys = self.heading_controls(area.width);
+
+        if let Some(index) = keys
             .iter()
-            .map(|&(_, binding, label)| (binding, label))
-            .collect();
-        let controls = theme::shortcuts(&bindings);
+            .position(|&(key, _, _)| key == KeyCode::Char('f'))
+        {
+            let available = usize::from(area.width).saturating_sub(control_line(&keys).width());
+            let filters = self.browser.filters();
+            let subject = match filters.subject_count() {
+                0 => ALL.into(),
+                1 => filters.subjects().next().map_or_else(
+                    || ALL.into(),
+                    |code| Taxonomy::bundled().subject_label(code),
+                ),
+                count => format!("{count} subjects").into(),
+            };
+
+            fitted_subject = truncate(&subject, available);
+            keys[index].2 = &fitted_subject;
+        }
+
+        let controls = control_line(&keys);
         let mut header_rows = 1;
         let can_share_row =
             title.width() + CONTROL_GAP + controls.width() <= usize::from(header.width);
@@ -106,16 +123,21 @@ impl Dashboard {
             let bounds = Rect::new(header.right() - width, header.y, width, 1);
             self.draw_controls(frame, bounds, &keys);
             title_row.width = title_row.width.saturating_sub(width);
-        } else if !keys.is_empty() && self.heading_can_wrap(area) {
+        } else if !keys.is_empty() {
             let controls_area = if controls.width() > usize::from(header.width) {
                 area
             } else {
                 header
             };
-            if area.height <= 4 && matches!(self.field, Some(Field::Search(_))) {
+            let can_wrap = self.heading_can_wrap(area);
+            let search_needs_room =
+                can_wrap && area.height <= 4 && matches!(self.field, Some(Field::Search(_)));
+            let compact_heading = !matches!(self.field, Some(Field::Search(_))) && !can_wrap;
+
+            if search_needs_room || compact_heading {
                 self.draw_controls(frame, row(controls_area), &keys);
                 title_row.width = 0;
-            } else {
+            } else if can_wrap {
                 let bounds = row(below_header(controls_area, 1));
                 self.draw_controls(frame, bounds, &keys);
                 header_rows += 1;
@@ -153,22 +175,37 @@ impl Dashboard {
         self.field.is_none() && *self.browser.filters() != Filters::default()
     }
 
-    fn heading_controls(&self) -> Vec<(KeyCode, &'static str, &'static str)> {
+    fn heading_controls(&self, width: u16) -> Vec<(KeyCode, &'static str, &str)> {
         match self.field {
-            Some(Field::Search(_)) => vec![
+            Some(Field::Search(_) | Field::Subject(_)) => vec![
                 (KeyCode::Enter, "Enter", "Apply"),
                 (KeyCode::Esc, "Esc", "Cancel"),
             ],
-            Some(Field::Subject(_)) => vec![(KeyCode::Esc, "Esc", "Cancel")],
             None if self.can_filter() => {
-                let mut keys = vec![
-                    (KeyCode::Char('/'), "/", "Search"),
-                    (KeyCode::Char('f'), "f", "Subject"),
-                ];
+                let search = (KeyCode::Char('/'), "/", "Search");
+                let subject = (KeyCode::Char('f'), "f", "");
+                let clear = (KeyCode::Char('x'), "x", "Clear");
                 let clear_in_heading = self.browser.counts().0 > 0 || self.load_warning().is_some();
-                if *self.browser.filters() != Filters::default() && clear_in_heading {
-                    keys.push((KeyCode::Char('x'), "x", "Clear"));
+
+                // Leave at least one column for the subject label before adding other controls.
+                let search_width = theme::shortcuts(&[("/", "Search"), ("f", "…")]).width();
+                let clear_width =
+                    search_width + CONTROL_GAP + theme::shortcuts(&[("x", "Clear")]).width();
+                let width = usize::from(width);
+
+                let mut keys = if width >= search_width {
+                    vec![search, subject]
+                } else {
+                    vec![subject]
+                };
+
+                if *self.browser.filters() != Filters::default()
+                    && clear_in_heading
+                    && width >= clear_width
+                {
+                    keys.push(clear);
                 }
+
                 keys
             }
             None => Vec::new(),
@@ -213,27 +250,10 @@ impl Dashboard {
         let filters = self.browser.filters();
         let (matches, total) = self.browser.counts();
         let count = format!("{matches} of {total}");
-        let mut subject = filters.subject.as_ref().map_or_else(
-            || "All subjects".into(),
-            |code| Taxonomy::bundled().subject_label(code),
-        );
-        if area.height <= 2
-            && !filters.query.is_empty()
-            && let Some(code) = &filters.subject
-        {
-            subject = code.as_str().into();
-        }
-
-        let code_range = filters
-            .subject
-            .as_deref()
-            .filter(|code| subject_label_is_code(&subject, code))
-            .map(|code| 0..code.len());
-
-        let summary = if show_query && !filters.query.is_empty() {
-            format!("{subject}{METADATA_SEPARATOR}{}", filters.query)
+        let summary = if show_query {
+            filters.query.as_str()
         } else {
-            subject.into_owned()
+            ""
         };
 
         let header = padded(area);
@@ -242,13 +262,12 @@ impl Dashboard {
             .saturating_sub(count.len() as u16 + CONTROL_GAP as u16);
         let mut count_y = header.y;
 
-        // Keep a long subject readable when the terminal has another header row.
-        let stacked_count =
-            area.height > 3 && Line::raw(&summary).width() > usize::from(text_width);
+        // Give a long query the full row when there is space to move the count.
+        let stacked_count = area.height > 3 && Line::raw(summary).width() > usize::from(text_width);
         let extra_row = u16::from(stacked_count);
         let mut text_x = header.x;
         if stacked_count {
-            if Line::raw(&summary).width() > usize::from(header.width) {
+            if Line::raw(summary).width() > usize::from(header.width) {
                 text_x = area.x;
                 text_width = area.width;
             } else {
@@ -257,13 +276,10 @@ impl Dashboard {
         }
 
         let max_lines = usize::from(area.height.saturating_sub(1 + extra_row)).min(2);
-        let lines = subject_excerpt(
-            &summary,
-            code_range.as_slice(),
-            usize::from(text_width),
-            max_lines,
-            Style::default(),
-        );
+        let lines: Vec<_> = wrapped_excerpt(summary, usize::from(text_width), max_lines)
+            .into_iter()
+            .map(Line::raw)
+            .collect();
         let height = lines.len().max(1) as u16;
         if stacked_count {
             count_y += height;
@@ -369,6 +385,19 @@ impl Dashboard {
                 action.style = theme::primary_action();
             }
 
+            if key == KeyCode::Char('f')
+                && self.browser.filters().subject_count() == 1
+                && let Some(code) = self.browser.filters().subjects().next()
+                && subject_label_is_code(&Taxonomy::bundled().subject_label(code), code)
+                && let Some(action) = line.spans.last_mut()
+            {
+                action.style = Style::new().fg(theme::ACCENT);
+            }
+
+            if key == KeyCode::Char('f') && label.is_empty() {
+                line = Line::from(theme::keycap(binding));
+            }
+
             let width = line.width() as u16;
             if area.is_empty() || x + width > area.right() {
                 break;
@@ -380,6 +409,15 @@ impl Dashboard {
             x = bounds.right() + CONTROL_GAP as u16;
         }
     }
+}
+
+fn control_line(controls: &[(KeyCode, &str, &str)]) -> Line<'static> {
+    let bindings: Vec<_> = controls
+        .iter()
+        .map(|&(_, binding, label)| (binding, label))
+        .collect();
+
+    theme::shortcuts(&bindings)
 }
 
 pub(in crate::workspace) fn paper_list_heading(area: Rect) -> Rect {
