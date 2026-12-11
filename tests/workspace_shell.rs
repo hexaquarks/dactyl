@@ -866,29 +866,30 @@ fn paper_heading_centers_wrapped_lines_and_keeps_controls_on_one_row() {
 
     assert!(paper_row(3).trim().is_empty());
     let controls = paper_row(4);
-    for expected in ["Page 1 / 2", "%", "Save"] {
+    for expected in ["Page 1 / 2", "%", "Bookmark"] {
         assert!(controls.contains(expected), "{controls}");
     }
 }
 
 #[test]
-fn narrow_reader_preserves_zoom_and_the_save_target_before_padding() {
+fn narrow_reader_preserves_zoom_and_the_bookmark_target_before_padding() {
     let profile = tempfile::tempdir().unwrap();
     let mut workspace = offline_workspace(profile.path());
-    let columns = 23;
+    let columns = 20;
     wait_for_worker(&mut workspace, |workspace| {
-        text(&draw(workspace, columns, ROWS)).contains("Page 1 / 2")
+        text(&draw(workspace, columns, ROWS)).contains("1/2  100%")
     });
 
     let screen = text(&draw(&workspace, columns, ROWS));
     let (row, controls) = screen
         .lines()
         .enumerate()
-        .find(|(_, line)| line.contains("Page 1 / 2"))
+        .find(|(_, line)| line.contains("1/2  100%"))
         .unwrap();
-    assert!(controls.contains("100%"), "{controls}");
-    let save = controls.find("Save").expect("narrow reader shows Save");
-    let column = controls[..save].chars().count() as u16;
+    let bookmark = controls
+        .find("Bookmark")
+        .expect("narrow reader shows Bookmark");
+    let column = controls[..bookmark].chars().count() as u16;
     let click = MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
         column,
@@ -940,10 +941,11 @@ fn mouse_activates_the_pdf_toolbar_in_the_same_interior_as_rendering() {
         .lines()
         .enumerate()
         .find_map(|(row, line)| {
-            let index = line.find(" Save  s ")?;
-            Some((row, line[..index].chars().count() + 1))
+            let index = line.find(" Bookmark  s ")?;
+            let shortcut = index + " Bookmark  ".len();
+            Some((row, line[..shortcut].chars().count()))
         })
-        .expect("PDF toolbar includes a Save button");
+        .expect("PDF toolbar includes a Bookmark button and its shortcut");
 
     let click = MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
@@ -960,7 +962,7 @@ fn mouse_activates_the_pdf_toolbar_in_the_same_interior_as_rendering() {
     });
 
     let saved_screen = text(&draw(&workspace, COLUMNS, ROWS));
-    assert!(!saved_screen.contains(" Save  s "));
+    assert!(!saved_screen.contains("Bookmark"), "{saved_screen}");
 
     let library = Library::new(profile.path().join("library"));
     let first_save = library.load().unwrap();

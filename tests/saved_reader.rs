@@ -33,7 +33,7 @@ fn reader_keys_turn_pages_scroll_and_return_to_the_dashboard() {
     wait_for_screen(&mut workspace, PAGE_ONE);
     let ready = render(&workspace);
     assert!(ready.contains("2501.01234v1"));
-    assert!(ready.contains(" Save  s "));
+    assert!(ready.contains(" Bookmark  s "));
     assert!(!ready.contains(" PDF path  p "));
 
     press(&mut workspace, KeyCode::Down);
@@ -1286,7 +1286,12 @@ fn compact_reader_keeps_page_controls_and_can_return_to_dashboard() {
     let compact = render_at(&workspace, 40, 12);
     assert!(compact.contains("Page 2 / 3"));
     assert!(!compact.contains("extractable text"));
-    assert!(compact.contains("Save"));
+    assert!(compact.contains("Bookmark"), "{compact}");
+
+    let narrow = render_at(&workspace, 20, 12);
+    assert!(narrow.contains("Galaxy paper"), "{narrow}");
+    assert!(narrow.contains("2/3  100%"), "{narrow}");
+    assert!(narrow.contains("Bookmark"), "{narrow}");
 
     press(&mut workspace, KeyCode::Esc);
     let dashboard = render_at(&workspace, 40, 12);

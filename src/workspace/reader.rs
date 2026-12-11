@@ -352,7 +352,7 @@ impl Reader {
         graphics: &PageGraphics,
         status: GraphicsStatus,
     ) {
-        let label = match (&status, self.document()) {
+        let mut label = match (&status, self.document()) {
             (GraphicsStatus::Failed, _) => "PDF failed".to_owned(),
             (GraphicsStatus::Loading, _) => "PDF".to_owned(),
             (GraphicsStatus::Pdf, Some(document)) => {
@@ -373,7 +373,7 @@ impl Reader {
         let save = if let Some(status) = dashboard.save_status(&self.paper.id) {
             Some((status, None))
         } else if self.document().is_some() {
-            Some(("Save", Some(KeyCode::Char('s'))))
+            Some(("Bookmark", Some(KeyCode::Char('s'))))
         } else {
             None
         };
@@ -383,14 +383,20 @@ impl Reader {
             .then_some(("Back", Some(KeyCode::Esc)));
         let controls = [retry, back, save];
 
-        // Keep page and zoom visible, then fit action labels before gutters and shortcuts.
-        let label_width = Line::raw(&label).width() as u16;
-        let minimum_width = controls
+        // Keep the page numbers and zoom visible when the full pager and actions cannot fit.
+        let controls_width = controls
             .iter()
             .flatten()
-            .fold(label_width, |width, (name, _)| {
-                width + CONTROL_GAP + Line::raw(*name).width() as u16
-            });
+            .map(|(name, _)| CONTROL_GAP + Line::raw(*name).width() as u16)
+            .sum::<u16>();
+        if Line::raw(&label).width() as u16 + controls_width > area.width
+            && let Some(compact) = label.strip_prefix("Page ")
+        {
+            label = compact.replace(" / ", "/");
+        }
+
+        let label_width = Line::raw(&label).width() as u16;
+        let minimum_width = label_width + controls_width;
         let padding = theme::PANEL_PADDING.min(area.width.saturating_sub(minimum_width) / 2);
         let area = area.inner(Margin::new(padding, 0));
 
