@@ -329,14 +329,7 @@ fn draw_preview(
         columns,
         PREVIEW_PADDING..PREVIEW_PADDING + thumbnails::HEIGHT,
     ) {
-        thumbnails::draw_thumbnail(
-            frame,
-            image,
-            rows,
-            &paper.id,
-            previews,
-            &workspace.pdf_loading,
-        );
+        thumbnails::draw_thumbnail(frame, image, rows, paper, previews, &workspace.pdf_loading);
     }
 }
 

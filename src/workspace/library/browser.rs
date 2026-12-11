@@ -384,7 +384,7 @@ impl Browser {
                     frame,
                     area,
                     rows,
-                    &entry.paper.id,
+                    &entry.paper,
                     thumbnails.as_deref_mut(),
                     presentation.loading,
                 );

@@ -1,10 +1,11 @@
 use std::{
+    collections::HashSet,
     fs,
     io::{self, Write},
     num::NonZeroUsize,
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex,
+        Arc, Condvar, Mutex,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
@@ -23,17 +24,41 @@ const CANCEL_INTERVAL: Duration = Duration::from_millis(25);
 const STAGED_PDF_LIMIT: NonZeroUsize = NonZeroUsize::new(8).unwrap();
 
 #[derive(Clone, Debug)]
-pub(super) struct StagedPreviews(Arc<Mutex<LruCache<PaperId, Arc<TempPath>>>>);
+pub(super) struct StagedPreviews {
+    files: Arc<Mutex<LruCache<PaperId, Arc<TempPath>>>>,
+    transfers: Arc<Transfers>,
+}
+
+#[derive(Debug, Default)]
+struct Transfers {
+    active: Mutex<HashSet<PaperId>>,
+    finished: Condvar,
+}
+
+pub(crate) struct PdfTransfer<'a> {
+    transfers: &'a Transfers,
+    paper: &'a PaperId,
+}
 
 impl Default for StagedPreviews {
     fn default() -> Self {
-        Self(Arc::new(Mutex::new(LruCache::new(STAGED_PDF_LIMIT))))
+        Self {
+            files: Arc::new(Mutex::new(LruCache::new(STAGED_PDF_LIMIT))),
+            transfers: Arc::default(),
+        }
     }
 }
 
 impl StagedPreviews {
     pub(super) fn take(&self, id: &PaperId) -> Option<Arc<TempPath>> {
-        self.0.lock().unwrap().pop(id)
+        self.files.lock().unwrap().pop(id)
+    }
+}
+
+impl Drop for PdfTransfer<'_> {
+    fn drop(&mut self) {
+        self.transfers.active.lock().unwrap().remove(self.paper);
+        self.transfers.finished.notify_all();
     }
 }
 
@@ -43,12 +68,44 @@ pub(crate) enum PreviewPdf {
 }
 
 impl PdfCache {
+    /// Let workers reuse bytes acquired by another surface before fetching the same edition.
+    pub(crate) fn reserve_pdf<'a>(
+        &'a self,
+        paper: &'a PaperId,
+        cancelled: Option<&AtomicBool>,
+    ) -> io::Result<PdfTransfer<'a>> {
+        let transfers = &self.previews.transfers;
+        let mut active = transfers.active.lock().unwrap();
+
+        loop {
+            if cancelled.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+                return Err(io::Error::new(
+                    io::ErrorKind::Interrupted,
+                    "PDF preview cancelled",
+                ));
+            }
+            if active.insert(paper.clone()) {
+                return Ok(PdfTransfer { transfers, paper });
+            }
+
+            active = if cancelled.is_some() {
+                transfers
+                    .finished
+                    .wait_timeout(active, CANCEL_INTERVAL)
+                    .unwrap()
+                    .0
+            } else {
+                transfers.finished.wait(active).unwrap()
+            };
+        }
+    }
+
     pub(crate) fn local_preview_pdf(&self, paper: &PaperId) -> io::Result<Option<PreviewPdf>> {
         let path = self.cached_path(paper)?;
         if path.try_exists()? {
             return Ok(Some(PreviewPdf::Cached(path)));
         }
-        if let Some(staged) = self.previews.0.lock().unwrap().get(paper) {
+        if let Some(staged) = self.previews.files.lock().unwrap().get(paper) {
             return Ok(Some(PreviewPdf::Staged(Arc::clone(staged))));
         }
 
@@ -62,6 +119,12 @@ impl PdfCache {
         cancelled: &AtomicBool,
     ) -> io::Result<PreviewPdf> {
         let url = versioned_url(paper, url)?;
+        if !paper.matches_pdf_url(&url) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "PDF preview URL does not match the paper edition",
+            ));
+        }
 
         fs::create_dir_all(&self.directory)?;
         let mut staged = NamedTempFile::new_in(&self.directory)?;
@@ -78,7 +141,7 @@ impl PdfCache {
 
     pub(crate) fn keep_preview(&self, paper: PaperId, pdf: PreviewPdf) {
         if let PreviewPdf::Staged(staged) = pdf {
-            let replaced = self.previews.0.lock().unwrap().push(paper, staged);
+            let replaced = self.previews.files.lock().unwrap().push(paper, staged);
             drop(replaced);
         }
     }

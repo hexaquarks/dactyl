@@ -109,6 +109,16 @@ impl ThumbnailRenderer {
         self.prepare(&raster, bounds)
     }
 
+    pub(crate) fn render(
+        &self,
+        pdf: &Path,
+        bounds: Size,
+        cancelled: &AtomicBool,
+    ) -> io::Result<Thumbnail> {
+        let raster = first_page(pdf, cancelled)?;
+        self.prepare(&raster, bounds)
+    }
+
     fn prepare(&self, raster: &DynamicImage, bounds: Size) -> io::Result<Thumbnail> {
         let cell = self.0.cell();
         let rows_per_column = f64::from(raster.height()) * f64::from(cell.width)

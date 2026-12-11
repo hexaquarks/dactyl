@@ -52,10 +52,17 @@ fn both_started_papers_have_matching_cards_and_plain_note_excerpts() {
     let mut workspace = profile.workspace();
     enter_queue(&mut workspace);
 
-    let queue = wait_at(&mut workspace, "Note  Check the data", 120, 32);
+    let queue = wait_for_screen(
+        &mut workspace,
+        120,
+        32,
+        "unavailable covers and notes",
+        |screen| {
+            screen.contains("Note  Check the data") && screen.matches("No preview").count() == 2
+        },
+    );
     assert!(queue.contains("Continue reading  2"), "{queue}");
     assert!(queue.contains("Up next  1"), "{queue}");
-    assert_eq!(queue.matches("No preview").count(), 2, "{queue}");
     assert!(queue.contains("Note  Compare the estimates"), "{queue}");
     assert!(queue.contains("Note  Check the data"), "{queue}");
     assert!(!queue.contains("Note  >"), "{queue}");

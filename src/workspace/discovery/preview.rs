@@ -534,6 +534,7 @@ fn load_thumbnail(
     access: Access,
     cancelled: &AtomicBool,
 ) -> io::Result<Outcome> {
+    let _transfer = cache.reserve_pdf(&key.paper, Some(cancelled))?;
     let pdf = match cache.local_preview_pdf(&key.paper)? {
         Some(pdf) => pdf,
         None if matches!(access, Access::LocalOnly) => return Ok(Outcome::NeedsDownload),
@@ -559,7 +560,7 @@ fn load_thumbnail(
     let thumbnails = renderer.render_sizes(pdf.path(), cached_image, sizes, cancelled)?;
 
     if !cancelled.load(Ordering::Relaxed) {
-        cache.keep_preview(key.paper, pdf);
+        cache.keep_preview(key.paper.clone(), pdf);
     }
 
     Ok(Outcome::Ready(thumbnails))
