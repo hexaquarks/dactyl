@@ -140,6 +140,7 @@ pub(in crate::workspace) struct InboxView {
 #[derive(Default)]
 struct HitTargets {
     area: Rect,
+    inline_preview: bool,
     rows: Vec<(usize, Rect)>,
     commands: Vec<(Command, Rect)>,
 }
@@ -419,7 +420,7 @@ impl InboxView {
             KeyCode::Char('f') => Command::Filter,
             KeyCode::Char('s') => Command::Subject,
             KeyCode::Char('g') => Command::Jump,
-            KeyCode::Char('p') => Command::Preview,
+            KeyCode::Char('p') if !self.hits.get_mut().inline_preview => Command::Preview,
             KeyCode::Char('m') => Command::ToggleRead,
             KeyCode::Char('r') => Command::Refresh,
             KeyCode::Char('b') => Command::Browse,
@@ -549,7 +550,11 @@ impl InboxView {
             frame.render_widget(Line::styled(message, theme::muted()), line_at(body, 0));
         }
 
-        if let Some((feed_area, details)) = preview::split(body) {
+        // The current frame determines both the footer and keyboard availability.
+        let split = preview::split(body);
+        hits.inline_preview = split.is_some();
+
+        if let Some((feed_area, details)) = split {
             self.draw_rows(frame, feed_area, state, controls.focused, &mut hits);
             self.draw_details(frame, details, state, &controls);
         } else {
@@ -1012,13 +1017,16 @@ impl InboxView {
             controls.push(("r", refresh, Command::Refresh));
         }
         if let Some(event) = event {
+            if !hits.inline_preview {
+                controls.push(("p", "Preview", Command::Preview));
+            }
+
             let mark = if event.is_read() {
                 "Mark unread"
             } else {
                 "Mark read"
             };
             controls.push(("m", mark, Command::ToggleRead));
-            controls.push(("p", "Preview", Command::Preview));
         } else if self.rows.is_empty() && state.follows.is_empty() {
             let browse = if compact { "Browse" } else { "Browse subjects" };
             controls.push(("b", browse, Command::Browse));

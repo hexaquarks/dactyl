@@ -217,7 +217,7 @@ fn subject_search_and_date_jump_find_deduplicated_cross_listings() {
 }
 
 #[test]
-fn compact_preview_is_on_demand_and_leaves_the_paper_unread() {
+fn preview_shortcut_tracks_the_layout_and_leaves_the_paper_unread() {
     let profile = tempfile::tempdir().unwrap();
     let library = profile.path().join("library");
     let pdf = profile.path().join("pdf");
@@ -235,17 +235,39 @@ fn compact_preview_is_on_demand_and_leaves_the_paper_unread() {
         render(workspace, 72, 24).contains("Galaxies")
     });
 
-    assert!(!render(&workspace, 72, 24).contains("PDF page 1"));
+    let compact = render(&workspace, 72, 24);
+    assert!(compact.contains("p  Preview"), "{compact}");
+    assert!(!compact.contains("PDF page 1"), "{compact}");
     press(&mut workspace, KeyCode::Char('p'), KeyModifiers::NONE);
     wait(&mut workspace, |workspace| {
-        render(workspace, 72, 24).contains("PDF page 1")
+        let screen = render(workspace, 72, 24);
+        screen.contains("Close preview") && screen.contains("PDF page 1")
     });
     press(&mut workspace, KeyCode::Esc, KeyModifiers::NONE);
-    assert!(render(&workspace, 72, 24).contains("▌ • Galaxies"));
-    assert!(!InboxStore::new(&library).load().unwrap().events()["2501.01234"].is_read());
+
     wait(&mut workspace, |workspace| {
         render(workspace, 150, 40).contains("PDF page 1")
     });
+    let wide = render(&workspace, 150, 40);
+    assert!(!wide.contains("p  Preview"), "{wide}");
+    assert!(wide.contains("Ctrl-x a  Actions"), "{wide}");
+    press(&mut workspace, KeyCode::Char('p'), KeyModifiers::NONE);
+    let after_key = render(&workspace, 150, 40);
+    assert!(after_key.contains("PDF page 1"), "{after_key}");
+    assert!(!after_key.contains("Close preview"), "{after_key}");
+
+    let short = render(&workspace, 150, 16);
+    assert!(short.contains("p  Preview"), "{short}");
+    click_label(&mut workspace, 150, 16, "p  Preview");
+    let dialog = render(&workspace, 150, 16);
+    assert!(dialog.contains("Close preview"), "{dialog}");
+    press(&mut workspace, KeyCode::Esc, KeyModifiers::NONE);
+
+    let compact_again = render(&workspace, 72, 24);
+    assert!(compact_again.contains("▌ • Galaxies"), "{compact_again}");
+    press(&mut workspace, KeyCode::Char('p'), KeyModifiers::NONE);
+    assert!(render(&workspace, 72, 24).contains("Close preview"));
+    assert!(!InboxStore::new(&library).load().unwrap().events()["2501.01234"].is_read());
 }
 
 #[test]
@@ -343,7 +365,7 @@ fn inbox_expands_the_focused_show_more_row_with_enter() {
         actions[0].contains("Open") && actions[0].contains("Ctrl-x a  Actions"),
         "{expanded}"
     );
-    assert!(expanded.contains("Mark read"), "{expanded}");
+    assert!(expanded.contains("p  Preview"), "{expanded}");
     assert!(!end.contains("Actions"), "{end}");
 }
 
