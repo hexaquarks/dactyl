@@ -14,7 +14,7 @@ use crate::workspace::{
     actions::{Command, Source},
     keybindings::{
         ACTIONS_HINT, ADD_PAPERS_HINT, ADD_PAPERS_KEY, ATTACH_EVIDENCE_HINT, EDITOR_ACTIONS_HINT,
-        OPEN_NOTEBOOK_HINT, Prefix,
+        OPEN_NOTEBOOK_HINT, Prefix, REMOVE_PAPER_HINT, REMOVE_PAPER_KEY,
     },
     navigation::ReaderOrigin,
     sidebar::Destination,
@@ -424,10 +424,14 @@ fn saved_controls(workspace: &Workspace, footer: &mut PaneFooter, content: Rect)
                 .filter(|notice| *notice != super::super::queue::IN_READING_QUEUE);
             let warning_needs_room = compact && retry && warning.is_some();
             if !warning_needs_room {
-                let show_delete =
+                let show_remove =
                     !compact || (queue_notice.is_none() && project_feedback.is_none());
-                if show_delete {
-                    footer.shortcut(StatusCommand::Key(KeyCode::Delete), "Del", "Remove");
+                if show_remove {
+                    footer.shortcut(
+                        StatusCommand::Key(KeyCode::Char(REMOVE_PAPER_KEY)),
+                        REMOVE_PAPER_HINT,
+                        "Remove",
+                    );
                 }
                 add_actions(workspace, footer);
             }
@@ -495,7 +499,11 @@ fn queue_controls(workspace: &Workspace, footer: &mut PaneFooter) {
     footer.open_shortcut(&dashboard.open_label(id));
 
     let finish = (StatusCommand::Key(KeyCode::Char('F')), "F", "Finish");
-    let remove = (StatusCommand::Key(KeyCode::Delete), "Del", "Remove");
+    let remove = (
+        StatusCommand::Key(KeyCode::Char(REMOVE_PAPER_KEY)),
+        REMOVE_PAPER_HINT,
+        "Remove",
+    );
     let actions = (StatusCommand::Actions, ACTIONS_HINT, "Actions");
     let bindings: Vec<_> = [finish, remove, actions]
         .into_iter()
@@ -544,7 +552,11 @@ fn project_paper_controls(workspace: &Workspace, footer: &mut PaneFooter) {
         let open_label = workspace.dashboard.open_label(&paper.id);
         footer.shortcut(StatusCommand::Key(KeyCode::Enter), "Enter", &open_label);
         footer.shortcut(add_papers, ADD_PAPERS_HINT, "Add papers");
-        footer.shortcut(StatusCommand::Key(KeyCode::Delete), "Del", "Remove");
+        footer.shortcut(
+            StatusCommand::Key(KeyCode::Char(REMOVE_PAPER_KEY)),
+            REMOVE_PAPER_HINT,
+            "Remove",
+        );
     } else if let Destination::ProjectPapers(id) = workspace.destination
         && workspace
             .project_ui

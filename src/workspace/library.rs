@@ -26,6 +26,7 @@ use search::Search;
 use thumbnails::Thumbnails;
 pub(super) use view::{paper_list_body, paper_list_heading};
 
+use super::keybindings::CLEAR_SAVED_FILTERS_KEY;
 use super::library_worker::{LibraryWorker, ProjectReply, Reply, Request};
 use super::projects::ProjectWrite;
 use super::questions::QuestionMutation;
@@ -250,7 +251,9 @@ impl Dashboard {
                     self.browser.subjects(),
                 )));
             }
-            KeyCode::Char('x') => self.browser.filter(Filters::default(), &self.saved),
+            KeyCode::Char(CLEAR_SAVED_FILTERS_KEY) => {
+                self.browser.filter(Filters::default(), &self.saved)
+            }
             KeyCode::Char('r') => self.retry_load(),
             KeyCode::Enter if self.empty() => return Some(Action::Browse),
             KeyCode::Enter => return self.openable_paper().cloned().map(Action::OpenPaper),

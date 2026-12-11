@@ -350,7 +350,7 @@ fn capture_attach_open_both_sources_resolve_and_restart_through_the_workspace() 
     let questions = draw(&workspace, WIDE);
     assert!(questions.contains("2 sources"));
     assert!(!questions.contains("Remove"));
-    key(&mut workspace, KeyCode::Delete);
+    key(&mut workspace, KeyCode::Char('x'));
     assert!(draw(&workspace, WIDE).contains(QUESTION));
     click(&mut workspace, "2610.90001v1");
     wait_for_page(&mut workspace, 2);

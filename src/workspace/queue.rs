@@ -21,6 +21,7 @@ use crate::{
 use super::{
     Focus, Workspace,
     input::{is_list_navigation, move_list_selection},
+    keybindings::REMOVE_PAPER_KEY,
     queue_worker::{QueueDetails, QueueJob, QueueReply},
     research::{MoveDirection, QueueOutcome, QueueUndo, ReadingQueue},
     sidebar::Destination,
@@ -344,7 +345,7 @@ impl QueueView {
         let command = match key {
             KeyCode::Enter => return Some(Action::Open(id.clone())),
             KeyCode::Char('F') => QueueJob::Finish(id.clone()),
-            KeyCode::Delete => QueueJob::Remove(id.clone()),
+            KeyCode::Char(REMOVE_PAPER_KEY) => QueueJob::Remove(id.clone()),
             _ => {
                 let geometry = self.geometry.get_mut();
                 if is_list_navigation(key) {

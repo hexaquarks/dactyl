@@ -13,7 +13,7 @@ use crate::{
     theme,
     workspace::{
         Focus, Workspace,
-        keybindings::ADD_PAPERS_KEY,
+        keybindings::{ADD_PAPERS_KEY, REMOVE_PAPER_KEY},
         library::{browser::Browser, paper_list_heading},
         library_worker::ProjectReply,
         navigation::ReaderOrigin,
@@ -180,7 +180,7 @@ impl Workspace {
         };
         match key.code {
             KeyCode::Char(ADD_PAPERS_KEY) => self.project_ui.show_add(id),
-            KeyCode::Delete => {
+            KeyCode::Char(REMOVE_PAPER_KEY) => {
                 if let Some(paper) = self.selected_project_paper().cloned() {
                     self.project_ui.show_remove(id, &paper);
                 }

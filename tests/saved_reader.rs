@@ -122,8 +122,18 @@ fn vim_library_keys_filter_and_clear_unstarred_saved_subjects() {
     assert!(reopened.contains("Filter saved papers"), "{reopened}");
 
     press(&mut workspace, KeyCode::Esc);
+    let _ = workspace.handle_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL));
+    press(&mut workspace, KeyCode::Char('r'));
     press(&mut workspace, KeyCode::Char('x'));
-    let cleared = render_at(&workspace, screen.width, screen.height);
+    let tree_focused = render_at(&workspace, 120, 24);
+    assert!(tree_focused.contains(subject), "{tree_focused}");
+    assert!(
+        !tree_focused.contains("Remove from Library?"),
+        "{tree_focused}"
+    );
+
+    press(&mut workspace, KeyCode::Char('c'));
+    let cleared = render_at(&workspace, 120, 24);
     assert!(cleared.contains(clear_control), "{cleared}");
     assert!(cleared.contains("Galaxy paper"), "{cleared}");
 }
@@ -277,7 +287,7 @@ fn compact_saved_scope_preserves_the_full_name_and_mouse_clear() {
     assert!(filtered.contains("Astrophysics of Galaxies"), "{filtered}");
     let clear = dashboard_label(&workspace, compact, "Clear");
     click(&mut workspace, compact, clear);
-    assert!(!render_at(&workspace, compact.width, compact.height).contains(" x  Clear"));
+    assert!(!render_at(&workspace, compact.width, compact.height).contains(" c  Clear"));
 }
 
 #[test]
@@ -303,11 +313,11 @@ fn saved_search_previews_and_cancels_without_losing_the_selected_edition() {
         let preview = render_at(&workspace, width, height);
         assert!(preview.contains("1 of 3"), "{preview}");
         assert_selected(&workspace, screen, "Comet");
-        press(&mut workspace, KeyCode::Delete);
+        press(&mut workspace, KeyCode::Char('x'));
         assert!(!render_at(&workspace, width, height).contains("Remove from Library?"));
 
         press(&mut workspace, KeyCode::Esc);
-        assert!(!workspace.accepts_paste());
+        assert!(workspace.accepts_paste());
         assert_selected(&workspace, screen, "2501.01234v2");
     }
 }
@@ -384,7 +394,9 @@ fn search_caret_movement_and_delete_edit_the_preview_without_removing_a_paper() 
     let mut workspace = saved_dashboard(&profile, &["Galaxy paper"]);
     let size = Rect::new(0, 0, 55, 13);
     press(&mut workspace, KeyCode::Char('/'));
-    assert!(workspace.handle_paste("xgalaxz".into()));
+    assert!(workspace.handle_paste("galaxz".into()));
+    press(&mut workspace, KeyCode::Home);
+    press(&mut workspace, KeyCode::Char('x'));
     for key in [
         KeyCode::Home,
         KeyCode::Delete,
@@ -460,7 +472,7 @@ fn saved_resume_and_actions_live_above_the_global_status_bar() {
     wait_for_screen(&mut workspace, "Resume fixture");
     let screen = Rect::new(0, 0, 120, 24);
 
-    for label in ["Resume p. 2", "Del", "Actions"] {
+    for label in ["Resume p. 2", "x  Remove", "Actions"] {
         assert!(dashboard_label(&workspace, screen, label).y < screen.bottom() - 1);
     }
     assert_eq!(
@@ -517,10 +529,10 @@ fn returning_to_a_filtered_saved_list_prefers_a_surviving_neighbor_over_an_inser
     let mut other = profile.workspace();
     press(&mut other, KeyCode::Tab);
     wait_for_screen(&mut other, "Enter  Open");
-    press(&mut other, KeyCode::Char('x'));
+    press(&mut other, KeyCode::Char('c'));
     press(&mut other, KeyCode::End);
     assert_selected(&other, screen, "Shared architecture");
-    for key in [KeyCode::Delete, KeyCode::Right, KeyCode::Enter] {
+    for key in [KeyCode::Char('x'), KeyCode::Right, KeyCode::Enter] {
         press(&mut other, key);
     }
     wait_until_screen(&mut other, |screen| {
@@ -630,7 +642,7 @@ fn a_failed_return_refresh_keeps_open_disabled_until_retry_succeeds() {
     wait_until_screen_at(&mut workspace, screen.width, screen.height, |screen| {
         screen.contains("0 of 1") && !screen.contains("Load failed") && !screen.contains("Retry")
     });
-    press(&mut workspace, KeyCode::Char('x'));
+    press(&mut workspace, KeyCode::Char('c'));
     wait_for_screen(&mut workspace, "Enter  Open");
     press(&mut workspace, KeyCode::Enter);
     wait_for_screen(&mut workspace, PAGE_ONE);
@@ -705,7 +717,7 @@ fn a_failed_removal_keeps_retry_clickable_alongside_the_error() {
         let record = "2501.01234v1.json";
         let original = fs::read(root.join(record)).unwrap();
 
-        press(&mut workspace, KeyCode::Delete);
+        press(&mut workspace, KeyCode::Char('x'));
         assert!(render_at(&workspace, width, height).contains("Remove from Library?"));
         fs::rename(&root, &backup).unwrap();
         fs::write(&root, "library path is unavailable").unwrap();
@@ -848,7 +860,7 @@ fn filtered_empty_library_shows_the_unreadable_warning_and_one_retry() {
             screen.contains("0 of 2") && !screen.contains("Retry")
         });
 
-        press(&mut workspace, KeyCode::Char('x'));
+        press(&mut workspace, KeyCode::Char('c'));
         assert_selected(&workspace, screen, "Atlas");
     }
 }
@@ -1036,7 +1048,7 @@ fn removing_the_only_saved_edition_offers_browse_even_with_an_active_query() {
     press(&mut workspace, KeyCode::Enter);
     assert_selected(&workspace, screen, "Fixture architecture");
 
-    for key in [KeyCode::Delete, KeyCode::Right, KeyCode::Enter] {
+    for key in [KeyCode::Char('x'), KeyCode::Right, KeyCode::Enter] {
         press(&mut workspace, key);
     }
     let empty = wait_until_screen_at(&mut workspace, screen.width, screen.height, |screen| {
@@ -1464,7 +1476,7 @@ fn saved_paper_math_survives_offline_reopen_and_removal_preview() {
 
     let saved_row = dashboard_label(&workspace, wide, rendered_title);
     click(&mut workspace, wide, saved_row);
-    press(&mut workspace, KeyCode::Delete);
+    press(&mut workspace, KeyCode::Char('x'));
     let confirmation = render_at(&workspace, 72, 28);
     assert!(
         confirmation.contains("Remove from Library?"),
@@ -2054,6 +2066,11 @@ fn compact_library_removal_shows_complete_keyboard_actions() {
     let mut workspace = saved_dashboard(&profile, &["Atlas"]);
 
     press(&mut workspace, KeyCode::Delete);
+    assert!(!render_at(&workspace, 44, 12).contains("Remove from Library?"));
+
+    let wide = Rect::new(0, 0, 120, 24);
+    let remove = saved_footer_label(&workspace, wide, "x  Remove");
+    click(&mut workspace, wide, remove);
 
     let dialog = render_at(&workspace, 44, 12);
     assert!(dialog.contains("› Cancel"), "{dialog}");
@@ -2071,7 +2088,7 @@ fn remove_from_library_confirms_the_selected_version_and_preserves_the_other_ver
     click(&mut workspace, wide, second);
 
     for cancel in [KeyCode::Enter, KeyCode::Esc] {
-        press(&mut workspace, KeyCode::Delete);
+        press(&mut workspace, KeyCode::Char('x'));
         let dialog = render(&workspace);
         assert!(dialog.contains("Remove from Library?"), "{dialog}");
         assert!(dialog.contains("│ 2501.01234v2"), "{dialog}");
@@ -2096,7 +2113,7 @@ fn remove_from_library_confirms_the_selected_version_and_preserves_the_other_ver
     let second = dashboard_label(&workspace, wide, "2501.01234v2");
     click(&mut workspace, wide, second);
 
-    press(&mut workspace, KeyCode::Delete);
+    press(&mut workspace, KeyCode::Char('x'));
     press(&mut workspace, KeyCode::Right);
     press(&mut workspace, KeyCode::Enter);
     drop(workspace);
@@ -2158,7 +2175,7 @@ fn failed_removal_preserves_the_selection_and_retries_against_current_membership
     let lock = profile.library_dir().join(".lock");
     fs::remove_file(&lock).unwrap();
     fs::create_dir(&lock).unwrap();
-    press(&mut workspace, KeyCode::Delete);
+    press(&mut workspace, KeyCode::Char('x'));
     press(&mut workspace, KeyCode::Right);
     press(&mut workspace, KeyCode::Enter);
     wait_for_screen(&mut workspace, "Could not remove 2501.01234v2");
@@ -2167,7 +2184,7 @@ fn failed_removal_preserves_the_selection_and_retries_against_current_membership
     // The same version was removed by a second session before this user retried.
     fs::remove_dir(lock).unwrap();
     fs::remove_file(profile.library_dir().join("2501.01234v2.json")).unwrap();
-    press(&mut workspace, KeyCode::Delete);
+    press(&mut workspace, KeyCode::Char('x'));
     press(&mut workspace, KeyCode::Right);
     press(&mut workspace, KeyCode::Enter);
 
