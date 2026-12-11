@@ -71,14 +71,14 @@ pub(super) enum Result {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum SubjectFocus {
+enum Focus {
     List,
     Search,
 }
 
 pub(super) struct Picker {
     title: &'static str,
-    subject_focus: Option<SubjectFocus>,
+    focus: Focus,
     entries: Vec<Entry>,
     search: TextArea<'static>,
     matches: Vec<usize>,
@@ -105,14 +105,12 @@ impl Picker {
         }));
 
         let selected = active.and_then(|code| entries.iter().position(|entry| entry.code == code));
-        let mut picker = Self::new(
+        Self::new(
             "Followed subjects",
             "Search by name or code",
             entries,
             selected.unwrap_or(0),
-        );
-        picker.set_subject_focus(SubjectFocus::List);
-        picker
+        )
     }
 
     pub fn dates(dates: impl Iterator<Item = Date>) -> Self {
@@ -138,13 +136,13 @@ impl Picker {
         let mut search = TextArea::default();
         search.set_style(theme::dialog().bg(theme::SELECTION));
         search.set_cursor_line_style(theme::dialog().bg(theme::SELECTION));
-        search.set_cursor_style(theme::active_tab(true));
+        search.set_cursor_style(Style::default());
         search.set_placeholder_text(prompt);
         search.set_placeholder_style(theme::muted());
 
         Self {
             title,
-            subject_focus: None,
+            focus: Focus::List,
             search,
             selected,
             matches: (0..entries.len()).collect(),
@@ -160,9 +158,7 @@ impl Picker {
             Event::Key(key) => return self.key(key),
             Event::Mouse(mouse) => return self.mouse(mouse),
             Event::Paste(text) => {
-                if self.subject_focus.is_some() {
-                    self.set_subject_focus(SubjectFocus::Search);
-                }
+                self.set_focus(Focus::Search);
 
                 self.search
                     .insert_str(text.lines().collect::<Vec<_>>().join(" "));
@@ -187,16 +183,16 @@ impl Picker {
             KeyCode::Up | KeyCode::Down | KeyCode::Home | KeyCode::End => {
                 self.move_selection(key.code);
             }
-            KeyCode::Tab | KeyCode::BackTab if self.subject_focus.is_some() => {
-                let focus = if self.subject_focus == Some(SubjectFocus::List) {
-                    SubjectFocus::Search
+            KeyCode::Tab | KeyCode::BackTab => {
+                let focus = if self.focus == Focus::List {
+                    Focus::Search
                 } else {
-                    SubjectFocus::List
+                    Focus::List
                 };
-                self.set_subject_focus(focus);
+                self.set_focus(focus);
             }
             KeyCode::Char('/') if self.list_shortcut(key) => {
-                self.set_subject_focus(SubjectFocus::Search);
+                self.set_focus(Focus::Search);
             }
             KeyCode::Char('j' | 'k') if self.list_shortcut(key) => {
                 self.move_selection(key.code);
@@ -208,7 +204,7 @@ impl Picker {
     }
 
     fn list_shortcut(&self, key: KeyEvent) -> bool {
-        self.subject_focus == Some(SubjectFocus::List) && key.modifiers.is_empty()
+        self.focus == Focus::List && key.modifiers.is_empty()
     }
 
     fn move_selection(&mut self, code: KeyCode) {
@@ -217,24 +213,21 @@ impl Picker {
     }
 
     fn edit_search(&mut self, key: KeyEvent) {
-        let blocked = if self.subject_focus.is_some() {
-            KeyModifiers::CONTROL | KeyModifiers::SUPER
-        } else {
-            KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER
-        };
-        if key.modifiers.intersects(blocked) {
+        if key
+            .modifiers
+            .intersects(KeyModifiers::CONTROL | KeyModifiers::SUPER)
+        {
             return;
         }
 
         let changed = match key.code {
-            KeyCode::Char(character) if self.subject_focus.is_some() && !character.is_control() => {
-                self.set_subject_focus(SubjectFocus::Search);
+            KeyCode::Char(character) if !character.is_control() => {
+                self.set_focus(Focus::Search);
                 self.search.insert_char(character);
                 true
             }
-            KeyCode::Char(_) if self.subject_focus.is_none() => self.search.input(key),
             KeyCode::Backspace | KeyCode::Delete | KeyCode::Left | KeyCode::Right
-                if self.subject_focus != Some(SubjectFocus::List) =>
+                if self.focus == Focus::Search =>
             {
                 self.search.input(key)
             }
@@ -245,11 +238,11 @@ impl Picker {
         }
     }
 
-    fn set_subject_focus(&mut self, focus: SubjectFocus) {
-        self.subject_focus = Some(focus);
+    fn set_focus(&mut self, focus: Focus) {
+        self.focus = focus;
         let caret = match focus {
-            SubjectFocus::Search => Style::new().fg(theme::CANVAS).bg(theme::FOCUS),
-            SubjectFocus::List => {
+            Focus::Search => Style::new().fg(theme::CANVAS).bg(theme::FOCUS),
+            Focus::List => {
                 self.scroll.get_mut().reveal_selection();
                 Style::default()
             }
@@ -275,8 +268,8 @@ impl Picker {
             return Result::Keep;
         }
 
-        if self.subject_focus.is_some() && self.search_area.get().contains(point) {
-            self.set_subject_focus(SubjectFocus::Search);
+        if self.search_area.get().contains(point) {
+            self.set_focus(Focus::Search);
         } else if body.contains(point) {
             self.selected = start + usize::from(point.y - body.y);
             return self.choose();
@@ -347,14 +340,14 @@ impl Picker {
 
         body.y += 1;
         body.height -= 1;
-        let compact_subjects = self.subject_focus.is_some() && area.height < height;
-        let show_footer = !compact_subjects && body.height > 2;
-        if show_footer || (compact_subjects && body.height > 1) {
+        let compact = area.height < height;
+        let show_footer = !compact && body.height > 2;
+        if show_footer || (compact && body.height > 1) {
             body.y += 1;
             body.height -= 1;
         }
 
-        // Short terminals give the footer row back to the overflowing subject list.
+        // Short terminals give the footer row back to the overflowing list.
         if show_footer {
             body.height -= 1;
             let instructions = theme::shortcuts(&[("↵", "Select"), ("Esc", "Close")]);
@@ -392,8 +385,8 @@ impl Picker {
         for (row, index) in window.clone().enumerate() {
             let bounds = Rect::new(body.x, body.y + row as u16, body.width, 1);
             let entry = &self.entries[self.matches[index]];
-            let style = match (index == self.selected, self.subject_focus) {
-                (true, Some(SubjectFocus::Search)) => theme::dialog().bg(theme::SELECTION),
+            let style = match (index == self.selected, self.focus) {
+                (true, Focus::Search) => theme::dialog().bg(theme::SELECTION),
                 (true, _) => theme::active_tab(true),
                 (false, _) => theme::dialog(),
             };
@@ -418,7 +411,7 @@ mod tests {
     #[test]
     fn subject_focus_switches_between_navigation_and_literal_search() {
         let mut picker = Picker::subjects(vec!["cs.LG", "math.KT", "cs.NI"], None);
-        assert_eq!(picker.subject_focus, Some(SubjectFocus::List));
+        assert_eq!(picker.focus, Focus::List);
 
         assert!(matches!(
             press(&mut picker, KeyCode::Char('j')),
@@ -441,7 +434,7 @@ mod tests {
         for character in "k-theory".chars() {
             press(&mut picker, KeyCode::Char(character));
         }
-        assert_eq!(picker.subject_focus, Some(SubjectFocus::Search));
+        assert_eq!(picker.focus, Focus::Search);
         assert_eq!(picker.search.lines()[0], "k-theory");
         assert!(matches!(
             press(&mut picker, KeyCode::Enter),
@@ -455,11 +448,11 @@ mod tests {
         for character in "ing".chars() {
             press(&mut picker, KeyCode::Char(character));
         }
-        assert_eq!(picker.subject_focus, Some(SubjectFocus::Search));
+        assert_eq!(picker.focus, Focus::Search);
 
         press(&mut picker, KeyCode::Down);
         assert_eq!(picker.selected, 1);
-        assert_eq!(picker.subject_focus, Some(SubjectFocus::Search));
+        assert_eq!(picker.focus, Focus::Search);
 
         press(&mut picker, KeyCode::BackTab);
         press(&mut picker, KeyCode::Char('k'));
@@ -544,7 +537,7 @@ mod tests {
         let search = picker.search_area.get();
         let click = mouse(MouseEventKind::Down(MouseButton::Left), search.x, search.y);
         assert!(matches!(picker.handle(click), Result::Keep));
-        assert_eq!(picker.subject_focus, Some(SubjectFocus::Search));
+        assert_eq!(picker.focus, Focus::Search);
         press(&mut picker, KeyCode::Char('k'));
         press(&mut picker, KeyCode::Char('-'));
 
@@ -559,6 +552,61 @@ mod tests {
         assert!(matches!(
             press(&mut picker, KeyCode::Enter),
             Result::Choose(Choice::Subject(Some(code))) if code == "math.KT"
+        ));
+    }
+
+    #[test]
+    fn date_picker_highlights_with_jk_and_scrolls_until_search_narrows_the_list() {
+        let first_date = Date::from_calendar_date(2025, time::Month::January, 1).unwrap();
+        let dates: Vec<_> = (0..8)
+            .rev()
+            .map(|offset| first_date + time::Duration::days(offset))
+            .collect();
+
+        let mut picker = Picker::dates(dates.iter().copied());
+        let initial = draw(&picker, 40, 8);
+        let (list, _) = picker.hit_area.get();
+        let track_x = list.right();
+        assert_eq!(initial[(track_x, list.y)].symbol(), "▐");
+
+        for _ in 0..list.height {
+            assert!(matches!(
+                press(&mut picker, KeyCode::Char('j')),
+                Result::Keep
+            ));
+        }
+        draw(&picker, 40, 8);
+        assert_eq!(picker.hit_area.get().1, 1);
+
+        press(&mut picker, KeyCode::Char('k'));
+        let highlighted = dates[usize::from(list.height) - 1];
+        assert!(matches!(
+            press(&mut picker, KeyCode::Enter),
+            Result::Choose(Choice::Date(date)) if date == highlighted
+        ));
+
+        press(&mut picker, KeyCode::Char('/'));
+        press(&mut picker, KeyCode::Char('j'));
+        press(&mut picker, KeyCode::Char('k'));
+        assert_eq!(picker.search.lines()[0], "jk");
+        assert!(matches!(press(&mut picker, KeyCode::Enter), Result::Keep));
+
+        press(&mut picker, KeyCode::Backspace);
+        press(&mut picker, KeyCode::Backspace);
+        for character in first_date.to_string().chars() {
+            press(&mut picker, KeyCode::Char(character));
+        }
+
+        let filtered = draw(&picker, 40, 8);
+        assert!(
+            filtered
+                .content()
+                .iter()
+                .all(|cell| cell.symbol() != "▐" && cell.symbol() != "▕")
+        );
+        assert!(matches!(
+            press(&mut picker, KeyCode::Enter),
+            Result::Choose(Choice::Date(date)) if date == first_date
         ));
     }
 
