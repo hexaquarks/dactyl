@@ -61,13 +61,14 @@ impl PdfCache {
         url: &str,
         cancelled: &AtomicBool,
     ) -> io::Result<PreviewPdf> {
+        let url = versioned_url(paper, url)?;
+
         fs::create_dir_all(&self.directory)?;
         let mut staged = NamedTempFile::new_in(&self.directory)?;
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;
 
-        let url = versioned_url(paper, url)?;
         let transfer = runtime.block_on(fetch_cancellable(paper, url, &mut staged, cancelled));
         runtime.shutdown_background();
         transfer?;
