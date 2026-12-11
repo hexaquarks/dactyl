@@ -27,6 +27,7 @@ pub(in crate::workspace) struct Inbox {
     pub view: InboxView,
     worker: Option<Worker>,
     loading: bool,
+    acknowledge_after_load: bool,
     refresh_pending: Option<bool>,
     refresh_after_pending: bool,
     imported: bool,
@@ -45,6 +46,7 @@ pub(in crate::workspace) struct Inbox {
 enum Edit {
     Follow(String),
     Toggle(EventId),
+    AcknowledgeArrivals(OffsetDateTime),
 }
 
 enum Work {
@@ -108,6 +110,18 @@ impl Inbox {
 
     pub fn toggle_read(&mut self, id: EventId) {
         self.submit_edit(Edit::Toggle(id));
+    }
+
+    pub fn acknowledge_visible_arrivals(&mut self) {
+        if self.loading {
+            self.acknowledge_after_load = true;
+            return;
+        }
+
+        // Capture the displayed snapshot before a queued refresh can replace it.
+        if let Some(through) = self.state.latest_unseen_arrival() {
+            self.submit_edit(Edit::AcknowledgeArrivals(through));
+        }
     }
 
     fn submit_edit(&mut self, edit: Edit) {
@@ -228,6 +242,9 @@ impl Inbox {
 
     fn start_with_state(&mut self, state: InboxState) {
         self.replace_state(state);
+        if std::mem::take(&mut self.acknowledge_after_load) {
+            self.acknowledge_visible_arrivals();
+        }
 
         let pending: Vec<_> = self
             .state
@@ -246,7 +263,7 @@ impl Inbox {
         match data {
             Ok((state, ())) => {
                 self.retriable_edits
-                    .retain(|failed| !failed.same_record(&edit));
+                    .retain(|failed| !failed.is_superseded_by(&edit));
                 if matches!(edit, Edit::Toggle(_)) {
                     self.view.after_read(&state);
                 }
@@ -374,7 +391,7 @@ impl Inbox {
 
     fn remember_edit(&mut self, edit: Edit) {
         self.retriable_edits
-            .retain(|failed| !failed.same_record(&edit));
+            .retain(|failed| !failed.is_superseded_by(&edit));
         self.retriable_edits.push_back(edit);
     }
 
@@ -512,9 +529,12 @@ fn date_and_minute(at: OffsetDateTime) -> String {
 }
 
 impl Edit {
-    fn same_record(&self, other: &Self) -> bool {
+    fn is_superseded_by(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Follow(subject), Self::Follow(next)) => subject == next,
+            (Self::AcknowledgeArrivals(through), Self::AcknowledgeArrivals(next)) => {
+                through <= next
+            }
             _ => false,
         }
     }
@@ -583,6 +603,9 @@ fn handle_work(store: &InboxStore, work: Work) -> Reply {
                 Edit::Follow(_) => store.update_with_following(|state, membership| {
                     sync_follows(state, membership, None);
                 }),
+                Edit::AcknowledgeArrivals(through) => {
+                    store.update(|state| state.acknowledge_arrivals(*through))
+                }
                 Edit::Toggle(id) => store.update(|state| {
                     if let Some(event) = state.event(id) {
                         let read = !event.is_read();

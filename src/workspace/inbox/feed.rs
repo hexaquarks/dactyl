@@ -68,11 +68,10 @@ pub(super) fn days(state: &InboxState, unread_only: bool, subject: Option<&str>)
             .then_with(|| left_id.cmp(right_id))
     });
 
-    let arrival_date = |event: &InboxEvent| event.observed_at.to_offset(UtcOffset::UTC).date();
     events
-        .chunk_by(|(_, left), (_, right)| arrival_date(left) == arrival_date(right))
+        .chunk_by(|(_, left), (_, right)| left.arrival_date() == right.arrival_date())
         .map(|events| Day {
-            date: arrival_date(events[0].1),
+            date: events[0].1.arrival_date(),
             papers: events
                 .iter()
                 .map(|(id, _)| EventId::NewPaper((*id).clone()))

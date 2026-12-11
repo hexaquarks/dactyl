@@ -17,6 +17,117 @@ use ratatui::{Terminal, backend::TestBackend};
 use time::{Duration as Span, OffsetDateTime};
 
 #[test]
+fn sidebar_badge_groups_arrivals_and_early_visit_preserves_unread_papers() {
+    let profile = tempfile::tempdir().unwrap();
+    let library = profile.path().join("library");
+    let pdf = profile.path().join("pdf");
+    let (width, height) = (110, 28);
+    let arrival = edition_fixture_date();
+    let store = InboxStore::new(&library);
+    let mut workspace = Workspace::with_profile(library.clone(), pdf.clone()).unwrap();
+
+    let empty = render(&workspace, width, height);
+    assert!(empty.contains("What's new"), "{empty}");
+    assert!(!empty.contains("new edition"), "{empty}");
+    drop(workspace);
+
+    write_followed_subjects(&library);
+    save_edition_arrival(&store, arrival, "2501.00001");
+    save_edition_arrival(&store, arrival + Span::hours(1), "2501.00002");
+    workspace = Workspace::with_profile(library.clone(), pdf.clone()).unwrap();
+    wait(&mut workspace, |workspace| {
+        let sidebar = render(workspace, width, height);
+        sidebar.contains("1 new edition") && !sidebar.contains("1 new editions")
+    });
+    drop(workspace);
+
+    save_edition_arrival(&store, arrival + Span::days(1), "2501.00003");
+    workspace = Workspace::with_profile(library.clone(), pdf.clone()).unwrap();
+    wait(&mut workspace, |workspace| {
+        render(workspace, width, height).contains("2 new editions")
+    });
+    drop(workspace);
+
+    workspace = Workspace::with_profile(library.clone(), pdf.clone()).unwrap();
+    open_inbox(&mut workspace);
+    wait(&mut workspace, |workspace| {
+        let feed = render(workspace, width, height);
+        feed.contains("2 unread") && !feed.contains("new edition")
+    });
+    drop(workspace);
+
+    let saved = store.load().unwrap();
+    assert!(saved.events().values().all(|event| !event.is_read()));
+
+    save_edition_arrival(
+        &store,
+        arrival + Span::days(1) + Span::hours(1),
+        "2501.00004",
+    );
+    let mut reopened = Workspace::with_profile(library, pdf).unwrap();
+    wait(&mut reopened, |workspace| {
+        render(workspace, width, height).contains("1 new edition")
+    });
+}
+
+#[test]
+fn arrival_in_the_refresh_snapshot_stays_unseen_after_opening() {
+    let profile = tempfile::tempdir().unwrap();
+    let library = profile.path().join("library");
+    let pdf = profile.path().join("pdf");
+    let (width, height) = (110, 28);
+    let arrival = edition_fixture_date();
+    let store = InboxStore::new(&library);
+    write_followed_subjects(&library);
+    save_edition_arrival(&store, arrival, "2501.00001");
+
+    let mut workspace = Workspace::with_profile(library, pdf).unwrap();
+    wait(&mut workspace, |workspace| {
+        render(workspace, width, height).contains("1 new edition")
+    });
+
+    // Another workspace saves a same-day arrival before this view reloads the store.
+    save_edition_arrival(&store, arrival + Span::hours(1), "2501.00002");
+    open_inbox(&mut workspace);
+    wait(&mut workspace, |workspace| {
+        let feed = render(workspace, width, height);
+        feed.contains("2 unread") && feed.contains("1 new edition")
+    });
+
+    save_edition_arrival(&store, arrival + Span::hours(2), "2501.00003");
+    press(&mut workspace, KeyCode::Char('r'), KeyModifiers::NONE);
+    wait(&mut workspace, |workspace| {
+        let feed = render(workspace, width, height);
+        feed.contains("3 unread") && feed.contains("1 new edition")
+    });
+}
+
+fn edition_fixture_date() -> OffsetDateTime {
+    use time::format_description::well_known::Rfc3339;
+
+    OffsetDateTime::parse("2025-01-12T08:00:00Z", &Rfc3339).unwrap()
+}
+
+fn save_edition_arrival(store: &InboxStore, observed_at: OffsetDateTime, id: &str) {
+    let subject = "astro-ph.GA";
+    let mut paper = sample_paper();
+    paper.id = PaperId::new(id, paper.id.version());
+    paper.published_at = Some(observed_at - Span::hours(1));
+
+    store
+        .update(|state| {
+            state.follow(subject, observed_at - Span::days(1));
+            let request = state.refresh_request(subject, observed_at).unwrap();
+            let completion = CoverageCompletion {
+                request,
+                result: CoverageResult::Complete(vec![paper]),
+            };
+            state.apply(completion, observed_at)
+        })
+        .unwrap();
+}
+
+#[test]
 fn arrival_days_are_collapsible_and_publication_stays_on_the_paper_row() {
     let profile = tempfile::tempdir().unwrap();
     let library = profile.path().join("library");
