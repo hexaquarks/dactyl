@@ -5,10 +5,7 @@ use time::{Date, UtcOffset};
 
 use crate::{
     theme,
-    workspace::{
-        discovery::view::{paper_metadata_line, paper_title_lines},
-        text::truncate,
-    },
+    workspace::{discovery::view::paper_title_lines, library::row::metadata_line, text::truncate},
 };
 
 use super::{EventId, InboxEvent, InboxState};
@@ -213,7 +210,7 @@ pub(super) fn paper_lines(
             .published_at
             .map(|published| published.to_offset(UtcOffset::UTC).date().to_string())
             .unwrap_or_else(|| "Date unavailable".into());
-        let mut metadata = paper_metadata_line(
+        let mut metadata = metadata_line(
             &event.paper,
             subject,
             Some(date),

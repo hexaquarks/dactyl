@@ -17,6 +17,7 @@ use crate::{
     theme,
     workspace::{
         Workspace,
+        library::row::publication_line,
         pdf_loading::{PdfLoading, Surface},
         terminal_icons::ghostty_icons_available,
         text::{truncate, wrapped_excerpt},
@@ -49,7 +50,6 @@ const CATEGORY_TAB_LABELS: [(CategoryList, &str); 2] = [
 ];
 const PAPER_CURSOR_WIDTH: usize = 2;
 const PAPER_SELECTION_BAR: &str = "▌";
-const PAPER_METADATA_GAP: usize = 2;
 // Ghostty bundles these Font Awesome tag, text document and image symbols.
 const SUBJECTS_ICON: &str = "";
 const RESULTS_ICON: &str = "";
@@ -1581,7 +1581,7 @@ fn paper_item(
         .collect();
 
     if metadata_rows > 0 {
-        let mut metadata = paper_metadata(paper, width);
+        let mut metadata = publication_line(paper, width);
         metadata.spans.insert(0, prefix);
         lines.push(metadata);
     }
@@ -1599,62 +1599,6 @@ pub(in crate::workspace) fn paper_title_lines(
     height: usize,
 ) -> Vec<String> {
     wrapped_excerpt(&render_prose(&paper.title), width, height)
-}
-
-fn paper_metadata(paper: &Paper, width: usize) -> Line<'static> {
-    let date = paper
-        .published_at
-        .map(|published| published.date().to_string());
-    paper_metadata_line(paper, None, date, "Unknown author", width)
-}
-
-pub(in crate::workspace) fn paper_metadata_line(
-    paper: &Paper,
-    subject: Option<&str>,
-    date: Option<String>,
-    unavailable: &str,
-    width: usize,
-) -> Line<'static> {
-    let mut spans = Vec::new();
-    let date = date.filter(|date| date.len() <= width);
-    let date_width = date.as_ref().map_or(0, String::len);
-    let leading_columns = width - date_width;
-    let mut columns = leading_columns;
-    if date.is_some() {
-        columns = columns.saturating_sub(PAPER_METADATA_GAP);
-    }
-
-    if let Some(subject) = subject {
-        let code = truncate(subject, columns);
-        let code_width = Span::raw(&code).width();
-        spans.push(Span::styled(code, Style::new().fg(theme::ACCENT)));
-        columns -= code_width;
-        if columns > PAPER_METADATA_GAP {
-            spans.push(Span::raw(" ".repeat(PAPER_METADATA_GAP)));
-            columns -= PAPER_METADATA_GAP;
-        } else {
-            columns = 0;
-        }
-    }
-
-    let authors = author_label(paper, unavailable);
-    let color = if paper.authors.is_empty() {
-        theme::REFERENCE_TEXT
-    } else {
-        theme::ACCENT
-    };
-    spans.push(Span::styled(
-        truncate(&authors, columns),
-        Style::new().fg(color),
-    ));
-
-    if let Some(date) = date {
-        let used: usize = spans.iter().map(Span::width).sum();
-        spans.push(Span::raw(" ".repeat(leading_columns - used)));
-        spans.push(Span::styled(date, Style::new().fg(theme::METADATA)));
-    }
-
-    Line::from(spans)
 }
 
 fn draw_preview(frame: &mut Frame, area: Rect, paper: &Paper, abstract_scroll: &mut ListScroll) {
@@ -1913,15 +1857,6 @@ fn compact_shortcuts(bindings: &[Binding], keycaps: bool) -> Line<'static> {
     }
 
     Line::from(spans)
-}
-
-fn author_label(paper: &Paper, unavailable: &str) -> String {
-    match paper.authors.as_slice() {
-        [] => unavailable.into(),
-        [author] => author.clone(),
-        [first, second] => format!("{first}, {second}"),
-        [first, ..] => format!("{first} et al."),
-    }
 }
 
 #[cfg(test)]

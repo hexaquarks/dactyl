@@ -155,6 +155,16 @@ fn queue_without_a_current_paper_keeps_numbered_rows_and_open_at_compact_sizes()
     assert_numbered_row(&compact, "01", "First paper");
     assert_numbered_row(&compact, "02", "Second paper");
     assert!(!compact.contains("Continue reading"), "{compact}");
+    let mut lines = compact.lines();
+    lines
+        .find(|line| line.contains("First paper to read"))
+        .unwrap();
+    let byline = lines.next().unwrap();
+    assert!(
+        byline.contains("Fixture Author") && byline.contains("1970-01-01"),
+        "{compact}"
+    );
+    assert!(lines.next().unwrap().contains("Page 1"), "{compact}");
 
     let tiny = wait_at(&mut workspace, "First paper", 36, 7);
     assert_numbered_row(&tiny, "01", "First paper");
@@ -484,11 +494,11 @@ impl Profile {
         let paper = Paper {
             id: PaperId::new(id, NonZeroU32::MIN),
             title: title.into(),
-            authors: Vec::new(),
+            authors: vec!["Fixture Author".into()],
             summary: String::new(),
             categories: Vec::new(),
             pdf_url: "http://127.0.0.1:1/offline.pdf".into(),
-            published_at: None,
+            published_at: Some(OffsetDateTime::UNIX_EPOCH),
         };
         if cached {
             fs::create_dir_all(self.pdf()).unwrap();

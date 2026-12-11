@@ -1521,9 +1521,12 @@ fn resized_dashboard_click_uses_the_scrolled_paper_rows() {
     assert_selected(&workspace, compact, "Distant stars");
 
     let last = dashboard_label(&workspace, compact, "Distant stars");
-    for _ in 0..3 {
+    let mut rendered = scrolled;
+    while !rendered.contains("Comet") {
         mouse(&mut workspace, compact, last, MouseEventKind::ScrollUp);
-        render_at(&workspace, compact.width, compact.height);
+        let next = render_at(&workspace, compact.width, compact.height);
+        assert_ne!(next, rendered, "Reached the top without revealing Comet");
+        rendered = next;
     }
     let visible = dashboard_label(&workspace, compact, "Comet");
     assert_ne!(visible, first);
@@ -1742,6 +1745,13 @@ fn dashboard_insets_card_text_and_draws_the_selection_rail_at_full_height() {
 
     assert_eq!(first_title.y, rail.y + 1);
     assert_eq!(second_title.x, first_title.x);
+    let author = dashboard_label(&workspace, wide, "Fixture Author");
+    let published = dashboard_label(&workspace, wide, "1970-01-01");
+    assert_eq!(author, Position::new(first_title.x, first_title.y + 1));
+    assert_eq!(published.y, author.y);
+    assert_eq!(buffer[author].fg, dactyl::theme::ACCENT);
+    assert_eq!(buffer[published].fg, dactyl::theme::METADATA);
+
     for y in rail.y..second_title.y - 1 {
         let cell = &buffer[Position::new(rail.x, y)];
         assert_eq!(cell.symbol(), "▌");

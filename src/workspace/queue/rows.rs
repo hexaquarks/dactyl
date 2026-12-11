@@ -5,7 +5,6 @@ use ratatui::{
     layout::Rect,
     style::Style,
     text::{Line, Span},
-    widgets::Paragraph,
 };
 
 use crate::{
@@ -23,7 +22,10 @@ use crate::{
 
 use super::{Geometry, HEADING_ROWS, QueueView};
 
-const TITLE_ROWS: usize = 2;
+const TITLE_ROWS: u16 = 2;
+const BYLINE_ROWS: u16 = 1;
+const STATUS_ROWS: u16 = 1;
+const UP_NEXT_ROWS: u16 = 1 + BYLINE_ROWS + STATUS_ROWS;
 const PREVIEW_PADDING: u16 = 1;
 const PREVIEW_GAP: u16 = 2;
 const PREVIEW_CARD_ROWS: u16 = thumbnails::HEIGHT + 2 * PREVIEW_PADDING;
@@ -31,7 +33,7 @@ const PREVIEW_CARDS_BEFORE_SCROLL: usize = 2;
 const MIN_PREVIEW_TEXT_COLUMNS: u16 = 16;
 const MIN_PREVIEW_COLUMNS: u16 =
     row::CONTENT_INSET + thumbnails::WIDTH + PREVIEW_GAP + MIN_PREVIEW_TEXT_COLUMNS;
-const MIN_HEADED_ROWS: u16 = HEADING_ROWS + 2;
+const MIN_HEADED_ROWS: u16 = HEADING_ROWS + UP_NEXT_ROWS;
 const NUMBER_MIN_COLUMNS: usize = 2;
 const MIN_ROWS_WITH_SECTION_RULES: u16 = 18;
 
@@ -117,7 +119,9 @@ impl QueueView {
         )
         .with_clipped_records();
         let body = heights.body(area);
-        let window = geometry.scroll.visible(&heights, Some(self.selected));
+        let window = geometry
+            .scroll
+            .visible_with_partial_tail(&heights, Some(self.selected));
         let show_workspace = !workspace.overlay_open();
         let mut previews = show_workspace.then(|| workspace.dashboard.thumbnails.borrow_mut());
         let hover = show_workspace.then(|| workspace.hover.borrow());
@@ -173,8 +177,16 @@ impl QueueView {
 
             let page = workspace.dashboard.position(id).page;
             let details = self.details.get(id);
-            let title = Span::styled(render_prose(&record.paper.title), selection.title());
-            draw_text(frame, &slice, layout, text, title, page, details);
+            let top = u16::from(layout.preview) * PREVIEW_PADDING;
+            let lines = paper_lines(
+                layout,
+                usize::from(text.width),
+                &record.paper,
+                selection.title(),
+                page,
+                details,
+            );
+            slice.draw_lines(frame, text, top, lines);
             geometry.hits.push((row_area, index));
 
             if let Some(hover) = &hover {
@@ -199,7 +211,7 @@ impl QueueView {
 
     fn row_layouts(&self, area: Rect) -> Vec<RowLayout> {
         let show_headings = area.height >= MIN_HEADED_ROWS;
-        let show_details = show_headings;
+        let show_status = area.height >= UP_NEXT_ROWS;
         let show_rules = area.height >= MIN_ROWS_WITH_SECTION_RULES;
         let show_notes = area.height > MIN_HEADED_ROWS;
         let has_note = |id| {
@@ -215,7 +227,7 @@ impl QueueView {
             + reading_heading_rows;
         if let Some(first_up_next) = self.paper_ids.get(self.reading_count) {
             let up_next_heading_rows = reading_heading_rows + u16::from(show_rules);
-            let up_next_rows = 2 + u16::from(show_notes && has_note(first_up_next));
+            let up_next_rows = UP_NEXT_ROWS + u16::from(show_notes && has_note(first_up_next));
             preview_rows += up_next_heading_rows + up_next_rows;
         }
         let show_preview = area.height >= preview_rows && area.width > MIN_PREVIEW_COLUMNS;
@@ -249,7 +261,8 @@ impl QueueView {
                     PREVIEW_CARD_ROWS
                 } else {
                     let title_rows = 1 + u16::from(reading && show_notes);
-                    title_rows + u16::from(show_details) + u16::from(show_notes && has_note(id))
+                    let details = u16::from(show_status) * STATUS_ROWS;
+                    title_rows + BYLINE_ROWS + details + u16::from(show_notes && has_note(id))
                 };
                 let heading_height = heading.map_or(0, Heading::height);
                 let height = height.min(area.height - heading_height);
@@ -327,29 +340,36 @@ fn draw_preview(
     }
 }
 
-fn draw_text(
-    frame: &mut Frame,
-    slice: &row::Slice,
+fn paper_lines(
     layout: RowLayout,
-    text: Rect,
-    title: Span<'_>,
+    width: usize,
+    paper: &Paper,
+    title_style: Style,
     page: usize,
     details: Option<&QueueDetails>,
-) {
+) -> Vec<Line<'static>> {
     let top = u16::from(layout.preview) * PREVIEW_PADDING;
-    let width = usize::from(text.width);
+    let height = layout.height - top;
     let note = details.and_then(|details| details.latest_note.as_deref());
-    let title_budget = if layout.reading && layout.height > TITLE_ROWS as u16 {
+    let title_budget = if layout.reading && height >= TITLE_ROWS + BYLINE_ROWS + STATUS_ROWS {
         TITLE_ROWS
     } else {
         1
     };
-    let mut lines: Vec<_> = wrapped_excerpt(&title.content, width, title_budget)
-        .into_iter()
-        .map(|line| Line::styled(line, title.style))
-        .collect();
+    let mut lines: Vec<_> = wrapped_excerpt(
+        &render_prose(&paper.title),
+        width,
+        usize::from(title_budget),
+    )
+    .into_iter()
+    .map(|line| Line::styled(line, title_style))
+    .collect();
 
-    if layout.height > 1 {
+    if height > 1 {
+        lines.push(row::publication_line(paper, width));
+    }
+
+    if height >= 1 + BYLINE_ROWS + STATUS_ROWS {
         let availability = match details.map(|details| details.pdf_status) {
             Some(QueuePdfStatus::Ready) => "PDF on disk",
             Some(QueuePdfStatus::Missing) => "PDF downloads on open",
@@ -361,7 +381,7 @@ fn draw_text(
         ]));
     }
     if let Some(note) = note
-        && lines.len() < usize::from(layout.height - top)
+        && lines.len() < usize::from(height)
     {
         let label = "Note  ";
         let excerpt = truncate(&format!("{label}{note}"), width);
@@ -376,9 +396,5 @@ fn draw_text(
         lines.push(note_line);
     }
 
-    let end = top + lines.len() as u16;
-    if let Some((area, rows)) = slice.region(text, top..end) {
-        let lines = lines.drain(usize::from(rows.start)..usize::from(rows.end));
-        frame.render_widget(Paragraph::new(lines.collect::<Vec<_>>()), area);
-    }
+    lines
 }
