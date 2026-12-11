@@ -71,7 +71,8 @@ fn queueing_an_unsaved_ready_reader_checkpoints_the_displayed_page_on_first_save
     key(&mut workspace, KeyCode::Char('a'));
     let menu = wait(&mut workspace, "Add to queue");
     click(&mut workspace, &menu, "Add to queue");
-    wait(&mut workspace, "Added to reading queue");
+    let reader = wait(&mut workspace, "Added to reading queue");
+    assert!(reader.contains("a  Actions"), "{reader}");
     drop(workspace);
 
     let saved = Library::new(library_path.clone()).load().unwrap();
@@ -206,6 +207,7 @@ fn retry_uses_a_reader_that_became_ready_after_the_add_failed() {
     let menu = wait(&mut workspace, "Retry adding to queue");
     click(&mut workspace, &menu, "Retry adding to queue");
     let result = wait(&mut workspace, "Added to reading queue");
+    assert!(result.contains("a  Actions"), "{result}");
     assert!(!result.contains("Could not record successful open"));
 
     let queue = ResearchStore::new(library_path).load_queue().unwrap();
