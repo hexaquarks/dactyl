@@ -114,6 +114,14 @@ pub fn keycap(key: &str) -> Span<'static> {
     )
 }
 
+pub(crate) fn action_label(label: &str, style: Style) -> Span<'static> {
+    Span::styled(format!(" {label} "), style)
+}
+
+pub(crate) fn keycap_action(key: &str, label: &str, style: Style) -> Line<'static> {
+    Line::from(vec![keycap(key), action_label(label, style)])
+}
+
 pub fn shortcuts(bindings: &[(&str, &str)]) -> Line<'static> {
     let mut spans = Vec::new();
 

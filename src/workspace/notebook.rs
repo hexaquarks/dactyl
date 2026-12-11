@@ -1196,13 +1196,10 @@ fn draw_controls(
                 _ => theme::title(false),
             };
             Line::styled(label.to_owned(), style)
+        } else if focused {
+            theme::keycap_action(key, label, theme::selected_control(theme::TEXT))
         } else {
-            let mut shortcut = theme::shortcuts(&[(key, label)]);
-            if focused && let Some(description) = shortcut.spans.last_mut() {
-                description.style = theme::selected_control(theme::TEXT);
-            }
-
-            shortcut
+            theme::shortcuts(&[(key, label)])
         };
 
         let width = area.right().saturating_sub(column).min(line.width() as u16);

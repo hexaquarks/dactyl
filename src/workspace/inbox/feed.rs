@@ -243,13 +243,11 @@ fn display_subject<'a>(state: &InboxState, event: &'a InboxEvent) -> Option<&'a 
 pub(super) fn draw_more_line(remaining: usize, selected: bool, focused: bool) -> Line<'static> {
     let key = if selected { "↵" } else { "+" };
     let count = remaining.min(PAPERS_PER_EXPANSION);
-    let mut line = theme::shortcuts(&[(key, &format!("Show {count} more"))]);
-    if selected
-        && focused
-        && let Some(action) = line.spans.last_mut()
-    {
-        action.style = theme::primary_action();
-    }
+    let label = format!("Show {count} more");
 
-    line
+    if selected && focused {
+        theme::keycap_action(key, &label, theme::primary_action())
+    } else {
+        theme::shortcuts(&[(key, &label)])
+    }
 }
