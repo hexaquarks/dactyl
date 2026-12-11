@@ -334,7 +334,17 @@ fn inbox_expands_the_focused_show_more_row_with_enter() {
     press(&mut workspace, KeyCode::Enter, KeyModifiers::NONE);
     let expanded = render(&workspace, width, height);
     assert!(expanded.contains("▌ • Inbox fixture 06"), "{expanded}");
+    let actions = expanded
+        .lines()
+        .filter(|line| line.contains("Actions"))
+        .collect::<Vec<_>>();
+    assert_eq!(actions.len(), 1, "{expanded}");
+    assert!(
+        actions[0].contains("Open") && actions[0].contains("Ctrl-x a  Actions"),
+        "{expanded}"
+    );
     assert!(expanded.contains("Mark read"), "{expanded}");
+    assert!(!end.contains("Actions"), "{end}");
 }
 
 #[test]
@@ -946,7 +956,7 @@ fn inbox_actions_save_or_queue_exact_editions_without_reading_or_fetching_them()
     });
 
     click_label(&mut workspace, 100, 24, "Galaxies & their neighbors");
-    click_label(&mut workspace, 100, 24, "Actions");
+    click_label(&mut workspace, 100, 24, "Ctrl-x a  Actions");
     click_label(&mut workspace, 100, 24, "Save to library");
     wait(&mut workspace, |workspace| {
         Library::new(library.clone())
@@ -1109,7 +1119,7 @@ fn compact_offline_details_shows_the_full_retry_count() {
 
     let compact = render(&workspace, 55, 13);
     assert!(compact.contains("Checking 1 of 10"), "{compact}");
-    assert!(compact.contains("Next"), "{compact}");
+    assert!(compact.contains("c  Next"), "{compact}");
     assert!(compact.contains("▌ • Galaxies"), "{compact}");
 }
 
@@ -1224,7 +1234,7 @@ fn overlapping_refreshes_show_mixed_results_and_only_commit_complete_coverage() 
     click_label(&mut workspace, 55, 13, "Details");
     let first = render(&workspace, 55, 13);
     assert!(first.contains("Check failed for cs.AI"), "{first}");
-    press(&mut workspace, KeyCode::Char('c'), KeyModifiers::NONE);
+    click_label(&mut workspace, 55, 13, "c  Next");
     let second = render(&workspace, 55, 13);
     assert!(second.contains("Limited coverage for cs.LG"), "{second}");
     press(&mut workspace, KeyCode::Esc, KeyModifiers::NONE);
