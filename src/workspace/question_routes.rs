@@ -220,13 +220,14 @@ impl Workspace {
         }
     }
 
-    pub(super) fn begin_evidence_attachment(&mut self) -> bool {
+    pub(super) fn begin_evidence_attachment(&mut self) {
         let Some(target) = self.evidence_target() else {
-            return false;
+            return;
         };
         let Some(source) = self.current_paper_source() else {
-            return true;
+            return;
         };
+
         let roster = Roster::new(self.project_ui.projects(), self.dashboard.saved());
         self.questions.begin_evidence_confirmation(
             source,
@@ -234,7 +235,6 @@ impl Workspace {
             target.question,
             &roster.views(),
         );
-        true
     }
 
     fn apply_question_effect(&mut self, effect: Option<QuestionEffect<ProjectId>>) {

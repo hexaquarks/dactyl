@@ -112,7 +112,7 @@ def exercise(binary, directory, capture_directory):
         press(*["Left"] * len(DRAFT_SUFFIX))
         capture("before-level-change")
 
-        press("C-x", "Right")
+        press("S-Right")
         expect("Intermediate", DRAFT_PREFIX + DRAFT_SUFFIX, before_enter=True)
         capture("after-level-change")
         type_text(CARET_CHARACTER)
@@ -172,7 +172,7 @@ if __name__ == "__main__":
         directory = Path(temporary)
         exercise(build_fixture_runner(directory), directory, args.capture_dir)
 
-    print("Detached PTY verified Ctrl+X then Right changed the level and preserved the Unicode draft and caret.")
+    print("Detached PTY verified Shift+Right changed the level and preserved the Unicode draft and caret.")
     print("Both pasted Unicode lines remained editable, with no request before explicit Enter.")
     print("The mock App Server and saved transcript both contain the exact question.")
     print("A buffered fixture key was discarded when its masked dialog closed.")

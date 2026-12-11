@@ -11,6 +11,7 @@ use crate::{
     projects::Project,
     theme,
     workspace::{
+        keybindings::{ACTIONS_HINT, ACTIONS_KEY},
         library::{paper_list_body, paper_list_heading, row},
         sidebar::{Destination, paper_count},
         text::truncate,
@@ -70,7 +71,7 @@ impl ProjectUi {
         shortcuts.push(("f", filter, KeyCode::Char('f')));
 
         if has_selection {
-            shortcuts.push(("a", "Actions", KeyCode::Char('a')));
+            shortcuts.push((ACTIONS_HINT, "Actions", KeyCode::Char(ACTIONS_KEY)));
         }
 
         shortcuts

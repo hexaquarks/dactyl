@@ -142,14 +142,14 @@ class Screen:
 
     def open_notes(self):
         self.keys("C-x", "m")
-        visible = self.expect("AI Chat  |  Notes", "Ctrl-x m  AI Chat", "Ctrl-x v", "Preview")
+        visible = self.expect("AI Chat  |  Notes", "Ctrl+L", "Preview")
         header = next(row for row in visible.splitlines() if "AI Chat  |  Notes" in row)
-        assert "Ctrl-x m  AI Chat" in header, visible
+        assert "Ctrl-x m" not in header, visible
 
     def expect_document_gap(self, action, first_line):
         visible = self.expect(action, first_line)
         rows = visible.splitlines()
-        action_row = next(i for i, row in enumerate(rows) if "Ctrl-x v" in row and action in row)
+        action_row = next(i for i, row in enumerate(rows) if "Ctrl+L" in row and action in row)
         document_row = next(i for i, row in enumerate(rows) if first_line in row)
         assert document_row == action_row + 2, visible
 
@@ -210,7 +210,7 @@ def test_edit_preview_and_offline_reopen(runner, directory):
         screen.expect_note(MARKDOWN)
         before = screen.note.stat()
 
-        screen.keys("C-x", "v")
+        screen.keys("C-l")
         preview = screen.expect("Figure notes", "blue curve", "[PDF p. 2]", "slope =", "Page 2 / 2", "▀")
         screen.expect_document_gap("Edit", "Figure notes")
         assert "# Figure notes" not in preview and "**blue curve**" not in preview
@@ -238,7 +238,7 @@ def test_edit_preview_and_offline_reopen(runner, directory):
         assert before.st_mtime_ns != restored.st_mtime_ns
 
         screen.click("Preview")
-        screen.expect("Ctrl-x v", "Edit", "Figure notes")
+        screen.expect("Ctrl+L", "Edit", "Figure notes")
         screen.keys("C-x", "m")
         screen.expect(CHAT_DRAFT, "Page 2 / 2", "▀")
         assert restored.st_mtime_ns == screen.note.stat().st_mtime_ns
@@ -247,7 +247,7 @@ def test_edit_preview_and_offline_reopen(runner, directory):
     with screen:
         screen.open_paper()
         screen.open_notes()
-        screen.keys("C-x", "v")
+        screen.keys("C-l")
         screen.expect("blue curve", "[PDF p. 2]", "Page 2 / 2")
         assert restored.st_mtime_ns == screen.note.stat().st_mtime_ns
         screen.expect_note(MARKDOWN)
@@ -261,7 +261,7 @@ def test_compact_scroll_resize_and_paper_keys(runner, directory):
         screen.resize(58, 18)
         screen.open_notes()
         screen.expect_document_gap("Preview", "# Figure notes")
-        screen.keys("C-x", "v")
+        screen.keys("C-l")
         screen.expect_document_gap("Edit", "Figure notes")
 
         screen.keys("End")
@@ -277,7 +277,7 @@ def test_compact_scroll_resize_and_paper_keys(runner, directory):
 
         screen.resize(130, 26)
         screen.expect("Figure notes", "Page 2 / 2", "▀")
-        screen.keys("C-x", "p", "C-x", "v", "Left")
+        screen.keys("C-x", "p", "C-l", "Left")
         screen.expect("Page 1 / 2", "Figure notes", "Edit")
         screen.keys("C-j", "Escape")
         screen.expect("# Figure notes", "Preview")
@@ -327,7 +327,7 @@ def test_busy_lock_keeps_the_draft_and_allows_retry(runner, directory):
             screen.keys("C-x", "q")
             screen.expect("notes are locked", "Draft # Figure notes")
             screen.expect_note(ORIGINAL)
-            screen.keys("C-x", "S")
+            screen.keys("C-z")
             screen.expect("Draft kept beside the paper")
             recovery, = screen.note.parent.glob(".dactyl-notes-*.md")
             assert recovery.read_text() == "Draft " + ORIGINAL
@@ -360,7 +360,7 @@ def test_recovery_uses_temp_if_cache_fails(runner, directory):
         screen.paste("Draft ")
         screen.expect("Could not save notes")
 
-        screen.keys("C-x", "S")
+        screen.keys("C-z")
         screen.expect("Draft kept at")
         recovery, = screen.recovery_dir.glob(".dactyl-notes-*.md")
         assert recovery.read_text() == "Draft " + ORIGINAL

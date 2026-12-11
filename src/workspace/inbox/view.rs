@@ -15,6 +15,7 @@ use crate::{
     workspace::{
         discovery::preview::{Preview, ResultList},
         input::{is_list_navigation, move_list_selection},
+        keybindings::ACTIONS_HINT,
         pdf_loading::{PdfLoading, Surface},
         text::truncate,
         view::below_header,
@@ -994,7 +995,7 @@ impl InboxView {
         }
 
         if actions_available && event.is_some() {
-            controls.push(("Ctrl-x a", "Actions", Command::Actions));
+            controls.push((ACTIONS_HINT, "Actions", Command::Actions));
         }
 
         let is_drawn = |command| {

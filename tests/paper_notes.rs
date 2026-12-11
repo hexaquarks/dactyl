@@ -72,7 +72,10 @@ fn notebook_conflict_keeps_editor_focus_and_recovers_local_bytes() {
     });
 
     press(&mut workspace, KeyCode::Char('e'));
-    assert!(workspace.handle_paste("Local draft ".into()));
+    assert!(workspace.handle_paste("Local dr".into()));
+    press(&mut workspace, KeyCode::Char('a'));
+    assert!(workspace.handle_paste("ft ".into()));
+    assert!(screen(&workspace).contains("Local draft"));
     let lock = fs::File::create(directory.join(".notebook.lock")).unwrap();
     lock.try_lock().unwrap();
     prefix(&mut workspace, 'r');
@@ -92,7 +95,7 @@ fn notebook_conflict_keeps_editor_focus_and_recovers_local_bytes() {
     assert!(workspace.handle_paste("continued ".into()));
     assert_eq!(fs::read_to_string(&path).unwrap(), "External result");
 
-    prefix(&mut workspace, 'S');
+    press_control(&mut workspace, 'z');
     wait_for(&mut workspace, |workspace| {
         screen(workspace).contains("Draft kept")
     });
@@ -280,7 +283,7 @@ fn recovered_notebook() -> (Profile, Workspace, PathBuf, PathBuf) {
     wait_for(&mut workspace, |workspace| {
         screen(workspace).contains("notebook changed on disk")
     });
-    prefix(&mut workspace, 'S');
+    press_control(&mut workspace, 'z');
     wait_for(&mut workspace, |workspace| {
         screen(workspace).contains("Draft kept")
     });
@@ -346,7 +349,7 @@ fn held_notebook_lock_retries_a_paper_note_capture_without_rewriting_the_note() 
     let mut workspace = profile.workspace();
     open(&mut workspace, profile.paper(1));
     toggle_notes(&mut workspace);
-    prefix(&mut workspace, 'a');
+    press_control(&mut workspace, 'g');
     click_label(&mut workspace, "Send note excerpt to notebook");
 
     assert!(workspace.handle_paste("A focused excerpt [p. 2].".into()));
@@ -485,7 +488,7 @@ fn reader_actions_saves_the_current_page_for_a_new_library_record() {
     press(&mut workspace, KeyCode::Right);
     assert_eq!(workspace.active_document().unwrap().2.page, 2);
 
-    prefix(&mut workspace, 'a');
+    press(&mut workspace, KeyCode::Char('a'));
     assert!(screen(&workspace).contains("Save to library"));
     press(&mut workspace, KeyCode::Enter);
     drop(workspace);
@@ -507,7 +510,7 @@ fn first_note_membership_retry_preserves_the_sidecar_and_a_competing_save() {
     fs::create_dir_all(&lock).unwrap();
     let note = "# First observation";
     assert!(workspace.handle_paste(note.into()));
-    prefix(&mut workspace, 'a');
+    press_control(&mut workspace, 'g');
     assert!(screen(&workspace).contains("Save to library"));
     assert!(workspace.accepts_paste());
     assert!(!workspace.handle_paste("Do not add this to the note".into()));
@@ -529,7 +532,7 @@ fn first_note_membership_retry_preserves_the_sidecar_and_a_competing_save() {
         pdf_scroll_page_rows: 24,
     };
     library.save(paper.clone(), resume).unwrap();
-    prefix(&mut workspace, 'a');
+    press_control(&mut workspace, 'g');
     assert!(screen(&workspace).contains("Retry adding paper to library"));
     press(&mut workspace, KeyCode::Enter);
     wait_for(&mut workspace, |workspace| {
@@ -549,7 +552,7 @@ fn first_note_membership_retry_preserves_the_sidecar_and_a_competing_save() {
 #[test]
 fn retry_from_browse_saves_the_last_displayed_position_for_the_exact_edition() {
     let (profile, mut workspace, paper) = fail_note_membership_after_browse_back();
-    prefix(&mut workspace, 'a');
+    press(&mut workspace, KeyCode::Char('a'));
     assert!(screen(&workspace).contains("Retry adding paper to library"));
     press(&mut workspace, KeyCode::Enter);
 
@@ -591,7 +594,7 @@ fn saving_and_queueing_from_browse_resolves_failed_first_note_membership() {
             library.save(paper.clone(), position).unwrap();
         }
 
-        prefix(&mut workspace, 'a');
+        press(&mut workspace, KeyCode::Char('a'));
         assert!(screen(&workspace).contains("Save & queue"));
         press(&mut workspace, KeyCode::Down);
         press(&mut workspace, KeyCode::Enter);
@@ -703,7 +706,7 @@ fn an_open_save_action_preserves_resume_when_note_membership_fails_mid_picker() 
     let lock = profile.library_dir().join(".lock");
     fs::create_dir_all(&lock).unwrap();
     assert!(workspace.handle_paste("First note while Actions is open".into()));
-    prefix(&mut workspace, 'a');
+    press_control(&mut workspace, 'g');
     assert!(screen(&workspace).contains("Save to library"));
     wait_for(&mut workspace, |workspace| {
         screen(workspace).contains("Note saved locally")
@@ -796,15 +799,14 @@ fn preview_preserves_bytes_caret_and_undo_without_interpreting_pdf_citations() {
     let mut workspace = profile.workspace();
     open(&mut workspace, profile.paper(1));
 
-    prefix(&mut workspace, 'v');
+    press_control(&mut workspace, 'l');
     let chat = screen(&workspace);
     assert!(chat.contains("AI Chat  |  Notes"));
-    assert!(chat.contains("Ctrl-x m  Notes"));
-    assert!(!chat.contains("Ctrl-x m  AI Chat"));
+    assert!(!chat.contains("Ctrl-x m"));
     toggle_notes(&mut workspace);
 
     press(&mut workspace, KeyCode::Right);
-    prefix(&mut workspace, 'v');
+    press_control(&mut workspace, 'l');
     let preview = screen(&workspace);
     assert!(preview.contains("Control [PDF p. 2]"), "{preview}");
     assert!(!preview.contains("**Control**"), "{preview}");
@@ -812,10 +814,11 @@ fn preview_preserves_bytes_caret_and_undo_without_interpreting_pdf_citations() {
     assert_eq!(fs::read_to_string(&path).unwrap(), markdown);
 
     press(&mut workspace, KeyCode::Esc);
-    press(&mut workspace, KeyCode::Char('!'));
-    assert!(screen(&workspace).contains("#! Methods"));
-    prefix(&mut workspace, 'v');
-    prefix(&mut workspace, 'v');
+    press(&mut workspace, KeyCode::Char('a'));
+    assert!(screen(&workspace).contains("#a Methods"));
+    assert!(!screen(&workspace).contains("Save to library"));
+    press_control(&mut workspace, 'l');
+    press_control(&mut workspace, 'l');
     press_control(&mut workspace, 'u');
     assert!(screen(&workspace).contains("# Methods"));
     press_control(&mut workspace, 's');
@@ -844,7 +847,7 @@ fn conflict_keeps_the_draft_and_prevents_switching_papers() {
     assert_eq!(fs::read_to_string(&path).unwrap(), "# External edit");
     assert!(!profile.notes_path(2).exists());
 
-    prefix(&mut workspace, 'S');
+    press_control(&mut workspace, 'z');
     assert!(screen(&workspace).contains("Draft kept"));
     let recovery = fs::read_dir(profile.cache_dir())
         .unwrap()
@@ -875,7 +878,7 @@ fn very_short_notes_keep_the_draft_and_preview_visible() {
     let editor = screen_at(&workspace, 48, 5);
     assert!(editor.contains("# Visible draft"), "{editor}");
 
-    prefix(&mut workspace, 'v');
+    press_control(&mut workspace, 'l');
     let preview = screen_at(&workspace, 48, 5);
     assert!(preview.contains("Visible draft"), "{preview}");
     assert!(!preview.contains("# Visible draft"), "{preview}");
@@ -932,7 +935,7 @@ fn toggling_notes_preserves_the_chat_draft_and_a_reply_that_finishes_while_hidde
         })
         .unwrap();
     workspace.poll();
-    assert!(screen(&workspace).contains("Ctrl-x m  AI Chat"));
+    assert!(screen(&workspace).contains("Ctrl+L  Preview"));
     assert!(!screen(&workspace).contains("Reply while hidden"));
 
     toggle_notes(&mut workspace);

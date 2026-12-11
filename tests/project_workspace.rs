@@ -1,6 +1,7 @@
 use std::{
     fs,
     num::NonZeroU32,
+    ops::ControlFlow,
     thread,
     time::{Duration, Instant},
 };
@@ -166,7 +167,7 @@ fn project_papers_show_reading_status_and_resume_from_the_card_list() {
     );
     assert_eq!(screen.matches("In reading queue").count(), 1, "{screen}");
     assert!(
-        screen.contains("Add papers") && screen.contains("Remove"),
+        screen.contains("+  Add papers") && screen.contains("Remove"),
         "{screen}"
     );
     let card_row = screen
@@ -195,6 +196,14 @@ fn project_papers_show_reading_status_and_resume_from_the_card_list() {
     app.wait("Page 9 / 9");
     app.press(KeyCode::Esc);
     app.wait("Last read p. 9");
+
+    app.press(KeyCode::Char('a'));
+    app.wait("Add to project");
+    app.press(KeyCode::Esc);
+
+    app.click("+  Add papers", 0);
+    app.wait("Add selected (0)");
+    app.press(KeyCode::Esc);
 }
 
 #[test]
@@ -1117,9 +1126,6 @@ impl Fixture {
     }
 
     fn actions(&mut self) {
-        let _ = self
-            .workspace
-            .handle_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL));
         self.press(KeyCode::Char('a'));
     }
 
@@ -1220,7 +1226,8 @@ impl Fixture {
         self.click(name, 25);
         self.press(KeyCode::Enter);
         self.wait(&format!("{name} | Papers"));
-        self.press(KeyCode::Char('a'));
+        let add = KeyEvent::new(KeyCode::Char('+'), KeyModifiers::SHIFT);
+        assert_eq!(self.workspace.handle_key(add), ControlFlow::Continue(()));
         self.wait("Add selected (0)");
         self.press(KeyCode::Char(' '));
         self.wait("Add selected (1)");

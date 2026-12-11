@@ -17,6 +17,7 @@ use crate::{
     theme,
     workspace::{
         Workspace,
+        keybindings::{ABSTRACT_HINT, ACTIONS_HINT},
         library::row::publication_line,
         pdf_loading::{PdfLoading, Surface},
         terminal_icons::ghostty_icons_available,
@@ -149,7 +150,7 @@ pub(in crate::workspace) fn draw(
     if findings.is_none() {
         buttons[2] = Rect::default();
     }
-    let help = help_line(discovery, layout.help_width(), split);
+    let help = workspace_help_line(workspace, layout.help_width(), split);
     let toggle = layout.toggle_area(!split && discovery.input.is_none() && back.is_none(), pane);
     layout.draw(frame, toggle, pane, help, workspace.destination);
 
@@ -1714,7 +1715,9 @@ fn draw_abstract(frame: &mut Frame, mut area: Rect, paper: &Paper, scroll: u16) 
 
 type Binding = (&'static str, &'static str);
 
-const ABSTRACT_HINT: Binding = ("a", "Abstract");
+const ABSTRACT_BINDING: Binding = (ABSTRACT_HINT, "Abstract");
+const ACTIONS_BINDING: Binding = (ACTIONS_HINT, "Actions");
+const FOOTER_GAP: usize = 1;
 const OPEN_HINT: Binding = ("Enter", "Open");
 const BROWSE_HINT: Binding = ("j/k", "Browse");
 const CATEGORY_LIST_HINT: Binding = ("v", "Lists");
@@ -1722,11 +1725,11 @@ const COMPACT_HELP_WIDTH: usize = 56;
 
 pub(in crate::workspace) fn help_area(
     area: Rect,
-    discovery: &Discovery,
+    workspace: &Workspace,
     framed: bool,
     show_feedback: bool,
 ) -> Rect {
-    let pane = discovery.visible_pane();
+    let pane = workspace.discovery.visible_pane();
     let layout = FormLayout::new(area, pane, framed);
     let [subjects, papers] = layout.content_areas(pane);
     let split = !subjects.is_empty() && !papers.is_empty();
@@ -1735,11 +1738,33 @@ pub(in crate::workspace) fn help_area(
         return help;
     }
 
-    let used = help_line(discovery, layout.help_width(), split).width() as u16;
-    let gap = 2;
-    let offset = (used + gap).min(help.width);
+    let used = workspace_help_line(workspace, layout.help_width(), split).width();
+    let offset = (used + FOOTER_GAP).min(usize::from(help.width)) as u16;
 
     Rect::new(help.x + offset, help.y, help.width - offset, help.height)
+}
+
+fn workspace_help_line(workspace: &Workspace, width: usize, split: bool) -> Line<'static> {
+    let help = help_line(&workspace.discovery, width, split);
+    if workspace.action_target().is_none() {
+        return help;
+    }
+
+    let controls: &[Binding] = if width > COMPACT_HELP_WIDTH && workspace.browse_can_go_back() {
+        &[ACTIONS_BINDING, ("Esc", "Back")]
+    } else {
+        &[ACTIONS_BINDING]
+    };
+    let controls_width = theme::shortcuts(controls).width() + FOOTER_GAP;
+    if help.width() + controls_width <= width {
+        return help;
+    }
+
+    help_line(
+        &workspace.discovery,
+        width.saturating_sub(controls_width),
+        split,
+    )
 }
 
 fn help_line(discovery: &Discovery, width: usize, split: bool) -> Line<'static> {
@@ -1804,7 +1829,7 @@ fn help_line(discovery: &Discovery, width: usize, split: bool) -> Line<'static> 
         Pane::Papers => {
             secondary.push(("/", "Search"));
             if has_selected_paper {
-                primary.extend([OPEN_HINT, ABSTRACT_HINT]);
+                primary.extend([OPEN_HINT, ABSTRACT_BINDING]);
                 secondary.push(BROWSE_HINT);
             }
 
@@ -1823,8 +1848,13 @@ fn help_line(discovery: &Discovery, width: usize, split: bool) -> Line<'static> 
         secondary.truncate(2usize.saturating_sub(primary.len()));
     }
     let line = fit_shortcuts(&primary, &secondary, width);
-    if line.width() > width && primary.contains(&ABSTRACT_HINT) {
-        return fit_shortcuts(&[OPEN_HINT, ABSTRACT_HINT, ("Tab", "")], &[], width);
+    if line.width() > width && primary.contains(&ABSTRACT_BINDING) {
+        let compact = fit_shortcuts(&[OPEN_HINT, ABSTRACT_BINDING, ("Tab", "")], &[], width);
+        if compact.width() <= width {
+            return compact;
+        }
+
+        return fit_shortcuts(&[OPEN_HINT, ABSTRACT_BINDING], &[], width);
     }
 
     line

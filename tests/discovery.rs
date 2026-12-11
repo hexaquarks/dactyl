@@ -591,7 +591,7 @@ fn discover_renders_paper_math_before_wrapping_and_keeps_the_atom_source() {
         let results = render(&workspace, width, 42);
         assert!(results.contains("Bounds for x₁ and α²"), "{results}");
 
-        press(&mut workspace, KeyCode::Char('a'));
+        press(&mut workspace, KeyCode::Char('b'));
         let abstract_view = render(&workspace, width, 42);
         assert!(
             abstract_view.contains("Cost: $5 for x₁,…,xₖ∈ A."),
@@ -1065,7 +1065,7 @@ fn assert_long_query_failure(width: u16, height: u16) {
 
     let screen = render(&workspace, width, height);
     assert!(retry_is_first_in_footer(&screen), "{screen}");
-    assert!(!screen.contains("a Abstract"), "{screen}");
+    assert!(!screen.contains("b Abstract"), "{screen}");
     assert!(screen.contains("arXiv rejected the query"), "{screen}");
     assert!(screen.contains("Could not load papers"), "{screen}");
 
@@ -1286,11 +1286,15 @@ fn assert_short_paper_hints(width: u16, height: u16) {
     let screen = render(&workspace, width, height);
     let labels = screen_text(&screen);
     assert!(screen.contains("▌ Galaxies & their neighbors"), "{screen}");
-    assert!(labels.contains("a Abstract"), "{screen}");
+    assert!(labels.contains("b Abstract"), "{screen}");
     assert!(labels.contains("Enter Open"), "{screen}");
     assert!(labels.contains("Subjects"), "{screen}");
+    assert!(labels.contains("a Actions"), "{screen}");
 
-    press(&mut workspace, KeyCode::Char('a'));
+    prefix(&mut workspace, 'a');
+    assert!(!render(&workspace, width, height).contains("Save to library"));
+
+    press(&mut workspace, KeyCode::Char('b'));
     let abstract_view = render(&workspace, width, height);
     assert!(abstract_view.contains("Abstract"), "{abstract_view}");
     assert!(abstract_view.contains("Esc"), "{abstract_view}");
@@ -1298,6 +1302,23 @@ fn assert_short_paper_hints(width: u16, height: u16) {
     press(&mut workspace, KeyCode::Esc);
     assert_eq!(workspace.selected_paper().unwrap().id, paper_id);
     assert!(render(&workspace, width, height).contains("▌ Galaxies & their neighbors"));
+}
+
+#[test]
+fn browse_opened_with_the_prefix_has_room_for_actions_and_back() {
+    let mut workspace = Workspace::default();
+    render(&workspace, 121, 25);
+    prefix(&mut workspace, 'n');
+    press(&mut workspace, KeyCode::Char('/'));
+    type_text(&mut workspace, "galaxies");
+    press(&mut workspace, KeyCode::Enter);
+
+    let request = workspace.take_discovery_update().unwrap();
+    complete(&mut workspace, request, PAPERS);
+    let screen = render(&workspace, 121, 25);
+    let labels = screen_text(&screen);
+    assert!(labels.contains("a Actions"), "{screen}");
+    assert!(labels.contains("Esc Back"), "{screen}");
 }
 
 #[test]
@@ -1313,13 +1334,13 @@ fn compact_abstract_scrolls_and_returns_to_the_same_result() {
     let selected = workspace.selected_paper().unwrap().id.clone();
 
     let papers = render(&workspace, 55, 15);
-    assert!(screen_text(&papers).contains("a Abstract"), "{papers}");
+    assert!(screen_text(&papers).contains("b Abstract"), "{papers}");
     assert!(
         papers.contains("▌ Historical survey of galaxies"),
         "{papers}"
     );
 
-    press(&mut workspace, KeyCode::Char('a'));
+    press(&mut workspace, KeyCode::Char('b'));
     let preview = render(&workspace, 55, 15);
     let heading = preview
         .lines()
@@ -1377,7 +1398,7 @@ fn expanded_abstract_page_keys_scroll_wrapped_text_without_changing_papers() {
 
         press(&mut workspace, KeyCode::Down);
         let selected = workspace.selected_paper().unwrap().id.clone();
-        press(&mut workspace, KeyCode::Char('a'));
+        press(&mut workspace, KeyCode::Char('b'));
         let first = render(&workspace, width, height);
         assert!(first.contains(opening), "{first}");
 
@@ -2560,7 +2581,7 @@ fn browse_shades_only_the_shortcut_in_abstract_and_findings_controls() {
         terminal.draw(|frame| workspace.draw(frame)).unwrap();
         let buffer = terminal.backend().buffer();
 
-        for (label, shortcut) in [("Abstract", "[a]"), ("Findings", "[i]")] {
+        for (label, shortcut) in [("Abstract", "[b]"), ("Findings", "[i]")] {
             let control = find_label(buffer, &format!("{label} {shortcut}"));
             let shortcut_start = control.x + label.len() as u16 + 1;
             let shortcut_end = shortcut_start + shortcut.len() as u16;
@@ -3352,7 +3373,7 @@ fn actions_saves_metadata_and_the_pdf_downloads_when_the_reader_opens() {
     press(&mut workspace, KeyCode::Down);
     let paper_id = workspace.selected_paper().unwrap().id.clone();
 
-    prefix(&mut workspace, 'a');
+    press(&mut workspace, KeyCode::Char('a'));
     let menu = render(&workspace, 55, 13);
     assert!(menu.contains("Save to library"), "{menu}");
     assert!(menu.contains(&paper_id.to_string()), "{menu}");

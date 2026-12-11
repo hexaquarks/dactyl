@@ -2,6 +2,7 @@ use std::{
     fs,
     net::TcpListener,
     num::NonZeroU32,
+    ops::ControlFlow,
     path::PathBuf,
     thread,
     time::{Duration, Instant},
@@ -44,7 +45,7 @@ fn reader_actions_capture_the_displayed_page_and_restore_the_reader_after_openin
     wait_for_text(&mut workspace, "Open notebook");
     assert_eq!(workspace.active_document().unwrap().2.page, 2);
 
-    prefix(&mut workspace, 'o');
+    control(&mut workspace, 'o');
     wait_for_text(&mut workspace, "Both trials used the same budget.");
     let path = fixture
         .library
@@ -123,7 +124,7 @@ fn question_to_notebook_uses_the_shared_reader_and_restores_its_sources() {
     .unwrap();
     fixture.store.unlink_saved(&fixture.a.id).unwrap();
 
-    prefix(&mut workspace, 'o');
+    control(&mut workspace, 'o');
     wait_for_text(&mut workspace, "e  Edit");
     key(&mut workspace, KeyCode::Char('g'));
     wait_for_text(&mut workspace, "2610.90001v1  p. 1");
@@ -176,7 +177,7 @@ fn following_a_link_from_edit_preview_cannot_restore_stale_editable_text() {
     open_notebook(&mut workspace);
     wait_for_text(&mut workspace, "Budget result");
     key(&mut workspace, KeyCode::Char('e'));
-    prefix(&mut workspace, 'v');
+    control(&mut workspace, 'l');
     click(&mut workspace, "Budget result");
     wait_for_page(&mut workspace, 2);
 
@@ -215,7 +216,7 @@ fn another_project_notebook_does_not_replace_the_sources_return_document() {
     wait_for_text(&mut workspace, "To Replication group");
     click(&mut workspace, "Append");
     wait_for_text(&mut workspace, "Open notebook");
-    prefix(&mut workspace, 'o');
+    control(&mut workspace, 'o');
     wait_for_text(&mut workspace, "Replication group / Notebook");
     wait_for_text(&mut workspace, "Notes on a replication.");
 
@@ -234,7 +235,7 @@ fn another_project_notebook_does_not_replace_the_sources_return_document() {
 fn opening_the_same_notebook_after_appending_returns_to_its_existing_view() {
     let fixture = Fixture::new();
     let mut workspace = append_from_notebook_source(&fixture);
-    prefix(&mut workspace, 'o');
+    control(&mut workspace, 'o');
     wait_for_text(&mut workspace, "2610.90001v1  p. 2");
 
     key(&mut workspace, KeyCode::Esc);
@@ -251,7 +252,7 @@ fn opening_the_appended_source_notebook_closes_the_shortcut_browse_visit() {
     prefix(&mut workspace, 'n');
     wait_for_text(&mut workspace, "Subjects");
 
-    prefix(&mut workspace, 'o');
+    control(&mut workspace, 'o');
     wait_for_text(&mut workspace, "2610.90001v1  p. 2");
     key(&mut workspace, KeyCode::Esc);
     wait_for_text(&mut workspace, "Notes on a replication.");
@@ -481,7 +482,7 @@ fn an_archived_question_project_preserves_the_draft_and_has_no_stale_actions() {
 
     key(&mut workspace, KeyCode::Esc);
     wait_for_text(&mut workspace, "Project unavailable");
-    prefix(&mut workspace, 'a');
+    key(&mut workspace, KeyCode::Char('a'));
     assert!(!draw(&workspace, WIDE).contains("New question"));
     key(&mut workspace, KeyCode::Enter);
 
@@ -576,7 +577,7 @@ fn a_conflicting_edit_shows_the_current_question_and_keeps_the_users_draft() {
     fixture.seed_question();
     let mut workspace = fixture.workspace();
     open_questions(&mut workspace);
-    prefix(&mut workspace, 'a');
+    key(&mut workspace, KeyCode::Char('a'));
     click(&mut workspace, "Edit question");
     key(&mut workspace, KeyCode::End);
     assert!(workspace.handle_paste(" My draft.".into()));
@@ -628,7 +629,7 @@ fn answering_a_rewritten_question_requires_review_before_saving_the_draft() {
             key(&mut workspace, KeyCode::Char('r'));
             wait_for_text(&mut workspace, "Resolve question");
         } else {
-            prefix(&mut workspace, 'a');
+            key(&mut workspace, KeyCode::Char('a'));
             click(&mut workspace, "Edit answer");
         }
         assert!(workspace.handle_paste(draft.into()));
@@ -823,6 +824,11 @@ fn choosing_an_evidence_page_preserves_its_target_through_a_browse_detour() {
     key(&mut workspace, KeyCode::Esc);
     wait_for_text(&mut workspace, "Attach this page");
     key(&mut workspace, KeyCode::Char('a'));
+    let actions = wait_for_text(&mut workspace, "Add to queue");
+    assert!(actions.contains("╭ Actions"), "{actions}");
+    key(&mut workspace, KeyCode::Esc);
+
+    key(&mut workspace, KeyCode::Char('e'));
     wait_for_text(&mut workspace, "Add this page to a question");
     key(&mut workspace, KeyCode::Enter);
     fixture.wait_for_question(&mut workspace, |question| question.evidence().len() == 1);
@@ -1093,7 +1099,7 @@ fn wait_for_page(workspace: &mut Workspace, page: usize) {
 
 fn begin_choosing_evidence(workspace: &mut Workspace) {
     key(workspace, KeyCode::Enter);
-    prefix(workspace, 'a');
+    key(workspace, KeyCode::Char('a'));
     for _ in 0..4 {
         key(workspace, KeyCode::Down);
     }
@@ -1118,7 +1124,7 @@ fn open_browse_result(workspace: &mut Workspace, paper: &Paper) {
 }
 
 fn open_reader_action(workspace: &mut Workspace, action: &str) {
-    prefix(workspace, 'a');
+    key(workspace, KeyCode::Char('a'));
     click(workspace, action);
 }
 
@@ -1135,6 +1141,11 @@ fn open_notebook(workspace: &mut Workspace) {
     open_questions(workspace);
     click(workspace, "Notebook");
     wait_for_text(workspace, "Agent evaluations / Notebook");
+}
+
+fn control(workspace: &mut Workspace, command: char) {
+    let event = KeyEvent::new(KeyCode::Char(command), KeyModifiers::CONTROL);
+    assert_eq!(workspace.handle_key(event), ControlFlow::Continue(()));
 }
 
 fn prefix(workspace: &mut Workspace, command: char) {

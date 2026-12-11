@@ -189,7 +189,7 @@ fn compact_saved_queue_result_preserves_actions_and_the_queue_link() {
     prefix(&mut workspace, 'p');
 
     wait_at(&mut workspace, "Compact reading", 55, 13);
-    prefix(&mut workspace, 'a');
+    key(&mut workspace, KeyCode::Char('a'));
     let menu = wait_at(&mut workspace, "Add to queue", 55, 13);
     click(&mut workspace, &menu, "Add to queue", 55, 13);
 
@@ -230,7 +230,7 @@ fn compact_saved_shows_the_full_queue_failure_and_a_clickable_retry_menu() {
     let store = profile.library().join("workspace");
     fs::create_dir_all(&store).unwrap();
     fs::write(store.join("research.json"), b"{broken").unwrap();
-    prefix(&mut workspace, 'a');
+    key(&mut workspace, KeyCode::Char('a'));
     wait_at(&mut workspace, "Add to queue", 55, 13);
     key(&mut workspace, KeyCode::Enter);
 
@@ -413,7 +413,6 @@ fn moving_up_next_keeps_the_selected_edition_and_undo_is_clickable_after_resize(
     enter_queue(&mut workspace);
 
     wait(&mut workspace, "First reading");
-    let _ = workspace.handle_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL));
     key(&mut workspace, KeyCode::Char('a'));
     let menu = wait(&mut workspace, "Move later");
     click(&mut workspace, &menu, "Move later", WIDTH, HEIGHT);
