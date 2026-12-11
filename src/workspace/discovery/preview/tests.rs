@@ -126,6 +126,7 @@ impl Fixture {
                 key,
                 result,
                 cancelled,
+                worker: None,
             })
         });
     }
@@ -272,6 +273,55 @@ fn changing_scope_cancels_old_work_and_hidden_frames_start_nothing() {
     fixture.advance(FIXTURE_WORK_TIME, Duration::ZERO);
     assert_eq!(fixture.attempts.len(), started + 1);
     assert!(fixture.select(10, ResultList::Inbox(1), None));
+}
+
+#[test]
+fn shutdown_cancels_all_workers_and_waits_for_their_temporary_files_to_close() {
+    const CLEANUP_TIMEOUT: Duration = Duration::from_secs(2);
+    const CLEANUP_TIME: Duration = Duration::from_millis(50);
+
+    let directory = tempfile::tempdir().unwrap();
+    let mut preview = Preview::default();
+    let first = Arc::new(AtomicBool::new(false));
+    let second = Arc::new(AtomicBool::new(false));
+    let cleanup_completed = Arc::new(AtomicBool::new(true));
+    let mut paths = Vec::new();
+
+    for (row, cancelled) in [&first, &second].into_iter().enumerate() {
+        let file = tempfile::NamedTempFile::new_in(directory.path()).unwrap();
+        paths.push(file.path().to_owned());
+
+        let first = Arc::clone(&first);
+        let second = Arc::clone(&second);
+        let cleanup_completed = Arc::clone(&cleanup_completed);
+        let (sender, result) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            let deadline = Instant::now() + CLEANUP_TIMEOUT;
+            while !first.load(Ordering::Relaxed) || !second.load(Ordering::Relaxed) {
+                if Instant::now() >= deadline {
+                    cleanup_completed.store(false, Ordering::Relaxed);
+                    break;
+                }
+                thread::park_timeout(CLOCK_STEP);
+            }
+
+            thread::park_timeout(CLEANUP_TIME);
+            drop(file);
+            drop(sender);
+        });
+
+        preview.jobs.push(Job {
+            key: Request::new(&paper(row), DETAILS_THUMBNAIL_BOUNDS).key,
+            result,
+            cancelled: Arc::clone(cancelled),
+            worker: Some(worker),
+        });
+    }
+
+    preview.shutdown(&mut io::sink()).unwrap();
+
+    assert!(cleanup_completed.load(Ordering::Relaxed));
+    assert!(paths.iter().all(|path| !path.exists()));
 }
 
 #[test]

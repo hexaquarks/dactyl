@@ -7,7 +7,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, TryRecvError},
     },
-    thread,
+    thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
 
@@ -78,6 +78,7 @@ struct Job {
     key: Key,
     result: Receiver<io::Result<Outcome>>,
     cancelled: Arc<AtomicBool>,
+    worker: Option<JoinHandle<()>>,
 }
 
 pub(in crate::workspace) enum Status {
@@ -443,7 +444,13 @@ impl Preview {
     }
 
     pub(in crate::workspace) fn shutdown(&mut self, writer: &mut impl io::Write) -> io::Result<()> {
+        self.hide();
+        // Join only at teardown so cancelled downloads and raster processes can clean up.
+        for job in &mut self.jobs {
+            job.wait();
+        }
         self.jobs.clear();
+
         self.retired.extend(
             self.cached
                 .iter()
@@ -482,7 +489,7 @@ impl Job {
         let worker_cancelled = Arc::clone(&cancelled);
         let source = key.clone();
 
-        thread::Builder::new()
+        let worker = thread::Builder::new()
             .name("paper-preview".into())
             .spawn(move || {
                 let output =
@@ -494,6 +501,7 @@ impl Job {
             key,
             result,
             cancelled,
+            worker: Some(worker),
         })
     }
 
@@ -503,6 +511,12 @@ impl Job {
 
     fn is_cancelled(&self) -> bool {
         self.cancelled.load(Ordering::Relaxed)
+    }
+
+    fn wait(&mut self) {
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
     }
 }
 
