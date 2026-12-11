@@ -113,10 +113,10 @@ fn sidebar_glyphs_keep_labels_aligned_in_normal_and_narrow_layouts() {
     prefix(&mut workspace, 'r');
     let narrow = text(&draw(&workspace, 12, 15));
     assert!(
-        (narrow.contains("⚑  Sav...") || narrow.contains("  Sav...")) && narrow.contains("0 p..."),
+        (narrow.contains("⚑  Saved…") || narrow.contains("  Saved…")) && narrow.contains("0 pap…"),
         "{narrow}"
     );
-    assert!(!narrow.contains("Fol..."), "{narrow}");
+    assert!(!narrow.contains("Follo…"), "{narrow}");
 }
 
 #[test]
