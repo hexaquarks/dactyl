@@ -574,6 +574,7 @@ impl InboxView {
             self.details
                 .borrow_mut()
                 .draw(frame, area, &event.paper, panel, controls.visible);
+
             if controls.visible {
                 self.preload_previews(state, &mut controls.preview.borrow_mut());
             }
