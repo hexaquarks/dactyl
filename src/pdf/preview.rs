@@ -43,19 +43,25 @@ pub(crate) enum PreviewPdf {
 }
 
 impl PdfCache {
-    pub(crate) fn preview_pdf(
+    pub(crate) fn local_preview_pdf(&self, paper: &PaperId) -> io::Result<Option<PreviewPdf>> {
+        let path = self.cached_path(paper)?;
+        if path.try_exists()? {
+            return Ok(Some(PreviewPdf::Cached(path)));
+        }
+        if let Some(staged) = self.previews.0.lock().unwrap().get(paper) {
+            return Ok(Some(PreviewPdf::Staged(Arc::clone(staged))));
+        }
+
+        Ok(None)
+    }
+
+    pub(crate) fn download_preview_pdf(
         &self,
         paper: &PaperId,
         url: &str,
         cancelled: &AtomicBool,
     ) -> io::Result<PreviewPdf> {
-        let path = self.cached_path(paper)?;
-        if path.try_exists()? {
-            return Ok(PreviewPdf::Cached(path));
-        }
-        if let Some(staged) = self.previews.0.lock().unwrap().get(paper) {
-            return Ok(PreviewPdf::Staged(Arc::clone(staged)));
-        }
+        let url = versioned_url(paper, url)?;
 
         fs::create_dir_all(&self.directory)?;
         let mut staged = NamedTempFile::new_in(&self.directory)?;
@@ -63,7 +69,6 @@ impl PdfCache {
             .enable_all()
             .build()?;
 
-        let url = versioned_url(paper, url)?;
         let transfer = runtime.block_on(fetch_cancellable(paper, url, &mut staged, cancelled));
         runtime.shutdown_background();
         transfer?;

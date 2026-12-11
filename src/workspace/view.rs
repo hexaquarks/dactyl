@@ -248,10 +248,6 @@ pub(super) fn draw(frame: &mut Frame, workspace: &Workspace) {
         );
     }
 
-    if workspace.inbox_screen() && layout.paper.is_empty() {
-        workspace.discovery.preview.borrow_mut().hide();
-    }
-
     workspace.dashboard.begin_frame();
     workspace.sidebar.draw(
         frame,

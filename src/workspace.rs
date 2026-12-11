@@ -196,7 +196,9 @@ impl Workspace {
     }
 
     pub fn pdf_graphics_pending(&self) -> bool {
-        self.graphics.borrow().is_pending() || self.dashboard.thumbnails.borrow().is_pending()
+        self.graphics.borrow().is_pending()
+            || self.dashboard.thumbnails.borrow().is_pending()
+            || self.discovery.preview.borrow().is_pending()
     }
 
     pub fn assistant_reply_pending(&self) -> bool {
@@ -562,8 +564,10 @@ impl Workspace {
         }
 
         self.pdf_loading.begin_frame(Instant::now());
+        self.discovery.preview.borrow_mut().begin_frame();
         view::draw(frame, self);
         view::hover_dialog_actions(frame, self);
+        self.discovery.preview.borrow_mut().end_frame();
         self.pdf_loading.end_frame();
     }
 

@@ -113,6 +113,10 @@ impl Dialog {
         }
     }
 
+    pub fn paper_id(&self) -> &PaperId {
+        &self.paper.id
+    }
+
     pub fn draw(&self, frame: &mut Frame, panel: Panel<'_>) {
         let area = frame.area().centered(
             Constraint::Length(DIALOG_WIDTH),
