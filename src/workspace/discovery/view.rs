@@ -73,10 +73,10 @@ const MIN_DETAILS_ROWS: u16 = 16;
 const ALIGNED_HEADING_ROWS: u16 = 1;
 const ALIGNED_HEADING_GAP: u16 = 1;
 const MAX_THUMBNAIL_ROWS: u16 = 10;
-const MAX_DETAILS_THUMBNAIL_ROWS: u16 = 16;
+const MAX_DETAILS_THUMBNAIL_ROWS: u16 = 15;
 const MIN_DETAILS_ABSTRACT_ROWS: u16 = 2;
-const DETAILS_EXCERPT_AND_GAP_ROWS: u16 = 6;
-const THUMBNAIL_SIDE_INSET: u16 = 1;
+const DETAILS_EXCERPT_AND_GAP_ROWS: u16 = 7;
+const THUMBNAIL_SIDE_INSET: u16 = 2;
 const THUMBNAIL_MARGIN: Margin = Margin::new(THUMBNAIL_SIDE_INSET, 0);
 const COMPACT_THUMBNAIL_WIDTH: u16 = 16;
 pub(super) const COMPACT_THUMBNAIL_BOUNDS: Size = Size::new(
@@ -1421,7 +1421,7 @@ pub(in crate::workspace) fn draw_paper_details(
         .min(MAX_THUMBNAIL_ROWS)
         .max(base_image_rows);
 
-    // Grow the cover only after reserving a gap and five rows of abstract.
+    // Grow the cover only after reserving a gap and six rows of abstract.
     let image_rows = area
         .height
         .saturating_sub(text_rows + DETAILS_EXCERPT_AND_GAP_ROWS)
