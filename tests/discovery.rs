@@ -2847,7 +2847,9 @@ fn a_stalled_preview_does_not_delay_the_next_cached_paper() {
 
     let deadline = Instant::now() + PDF_FIXTURE_TIMEOUT;
     let stalled_connection = loop {
-        workspace.poll();
+        if workspace.poll() {
+            render(&workspace, 132, 42);
+        }
         match listener.accept() {
             Ok((stream, _)) => break stream,
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}

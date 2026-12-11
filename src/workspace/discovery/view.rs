@@ -28,7 +28,7 @@ use super::{
     Discovery, Input, Pane, Results,
     form::{FormLayout, SUBJECT_SCROLLBAR_COLUMNS, draw_rule},
     mouse::{ChoiceHit, HitAreas, Panel},
-    preview::Status,
+    preview::{ResultList, Status},
     tree::CategoryList,
 };
 
@@ -149,7 +149,6 @@ pub(in crate::workspace) fn draw(
     let mut hits = discovery.hits.borrow_mut();
     hits.reset(frame.area(), buttons);
     hits.pane_toggle = toggle;
-    let mut preview = discovery.preview.borrow_mut();
     if let Some(scroll) = discovery.abstract_scroll.get()
         && let Some(paper) = discovery.selected_paper()
     {
@@ -160,7 +159,6 @@ pub(in crate::workspace) fn draw(
         if workspace_visible {
             hits.hover_actions(frame, &workspace.hover.borrow());
         }
-        preview.hide();
         return;
     }
 
@@ -199,8 +197,10 @@ pub(in crate::workspace) fn draw(
 
     if workspace_visible
         && let Some([image, caption]) = results.thumbnail
-        && let Some(paper) = discovery.selected_paper()
+        && let Results::Loaded { papers, .. } = &discovery.results
+        && let Some(paper) = papers.get(discovery.result_cursor)
     {
+        let mut preview = discovery.preview.borrow_mut();
         draw_preview_thumbnail(
             frame,
             [image, caption],
@@ -209,8 +209,13 @@ pub(in crate::workspace) fn draw(
             loading,
             Surface::Discover,
         );
-    } else {
-        preview.hide();
+        let row = discovery.result_cursor;
+        preview.preload(
+            ResultList::Browse(discovery.generation),
+            row,
+            papers[..row].iter().rev(),
+            papers[row + 1..].iter(),
+        );
     }
 }
 
@@ -223,15 +228,14 @@ pub(in crate::workspace) fn draw_preview_thumbnail(
     surface: Surface,
 ) {
     if image.is_empty() {
-        preview.hide();
         return;
     }
 
     let label = match preview.draw(frame, image, paper) {
         Status::Ready => "PDF page 1",
-        Status::Loading { active } => {
-            if active {
-                loading.draw(frame, image, surface, &paper.id, None);
+        Status::Loading => {
+            if !loading.draw(frame, image, surface, &paper.id, None) {
+                return;
             }
             "Loading preview…"
         }

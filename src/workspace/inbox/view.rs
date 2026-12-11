@@ -13,6 +13,7 @@ use crate::{
     scrollbar::{ListPosition, ListRows, ListScroll, Scroll, clamp_selection},
     theme,
     workspace::{
+        discovery::preview::{Preview, ResultList},
         input::{is_list_navigation, move_list_selection},
         pdf_loading::{PdfLoading, Surface},
         text::truncate,
@@ -42,7 +43,7 @@ pub(in crate::workspace) struct Controls<'a> {
     pub focused: bool,
     pub actions_available: bool,
     pub loading: &'a PdfLoading,
-    pub preview: &'a RefCell<crate::workspace::discovery::preview::Preview>,
+    pub preview: &'a RefCell<Preview>,
     pub visible: bool,
 }
 
@@ -118,6 +119,7 @@ pub(in crate::workspace) enum Command {
 
 pub(in crate::workspace) struct InboxView {
     rows: Vec<feed::Row>,
+    rows_revision: u64,
     expanded: BTreeMap<Date, usize>,
     collapsed: BTreeMap<Date, usize>,
     remembered: BTreeMap<Date, EventId>,
@@ -145,6 +147,7 @@ impl Default for InboxView {
     fn default() -> Self {
         Self {
             rows: Vec::new(),
+            rows_revision: 0,
             expanded: BTreeMap::new(),
             collapsed: BTreeMap::new(),
             remembered: BTreeMap::new(),
@@ -250,6 +253,15 @@ impl InboxView {
         *self.scroll.get_mut() = ListScroll::at(viewport);
         if previous.is_none() {
             self.scroll.get_mut().reveal_selection();
+        }
+
+        if !self
+            .rows
+            .iter()
+            .map(|row| &row.key)
+            .eq(rows.iter().map(|row| &row.key))
+        {
+            self.rows_revision += 1;
         }
         self.selected = selected;
         self.rows = rows;
@@ -519,9 +531,6 @@ impl InboxView {
         self.details.borrow_mut().begin_frame();
         if area.is_empty() {
             self.scroll.borrow_mut().clear_geometry();
-            if self.preview_dialog.is_none() {
-                controls.preview.borrow_mut().hide();
-            }
             return;
         }
 
@@ -544,9 +553,6 @@ impl InboxView {
             self.draw_details(frame, details, state, &controls);
         } else {
             self.draw_rows(frame, body, state, controls.focused, &mut hits);
-            if self.preview_dialog.is_none() {
-                controls.preview.borrow_mut().hide();
-            }
         }
         if footer_height > 0 {
             self.draw_footer(frame, footer, state, status.retry, &mut hits);
@@ -568,8 +574,8 @@ impl InboxView {
             self.details
                 .borrow_mut()
                 .draw(frame, area, &event.paper, panel, controls.visible);
-            if !controls.visible && self.preview_dialog.is_none() {
-                controls.preview.borrow_mut().hide();
+            if controls.visible {
+                self.preload_previews(state, &mut controls.preview.borrow_mut());
             }
         } else {
             frame.render_widget(
@@ -580,10 +586,26 @@ impl InboxView {
                 Line::styled("No paper selected", theme::muted()),
                 line_at(area, 2),
             );
-            if self.preview_dialog.is_none() {
-                controls.preview.borrow_mut().hide();
-            }
         }
+    }
+
+    pub(super) fn preload_previews(&self, state: &InboxState, preview: &mut Preview) {
+        let paper_in_row = |row: &feed::Row| match &row.key {
+            feed::Key::Paper(id) => state.event(id).map(|event| &event.paper),
+            _ => None,
+        };
+
+        preview.preload(
+            ResultList::Inbox(self.rows_revision),
+            self.selected,
+            self.rows[..self.selected]
+                .iter()
+                .rev()
+                .filter_map(paper_in_row),
+            self.rows[self.selected + 1..]
+                .iter()
+                .filter_map(paper_in_row),
+        );
     }
 
     fn empty_label(&self, state: &InboxState) -> Option<&'static str> {

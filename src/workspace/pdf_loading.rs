@@ -70,13 +70,14 @@ impl PdfLoading {
         surface: Surface,
         paper: &PaperId,
         label: Option<&str>,
-    ) {
+    ) -> bool {
         if area.is_empty() {
-            return;
+            return false;
         }
 
         let middle_row = area.y + (area.height - 1) / 2;
-        if let Some(glyph) = self.glyph(surface, Some(paper), area, REVEAL_DELAY) {
+        let glyph = self.glyph(surface, Some(paper), area, REVEAL_DELAY);
+        if let Some(glyph) = glyph {
             let spinner_area = Rect::new(area.x, middle_row, area.width, 1);
             let spinner = Line::styled(glyph, Style::new().fg(theme::ACCENT)).centered();
             frame.render_widget(spinner, spinner_area);
@@ -91,6 +92,8 @@ impl PdfLoading {
                 frame.render_widget(label, label_area);
             }
         }
+
+        glyph.is_some()
     }
 
     pub(super) fn text_glyph(&self, surface: Surface, area: Rect) -> &'static str {
@@ -229,7 +232,9 @@ mod tests {
     ) {
         loading.begin_frame(now);
         terminal
-            .draw(|frame| loading.draw(frame, frame.area(), Surface::Library, paper, None))
+            .draw(|frame| {
+                loading.draw(frame, frame.area(), Surface::Library, paper, None);
+            })
             .unwrap();
         loading.end_frame();
     }

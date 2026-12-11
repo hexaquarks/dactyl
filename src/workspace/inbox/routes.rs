@@ -112,6 +112,14 @@ impl Workspace {
                 loading: &self.pdf_loading,
             };
             dialog.draw(frame, panel);
+            if self
+                .selected_inbox_paper()
+                .is_some_and(|paper| &paper.id == dialog.paper_id())
+            {
+                self.inbox
+                    .view
+                    .preload_previews(&self.inbox.state, &mut self.discovery.preview.borrow_mut());
+            }
         }
     }
 
