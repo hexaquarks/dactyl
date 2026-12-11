@@ -800,7 +800,9 @@ fn hybrid_notes_edit_the_active_source_line_and_preserve_blank_lines() {
     let mut workspace = profile.workspace();
     open(&mut workspace, profile.paper(1));
     toggle_notes(&mut workspace);
+    change_notes_mode(&mut workspace, KeyCode::Right);
     let view = screen(&workspace);
+    assert!(view.contains("VIM NORMAL"));
     assert!(view.contains("# Methods"));
     assert!(view.contains("signal baseline"));
     assert!(view.contains("Smith (https://example.org)"));
@@ -814,11 +816,12 @@ fn hybrid_notes_edit_the_active_source_line_and_preserve_blank_lines() {
 
     press(&mut workspace, KeyCode::Home);
     type_text(&mut workspace, "wwbi");
+    assert!(screen(&workspace).contains("VIM INSERT"));
     type_text(&mut workspace, "strong ");
     press(&mut workspace, KeyCode::Esc);
     let navigation = screen(&workspace);
     assert!(navigation.contains("**strong signal** baseline"));
-    assert!(!navigation.contains("Insert"));
+    assert!(navigation.contains("VIM NORMAL"));
 
     press(&mut workspace, KeyCode::Char('k'));
     assert!(screen(&workspace).contains("strong signal baseline"));
@@ -827,38 +830,36 @@ fn hybrid_notes_edit_the_active_source_line_and_preserve_blank_lines() {
         fs::read_to_string(&path).as_deref().ok() == Some(&expected)
     });
     assert!(workspace.active_document().is_some());
+
+    press(&mut workspace, KeyCode::Char('i'));
+    change_notes_mode(&mut workspace, KeyCode::Left);
+    assert!(!screen(&workspace).contains("VIM "));
+    change_notes_mode(&mut workspace, KeyCode::Right);
+    assert!(screen(&workspace).contains("VIM NORMAL"));
 }
 
 #[test]
-fn preview_preserves_bytes_caret_and_undo_without_interpreting_pdf_citations() {
+fn standard_notes_type_directly_and_preserve_source_bytes_through_undo() {
     let profile = Profile::new();
     let path = profile.notes_path(1);
     let markdown = "# Methods\r\n\r\n**Control** [PDF p. 2]  \r\n";
     fs::write(&path, markdown).unwrap();
     let mut workspace = profile.workspace();
     open(&mut workspace, profile.paper(1));
-
-    press_control(&mut workspace, 'l');
-    let chat = screen(&workspace);
-    assert!(chat.contains("AI Chat  |  Notes"));
-    assert!(!chat.contains("Ctrl-x m"));
     toggle_notes(&mut workspace);
 
-    press(&mut workspace, KeyCode::Right);
-    press(&mut workspace, KeyCode::Char('i'));
-    press_control(&mut workspace, 'l');
-    let preview = screen(&workspace);
-    assert!(preview.contains("Control [PDF p. 2]"), "{preview}");
-    assert!(!preview.contains("**Control**"), "{preview}");
-    assert!(!workspace.handle_paste("Ignored in preview".into()));
-    assert_eq!(fs::read_to_string(&path).unwrap(), markdown);
+    let notes = screen(&workspace);
+    assert!(notes.contains("Control [PDF p. 2]"), "{notes}");
+    assert!(!notes.contains("**Control**"), "{notes}");
+    assert!(!notes.contains("VIM "));
+    assert!(!notes.contains("Ctrl+L  Preview"));
 
-    press(&mut workspace, KeyCode::Esc);
-    press(&mut workspace, KeyCode::Char('a'));
-    assert!(screen(&workspace).contains("#a Methods"));
+    press(&mut workspace, KeyCode::Right);
+    type_text(&mut workspace, "ij");
+    assert!(screen(&workspace).contains("#ij Methods"));
     assert!(!screen(&workspace).contains("Save to library"));
-    press_control(&mut workspace, 'l');
-    press_control(&mut workspace, 'l');
+
+    press_control(&mut workspace, 'u');
     press_control(&mut workspace, 'u');
     assert!(screen(&workspace).contains("# Methods"));
     press_control(&mut workspace, 's');
@@ -908,7 +909,7 @@ fn conflict_keeps_the_draft_and_prevents_switching_papers() {
 }
 
 #[test]
-fn very_short_notes_keep_the_draft_and_preview_visible() {
+fn very_short_notes_keep_the_active_draft_visible() {
     let profile = Profile::new();
     let mut workspace = profile.workspace();
     open(&mut workspace, profile.paper(1));
@@ -917,11 +918,6 @@ fn very_short_notes_keep_the_draft_and_preview_visible() {
     assert!(workspace.handle_paste("# Visible draft".into()));
     let editor = screen_at(&workspace, 48, 5);
     assert!(editor.contains("# Visible draft"), "{editor}");
-
-    press_control(&mut workspace, 'l');
-    let preview = screen_at(&workspace, 48, 5);
-    assert!(preview.contains("Visible draft"), "{preview}");
-    assert!(!preview.contains("# Visible draft"), "{preview}");
 }
 
 #[test]
@@ -975,7 +971,7 @@ fn toggling_notes_preserves_the_chat_draft_and_a_reply_that_finishes_while_hidde
         })
         .unwrap();
     workspace.poll();
-    assert!(screen(&workspace).contains("Ctrl+L  Preview"));
+    assert!(screen(&workspace).contains("AI Chat  |  Notes"));
     assert!(!screen(&workspace).contains("Reply while hidden"));
 
     toggle_notes(&mut workspace);
@@ -1151,6 +1147,15 @@ fn screen_at(workspace: &Workspace, columns: u16, rows: u16) -> String {
     terminal.draw(|frame| workspace.draw(frame)).unwrap();
 
     terminal.backend().to_string()
+}
+
+fn change_notes_mode(workspace: &mut Workspace, direction: KeyCode) {
+    prefix(workspace, 's');
+    assert!(screen(workspace).contains("Input mode"));
+    press(workspace, direction);
+    press(workspace, KeyCode::Tab);
+    press(workspace, KeyCode::Tab);
+    press(workspace, KeyCode::Enter);
 }
 
 fn toggle_notes(workspace: &mut Workspace) {

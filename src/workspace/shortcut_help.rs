@@ -173,11 +173,6 @@ const BINDINGS: &[(&str, &str, &str)] = &[
         "↑ or Ctrl+P",
         "Select previous item",
     ),
-    (
-        "Notes",
-        EDITOR_PREVIEW_HINT,
-        "Switch between Markdown preview and editing",
-    ),
     ("Notes", "Ctrl+s", "Save now or retry a note"),
     (
         "Notes",
@@ -186,10 +181,10 @@ const BINDINGS: &[(&str, &str, &str)] = &[
     ),
     ("Notes", EDITOR_ACTIONS_HINT, "Actions for the reading pane"),
     ("Notes", "Ctrl+u / Ctrl+r", "Undo / redo"),
-    ("Notes", "h/j/k/l or arrows", "Move the notes caret"),
-    ("Notes", "w/b", "Move by word"),
+    ("Notes (Vim)", "h/j/k/l or arrows", "Move the notes caret"),
+    ("Notes (Vim)", "w/b", "Move by word"),
     (
-        "Notes",
+        "Notes (Vim)",
         "i / Esc",
         "Enter insert mode / return to navigation",
     ),

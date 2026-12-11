@@ -103,7 +103,8 @@ impl Workspace {
         if self.paper_side_has_focus() {
             self.cancel_pending_input();
             if self.notes.visible {
-                return self.notes.handle_paste(&text);
+                let mode = self.editor_input_mode();
+                return self.notes.handle_paste(&text, mode);
             }
 
             self.assistant.paste_into_draft(&text);
@@ -350,7 +351,8 @@ impl Workspace {
 
     fn handle_right_pane_key(&mut self, key: KeyEvent) -> bool {
         if self.notes.visible {
-            let handled = self.notes.handle_key(key);
+            let mode = self.editor_input_mode();
+            let handled = self.notes.handle_key(key, mode);
             self.ensure_noted_paper();
             handled
         } else {
@@ -443,7 +445,6 @@ impl Workspace {
         self.discovery.cancel_drag();
         self.inbox.view.cancel_drag();
         self.assistant.cancel_list_drag();
-        self.notes.cancel_scroll_drag();
         self.notebook.cancel_drag();
         if let Some(help) = &mut self.shortcuts {
             help.cancel_drag();
@@ -644,15 +645,8 @@ impl Workspace {
             }
             return true;
         }
-        if !layout.chat.is_empty() {
-            if self.notes.visible {
-                if self.notes.scrollbar_mouse(mouse) {
-                    self.focus_pane(Focus::Assistant);
-                    return true;
-                }
-            } else if self.focus.get() == Focus::Assistant {
-                return self.assistant.handle_command_mouse(mouse);
-            }
+        if !layout.chat.is_empty() && !self.notes.visible && self.focus.get() == Focus::Assistant {
+            return self.assistant.handle_command_mouse(mouse);
         }
 
         false
@@ -806,14 +800,7 @@ impl Workspace {
                 let heading = view::paper_side_heading(self, area);
                 if let Some(mode) = paper_side::mode_at(heading, point) {
                     self.select_paper_side(mode);
-                } else if self.notes.visible {
-                    let layout = self.workspace_layout(self.screen.get());
-                    let notice = view::note_error_in_side_pane(&layout, self);
-                    let notes_area = view::notes_content(area, notice);
-                    if self.notes.action_at(notes_area, point, notice) {
-                        self.notes.toggle_preview();
-                    }
-                } else if self.active_document().is_some() {
+                } else if !self.notes.visible && self.active_document().is_some() {
                     let inner = view::chat_pane_content(self, area);
                     self.assistant.place_draft_caret(inner, point);
                 }

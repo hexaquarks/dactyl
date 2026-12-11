@@ -385,7 +385,7 @@ mod tests {
         let mut notes = Notes::default();
         notes.visible = true;
         notes.attach(&pdf_path);
-        assert!(notes.handle_paste(text));
+        assert!(notes.handle_paste(text, crate::workspace::EditorInputMode::Standard));
         notes.flush().unwrap();
         assert_eq!(fs::read_to_string(&note_path).unwrap(), text);
 
