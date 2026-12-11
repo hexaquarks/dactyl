@@ -121,15 +121,15 @@ fn save_and_queue_from_browse_starts_the_exact_live_reader_at_its_displayed_page
     let results = wait(&mut workspace, &other_edition.title);
     click(&mut workspace, &results, &other_edition.title);
     key(&mut workspace, KeyCode::Char('a'));
-    let menu = wait(&mut workspace, "Save & queue");
-    click(&mut workspace, &menu, "Save & queue");
+    let menu = wait(&mut workspace, "Bookmark & queue");
+    click(&mut workspace, &menu, "Bookmark & queue");
     wait(&mut workspace, "Added to reading queue");
 
     let results = wait(&mut workspace, &paper.title);
     click(&mut workspace, &results, &paper.title);
     key(&mut workspace, KeyCode::Char('a'));
-    let menu = wait(&mut workspace, "Save & queue");
-    click(&mut workspace, &menu, "Save & queue");
+    let menu = wait(&mut workspace, "Bookmark & queue");
+    click(&mut workspace, &menu, "Bookmark & queue");
     wait(&mut workspace, "Added to reading queue");
     assert_eq!(workspace.selected_paper().unwrap().id, paper.id);
     key(&mut workspace, KeyCode::Esc);
@@ -352,8 +352,8 @@ fn save_and_queue_failure_keeps_the_metadata_and_offers_retry_from_browse() {
 
     wait(&mut workspace, "Inference budgets");
     key(&mut workspace, KeyCode::Char('a'));
-    let menu = wait(&mut workspace, "Save & queue");
-    click(&mut workspace, &menu, "Save & queue");
+    let menu = wait(&mut workspace, "Bookmark & queue");
+    click(&mut workspace, &menu, "Bookmark & queue");
 
     wait(&mut workspace, "Couldn’t add to queue");
     let library = Library::new(library_path.clone());

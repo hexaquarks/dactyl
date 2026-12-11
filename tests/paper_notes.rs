@@ -489,7 +489,7 @@ fn reader_actions_saves_the_current_page_for_a_new_library_record() {
     assert_eq!(workspace.active_document().unwrap().2.page, 2);
 
     press(&mut workspace, KeyCode::Char('a'));
-    assert!(screen(&workspace).contains("Save to library"));
+    assert!(screen(&workspace).contains("❯ Bookmark"));
     press(&mut workspace, KeyCode::Enter);
     drop(workspace);
 
@@ -511,7 +511,7 @@ fn first_note_membership_retry_preserves_the_sidecar_and_a_competing_save() {
     let note = "# First observation";
     assert!(workspace.handle_paste(note.into()));
     press_control(&mut workspace, 'g');
-    assert!(screen(&workspace).contains("Save to library"));
+    assert!(screen(&workspace).contains("❯ Bookmark"));
     assert!(workspace.accepts_paste());
     assert!(!workspace.handle_paste("Do not add this to the note".into()));
     press(&mut workspace, KeyCode::Char('x'));
@@ -595,7 +595,7 @@ fn saving_and_queueing_from_browse_resolves_failed_first_note_membership() {
         }
 
         press(&mut workspace, KeyCode::Char('a'));
-        assert!(screen(&workspace).contains("Save & queue"));
+        assert!(screen(&workspace).contains("Bookmark & queue"));
         press(&mut workspace, KeyCode::Down);
         press(&mut workspace, KeyCode::Enter);
         wait_for(&mut workspace, |workspace| {
@@ -707,7 +707,7 @@ fn an_open_save_action_preserves_resume_when_note_membership_fails_mid_picker() 
     fs::create_dir_all(&lock).unwrap();
     assert!(workspace.handle_paste("First note while Actions is open".into()));
     press_control(&mut workspace, 'g');
-    assert!(screen(&workspace).contains("Save to library"));
+    assert!(screen(&workspace).contains("❯ Bookmark"));
     wait_for(&mut workspace, |workspace| {
         screen(workspace).contains("Note saved locally")
     });
@@ -857,7 +857,7 @@ fn standard_notes_type_directly_and_preserve_source_bytes_through_undo() {
     press(&mut workspace, KeyCode::Right);
     type_text(&mut workspace, "ij");
     assert!(screen(&workspace).contains("#ij Methods"));
-    assert!(!screen(&workspace).contains("Save to library"));
+    assert!(!screen(&workspace).contains("❯ Bookmark"));
 
     press_control(&mut workspace, 'u');
     press_control(&mut workspace, 'u');

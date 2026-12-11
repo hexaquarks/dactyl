@@ -322,7 +322,7 @@ fn checkpoint_chat(
     if !library.is_saved(id)? {
         return Err(io::Error::new(
             io::ErrorKind::NotFound,
-            "Save the paper first",
+            "Bookmark the paper first",
         ));
     }
 

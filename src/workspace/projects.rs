@@ -252,7 +252,7 @@ impl ProjectUi {
         if let Some(dialog) = &mut self.dialog {
             dialog.mark_source_saved();
         }
-        self.failed(format!("Paper saved. Project add failed. {error}"));
+        self.failed(format!("Bookmarked. Project add failed. {error}"));
     }
 
     fn submit(&mut self, write: ProjectWrite) -> ProjectAction {

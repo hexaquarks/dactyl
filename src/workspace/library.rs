@@ -755,7 +755,7 @@ impl Dashboard {
         let failure = if kind == Some(SaveKind::Note) {
             WriteError::NoteMembership(position)
         } else {
-            WriteError::Save(format!("Save failed: {error}"))
+            WriteError::Save(format!("Bookmark failed: {error}"))
         };
         self.write_errors.insert(id, failure);
     }
