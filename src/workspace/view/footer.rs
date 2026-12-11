@@ -14,7 +14,7 @@ use crate::workspace::{
     actions::{Command, Source},
     keybindings::{
         ACTIONS_HINT, ADD_PAPERS_HINT, ADD_PAPERS_KEY, ATTACH_EVIDENCE_HINT, EDITOR_ACTIONS_HINT,
-        OPEN_NOTEBOOK_HINT, Prefix, REMOVE_PAPER_HINT, REMOVE_PAPER_KEY,
+        OPEN_NOTEBOOK_HINT, Prefix, REMOVE_PAPER_HINT, REMOVE_PAPER_KEY, SETTINGS_KEY,
     },
     navigation::ReaderOrigin,
     sidebar::Destination,
@@ -709,7 +709,7 @@ struct GlobalStatus {
 impl GlobalStatus {
     fn new(layout: &WorkspaceLayout, workspace: &Workspace) -> Self {
         let prefix = Prefix::LABEL;
-        let settings_key = format!("{prefix} ?");
+        let settings_key = format!("{prefix} {SETTINGS_KEY}");
         let settings = theme::shortcuts(&[(&settings_key, "Settings")]);
         let tree_key = format!("{prefix} t");
         let tree_label = if layout.tree.is_empty() {
@@ -801,7 +801,7 @@ pub(super) fn global_command(
         return Some(StatusCommand::Prefix('t'));
     }
     if status.settings_area(controls).contains(point) {
-        return Some(StatusCommand::Prefix('?'));
+        return Some(StatusCommand::Prefix(SETTINGS_KEY));
     }
 
     None

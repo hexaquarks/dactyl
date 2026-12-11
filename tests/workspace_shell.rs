@@ -10,7 +10,7 @@ use dactyl::{
     library::Library,
     paper::{Paper, PaperId},
     theme,
-    workspace::Workspace,
+    workspace::{EditorInputMode, Workspace},
 };
 use ratatui::{Terminal, backend::TestBackend, buffer::Buffer, layout::Rect, style::Modifier};
 use time::OffsetDateTime;
@@ -754,7 +754,7 @@ fn armed_prefix_adds_a_highlight_at_the_left_of_the_existing_status() {
         let status = armed_text.lines().last().unwrap();
 
         assert!(status.starts_with(" PREFIX "), "{status}");
-        assert!(status.contains("Ctrl-x ?  Settings"), "{status}");
+        assert!(status.contains("Ctrl-x s  Settings"), "{status}");
         if width == COLUMNS {
             assert!(status.contains("Ctrl-x t  Hide tree"), "{status}");
         }
@@ -813,6 +813,119 @@ fn prefix_feedback_and_searchable_help_keep_the_workspace_underneath() {
     let browse = text(&draw(&workspace, COLUMNS, ROWS));
     assert!(browse.contains("Subjects"), "{browse}");
     assert!(!browse.contains("No saved papers"), "{browse}");
+}
+
+#[test]
+fn editor_settings_apply_to_one_profile_and_survive_reopening() {
+    let profile = tempfile::tempdir().unwrap();
+    let other_profile = tempfile::tempdir().unwrap();
+    let open_profile =
+        |root: &Path| Workspace::with_profile(root.join("library"), root.join("pdf")).unwrap();
+
+    let mut workspace = open_profile(profile.path());
+    let before = draw(&workspace, COLUMNS, ROWS);
+    assert_eq!(workspace.editor_input_mode(), EditorInputMode::Standard);
+
+    prefix(&mut workspace, 's');
+    let settings = draw(&workspace, COLUMNS, ROWS);
+    let status = label_location(&before, "Settings");
+    assert_ne!(settings[status].fg, before[status].fg);
+    assert!(text(&settings).contains("[Standard]"));
+
+    press(&mut workspace, KeyCode::Right);
+    assert!(text(&draw(&workspace, COLUMNS, ROWS)).contains("[Vim]"));
+    assert_eq!(workspace.editor_input_mode(), EditorInputMode::Standard);
+    press(&mut workspace, KeyCode::Esc);
+    assert_eq!(draw(&workspace, COLUMNS, ROWS), before);
+
+    prefix(&mut workspace, 's');
+    press(&mut workspace, KeyCode::Right);
+    press(&mut workspace, KeyCode::Tab);
+    press(&mut workspace, KeyCode::Tab);
+    press(&mut workspace, KeyCode::Enter);
+    assert_eq!(workspace.editor_input_mode(), EditorInputMode::Vim);
+    drop(workspace);
+
+    let mut workspace = open_profile(profile.path());
+    let other = open_profile(other_profile.path());
+    assert_eq!(workspace.editor_input_mode(), EditorInputMode::Vim);
+    assert_eq!(other.editor_input_mode(), EditorInputMode::Standard);
+
+    prefix(&mut workspace, 's');
+    press(&mut workspace, KeyCode::Left);
+    press(&mut workspace, KeyCode::Tab);
+    press(&mut workspace, KeyCode::Tab);
+    press(&mut workspace, KeyCode::Enter);
+    assert_eq!(
+        open_profile(profile.path()).editor_input_mode(),
+        EditorInputMode::Standard
+    );
+}
+
+#[test]
+fn compact_settings_support_mouse_apply_and_searchable_keybindings() {
+    let mut workspace = Workspace::default();
+    let before = draw(&workspace, COMPACT_COLUMNS, 12);
+
+    click_label(&mut workspace, &before, "Settings");
+    let settings = draw(&workspace, COMPACT_COLUMNS, 12);
+    assert!(text(&settings).contains("Input mode"));
+    click_label(&mut workspace, &settings, "Vim");
+
+    let staged = draw(&workspace, COMPACT_COLUMNS, 12);
+    assert!(text(&staged).contains("[Vim]"));
+    click_label(&mut workspace, &staged, "Keybindings");
+
+    press(&mut workspace, KeyCode::Char('/'));
+    for letter in "settings".chars() {
+        press(&mut workspace, KeyCode::Char(letter));
+    }
+    assert!(text(&draw(&workspace, COMPACT_COLUMNS, 12)).contains("Open Settings"));
+
+    press(&mut workspace, KeyCode::Esc);
+    press(&mut workspace, KeyCode::Esc);
+    let settings = draw(&workspace, COMPACT_COLUMNS, 12);
+    assert!(text(&settings).contains("[Vim]"));
+    assert_eq!(workspace.editor_input_mode(), EditorInputMode::Standard);
+    click_label(&mut workspace, &settings, "Apply");
+
+    assert_eq!(workspace.editor_input_mode(), EditorInputMode::Vim);
+    assert_eq!(draw(&workspace, COMPACT_COLUMNS, 12), before);
+}
+
+#[test]
+fn failed_editor_settings_save_leaves_the_active_mode_and_allows_retry() {
+    let profile = tempfile::tempdir().unwrap();
+    let library = profile.path().join("library");
+    let cache = profile.path().join("pdf");
+    let mut workspace = Workspace::with_profile(library.clone(), cache).unwrap();
+
+    let settings_path = library.join("workspace").join("editor-settings.json");
+    fs::create_dir_all(&settings_path).unwrap();
+
+    prefix(&mut workspace, 's');
+    press(&mut workspace, KeyCode::Right);
+    press(&mut workspace, KeyCode::Tab);
+    press(&mut workspace, KeyCode::Tab);
+    press(&mut workspace, KeyCode::Enter);
+
+    let failed = text(&draw(&workspace, 36, 7));
+    for label in [
+        "Could not save settings",
+        "Input mode",
+        "[Vim]",
+        "Cancel",
+        "Apply",
+        "Keybindings",
+    ] {
+        assert!(failed.contains(label), "{failed}");
+    }
+    assert_eq!(workspace.editor_input_mode(), EditorInputMode::Standard);
+
+    fs::remove_dir(settings_path).unwrap();
+    press(&mut workspace, KeyCode::Enter);
+    assert_eq!(workspace.editor_input_mode(), EditorInputMode::Vim);
+    assert!(!text(&draw(&workspace, COLUMNS, ROWS)).contains("Could not save settings"));
 }
 
 #[test]

@@ -29,6 +29,7 @@ const WHEEL_ROWS: usize = 3;
 
 const BINDINGS: &[(&str, &str, &str)] = &[
     ("General", "prefix+?", "Keybindings"),
+    ("General", "prefix+s", "Open Settings"),
     (
         "General",
         "prefix+q / Ctrl+Q",

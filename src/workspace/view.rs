@@ -318,6 +318,10 @@ pub(super) fn hover_dialog_actions(frame: &mut Frame, workspace: &Workspace) {
         capture.hover_actions(frame, &hover);
     } else if let Some(menu) = &workspace.actions {
         menu.hover_actions(frame, &hover);
+    } else if workspace.shortcuts.is_none()
+        && let Some(dialog) = &workspace.settings
+    {
+        dialog.hover_actions(frame, &hover);
     }
 }
 
