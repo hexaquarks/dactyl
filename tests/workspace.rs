@@ -170,10 +170,10 @@ fn tiny_terminal_still_shows_the_focused_pane() {
 
     let screen = render(&workspace, 12, 1);
 
-    assert!(screen.contains("Sa..."), "{screen}");
+    assert!(screen.contains("Save…"), "{screen}");
     press(&mut workspace, KeyCode::Down);
     press(&mut workspace, KeyCode::Down);
-    assert!(render(&workspace, 12, 1).contains("Br..."));
+    assert!(render(&workspace, 12, 1).contains("Brow…"));
     let _ = render(&workspace, 1, 1);
 }
 

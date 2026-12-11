@@ -1890,7 +1890,7 @@ fn resized_sidebar_shows_the_complete_following_label() {
     let sidebar = Rect::new(0, 0, narrow_divider.x, screen.height - 1);
     let category = label_in(&workspace, screen, sidebar, "Following");
     click(&mut workspace, screen, category);
-    assert!(render_at(&workspace, screen.width, screen.height).contains("Ast..."));
+    assert!(render_at(&workspace, screen.width, screen.height).contains("Astro…"));
 }
 
 #[test]

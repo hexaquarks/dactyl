@@ -20,7 +20,7 @@ use super::{
     input::{is_list_navigation, move_list_selection},
     library::TITLE as SAVED_LABEL,
     terminal_icons::ghostty_icons_available,
-    text::{truncate, truncate_with_suffix},
+    text::truncate,
     view::below_header,
 };
 
@@ -31,7 +31,6 @@ const ROOT_ICON_COLUMN: usize = 1;
 const ROOT_TITLE_COLUMN: usize = 4;
 const TREE_BRANCH_COLUMNS: usize = 3;
 const DISCLOSURE_COLUMNS: usize = 2;
-const SIDEBAR_TRUNCATION_SUFFIX: &str = "...";
 const GROUP_HEADING_ROWS: u16 = 2;
 const GROUP_GAP: u16 = 1;
 const BRAND_ROWS: u16 = 2;
@@ -809,7 +808,7 @@ impl TreeBranch {
         let prefix = Span::styled(self.prefix(true), guide_style());
         let label_width = width.saturating_sub(prefix.width());
         let Some(count) = trailing.filter(|count| count.width() < label_width) else {
-            let title = truncate_with_suffix(title, label_width, SIDEBAR_TRUNCATION_SUFFIX);
+            let title = truncate(title, label_width);
             return Line::from(vec![prefix, Span::raw(title)]);
         };
 
@@ -860,9 +859,9 @@ fn destination_lines(
     }
 
     let label_width = width.saturating_sub(ROOT_TITLE_COLUMN);
-    let title = truncate_with_suffix(title, label_width, SIDEBAR_TRUNCATION_SUFFIX);
+    let title = truncate(title, label_width);
     let subtitle = subtitle.map_or_else(Line::default, |subtitle| {
-        let subtitle = truncate_with_suffix(subtitle, label_width, SIDEBAR_TRUNCATION_SUFFIX);
+        let subtitle = truncate(subtitle, label_width);
         Line::styled(format!("{:ROOT_TITLE_COLUMN$}{subtitle}", ""), secondary)
     });
     let icon_gap = ROOT_TITLE_COLUMN - ROOT_ICON_COLUMN - 1;
@@ -1300,9 +1299,7 @@ mod tests {
         assert_eq!(buffer[(rail, first.y)].symbol(), "├");
         assert_eq!(buffer[(rail + 1, first.y)].symbol(), "─");
         assert_eq!(buffer[(label, first.y)].symbol(), "I");
-        for x in first.right() - 3..first.right() {
-            assert_eq!(buffer[(x, first.y)].symbol(), ".");
-        }
+        assert_eq!(buffer[(first.right() - 1, first.y)].symbol(), "…");
         assert_eq!(buffer[(label, first.y + 1)].symbol(), "a");
         assert_eq!(first.height, 2);
 
