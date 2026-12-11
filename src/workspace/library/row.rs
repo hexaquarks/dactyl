@@ -1,11 +1,19 @@
 use std::ops::Range;
 
-use ratatui::{Frame, layout::Rect, style::Style, text::Line};
+use ratatui::{
+    Frame,
+    layout::Rect,
+    style::Style,
+    text::{Line, Span},
+    widgets::Paragraph,
+};
 
-use crate::theme;
+use crate::{paper::Paper, theme, workspace::text::truncate};
 
 pub(in crate::workspace) const CONTENT_INSET: u16 = 4;
 const PAPER_SELECTION_BAR: &str = "▌";
+const METADATA_GAP: usize = 2;
+const MIN_AUTHOR_COLUMNS_WITH_DATE: usize = 4;
 
 pub(in crate::workspace) struct Slice {
     pub(in crate::workspace) area: Rect,
@@ -41,6 +49,20 @@ impl Slice {
             end - start,
         );
         Some((area, start - rows.start..end - rows.start))
+    }
+
+    pub(in crate::workspace) fn draw_lines(
+        &self,
+        frame: &mut Frame,
+        columns: Rect,
+        top: u16,
+        mut lines: Vec<Line<'_>>,
+    ) {
+        let end = top + lines.len() as u16;
+        if let Some((area, visible)) = self.region(columns, top..end) {
+            let lines = lines.drain(usize::from(visible.start)..usize::from(visible.end));
+            frame.render_widget(Paragraph::new(lines.collect::<Vec<_>>()), area);
+        }
     }
 }
 
@@ -82,5 +104,76 @@ impl Selection {
         for line in rail.rows() {
             frame.render_widget(Line::styled(PAPER_SELECTION_BAR, style), line);
         }
+    }
+}
+
+pub(in crate::workspace) fn publication_line(paper: &Paper, width: usize) -> Line<'static> {
+    let date = paper
+        .published_at
+        .map(|published| published.date().to_string());
+    metadata_line(paper, None, date, "Unknown author", width)
+}
+
+pub(in crate::workspace) fn metadata_line(
+    paper: &Paper,
+    subject: Option<&str>,
+    date: Option<String>,
+    unavailable: &str,
+    width: usize,
+) -> Line<'static> {
+    let authors = author_label(paper, unavailable);
+    let author_columns = Span::raw(&authors)
+        .width()
+        .min(MIN_AUTHOR_COLUMNS_WITH_DATE);
+    let subject_columns = subject.map_or(0, |code| Span::raw(code).width() + METADATA_GAP);
+    // At narrow widths, give the byline room before reserving space for the date.
+    let date =
+        date.filter(|date| date.len() + METADATA_GAP + author_columns + subject_columns <= width);
+    let mut spans = Vec::new();
+    let date_width = date.as_ref().map_or(0, String::len);
+    let leading_columns = width - date_width;
+    let mut columns = leading_columns;
+    if date.is_some() {
+        columns = columns.saturating_sub(METADATA_GAP);
+    }
+
+    if let Some(subject) = subject {
+        let code = truncate(subject, columns);
+        let code_width = Span::raw(&code).width();
+        spans.push(Span::styled(code, Style::new().fg(theme::ACCENT)));
+        columns -= code_width;
+        if columns > METADATA_GAP {
+            spans.push(Span::raw(" ".repeat(METADATA_GAP)));
+            columns -= METADATA_GAP;
+        } else {
+            columns = 0;
+        }
+    }
+
+    let color = if paper.authors.is_empty() {
+        theme::REFERENCE_TEXT
+    } else {
+        theme::ACCENT
+    };
+    spans.push(Span::styled(
+        truncate(&authors, columns),
+        Style::new().fg(color),
+    ));
+
+    if let Some(date) = date {
+        let used: usize = spans.iter().map(Span::width).sum();
+        spans.push(Span::raw(" ".repeat(leading_columns - used)));
+        spans.push(Span::styled(date, Style::new().fg(theme::METADATA)));
+    }
+
+    Line::from(spans)
+}
+
+fn author_label(paper: &Paper, unavailable: &str) -> String {
+    match paper.authors.as_slice() {
+        [] => unavailable.into(),
+        [author] => author.clone(),
+        [first, second] => format!("{first}, {second}"),
+        [first, ..] => format!("{first} et al."),
     }
 }

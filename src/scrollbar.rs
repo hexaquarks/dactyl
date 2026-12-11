@@ -324,6 +324,28 @@ impl ListScroll {
         rows.window(self.start, selected)
     }
 
+    /// Keep the selected record in view and use spare rows to show the start of the next record.
+    pub(crate) fn visible_with_partial_tail(
+        &self,
+        rows: &ListRows,
+        selected: Option<usize>,
+    ) -> Range<usize> {
+        let window = self.visible(rows, selected);
+        if self.detached {
+            return window;
+        }
+
+        // A short viewport may only have room for the first lines of the selected record.
+        let first = if window.is_empty() {
+            selected.unwrap_or(window.start)
+        } else {
+            window.start
+        };
+        let first = first.min(rows.starts.len().saturating_sub(2));
+
+        rows.clipped_window(rows.starts[first])
+    }
+
     fn clipped_top(&self, rows: &ListRows) -> usize {
         let start = self.start.min(rows.starts.len().saturating_sub(2));
         let record_height = rows.starts[start + 1] - rows.starts[start];

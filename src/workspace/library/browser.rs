@@ -11,7 +11,6 @@ use ratatui::{
     layout::{Margin, Position, Rect},
     style::Style,
     text::{Line, Span},
-    widgets::Paragraph,
 };
 
 use serde::{Deserialize, Serialize};
@@ -42,14 +41,15 @@ const ROW_PADDING: u16 = 2;
 const TEXT_TOP_PADDING: u16 = 1;
 const MIN_PREVIEW_ROW_WIDTH: u16 =
     4 * ROW_PADDING + row::CONTENT_INSET + THUMBNAIL_WIDTH + MIN_TITLE_WIDTH_WITH_PREVIEW;
-const COMPACT_HEIGHT: u16 = 3;
 const PREVIEW_CARD_HEIGHT: u16 = THUMBNAIL_HEIGHT + 2 * TEXT_TOP_PADDING;
+const SUPPLEMENTAL_ROWS: u16 = 3;
 const COMPACT_CARD_HEIGHT: u16 = 4;
-const COMPACT_BODY_FOR_TWO_TITLES: u16 = 2 * COMPACT_CARD_HEIGHT;
+const WRAPPED_CARD_HEIGHT: u16 = COMPACT_CARD_HEIGHT + 1;
+const COMPACT_BODY_FOR_TWO_TITLES: u16 = 2 * WRAPPED_CARD_HEIGHT;
 const MAX_TITLE_ROWS: usize = 2;
 const MAX_SUBJECT_ROWS: usize = 2;
 const COMPACT_METADATA_SEPARATOR: &str = " | ";
-const MIN_PREVIEW_BODY_HEIGHT: u16 = 2 * COMPACT_HEIGHT + 1;
+const MIN_PREVIEW_BODY_HEIGHT: u16 = 2 * COMPACT_CARD_HEIGHT + 1;
 
 pub(in crate::workspace) struct CardPresentation<'a> {
     pub focused: bool,
@@ -346,7 +346,7 @@ impl Browser {
         )
         .with_clipped_records();
         let mut scroll = self.scroll.borrow_mut();
-        let window = scroll.visible(&heights, Some(self.selected));
+        let window = scroll.visible_with_partial_tail(&heights, Some(self.selected));
         let body = padded_body(area, &heights);
         self.visible_rows.set(window.len());
 
@@ -438,9 +438,9 @@ fn card_height(area: Rect) -> u16 {
     if area.height >= MIN_PREVIEW_BODY_HEIGHT && area.width >= MIN_PREVIEW_ROW_WIDTH {
         PREVIEW_CARD_HEIGHT
     } else if area.height >= COMPACT_BODY_FOR_TWO_TITLES {
+        WRAPPED_CARD_HEIGHT
+    } else if area.height >= 2 {
         COMPACT_CARD_HEIGHT
-    } else if area.height >= COMPACT_HEIGHT {
-        COMPACT_HEIGHT
     } else {
         1
     }
@@ -495,13 +495,15 @@ fn draw_paper_card(
     };
 
     let width = usize::from(text.width);
-    let title_rows = usize::from(slice.height - top - 2).min(MAX_TITLE_ROWS);
+    let title_rows = usize::from(slice.height - top - SUPPLEMENTAL_ROWS).min(MAX_TITLE_ROWS);
     let mut lines: Vec<_> = wrapped_excerpt(&title, width, title_rows)
         .into_iter()
         .map(|row| Line::styled(row, selection.title()))
         .collect();
 
-    let remaining = usize::from(slice.height - top).saturating_sub(lines.len());
+    lines.push(row::publication_line(paper, width));
+
+    let remaining = usize::from(slice.height - top) - lines.len();
     let metadata = paper_metadata(paper, dashboard, width, remaining >= 3);
     let subject_rows = remaining
         .saturating_sub(metadata.len())
@@ -529,11 +531,7 @@ fn draw_paper_card(
     ));
     lines.extend(metadata);
 
-    let end = top + lines.len() as u16;
-    if let Some((area, visible)) = slice.region(text, top..end) {
-        let visible = lines.drain(usize::from(visible.start)..usize::from(visible.end));
-        frame.render_widget(Paragraph::new(visible.collect::<Vec<_>>()), area);
-    }
+    slice.draw_lines(frame, text, top, lines);
 
     image
 }
