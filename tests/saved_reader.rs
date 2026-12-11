@@ -90,6 +90,9 @@ fn vim_library_keys_filter_and_clear_unstarred_saved_subjects() {
     let profile = TestProfile::new();
     let mut workspace = saved_dashboard(&profile, &["Galaxy paper"]);
     let screen = Rect::new(0, 0, 40, 12);
+    let clear_control = "f  All subjects";
+    let unfiltered = render_at(&workspace, screen.width, screen.height);
+    assert!(unfiltered.contains(clear_control), "{unfiltered}");
 
     press(&mut workspace, KeyCode::Char('f'));
     let picker = render_at(&workspace, screen.width, screen.height);
@@ -99,15 +102,28 @@ fn vim_library_keys_filter_and_clear_unstarred_saved_subjects() {
     press(&mut workspace, KeyCode::Char('j'));
     press(&mut workspace, KeyCode::Enter);
     let filtered = render_at(&workspace, screen.width, screen.height);
+    let clipped_subject = "Cosmology…";
     assert!(
-        filtered.contains("Cosmology and Nongalactic Astrophysics"),
+        filtered.contains(&format!("f  {clipped_subject}")),
         "{filtered}"
     );
     assert!(filtered.contains("Galaxy paper"), "{filtered}");
 
+    let wide = render_at(&workspace, 120, 24);
+    let subject = "Cosmology and Nongalactic Astrophysics";
+    assert!(wide.contains(&format!("f  {subject}")), "{wide}");
+    let scope = wide.lines().find(|line| line.contains("1 of 1")).unwrap();
+    assert!(!scope.contains(subject), "{wide}");
+
+    let control = dashboard_label(&workspace, screen, clipped_subject);
+    click(&mut workspace, screen, control);
+    let reopened = render_at(&workspace, screen.width, screen.height);
+    assert!(reopened.contains("Filter saved papers"), "{reopened}");
+
+    press(&mut workspace, KeyCode::Esc);
     press(&mut workspace, KeyCode::Char('x'));
     let cleared = render_at(&workspace, screen.width, screen.height);
-    assert!(!cleared.contains("Nongalactic"), "{cleared}");
+    assert!(cleared.contains(clear_control), "{cleared}");
     assert!(cleared.contains("Galaxy paper"), "{cleared}");
 }
 
@@ -679,7 +695,7 @@ fn a_filtered_result_keeps_the_unreadable_warning_and_actions_at_36_columns() {
 
     let warning = "Bad records";
     let filtered = render_at(&workspace, screen.width, screen.height);
-    for label in ["1 of 2", "astro-ph.CO", edition, "Enter  Open", warning] {
+    for label in ["1 of 2", "f  Cosmol…", edition, "Enter  Open", warning] {
         assert!(filtered.contains(label), "{filtered}");
     }
     assert_eq!(filtered.matches("Retry").count(), 1, "{filtered}");
@@ -1238,7 +1254,7 @@ fn dashboard_lists_each_version_once_and_filters_cross_listed_categories() {
     );
     assert_eq!(full.matches("Binary stars").count(), 1, "{full}");
 
-    let filter = dashboard_label(&workspace, wide, "Subject");
+    let filter = dashboard_label(&workspace, wide, "All subjects");
     click(&mut workspace, wide, filter);
     let topic = dashboard_label(&workspace, wide, "Astrophysics of Galaxies");
     click(&mut workspace, wide, topic);
