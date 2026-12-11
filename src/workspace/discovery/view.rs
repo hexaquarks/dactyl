@@ -2,7 +2,7 @@ use std::borrow::Cow;
 
 use ratatui::{
     Frame,
-    layout::{Constraint, Layout, Rect, Size},
+    layout::{Constraint, Layout, Margin, Rect, Size},
     style::{Modifier, Style},
     text::{Line, Span},
     widgets::{Block, Borders, List, ListItem, ListState, Padding, Paragraph, Wrap},
@@ -73,15 +73,20 @@ const MIN_DETAILS_ROWS: u16 = 16;
 const ALIGNED_HEADING_ROWS: u16 = 1;
 const ALIGNED_HEADING_GAP: u16 = 1;
 const MAX_THUMBNAIL_ROWS: u16 = 10;
-const MAX_DETAILS_THUMBNAIL_ROWS: u16 = 10;
+const MAX_DETAILS_THUMBNAIL_ROWS: u16 = 16;
 const MIN_DETAILS_ABSTRACT_ROWS: u16 = 2;
-const MAX_INBOX_INLINE_THUMBNAIL_ROWS: u16 = 20;
-const INBOX_INLINE_EXCERPT_AND_GAP_ROWS: u16 = 4;
+const DETAILS_EXCERPT_AND_GAP_ROWS: u16 = 6;
+const THUMBNAIL_SIDE_INSET: u16 = 1;
+const THUMBNAIL_MARGIN: Margin = Margin::new(THUMBNAIL_SIDE_INSET, 0);
 const COMPACT_THUMBNAIL_WIDTH: u16 = 16;
-pub(super) const COMPACT_THUMBNAIL_BOUNDS: Size =
-    Size::new(COMPACT_THUMBNAIL_WIDTH, MAX_THUMBNAIL_ROWS);
-pub(super) const DETAILS_THUMBNAIL_BOUNDS: Size =
-    Size::new(DETAILS_WIDTH, MAX_DETAILS_THUMBNAIL_ROWS);
+pub(super) const COMPACT_THUMBNAIL_BOUNDS: Size = Size::new(
+    COMPACT_THUMBNAIL_WIDTH - 2 * THUMBNAIL_SIDE_INSET,
+    MAX_THUMBNAIL_ROWS,
+);
+pub(super) const DETAILS_THUMBNAIL_BOUNDS: Size = Size::new(
+    DETAILS_WIDTH - 2 * THUMBNAIL_SIDE_INSET,
+    MAX_DETAILS_THUMBNAIL_ROWS,
+);
 const MIN_COMPACT_LIST_WIDTH: u16 = 28;
 const COMPACT_GUTTER: u16 = 1;
 pub(super) const MIN_INLINE_PREVIEW_COLUMNS: u16 =
@@ -1356,13 +1361,7 @@ fn draw_paper_layout(
 
             return (
                 list,
-                Some(draw_paper_details(
-                    frame,
-                    details,
-                    paper,
-                    abstract_scroll,
-                    DetailsThumbnail::Standard,
-                )),
+                Some(draw_paper_details(frame, details, paper, abstract_scroll)),
             );
         }
         PaperPreviewLayout::Inline {
@@ -1396,13 +1395,7 @@ fn draw_paper_layout(
     ])
     .areas(preview);
 
-    (list, Some([image, caption]))
-}
-
-#[derive(Clone, Copy)]
-pub(in crate::workspace) enum DetailsThumbnail {
-    Standard,
-    InboxInline,
+    (list, Some([image.inner(THUMBNAIL_MARGIN), caption]))
 }
 
 pub(in crate::workspace) fn draw_paper_details(
@@ -1410,7 +1403,6 @@ pub(in crate::workspace) fn draw_paper_details(
     area: Rect,
     paper: &Paper,
     abstract_scroll: &mut ListScroll,
-    thumbnail: DetailsThumbnail,
 ) -> [Rect; 2] {
     let title = wrapped_excerpt(
         &render_prose(&paper.title),
@@ -1423,25 +1415,18 @@ pub(in crate::workspace) fn draw_paper_details(
     let title_rows = title.len() as u16;
     let text_rows = heading_rows + heading_gap + THUMBNAIL_CAPTION_ROWS + title_rows;
     let base_image_rows = (area.height / 2).min(MAX_THUMBNAIL_ROWS);
-    let standard_image_rows = area
+    let short_image_rows = area
         .height
         .saturating_sub(text_rows + MIN_DETAILS_ABSTRACT_ROWS)
-        .min(MAX_DETAILS_THUMBNAIL_ROWS)
+        .min(MAX_THUMBNAIL_ROWS)
         .max(base_image_rows);
 
-    let image_rows = match thumbnail {
-        DetailsThumbnail::Standard => standard_image_rows,
-        DetailsThumbnail::InboxInline => {
-            let available_rows = area
-                .height
-                .saturating_sub(text_rows + INBOX_INLINE_EXCERPT_AND_GAP_ROWS);
-
-            // Keep the standard size when there is no room to grow beside the abstract.
-            available_rows
-                .min(MAX_INBOX_INLINE_THUMBNAIL_ROWS)
-                .max(standard_image_rows)
-        }
-    };
+    // Grow the cover only after reserving a gap and five rows of abstract.
+    let image_rows = area
+        .height
+        .saturating_sub(text_rows + DETAILS_EXCERPT_AND_GAP_ROWS)
+        .min(MAX_DETAILS_THUMBNAIL_ROWS)
+        .max(short_image_rows);
 
     // Spend the row on the abstract when the larger page uses the remaining space.
     let caption_gap = u16::from(area.height > text_rows + image_rows + MIN_DETAILS_ABSTRACT_ROWS);
@@ -1471,7 +1456,7 @@ pub(in crate::workspace) fn draw_paper_details(
         draw_preview_abstract(frame, abstract_area, &paper.summary, abstract_scroll);
     }
 
-    [image, caption]
+    [image.inner(THUMBNAIL_MARGIN), caption]
 }
 
 struct Choice<'a> {
