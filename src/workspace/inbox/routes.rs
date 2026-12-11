@@ -36,6 +36,7 @@ impl Workspace {
         self.reader_origin = None;
         self.reset_reader();
         self.restore_inbox_origin();
+        self.inbox.acknowledge_visible_arrivals();
         self.inbox.refresh(false);
     }
 

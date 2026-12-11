@@ -9,7 +9,7 @@ pub(super) mod view;
 use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 
 use serde::{Deserialize, Serialize};
-use time::OffsetDateTime;
+use time::{Date, OffsetDateTime, UtcOffset};
 use uuid::Uuid;
 
 use crate::{
@@ -21,6 +21,8 @@ use crate::{
 pub struct InboxState {
     follows: BTreeMap<String, Follow>,
     events: BTreeMap<String, InboxEvent>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last_viewed_arrival: Option<OffsetDateTime>,
 }
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -59,6 +61,10 @@ impl InboxEvent {
 
     pub fn event_time(&self) -> OffsetDateTime {
         self.paper.published_at.unwrap_or(self.observed_at)
+    }
+
+    fn arrival_date(&self) -> Date {
+        self.observed_at.to_offset(UtcOffset::UTC).date()
     }
 
     fn merge_metadata(&mut self, paper: Paper, complete: bool) {
@@ -156,11 +162,30 @@ impl InboxState {
         true
     }
 
-    pub(super) fn unread_count(&self) -> usize {
+    pub(super) fn unseen_edition_count(&self) -> usize {
         self.events
             .values()
-            .filter(|event| !event.is_read())
-            .count()
+            .filter(|event| self.is_unseen(event))
+            .map(InboxEvent::arrival_date)
+            .collect::<BTreeSet<_>>()
+            .len()
+    }
+
+    fn is_unseen(&self, event: &InboxEvent) -> bool {
+        self.last_viewed_arrival
+            .is_none_or(|checkpoint| event.observed_at > checkpoint)
+    }
+
+    fn latest_unseen_arrival(&self) -> Option<OffsetDateTime> {
+        self.events
+            .values()
+            .filter(|event| self.is_unseen(event))
+            .map(|event| event.observed_at)
+            .max()
+    }
+
+    fn acknowledge_arrivals(&mut self, through: OffsetDateTime) {
+        self.last_viewed_arrival = self.last_viewed_arrival.max(Some(through));
     }
 
     fn is_current(&self, request: &CoverageRequest) -> bool {

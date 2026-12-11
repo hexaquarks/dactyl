@@ -137,7 +137,7 @@ struct ProjectEntry {
 pub(super) struct Counts {
     pub saved: usize,
     pub up_next: usize,
-    pub inbox_unread: usize,
+    pub inbox_unseen_editions: usize,
 }
 
 #[derive(Default)]
@@ -688,13 +688,22 @@ impl Entry {
                     secondary,
                 )
             }
-            Self::Leaf(Destination::Inbox) => destination_lines(
-                width,
-                sidebar.icons.destination(Destination::Inbox),
-                super::inbox::view::TITLE,
-                Some(&format!("{} unread", counts.inbox_unread)),
-                theme::attention(counts.inbox_unread > 0).remove_modifier(Modifier::BOLD),
-            ),
+            Self::Leaf(Destination::Inbox) => {
+                let count = counts.inbox_unseen_editions;
+                let badge = match count {
+                    0 => None,
+                    1 => Some("1 new edition".into()),
+                    _ => Some(format!("{count} new editions")),
+                };
+
+                destination_lines(
+                    width,
+                    sidebar.icons.destination(Destination::Inbox),
+                    super::inbox::view::TITLE,
+                    badge.as_deref(),
+                    theme::attention(count > 0).remove_modifier(Modifier::BOLD),
+                )
+            }
             Self::Leaf(Destination::ManageProjects) => {
                 let count = sidebar.active_projects.len();
                 let unit = if count == 1 { "project" } else { "projects" };
