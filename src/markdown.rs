@@ -58,6 +58,24 @@ impl Markdown {
         Self::parse_with_options(source, width, false, Some(follow))
     }
 
+    pub(crate) fn rows_by_source_line(source: &str, width: usize) -> Vec<Vec<Line<'static>>> {
+        let mut source_lines = SourceLines::new(source);
+        let options = parser_options();
+        let parser_source = normalize_tex_delimiters(source, options);
+        let mut renderer = Renderer {
+            source,
+            width,
+            keep_source_lines: true,
+            ..Renderer::default()
+        };
+
+        for (event, range) in Parser::new_ext(&parser_source, options).into_offset_iter() {
+            source_lines.render(&mut renderer, event, range);
+        }
+
+        source_lines.rows(renderer.finish(), width)
+    }
+
     pub(crate) fn linked_rows(&self, width: usize) -> Vec<(Line<'static>, Vec<RowLink>)> {
         wrapped_ranges(&self.text, width, &self.fitted_row_starts)
             .into_iter()
@@ -114,6 +132,99 @@ impl Markdown {
         let mut renderer = Renderer::default();
         renderer.write(source);
         renderer.finish()
+    }
+}
+
+struct SourceLines {
+    starts: Vec<usize>,
+    rendered: Vec<Range<usize>>,
+    current: usize,
+}
+
+impl SourceLines {
+    fn new(source: &str) -> Self {
+        let starts: Vec<_> = std::iter::once(0)
+            .chain(source.match_indices('\n').map(|(offset, _)| offset + 1))
+            .collect();
+        let rendered = vec![0..0; starts.len()];
+
+        Self {
+            starts,
+            rendered,
+            current: 0,
+        }
+    }
+
+    fn render<'a>(&mut self, renderer: &mut Renderer<'a>, event: Event<'a>, range: Range<usize>) {
+        let offset = match event {
+            Event::End(_) => range.end.saturating_sub(1),
+            _ => range.start,
+        };
+        self.move_to(offset, renderer.text.len());
+
+        // Fenced code and HTML can deliver several physical lines in one event.
+        if let Event::Text(text) | Event::Html(text) = &event
+            && text.contains('\n')
+            && self
+                .starts
+                .get(self.current + 1)
+                .is_some_and(|&next| next <= range.end)
+        {
+            let mut line = self.current;
+            for chunk in text.split_inclusive('\n') {
+                self.move_to(self.starts[line], renderer.text.len());
+                renderer.write(chunk);
+                line = (line + 1).min(self.starts.len() - 1);
+            }
+            return;
+        }
+
+        renderer.render(event, range);
+    }
+
+    fn move_to(&mut self, source_offset: usize, rendered_offset: usize) {
+        let line = self.starts.partition_point(|&start| start <= source_offset) - 1;
+        if line > self.current {
+            self.rendered[self.current].end = rendered_offset;
+            self.rendered[line].start = rendered_offset;
+            self.current = line;
+        }
+    }
+
+    fn rows(mut self, markdown: Markdown, width: usize) -> Vec<Vec<Line<'static>>> {
+        self.rendered[self.current].end = markdown.text.len();
+        self.rendered
+            .into_iter()
+            .map(|range| {
+                let slice = &markdown.text[range.clone()];
+                let text = slice.trim_matches('\n');
+                if text.is_empty() {
+                    return vec![Line::default()];
+                }
+
+                let start = range.start + slice.len() - slice.trim_start_matches('\n').len();
+                let end = start + text.len();
+                let fitted_rows: Vec<_> = markdown
+                    .fitted_row_starts
+                    .iter()
+                    .copied()
+                    .filter(|offset| (start..end).contains(offset))
+                    .map(|offset| offset - start)
+                    .collect();
+
+                wrapped_ranges(text, width, &fitted_rows)
+                    .into_iter()
+                    .map(|row| {
+                        styled_row(
+                            &markdown.text,
+                            &markdown.styles,
+                            start + row.start,
+                            start + row.end,
+                        )
+                    })
+                    .collect()
+            })
+            .collect()
     }
 }
 
@@ -208,6 +319,7 @@ struct Renderer<'a> {
     source: &'a str,
     width: usize,
     show_code_fences: bool,
+    keep_source_lines: bool,
     text: String,
     styles: Vec<StyledText>,
     fitted_row_starts: Vec<usize>,
@@ -380,7 +492,7 @@ impl<'a> Renderer<'a> {
         let block = &self.source[range.clone()];
         // Keep the source fence visible for diagrams and while a reply is growing.
         let is_mermaid = info.split_whitespace().next() == Some("mermaid");
-        if !is_mermaid && !self.show_code_fences {
+        if self.keep_source_lines || (!is_mermaid && !self.show_code_fences) {
             return;
         }
 
@@ -817,4 +929,36 @@ fn styled_row(text: &str, styles: &[StyledText], start: usize, end: usize) -> Li
         })
         .collect::<Vec<_>>();
     Line::from(spans)
+}
+
+#[cfg(test)]
+mod source_line_tests {
+    use super::*;
+
+    #[test]
+    fn keeps_wrapped_rows_and_blank_lines_at_their_source_line() {
+        let source =
+            "# Heading\n\n**first** second third\nsoft break\n\n```\n  alpha\n  beta\n```\n";
+        let lines = Markdown::rows_by_source_line(source, 12);
+        let text: Vec<Vec<_>> = lines
+            .iter()
+            .map(|rows| rows.iter().map(ToString::to_string).collect())
+            .collect();
+
+        assert_eq!(
+            text,
+            [
+                vec!["Heading"],
+                vec![""],
+                vec!["first second", "third"],
+                vec!["soft break"],
+                vec![""],
+                vec![""],
+                vec!["  alpha"],
+                vec!["  beta"],
+                vec![""],
+                vec![""],
+            ]
+        );
+    }
 }

@@ -471,7 +471,7 @@ fn notes_open_for_the_loaded_paper_and_accept_a_multiline_draft() {
     let markdown = "# Methods\n\n- **Control** (λ)\n    indented\n";
     assert!(workspace.accepts_paste());
     assert!(workspace.handle_paste(markdown.into()));
-    assert!(screen(&workspace).contains("**Control**"));
+    assert!(screen(&workspace).contains("Control (λ)"));
 
     wait_for(&mut workspace, |_| profile.notes_path(1).exists());
     assert_eq!(fs::read_to_string(profile.notes_path(1)).unwrap(), markdown);
@@ -791,6 +791,45 @@ fn attaching_and_saving_a_blank_note_keeps_the_edition_unsaved() {
 }
 
 #[test]
+fn hybrid_notes_edit_the_active_source_line_and_preserve_blank_lines() {
+    let profile = Profile::new();
+    let path = profile.notes_path(1);
+    let source = "# Methods\n\n**signal** baseline\n\n- [Smith](https://example.org)\n";
+    fs::write(&path, source).unwrap();
+
+    let mut workspace = profile.workspace();
+    open(&mut workspace, profile.paper(1));
+    toggle_notes(&mut workspace);
+    let view = screen(&workspace);
+    assert!(view.contains("# Methods"));
+    assert!(view.contains("signal baseline"));
+    assert!(view.contains("Smith (https://example.org)"));
+
+    press(&mut workspace, KeyCode::Char('j'));
+    let blank = screen(&workspace);
+    assert!(!blank.contains("# Methods"));
+    assert!(!blank.contains("**signal**"));
+    press(&mut workspace, KeyCode::Char('j'));
+    assert!(screen(&workspace).contains("**signal** baseline"));
+
+    press(&mut workspace, KeyCode::Home);
+    type_text(&mut workspace, "wwbi");
+    type_text(&mut workspace, "strong ");
+    press(&mut workspace, KeyCode::Esc);
+    let navigation = screen(&workspace);
+    assert!(navigation.contains("**strong signal** baseline"));
+    assert!(!navigation.contains("Insert"));
+
+    press(&mut workspace, KeyCode::Char('k'));
+    assert!(screen(&workspace).contains("strong signal baseline"));
+    let expected = source.replace("**signal**", "**strong signal**");
+    wait_for(&mut workspace, |_| {
+        fs::read_to_string(&path).as_deref().ok() == Some(&expected)
+    });
+    assert!(workspace.active_document().is_some());
+}
+
+#[test]
 fn preview_preserves_bytes_caret_and_undo_without_interpreting_pdf_citations() {
     let profile = Profile::new();
     let path = profile.notes_path(1);
@@ -806,6 +845,7 @@ fn preview_preserves_bytes_caret_and_undo_without_interpreting_pdf_citations() {
     toggle_notes(&mut workspace);
 
     press(&mut workspace, KeyCode::Right);
+    press(&mut workspace, KeyCode::Char('i'));
     press_control(&mut workspace, 'l');
     let preview = screen(&workspace);
     assert!(preview.contains("Control [PDF p. 2]"), "{preview}");
