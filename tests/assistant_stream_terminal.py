@@ -285,7 +285,10 @@ def thinking_keeps_the_pdf_pixels_steady(binary, directory, capture_directory):
         print(f"Kitty PTY: {len(glyphs)} spinner updates, {len(updates)} bytes, no PDF updates")
 
         terminal.send(b"\x1b")
-        terminal.wait(b"Request cancelled.")
+        # The terminal can move the cursor across the space between the two words.
+        cancellation = terminal.wait(b"cancelled.")
+        assert b"Request" in cancellation
+
         terminal.send(FOCUS_PDF + b"q")
         terminal.wait(b"Quit & discard")
         terminal.send(RIGHT + b"\r")
