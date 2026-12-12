@@ -226,6 +226,12 @@ fn plain_wheel(mouse: MouseEvent) -> bool {
         )
 }
 
+fn shares_wheel_frame(mouse: MouseEvent) -> bool {
+    // Keep hover current while the pointer drifts during a swipe. A click or
+    // drag needs the refreshed hit areas, so it must start a new frame.
+    plain_wheel(mouse) || (mouse.kind == MouseEventKind::Moved && mouse.modifiers.is_empty())
+}
+
 #[derive(Default)]
 struct WheelSpeed {
     previous: Option<(MouseEvent, Instant)>,
@@ -280,7 +286,7 @@ impl WheelSpeed {
             }
 
             match event::read()? {
-                Event::Mouse(next) if plain_wheel(next) => {
+                Event::Mouse(next) if shares_wheel_frame(next) => {
                     redraw |= workspace.handle_mouse(next, screen);
                 }
                 next => {
@@ -401,7 +407,7 @@ fn disable_workspace_input(writer: &mut impl io::Write) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crossterm::event::KeyModifiers;
+    use crossterm::event::{KeyModifiers, MouseButton};
 
     fn wheel_down() -> MouseEvent {
         MouseEvent {
@@ -454,6 +460,23 @@ mod tests {
     }
 
     #[test]
+    fn pointer_drift_can_share_a_wheel_frame_but_button_events_cannot() {
+        let mut mouse = wheel_down();
+        mouse.kind = MouseEventKind::Moved;
+        assert!(shares_wheel_frame(mouse));
+
+        let button = MouseButton::Left;
+        for kind in [
+            MouseEventKind::Down(button),
+            MouseEventKind::Drag(button),
+            MouseEventKind::Up(button),
+        ] {
+            mouse.kind = kind;
+            assert!(!shares_wheel_frame(mouse));
+        }
+    }
+
+    #[test]
     fn control_wheel_zoom_is_never_batched() {
         let zoom = MouseEvent {
             modifiers: KeyModifiers::CONTROL,
@@ -461,5 +484,6 @@ mod tests {
         };
 
         assert!(!plain_wheel(zoom));
+        assert!(!shares_wheel_frame(zoom));
     }
 }
