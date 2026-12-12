@@ -204,8 +204,9 @@ def test_edit_preview_and_offline_reopen(runner, directory):
 
         screen.open_notes()
         screen.paste(MARKDOWN)
-        screen.keys("PageUp")
-        screen.expect("**blue curve**", "Page 2 / 2")
+        screen.keys("M-<")
+        hybrid = screen.expect("blue curve", "Page 2 / 2")
+        assert "**blue curve**" not in hybrid
         screen.expect_document_gap("Preview", "# Figure notes")
         screen.expect_note(MARKDOWN)
         before = screen.note.stat()
@@ -227,9 +228,10 @@ def test_edit_preview_and_offline_reopen(runner, directory):
 
         screen.paste("Ignored while previewing.")
         screen.keys("Escape")
-        screen.expect("**blue curve**")
+        screen.expect("# Figure notes", "blue curve")
         assert before.st_mtime_ns == screen.note.stat().st_mtime_ns
         screen.expect_note(MARKDOWN)
+        screen.keys("M->", "End")
         screen.keys("!")
         screen.expect_note(MARKDOWN + "!")
         screen.keys("C-u")

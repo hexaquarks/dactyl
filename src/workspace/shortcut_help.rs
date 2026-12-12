@@ -171,7 +171,13 @@ const BINDINGS: &[(&str, &str, &str)] = &[
     ),
     ("Notes", EDITOR_ACTIONS_HINT, "Actions for the reading pane"),
     ("Notes", "Ctrl+u / Ctrl+r", "Undo / redo"),
-    ("Notes", "Esc", "Return from preview to editing"),
+    ("Notes", "h/j/k/l or arrows", "Move the notes caret"),
+    ("Notes", "w/b", "Move by word"),
+    (
+        "Notes",
+        "i / Esc",
+        "Enter insert mode / return to navigation",
+    ),
     (
         "Notebook",
         OPEN_NOTEBOOK_HINT,

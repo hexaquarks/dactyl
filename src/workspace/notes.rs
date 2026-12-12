@@ -1,3 +1,5 @@
+mod hybrid;
+
 use std::cell::RefCell;
 use std::fs::{self, OpenOptions, TryLockError};
 use std::io::{self, Write};
@@ -12,12 +14,13 @@ use ratatui::{
     text::Line,
     widgets::{Paragraph, Wrap},
 };
-use ratatui_textarea::{TextArea, WrapMode};
+use ratatui_textarea::{CursorMove, TextArea, WrapMode};
 use tempfile::{Builder, NamedTempFile};
 
 use crate::markdown::{Markdown, RowLink};
 use crate::scrollbar::{ListRows, ListScroll, Scroll};
 use crate::theme;
+use hybrid::Hybrid;
 
 use super::{
     keybindings::{
@@ -77,6 +80,8 @@ struct Draft {
 struct Editor {
     widget: RefCell<TextArea<'static>>,
     saved_text: Option<String>,
+    hybrid: RefCell<Hybrid>,
+    inserting: bool,
 }
 
 enum SaveState {
@@ -139,6 +144,7 @@ impl Notes {
 
         let markdown = clipboard_markdown(text);
         if !markdown.is_empty() && editor.widget.get_mut().insert_str(markdown) {
+            editor.inserting = true;
             draft.save = SaveState::Pending(Instant::now() + AUTOSAVE_DELAY);
             return true;
         }
@@ -171,7 +177,15 @@ impl Notes {
             return false;
         }
         if (key.code, key.modifiers) == (KeyCode::Esc, KeyModifiers::NONE) {
-            return self.preview.take().is_some();
+            if self.preview.take().is_some() {
+                return true;
+            }
+
+            return self
+                .draft
+                .as_mut()
+                .and_then(|draft| draft.editor.as_mut().ok())
+                .is_some_and(|editor| std::mem::take(&mut editor.inserting));
         }
 
         if key.modifiers == KeyModifiers::CONTROL {
@@ -200,7 +214,7 @@ impl Notes {
         } else if let Some(preview) = &mut self.preview {
             preview.get_mut().handle_key(key);
         } else if let Ok(editor) = &mut draft.editor
-            && editor.widget.get_mut().input(key)
+            && editor.handle_key(key)
         {
             draft.save = SaveState::Pending(Instant::now() + AUTOSAVE_DELAY);
         }
@@ -221,7 +235,12 @@ impl Notes {
         if let Some(draft) = &mut self.draft
             && let Ok(editor) = &mut draft.editor
         {
-            editor.widget.get_mut().input(mouse);
+            let movement = if mouse.kind == MouseEventKind::ScrollDown {
+                CursorMove::Down
+            } else {
+                CursorMove::Up
+            };
+            editor.widget.get_mut().move_cursor(movement);
             return true;
         }
 
@@ -363,6 +382,7 @@ impl Notes {
         let mut body = area;
         if let Some((bounds, action)) = self.action(area, membership_error) {
             frame.render_widget(action, bounds);
+            self.draw_insert_mode(frame, area, bounds, focused);
 
             let warning_rows = error
                 .as_deref()
@@ -400,7 +420,28 @@ impl Notes {
             return;
         }
 
-        draw_editor(frame, body, &mut editor.widget.borrow_mut(), focused);
+        editor
+            .hybrid
+            .borrow_mut()
+            .draw(frame, body, &editor.widget.borrow(), focused);
+    }
+
+    fn draw_insert_mode(&self, frame: &mut Frame, area: Rect, action: Rect, focused: bool) {
+        let inserting = self
+            .draft
+            .as_ref()
+            .and_then(|draft| draft.editor.as_ref().ok())
+            .is_some_and(|editor| editor.inserting);
+        if !focused || !inserting || self.preview.is_some() {
+            return;
+        }
+
+        let label = Line::styled("Insert", theme::title(true));
+        let width = label.width() as u16;
+        if area.right() - action.right() > width {
+            let bounds = Rect::new(area.right() - width, area.y, width, 1);
+            frame.render_widget(label, bounds);
+        }
     }
 
     fn action(&self, area: Rect, membership_error: Option<&str>) -> Option<(Rect, Line<'static>)> {
@@ -568,6 +609,32 @@ fn preview_rows(
 }
 
 impl Editor {
+    fn handle_key(&mut self, key: KeyEvent) -> bool {
+        let widget = self.widget.get_mut();
+        if key.modifiers == KeyModifiers::NONE
+            && matches!(key.code, KeyCode::PageUp | KeyCode::PageDown)
+        {
+            self.hybrid
+                .get_mut()
+                .page(widget, key.code == KeyCode::PageDown);
+            return false;
+        }
+
+        let undo_or_redo =
+            key.modifiers == KeyModifiers::CONTROL && matches!(key.code, KeyCode::Char('u' | 'r'));
+        if self.inserting || undo_or_redo {
+            return widget.input(key);
+        }
+
+        if (key.code, key.modifiers) == (KeyCode::Char('i'), KeyModifiers::NONE) {
+            self.inserting = true;
+        } else {
+            hybrid::navigate(widget, key);
+        }
+
+        false
+    }
+
     fn source(&self) -> String {
         self.widget.borrow().lines().join("\n")
     }
@@ -672,6 +739,8 @@ fn read_editor(path: &Path) -> io::Result<Editor> {
     Ok(Editor {
         widget: RefCell::new(widget),
         saved_text,
+        hybrid: RefCell::default(),
+        inserting: false,
     })
 }
 

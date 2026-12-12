@@ -171,12 +171,18 @@ fn reopening_the_paper_preserves_its_notes_chat_draft_and_split() {
 
         let edited = draw(&workspace, width, height);
         let (_, action_row) = label_location(&edited, "Preview");
-        let (_, document_row) = label_location(&edited, "# Observation");
+        let (_, document_row) = label_location(&edited, "Observation");
         assert_eq!(action_row, notes_title_row + 2);
         assert_eq!(document_row, action_row + 2);
 
         press(&mut workspace, KeyCode::Esc);
+        assert!(
+            workspace.active_document().is_some(),
+            "Reader closed at {width}×{height}\n{}",
+            text(&draw(&workspace, width, height))
+        );
 
+        press(&mut workspace, KeyCode::Esc);
         let dashboard = draw(&workspace, width, height);
         assert!(text(&dashboard).contains("No saved papers"));
         assert!(!text(&dashboard).contains("Observation"));
