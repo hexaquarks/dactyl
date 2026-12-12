@@ -34,7 +34,7 @@ const MIN_ROWS_FOR_DAY_SPACING: u16 = 18;
 const MIN_COLUMNS_FOR_WIDE_TOOLS: u16 = 54;
 const CONTROL_GAP: u16 = 2;
 const NEXT_STATUS_KEY: char = 'c';
-const MIN_COLUMNS_FOR_FILTER: u16 = 15;
+const MIN_COLUMNS_FOR_FILTER: u16 = 16;
 const MIN_COLUMNS_FOR_STATUS_TEXT: u16 = 14;
 const MIN_ROWS_FOR_FOOTER_RULE: u16 = 12;
 const MIN_ERROR_COLUMNS_DURING_RETRY: usize = 18;
@@ -775,14 +775,18 @@ impl InboxView {
             "All updates"
         };
         let available = usize::from(area.width);
-        let mut line = theme::shortcuts(&[("f", &format!("{updates} ▾"))]);
+        let style = theme::active_tab(true);
+        let mut line = theme::keycap_action("f", &format!("{updates} ▾"), style);
         if line.width() > available {
-            line = theme::shortcuts(&[("f", updates)]);
+            line = theme::keycap_action("f", updates, style);
         }
         if line.width() > available {
-            line = Line::styled(truncate(updates, available), theme::active_tab(true));
-        } else if let Some(label) = line.spans.last_mut() {
-            label.style = theme::active_tab(true);
+            let label = theme::action_label(updates, style);
+            line = if label.width() <= available {
+                Line::from(label)
+            } else {
+                Line::styled(truncate(updates, available), style)
+            };
         }
 
         let bounds = Rect {
@@ -813,10 +817,8 @@ impl InboxView {
             "Jump to date"
         };
         let refresh_label = if retry { "Retry" } else { "Refresh" };
-        let mut subject_line = theme::shortcuts(&[("s", &format!("{subject} ▾"))]);
-        if let Some(label) = subject_line.spans.last_mut() {
-            label.style = theme::active_tab(true);
-        }
+        let subject_line =
+            theme::keycap_action("s", &format!("{subject} ▾"), theme::active_tab(true));
 
         let mut x = area.x;
         let actions = [
@@ -1045,7 +1047,14 @@ impl InboxView {
 
         let controls: Vec<_> = controls
             .into_iter()
-            .map(|(key, label, command)| (key, label, command, theme::shortcuts(&[(key, label)])))
+            .map(|(key, label, command)| {
+                let line = if command == Command::Open {
+                    theme::keycap_action(key, label, theme::primary_action())
+                } else {
+                    theme::shortcuts(&[(key, label)])
+                };
+                (key, label, command, line)
+            })
             .collect();
         let spaced_width = controls
             .iter()
@@ -1057,17 +1066,19 @@ impl InboxView {
         let mut x = area.x;
         for (key, label, command, mut text) in controls {
             let remaining = usize::from(area.right().saturating_sub(x));
-            if text.width() > remaining && matches!(command, Command::ToggleRead) {
-                text = theme::shortcuts(&[(key, label.trim_start_matches("Mark "))]);
+            if text.width() > remaining {
+                text = match command {
+                    Command::Open => {
+                        Line::from(theme::action_label(label, theme::primary_action()))
+                    }
+                    Command::ToggleRead => {
+                        theme::shortcuts(&[(key, label.trim_start_matches("Mark "))])
+                    }
+                    _ => continue,
+                };
             }
             if text.width() > remaining {
                 continue;
-            }
-
-            if matches!(command, Command::Open)
-                && let Some(action) = text.spans.last_mut()
-            {
-                action.style = theme::primary_action();
             }
 
             let width = text.width() as u16;

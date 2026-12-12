@@ -190,15 +190,12 @@ impl PaneFooter {
     fn open_shortcut(&mut self, label: &str) {
         let command = StatusCommand::Key(KeyCode::Enter);
         let style = theme::primary_action();
-        let control = Line::from(vec![
-            theme::keycap("Enter"),
-            Span::styled(format!(" {label}"), style),
-        ]);
+        let control = theme::keycap_action("Enter", label, style);
 
         if self.fits(&control) {
             self.push(control, Some(command));
         } else {
-            self.push(Line::styled(label.to_owned(), style), Some(command));
+            self.push(Line::from(theme::action_label(label, style)), Some(command));
         }
     }
 
@@ -831,5 +828,34 @@ pub(super) fn draw_status_bar(frame: &mut Frame, layout: &WorkspaceLayout, works
         let hover = workspace.hover.borrow();
         hover.paint(frame, tree);
         hover.paint(frame, settings);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn open_action_fits_exactly_and_keeps_its_padding_when_compacted() {
+        let available =
+            theme::keycap_action("Enter", "Open", theme::primary_action()).width() as u16;
+
+        for (width, expected) in [(available, " Enter  Open "), (available - 1, " Open ")] {
+            let mut footer = PaneFooter::new(width, 1);
+            footer.dock(Rect::new(0, 0, width, 1), false);
+            footer.open_shortcut("Open");
+
+            let line = &footer.lines[0];
+            assert_eq!(line.to_string(), expected);
+            assert!(matches!(
+                footer.command_at(Position::new(line.width() as u16 - 1, 0)),
+                Some(StatusCommand::Key(KeyCode::Enter))
+            ));
+            assert!(
+                footer
+                    .command_at(Position::new(line.width() as u16, 0))
+                    .is_none()
+            );
+        }
     }
 }

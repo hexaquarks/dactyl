@@ -761,7 +761,29 @@ fn open_and_retry_remain_clickable_at_36_columns_with_an_unreadable_record() {
         "{warning}"
     );
     let open = saved_footer_label(&workspace, screen, "Open");
-    click(&mut workspace, screen, open);
+    let leading = Position::new(open.x - 1, open.y);
+    let trailing = Position::new(open.x + "Open".len() as u16, open.y);
+    let key = Position::new(leading.x - 2, open.y);
+    let gap = Position::new(trailing.x + 1, open.y);
+    let mut terminal = Terminal::new(TestBackend::new(screen.width, screen.height)).unwrap();
+    terminal.draw(|frame| workspace.draw(frame)).unwrap();
+
+    let baseline = terminal.backend().buffer().clone();
+    assert_eq!(baseline[key].bg, theme::KEYCAP);
+    for padding in [leading, trailing] {
+        assert_eq!(baseline[padding].symbol(), " ");
+        assert_eq!(baseline[padding].bg, theme::PRIMARY_ACTION);
+    }
+    assert_ne!(baseline[gap].bg, theme::PRIMARY_ACTION);
+
+    mouse(&mut workspace, screen, trailing, MouseEventKind::Moved);
+    terminal.draw(|frame| workspace.draw(frame)).unwrap();
+    let hovered = terminal.backend().buffer();
+    assert_ne!(hovered[key].bg, baseline[key].bg);
+    assert_eq!(hovered[trailing].bg, baseline[trailing].bg);
+    assert_eq!(hovered[gap], baseline[gap]);
+
+    click(&mut workspace, screen, trailing);
     wait_for_screen(&mut workspace, PAGE_ONE);
 
     press(&mut workspace, KeyCode::Esc);

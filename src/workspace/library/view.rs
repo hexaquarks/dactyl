@@ -99,7 +99,8 @@ impl Dashboard {
             .iter()
             .position(|&(key, _, _)| key == KeyCode::Char('f'))
         {
-            let available = usize::from(area.width).saturating_sub(control_line(&keys).width());
+            // Reserve the leading space before the subject text, even while the key has no label.
+            let available = usize::from(area.width).saturating_sub(controls_width(&keys) + 1);
             let filters = self.browser.filters();
             let subject = match filters.subject_count() {
                 0 => ALL.into(),
@@ -114,18 +115,18 @@ impl Dashboard {
             keys[index].2 = &fitted_subject;
         }
 
-        let controls = control_line(&keys);
+        let controls_width = controls_width(&keys);
         let mut header_rows = 1;
         let can_share_row =
-            title.width() + CONTROL_GAP + controls.width() <= usize::from(header.width);
+            title.width() + CONTROL_GAP + controls_width <= usize::from(header.width);
 
         if can_share_row {
-            let width = controls.width() as u16;
+            let width = controls_width as u16;
             let bounds = Rect::new(header.right() - width, header.y, width, 1);
             self.draw_controls(frame, bounds, &keys);
             title_row.width = title_row.width.saturating_sub(width);
         } else if !keys.is_empty() {
-            let controls_area = if controls.width() > usize::from(header.width) {
+            let controls_area = if controls_width > usize::from(header.width) {
                 area
             } else {
                 header
@@ -324,13 +325,13 @@ impl Dashboard {
             return;
         };
 
-        let line = theme::shortcuts(&[(control.1, control.2)]);
+        let width = control_line(control).width();
         if content.height > 1 {
             let action_row = row(below_header(content, 1));
             self.draw_controls(frame, action_row, &[control]);
             draw_empty_state(frame, row(content), message);
-        } else if line.width() + message.len() + CONTROL_GAP <= usize::from(content.width) {
-            let width = line.width() as u16;
+        } else if width + message.len() + CONTROL_GAP <= usize::from(content.width) {
+            let width = width as u16;
             let bounds = Rect::new(content.right() - width, content.y, width, 1);
             self.draw_controls(frame, bounds, &[control]);
             draw_empty_state(frame, content, message);
@@ -384,14 +385,14 @@ impl Dashboard {
         let mut hits = self.controls.borrow_mut();
 
         for &(key, binding, label) in controls {
-            let mut line = theme::shortcuts(&[(binding, label)]);
-            if key == KeyCode::Enter
-                && let Some(action) = line.spans.last_mut()
-            {
-                action.style = theme::primary_action();
+            let available = usize::from(area.right().saturating_sub(x));
+            let mut line = control_line((key, binding, label));
+            if key == KeyCode::Enter && line.width() > available {
+                line = Line::from(theme::action_label(label, theme::primary_action()));
             }
 
             if key == KeyCode::Char('f')
+                && !label.is_empty()
                 && self.browser.filters().subject_count() == 1
                 && let Some(code) = self.browser.filters().subjects().next()
                 && subject_label_is_code(&Taxonomy::bundled().subject_label(code), code)
@@ -400,15 +401,11 @@ impl Dashboard {
                 action.style = Style::new().fg(theme::ACCENT);
             }
 
-            if key == KeyCode::Char('f') && label.is_empty() {
-                line = Line::from(theme::keycap(binding));
-            }
-
-            let width = line.width() as u16;
-            if area.is_empty() || x + width > area.right() {
+            if area.is_empty() || line.width() > available {
                 break;
             }
 
+            let width = line.width() as u16;
             let bounds = Rect::new(x, area.y, width, 1);
             frame.render_widget(line, bounds);
             hits.push((bounds, KeyEvent::from(key)));
@@ -417,13 +414,20 @@ impl Dashboard {
     }
 }
 
-fn control_line(controls: &[(KeyCode, &str, &str)]) -> Line<'static> {
-    let bindings: Vec<_> = controls
+fn controls_width(controls: &[(KeyCode, &str, &str)]) -> usize {
+    controls
         .iter()
-        .map(|&(_, binding, label)| (binding, label))
-        .collect();
+        .map(|&control| control_line(control).width())
+        .sum::<usize>()
+        + controls.len().saturating_sub(1) * CONTROL_GAP
+}
 
-    theme::shortcuts(&bindings)
+fn control_line((key, binding, label): (KeyCode, &str, &str)) -> Line<'static> {
+    match key {
+        KeyCode::Enter => theme::keycap_action(binding, label, theme::primary_action()),
+        KeyCode::Char('f') if label.is_empty() => Line::from(theme::keycap(binding)),
+        _ => theme::shortcuts(&[(binding, label)]),
+    }
 }
 
 pub(in crate::workspace) fn paper_list_heading(area: Rect) -> Rect {
