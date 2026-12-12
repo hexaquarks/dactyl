@@ -2,11 +2,13 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::fmt;
 use std::future::{Future, ready};
+use std::num::NonZeroUsize;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEvent};
+use lru::LruCache;
 use ratatui::{Frame, layout::Rect};
 use tokio::runtime::{Builder, Runtime};
 use tokio::sync::oneshot::{self, Receiver, error::TryRecvError};
@@ -29,8 +31,9 @@ use super::provider::{
 };
 use super::provider_login::{LoginPoll, ProviderDialog};
 use super::provider_profile::Provider;
-use super::provider_settings::ProviderSettings;
+use super::provider_settings::{ProviderSettings, check_profile};
 
+const MAX_CACHED_FINDINGS: NonZeroUsize = NonZeroUsize::new(16).unwrap();
 const MAX_IDLE_COMMAND_BYTES: usize = 32;
 const THINKING_FRAME_INTERVAL: Duration = Duration::from_millis(150);
 
@@ -56,8 +59,13 @@ pub enum ReplyUpdate {
     },
 }
 
+// The serialized Findings input includes the edition, title and exact evidence sent.
+// Replacing an abstract with PDF excerpts must always trigger a fresh answer.
+type FindingsCache = Arc<Mutex<LruCache<String, RenderedAnswer>>>;
+
 #[derive(Default)]
 pub struct Assistant {
+    findings_cache: Option<FindingsCache>,
     active_paper: Option<PaperId>,
     conversations: HashMap<PaperId, Conversation>,
     pending: Option<PendingReply>,
@@ -86,6 +94,7 @@ impl Assistant {
     }
 
     pub(crate) fn set_transport(&mut self, transport: impl AssistantTransport) {
+        self.findings_cache = None;
         self.transport = Some(Arc::new(transport));
     }
 
@@ -397,6 +406,7 @@ impl Assistant {
             LoginPoll::Idle => false,
             LoginPoll::Redraw => true,
             LoginPoll::ModelSelected => {
+                self.findings_cache = None;
                 self.provider_dialog = None;
                 true
             }
@@ -408,6 +418,8 @@ impl Assistant {
     }
 
     fn reset_provider_history(&mut self) {
+        self.findings_cache = None;
+
         // Keep completed turns readable while excluding them from a new account's requests.
         for conversation in self.conversations.values_mut() {
             conversation.history_start = conversation.turns.len();
@@ -592,7 +604,7 @@ impl Assistant {
             .profile
             .as_ref()
             .map_or(Provider::Codex, |profile| profile.provider);
-        let reply = self.start_answer(ready(Ok(prompt)))?;
+        let reply = self.start_answer(ready(Ok(prompt)), None)?;
         self.pending = Some(PendingReply {
             paper_id: paper_id.clone(),
             provider,
@@ -605,9 +617,22 @@ impl Assistant {
         Ok(())
     }
 
-    pub(super) fn start_answer(
+    pub(super) fn start_findings(
         &mut self,
         prepare: impl Future<Output = Result<AssistantPrompt, AssistantError>> + Send + 'static,
+    ) -> Result<AnswerJob, AssistantError> {
+        let cache = self
+            .findings_cache
+            .get_or_insert_with(|| Arc::new(Mutex::new(LruCache::new(MAX_CACHED_FINDINGS))));
+        let cache = Arc::clone(cache);
+
+        self.start_answer(prepare, Some(cache))
+    }
+
+    fn start_answer(
+        &mut self,
+        prepare: impl Future<Output = Result<AssistantPrompt, AssistantError>> + Send + 'static,
+        findings_cache: Option<FindingsCache>,
     ) -> Result<AnswerJob, AssistantError> {
         self.ensure_runtime()?;
         let runtime = self
@@ -624,16 +649,32 @@ impl Assistant {
         let job = runtime.spawn(async move {
             let reply = async {
                 let prompt = prepare.await?;
+
+                if let Some(cache) = &findings_cache
+                    && let Some(reply) = cache.lock().unwrap().get(&prompt.input).cloned()
+                {
+                    check_profile(path.as_deref(), &profile?)?;
+                    return Ok(CompletedAnswer {
+                        rendered: reply,
+                        cache_entry: None,
+                    });
+                }
+
                 let answer = match transport {
                     Some(transport) => transport.answer_streaming(&prompt, progress).await,
                     None => backends.answer(profile?, &prompt, path, progress).await,
                 }?;
 
-                if prompt.supplied_pages.is_empty() {
+                let rendered = if prompt.supplied_pages.is_empty() {
                     render_grounded_answer(answer, None)
                 } else {
                     render_answer(answer, &prompt.supplied_pages)
-                }
+                }?;
+
+                Ok(CompletedAnswer {
+                    rendered,
+                    cache_entry: findings_cache.map(|cache| (cache, prompt.input)),
+                })
             }
             .await;
             let _ = sender.send(reply);
@@ -798,11 +839,16 @@ struct PendingReply {
     scrolled: bool,
 }
 
-type RenderedReply = Result<(String, Vec<usize>), AssistantError>;
+type RenderedAnswer = (String, Vec<usize>);
+
+struct CompletedAnswer {
+    rendered: RenderedAnswer,
+    cache_entry: Option<(FindingsCache, String)>,
+}
 
 pub(super) struct AnswerJob {
     job: JoinHandle<()>,
-    result: Receiver<RenderedReply>,
+    result: Receiver<Result<CompletedAnswer, AssistantError>>,
     streaming: Option<watch::Receiver<String>>,
     markdown: String,
     thinking: Option<Thinking>,
@@ -835,12 +881,20 @@ impl AnswerJob {
         changed
     }
 
-    pub(super) fn poll_result(&mut self) -> Option<RenderedReply> {
-        match self.result.try_recv() {
-            Ok(result) => Some(result),
-            Err(TryRecvError::Empty) => None,
-            Err(TryRecvError::Closed) => Some(Err(AssistantError::Unavailable)),
+    pub(super) fn poll_result(&mut self) -> Option<Result<RenderedAnswer, AssistantError>> {
+        let completed = match self.result.try_recv() {
+            Ok(Ok(completed)) => completed,
+            Ok(Err(error)) => return Some(Err(error)),
+            Err(TryRecvError::Empty) => return None,
+            Err(TryRecvError::Closed) => return Some(Err(AssistantError::Unavailable)),
+        };
+
+        // Stop or a selection change can discard a finished job before the UI polls it.
+        if let Some((cache, input)) = completed.cache_entry {
+            cache.lock().unwrap().put(input, completed.rendered.clone());
         }
+
+        Some(Ok(completed.rendered))
     }
 
     pub(super) fn poll_preview(&mut self) -> Option<&str> {

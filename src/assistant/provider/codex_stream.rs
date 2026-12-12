@@ -6,7 +6,7 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{ChildStdin, ChildStdout, Command};
 
 use super::{Answer, AssistantError, MAX_REPLY_BYTES, RunningCodex, answer_schema, parse_answer};
-use crate::assistant::{AnswerProgress, AssistantPrompt};
+use crate::assistant::{AnswerProgress, AssistantPrompt, prompt::PromptKind};
 
 const MAX_RPC_LINE_BYTES: u64 = 256 * 1024;
 const MAX_RPC_BYTES: usize = 8 * 1024 * 1024;
@@ -57,7 +57,7 @@ impl AppServer {
             .await?;
         self.require_disabled_mcp_servers(&thread).await?;
 
-        self.run_turn(&thread, &prompt.input, progress, admit).await
+        self.run_turn(&thread, prompt, progress, admit).await
     }
 
     async fn initialize(&mut self) -> Result<(), AssistantError> {
@@ -171,14 +171,18 @@ impl AppServer {
     async fn run_turn(
         &mut self,
         thread_id: &str,
-        input: &str,
+        prompt: &AssistantPrompt,
         progress: Option<&AnswerProgress>,
         admit: impl FnOnce() -> Result<Option<File>, AssistantError> + Send,
     ) -> Result<Answer, AssistantError> {
+        let effort = match prompt.kind {
+            PromptKind::Chat => "medium",
+            PromptKind::Findings => "low",
+        };
         let params = json!({
             "threadId": thread_id,
-            "input": [{"type": "text", "text": input, "text_elements": []}],
-            "effort": "medium",
+            "input": [{"type": "text", "text": prompt.input, "text_elements": []}],
+            "effort": effort,
             "outputSchema": answer_schema(),
         });
 

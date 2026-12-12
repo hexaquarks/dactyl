@@ -7,7 +7,7 @@ use tokio::runtime::{Builder, Runtime};
 
 use super::AnswerProgress;
 use super::answer_progress::preview_markdown;
-use super::prompt::AssistantPrompt;
+use super::prompt::{AssistantPrompt, PromptKind};
 use super::provider::{Answer, AssistantError, AssistantTransport, Codex, Passage, render_answer};
 
 const WAIT_FOR_FIXTURE: Duration = Duration::from_secs(3);
@@ -32,6 +32,20 @@ fn codex_receives_structured_paper_evidence_and_runs_with_read_only_flags() {
     );
     assert!(evidence.contains("Synthetic excerpt for page 3"));
     assert!(!fixture.path.join("cached-paper.pdf").exists());
+}
+
+#[test]
+fn codex_uses_low_effort_for_quick_findings() {
+    let fixture = CliFixture::app_server();
+    let mut request = prompt();
+    request.kind = PromptKind::Findings;
+    runtime()
+        .block_on(fixture.codex().answer(&request))
+        .unwrap();
+
+    let turn: serde_json::Value = serde_json::from_str(&fixture.read("turn")).unwrap();
+    assert_eq!(turn["effort"], "low");
+    assert_eq!(turn["outputSchema"], super::provider::answer_schema());
 }
 
 #[test]
@@ -303,6 +317,7 @@ fn rendered_replies_strip_non_printing_terminal_controls() {
 
 fn prompt() -> AssistantPrompt {
     AssistantPrompt {
+        kind: PromptKind::Chat,
         instructions: "Answer with physical PDF citations.".to_owned(),
         input: "Synthetic excerpt for page 3".to_owned(),
         supplied_pages: vec![3],
@@ -342,6 +357,7 @@ fn assert_cli_restrictions(fixture: &CliFixture) {
         false
     );
     let turn: serde_json::Value = serde_json::from_str(&fixture.read("turn")).unwrap();
+    assert_eq!(turn["effort"], "medium");
     assert_eq!(turn["outputSchema"], super::provider::answer_schema());
 
     let cwd = PathBuf::from(fixture.read("cwd").trim());

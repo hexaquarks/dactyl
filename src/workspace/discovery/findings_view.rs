@@ -13,8 +13,6 @@ use crate::{
     workspace::view::below_header,
 };
 
-const FULL_SOURCE_HEADING_WIDTH: usize = "Findings  Full paper (PDF excerpts)".len();
-
 #[derive(Default)]
 pub(super) struct Viewport {
     body: Rect,
@@ -31,7 +29,7 @@ impl Viewport {
 
         let mut heading = Line::from(Span::styled("Findings", theme::dialog_title().bold()));
         let width = usize::from(area.width);
-        if let Some(source) = findings.source_label(width < FULL_SOURCE_HEADING_WIDTH) {
+        if let Some(source) = findings.source_label() {
             let source = Span::styled(source, theme::muted());
             if heading.width() + 2 + source.width() <= width {
                 heading.push_span(Span::raw("  "));
