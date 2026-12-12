@@ -151,6 +151,60 @@ fn queue_highlights_the_current_paper_and_keeps_actions_in_one_footer() {
 }
 
 #[test]
+fn compact_pdf_keeps_actions_and_returns_to_the_reading_queue() {
+    let profile = Profile::new();
+    let paper = profile.save_and_queue("2611.34934", "Queued reader fixture", 1, true);
+    let mut workspace = profile.workspace();
+    enter_queue(&mut workspace);
+    wait(&mut workspace, &paper.title);
+    key(&mut workspace, KeyCode::Enter);
+
+    for (width, height) in [(53, 18), (43, 13)] {
+        let reader = wait_at(&mut workspace, "Page 1 /", width, height);
+        assert!(reader.contains("Esc  Back"), "{reader}");
+        assert!(reader.contains("a  Actions"), "{reader}");
+        assert!(!reader.contains("In reading queue"), "{reader}");
+        assert!(!reader.contains("Open queue"), "{reader}");
+
+        click(&mut workspace, &reader, "a  Actions", width, height);
+        wait_at(&mut workspace, "Open queue", width, height);
+        key(&mut workspace, KeyCode::Esc);
+    }
+
+    key(&mut workspace, KeyCode::Char('a'));
+    wait_at(&mut workspace, "Open queue", 53, 18);
+    key(&mut workspace, KeyCode::Esc);
+
+    let reader = wait_at(&mut workspace, "Esc  Back", 53, 18);
+    click(&mut workspace, &reader, "Esc  Back", 53, 18);
+    let queue = wait_at(&mut workspace, "Continue reading", 53, 18);
+    assert!(queue.contains(&paper.title), "{queue}");
+    assert!(queue.contains('▌'), "{queue}");
+}
+
+#[test]
+fn compact_pdf_opened_from_saved_keeps_actions_for_a_queued_paper() {
+    let profile = Profile::new();
+    let paper = profile.save_and_queue("2611.34934", "Saved reader fixture", 1, true);
+    let mut workspace = profile.workspace();
+    wait(&mut workspace, &paper.title);
+    prefix(&mut workspace, 'p');
+    key(&mut workspace, KeyCode::Enter);
+
+    let reader = wait_at(&mut workspace, "Page 1 /", 43, 13);
+    assert!(reader.contains("a  Actions"), "{reader}");
+    assert!(!reader.contains("In reading queue"), "{reader}");
+
+    key(&mut workspace, KeyCode::Char('a'));
+    wait_at(&mut workspace, "Open queue", 43, 13);
+    key(&mut workspace, KeyCode::Esc);
+    key(&mut workspace, KeyCode::Esc);
+
+    let saved = wait_at(&mut workspace, "All subjects", 53, 18);
+    assert!(saved.contains(&paper.title), "{saved}");
+}
+
+#[test]
 fn queue_without_a_current_paper_keeps_numbered_rows_and_open_at_compact_sizes() {
     let profile = Profile::new();
     profile.save_and_queue("2611.34934", "First paper to read", 1, false);
@@ -225,6 +279,11 @@ fn compact_saved_queue_result_preserves_actions_and_the_queue_link() {
     click(&mut workspace, &saved, "Open queue", 55, 13);
     let queue = wait_at(&mut workspace, "Up next", 55, 13);
     assert!(queue.contains("Page 9"), "{queue}");
+
+    key(&mut workspace, KeyCode::Enter);
+    let reader = wait_at(&mut workspace, "Page 9 /", 55, 13);
+    assert!(reader.contains("a  Actions"), "{reader}");
+    assert!(!reader.contains("Added to reading queue"), "{reader}");
 }
 
 #[test]
@@ -333,7 +392,12 @@ fn a_failed_ready_update_can_retry_from_the_queue_without_another_open() {
     let previous_state = fs::read(&path).unwrap();
     fs::write(&path, b"{broken").unwrap();
     key(&mut workspace, KeyCode::Enter);
-    wait(&mut workspace, "Page 1 /");
+
+    let reader = wait_at(&mut workspace, "Could not record successful open", 53, 18);
+    assert!(reader.contains("Esc  Back"), "{reader}");
+    key(&mut workspace, KeyCode::Char('a'));
+    wait_at(&mut workspace, "Retry recording open", 53, 18);
+    key(&mut workspace, KeyCode::Esc);
 
     key(&mut workspace, KeyCode::Esc);
     let queue = wait(&mut workspace, "Could not record successful open");

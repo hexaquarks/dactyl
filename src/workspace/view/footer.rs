@@ -28,6 +28,7 @@ const MIN_ROWS_WITH_RULE: u16 = 14;
 const MIN_PANE_ROWS: u16 = 2;
 const SAVED_SCOPE_ROWS: u16 = 3;
 const PAPER_LIST_FOOTER_ROWS: usize = 2;
+const READER_QUEUE_FEEDBACK_ROWS: usize = 2;
 
 #[derive(Clone, Copy)]
 pub(in crate::workspace) enum StatusCommand {
@@ -332,6 +333,10 @@ pub(super) fn place(workspace: &Workspace, layout: &mut WorkspaceLayout) {
     let content = content.inner(Margin::new(footer_inset, 0));
     let max_rows = if paper_list {
         available.min(PAPER_LIST_FOOTER_ROWS)
+    } else if let Some((paper, Source::ReaderPdf)) = workspace.action_target()
+        && has_reader_queue_feedback(workspace, &paper.id)
+    {
+        available.min(READER_QUEUE_FEEDBACK_ROWS)
     } else {
         available.min(1)
     };
@@ -625,14 +630,32 @@ fn route_controls(workspace: &Workspace, layout: &WorkspaceLayout, footer: &mut 
         footer.notice(&error, true);
     }
 
+    let action_target = workspace.action_target();
+    let actions_before_feedback = match action_target {
+        Some((paper, Source::ReaderPdf)) => {
+            let dashboard = &workspace.dashboard;
+            let queue = &dashboard.queue;
+            let id = &paper.id;
+
+            // Save and queue failures keep their space in the reader footer.
+            dashboard.membership_error(id).is_none()
+                && queue.retry_opened(id).is_none()
+                && queue.retry_add(id).is_none()
+        }
+        _ => false,
+    };
+    if actions_before_feedback {
+        add_actions(workspace, footer);
+    }
+
     if !workspace.on_reading_queue()
         && layout.browse_note_status.is_empty()
-        && let Some((paper, source)) = workspace.action_target()
+        && let Some((paper, source)) = action_target
     {
         paper_feedback(workspace, footer, &paper.id, source);
     }
 
-    if !workspace.inbox_screen() {
+    if !actions_before_feedback && !workspace.inbox_screen() {
         add_actions(workspace, footer);
     }
     if workspace.browse.is_some() && workspace.browse_can_go_back() {
@@ -663,6 +686,14 @@ fn evidence_controls(workspace: &Workspace, footer: &mut PaneFooter) {
     }
 }
 
+fn has_reader_queue_feedback(workspace: &Workspace, id: &crate::paper::PaperId) -> bool {
+    let queue = &workspace.dashboard.queue;
+    queue.retry_opened(id).is_some()
+        || queue
+            .add_notice(id)
+            .is_some_and(|notice| notice != super::super::queue::IN_READING_QUEUE)
+}
+
 fn paper_feedback(
     workspace: &Workspace,
     footer: &mut PaneFooter,
@@ -677,12 +708,22 @@ fn paper_feedback(
     if let Some(error) = dashboard.membership_error(id) {
         footer.notice(error, true);
     } else if let Some(feedback) = queue.add_notice(id) {
-        let shown_on_card = matches!(source, Source::ProjectPapers)
+        let in_reader = matches!(
+            source,
+            Source::ReaderPdf | Source::ReaderNotes | Source::ReaderChat
+        );
+        let routine_membership = (in_reader || matches!(source, Source::ProjectPapers))
             && feedback == super::super::queue::IN_READING_QUEUE;
-        if !shown_on_card {
+        let back_returns_to_queue =
+            in_reader && matches!(workspace.reader_origin, Some(ReaderOrigin::ReadingQueue(_)));
+        let already_queued = queue.contains(id);
+        let repeated_confirmation =
+            back_returns_to_queue && already_queued && queue.retry_add(id).is_none();
+        if !routine_membership && !repeated_confirmation {
             footer.notice(feedback, false);
         }
-        if queue.contains(id) {
+
+        if already_queued && !back_returns_to_queue {
             footer.link(StatusCommand::OpenQueue, Command::OpenQueue.label());
         }
     } else if matches!(source, Source::Browse | Source::Inbox)
