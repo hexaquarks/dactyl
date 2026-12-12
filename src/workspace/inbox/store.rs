@@ -1,6 +1,6 @@
 use std::{
     fs::{self, File, TryLockError},
-    io,
+    io::{self, BufWriter, Write},
     path::{Path, PathBuf},
     thread,
     time::{Duration, Instant},
@@ -27,8 +27,8 @@ impl InboxStore {
     }
 
     pub fn load(&self) -> io::Result<InboxState> {
-        match File::open(self.workspace.join("inbox.json")) {
-            Ok(file) => Ok(serde_json::from_reader(file)?),
+        match fs::read(self.workspace.join("inbox.json")) {
+            Ok(json) => Ok(serde_json::from_slice(&json)?),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(InboxState::default()),
             Err(error) => Err(error),
         }
@@ -75,8 +75,13 @@ impl InboxStore {
             let mut state = self.load()?;
             let result = apply(&mut state)?;
 
-            let mut staged = NamedTempFile::new_in(&self.workspace)?;
-            serde_json::to_writer(staged.as_file_mut(), &state)?;
+            let staged = NamedTempFile::new_in(&self.workspace)?;
+            // Flush the JSON buffer before syncing and replacing the on-disk snapshot.
+            let mut writer = BufWriter::new(staged.as_file());
+            serde_json::to_writer(&mut writer, &state)?;
+            writer.flush()?;
+            drop(writer);
+
             staged.as_file().sync_all()?;
             staged.persist(self.workspace.join("inbox.json"))?;
 
