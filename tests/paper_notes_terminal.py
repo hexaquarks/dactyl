@@ -47,7 +47,8 @@ class Screen:
         self.rows = rows
         self.profile = directory / "profile"
         create_profile(self.profile, page=2)
-        self.note = self.profile / "pdf" / f"{PAPER_ID}.notes.md"
+        self.note = self.profile / "library" / "notes" / f"{PAPER_ID}.notes.md"
+        self.note.parent.mkdir(exist_ok=True)
 
         bin_path = directory / "bin"
         bin_path.mkdir()
@@ -306,7 +307,7 @@ def test_busy_lock_keeps_the_draft_and_allows_retry(runner, directory):
             screen.expect("notes are locked", "Draft # Figure notes")
             screen.expect_note(ORIGINAL)
             screen.keys("C-z")
-            screen.expect("Draft kept beside the paper")
+            screen.expect("Draft kept in notes")
             recovery, = screen.note.parent.glob(".dactyl-notes-*.md")
             assert recovery.read_text() == "Draft " + ORIGINAL
 
@@ -326,15 +327,16 @@ def test_sigterm_flushes_the_draft_and_restores_the_terminal(runner, directory):
         screen.expect_note(MARKDOWN)
 
 
-def test_recovery_uses_temp_if_cache_fails(runner, directory):
+def test_recovery_uses_temp_if_notes_directory_fails(runner, directory):
     with Screen(runner, directory) as screen:
         screen.note.write_text(ORIGINAL)
         screen.open_paper()
         screen.open_notes()
+        screen.expect("# Figure notes")
 
-        cache = screen.note.parent
-        retained_cache = cache.rename(cache.with_name("retained-pdf"))
-        cache.touch()
+        notes = screen.note.parent
+        retained_notes = notes.rename(notes.with_name("retained-notes"))
+        notes.touch()
         screen.paste("Draft ")
         screen.expect("Could not save notes")
 
@@ -342,7 +344,7 @@ def test_recovery_uses_temp_if_cache_fails(runner, directory):
         screen.expect("Draft kept at")
         recovery, = screen.recovery_dir.glob(".dactyl-notes-*.md")
         assert recovery.read_text() == "Draft " + ORIGINAL
-        assert (retained_cache / screen.note.name).read_text() == ORIGINAL
+        assert (retained_notes / screen.note.name).read_text() == ORIGINAL
         screen.exit_dactyl()
 
 
@@ -356,7 +358,7 @@ if __name__ == "__main__":
             test_mode_header_clicks_keep_drafts_in_short_layout,
             test_busy_lock_keeps_the_draft_and_allows_retry,
             test_sigterm_flushes_the_draft_and_restores_the_terminal,
-            test_recovery_uses_temp_if_cache_fails,
+            test_recovery_uses_temp_if_notes_directory_fails,
         ]
         for test in scenarios:
             test(runner, directory / test.__name__)

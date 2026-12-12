@@ -10,6 +10,7 @@ use dactyl::arxiv::{Completion, FeedResults};
 use dactyl::assistant::{Answer, AnswerFuture, AssistantPrompt, AssistantTransport, Passage};
 use dactyl::library::{Library, ReadingPosition};
 use dactyl::paper::{Paper, PaperId};
+use dactyl::paper_notes::PaperNotes;
 use dactyl::projects::{ProjectCommand, ProjectId};
 use dactyl::workspace::{Workspace, research::ResearchStore};
 use ratatui::{Terminal, backend::TestBackend, layout::Rect, style::Modifier};
@@ -1089,7 +1090,7 @@ fn conflict_keeps_the_draft_and_prevents_switching_papers() {
 
     press_control(&mut workspace, 'z');
     assert!(screen(&workspace).contains("Draft kept"));
-    let recovery = fs::read_dir(profile.cache_dir())
+    let recovery = fs::read_dir(profile.library_dir().join("notes"))
         .unwrap()
         .filter_map(Result::ok)
         .find(|file| {
@@ -1195,12 +1196,217 @@ impl AssistantTransport for HeldReply {
     }
 }
 
+#[test]
+fn first_notes_access_transfers_all_editions_without_startup_writes() {
+    let profile = Profile::new();
+    let library = profile.library_dir();
+    let cache = profile.cache_dir();
+    let saved = profile.paper(1);
+    let other = profile.paper(2);
+    Library::new(library.clone())
+        .save(saved.clone(), ReadingPosition::default())
+        .unwrap();
+
+    let first = profile.pdf_path(1).with_extension("notes.md");
+    let second = profile.pdf_path(2).with_extension("notes.md");
+    let original = "# Exact edition\r\n\r\n[PDF p. 2] λ  \r\n";
+    fs::write(&first, original).unwrap();
+    fs::write(&second, "Unbookmarked").unwrap();
+    fs::remove_file(profile.pdf_path(2)).unwrap();
+    fs::write(cache.join("2501.01234v3.notes.md"), " \n").unwrap();
+    fs::write(cache.join(".dactyl-notes-recovery.md"), "Separate draft").unwrap();
+
+    let mut workspace = profile.workspace();
+    open(&mut workspace, saved.clone());
+    let store = PaperNotes::with_profile(&library, &cache);
+    let expected = [saved.id.clone(), other.id.clone()].into_iter().collect();
+    assert_eq!(store.ids().unwrap(), expected);
+    assert_eq!(fs::read_dir(library.join("notes")).unwrap().count(), 0);
+
+    toggle_notes(&mut workspace);
+    assert!(screen(&workspace).contains("Exact edition"));
+    assert_eq!(fs::read_to_string(&first).unwrap(), original);
+    assert_eq!(fs::read_to_string(profile.notes_path(1)).unwrap(), original);
+    let modified = fs::metadata(&first).unwrap().modified().unwrap();
+    assert_eq!(
+        fs::metadata(profile.notes_path(1))
+            .unwrap()
+            .modified()
+            .unwrap(),
+        modified
+    );
+
+    drop(workspace);
+    fs::remove_dir_all(&cache).unwrap();
+    let restarted = PaperNotes::with_profile(&library, &cache);
+    let notes = restarted.list().unwrap();
+    assert_eq!(notes.len(), 2);
+    assert!(
+        notes
+            .iter()
+            .any(|note| note.paper == saved && note.markdown == original)
+    );
+    let orphan = notes.iter().find(|note| note.paper.id == other.id).unwrap();
+    assert_eq!(orphan.paper.title, other.id.to_string());
+    assert_eq!(orphan.markdown, "Unbookmarked");
+    assert_eq!(Library::new(library).load().unwrap().entries().len(), 1);
+}
+
+#[test]
+fn transfer_retains_both_conflicting_versions_and_never_replays_the_cache() {
+    let profile = Profile::new();
+    let paper = profile.paper(1);
+    let sidecar = profile.pdf_path(1).with_extension("notes.md");
+    fs::write(&sidecar, "Original sidecar").unwrap();
+    fs::write(profile.notes_path(1), "Independent edit").unwrap();
+
+    let store = PaperNotes::with_profile(&profile.library_dir(), &profile.cache_dir());
+    assert_eq!(store.read(&paper.id).unwrap().unwrap(), "Independent edit");
+    let (_, warnings) = store.list_with_warnings().unwrap();
+    assert!(
+        warnings
+            .iter()
+            .any(|warning| warning.contains("notes/conflicts"))
+    );
+    assert_eq!(fs::read_to_string(&sidecar).unwrap(), "Original sidecar");
+
+    let conflict = profile
+        .library_dir()
+        .join("notes/conflicts/astro-ph_0601001v1.notes.md");
+    assert_eq!(fs::read_to_string(&conflict).unwrap(), "Original sidecar");
+    let mut workspace = profile.workspace();
+    open(&mut workspace, paper);
+    toggle_notes(&mut workspace);
+    assert!(screen(&workspace).contains("Conflicting copy"));
+    assert!(screen(&workspace).contains("Independent edit"));
+    drop(workspace);
+
+    fs::write(&sidecar, "Later cache edit").unwrap();
+    fs::write(profile.notes_path(1), "New writing").unwrap();
+    let restarted = PaperNotes::with_profile(&profile.library_dir(), &profile.cache_dir());
+    assert_eq!(restarted.list().unwrap()[0].markdown, "New writing");
+    assert_eq!(fs::read_to_string(conflict).unwrap(), "Original sidecar");
+}
+
+#[test]
+fn damaged_notes_and_metadata_do_not_hide_other_editions() {
+    let profile = Profile::new();
+    let store = PaperNotes::with_profile(&profile.library_dir(), &profile.cache_dir());
+    let metadata = profile.notes_path(1).with_extension("json");
+    fs::write(&metadata, "{broken").unwrap();
+    fs::write(profile.notes_path(1), "Keep the Markdown").unwrap();
+    let invalid = profile.pdf_path(2).with_extension("notes.md");
+    let invalid_utf8 = b"broken\xff";
+    fs::write(&invalid, invalid_utf8).unwrap();
+    fs::write(profile.notes_path(3), "Still readable").unwrap();
+
+    let (notes, warnings) = store.list_with_warnings().unwrap();
+    assert_eq!(notes.len(), 2);
+    assert_eq!(store.list().unwrap().len(), 2);
+    assert_eq!(store.ids().unwrap().len(), 2);
+    assert!(warnings.iter().any(|warning| warning.contains("0601001v1")));
+    assert!(warnings.iter().any(|warning| warning.contains("0601001v2")));
+    assert_eq!(fs::read(&invalid).unwrap(), invalid_utf8);
+    assert_eq!(fs::read(profile.notes_path(2)).unwrap(), invalid_utf8);
+    assert_eq!(fs::read_to_string(metadata).unwrap(), "{broken");
+}
+
+#[test]
+fn writing_survives_project_unlink_archive_and_unbookmark() {
+    let profile = Profile::new();
+    let paper = profile.paper(1);
+    let library = profile.library_dir();
+    Library::new(library.clone())
+        .save(paper.clone(), ReadingPosition::default())
+        .unwrap();
+
+    let research = ResearchStore::new(library.clone());
+    let create = |name: &str| {
+        research
+            .apply_project(ProjectCommand::Create {
+                name: name.into(),
+                papers: vec![paper.id.clone()],
+            })
+            .unwrap()
+            .id
+    };
+    let first = create("Survey");
+    let second = create("Replication");
+
+    let mut workspace = profile.workspace();
+    open(&mut workspace, paper.clone());
+    toggle_notes(&mut workspace);
+    assert!(workspace.handle_paste("Evidence [PDF p. 2]".into()));
+    wait_for(&mut workspace, |_| profile.notes_path(1).exists());
+    drop(workspace);
+
+    research
+        .apply_project(ProjectCommand::Remove {
+            id: first,
+            paper: paper.id.clone(),
+        })
+        .unwrap();
+    research
+        .apply_project(ProjectCommand::Archive(second))
+        .unwrap();
+    research.unlink_saved(&paper.id).unwrap();
+    fs::remove_dir_all(profile.cache_dir()).unwrap();
+
+    let notes = PaperNotes::new(&library).list().unwrap();
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0].paper, paper);
+    assert_eq!(notes[0].markdown, "Evidence [PDF p. 2]");
+    assert!(Library::new(library).load().unwrap().entries().is_empty());
+}
+
+#[test]
+fn nested_browse_keeps_both_readers_bound_to_the_same_notes_directory() {
+    let profile = Profile::new();
+    let mut workspace = profile.workspace();
+    let first = profile.paper(1);
+    let next = profile.paper(2);
+    open(&mut workspace, first.clone());
+    toggle_notes(&mut workspace);
+    assert!(workspace.handle_paste("First edition".into()));
+
+    prefix(&mut workspace, 'p');
+    press_control(&mut workspace, 'd');
+    press(&mut workspace, KeyCode::Char('/'));
+    assert!(workspace.handle_paste("revision".into()));
+    press(&mut workspace, KeyCode::Enter);
+    let query = workspace.take_discovery_update().unwrap();
+    assert!(workspace.finish_discovery(Completion {
+        generation: query.generation,
+        result: Ok(FeedResults::Papers(vec![next.clone()])),
+    }));
+    press(&mut workspace, KeyCode::Enter);
+    wait_for_document(&mut workspace, &next.id);
+
+    press_control(&mut workspace, 'j');
+    assert!(workspace.handle_paste("Second edition".into()));
+    press_control(&mut workspace, 's');
+    press(&mut workspace, KeyCode::Esc);
+    press(&mut workspace, KeyCode::Esc);
+    wait_for_document(&mut workspace, &first.id);
+
+    assert!(screen(&workspace).contains("First edition"));
+    assert_eq!(
+        fs::read_to_string(profile.notes_path(1)).unwrap(),
+        "First edition"
+    );
+    assert_eq!(
+        fs::read_to_string(profile.notes_path(2)).unwrap(),
+        "Second edition"
+    );
+}
+
 struct Profile(TempDir);
 
 impl Profile {
     fn new() -> Self {
         let profile = Self(tempfile::tempdir().unwrap());
         fs::create_dir(profile.cache_dir()).unwrap();
+        fs::create_dir_all(profile.library_dir().join("notes")).unwrap();
 
         profile
     }
@@ -1238,7 +1444,8 @@ impl Profile {
     }
 
     fn notes_path(&self, version: u32) -> PathBuf {
-        self.cache_dir()
+        self.library_dir()
+            .join("notes")
             .join(format!("astro-ph_0601001v{version}.notes.md"))
     }
 

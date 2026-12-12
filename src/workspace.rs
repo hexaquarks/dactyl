@@ -162,6 +162,7 @@ impl Workspace {
 
     pub fn with_profile(library_dir: PathBuf, cache_dir: PathBuf) -> io::Result<Self> {
         let assistant = Assistant::with_profile(library_dir.join("assistant/provider.json"));
+        let notes = Notes::with_profile(&library_dir, &cache_dir);
         let cache = PdfCache::new(cache_dir);
         let mut discovery = discovery::Discovery::with_profile(&library_dir);
         *discovery.preview.get_mut() = discovery::preview::Preview::with_cache(cache.clone());
@@ -177,6 +178,7 @@ impl Workspace {
             library::Dashboard::new(library_dir, sizes_path, pane_sizes, cache.clone())?;
         dashboard.request_projects();
         Ok(Self {
+            notes,
             notebook,
             inbox,
             dashboard,
@@ -599,20 +601,18 @@ impl Workspace {
     }
 
     fn attach_notes(&mut self) {
-        if let Some(document) = self.reader.as_ref().and_then(reader::Reader::document) {
-            self.notes.attach(document.path());
+        if let Some(reader) = &self.reader
+            && reader.document().is_some()
+        {
+            self.notes.attach(&reader.paper);
         }
     }
 
     fn ensure_noted_paper(&mut self) {
-        if !self.notes.take_nonempty_write() {
-            return;
-        }
-
-        if let Some(reader) = &self.reader
-            && self.dashboard.needs_note_membership(&reader.paper.id)
+        if let Some(paper) = self.notes.take_nonempty_write()
+            && self.dashboard.needs_note_membership(&paper.id)
         {
-            self.ensure_paper_membership(reader.paper.clone(), true);
+            self.ensure_paper_membership(paper, true);
         }
     }
 
