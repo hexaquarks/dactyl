@@ -27,6 +27,10 @@ impl Workspace {
         self.assistant.saving_model()
     }
 
+    pub fn vim_insert_cursor(&self) -> bool {
+        self.notes.visible && self.notes.vim_inserting() && self.paper_side_has_focus()
+    }
+
     pub fn accepts_paste(&self) -> bool {
         if self.notebook_screen() || self.notebook.capture.is_some() {
             return true;
@@ -197,6 +201,9 @@ impl Workspace {
         }
 
         if (key.code, key.modifiers) == (KeyCode::Char('d'), KeyModifiers::CONTROL)
+            && !(self.notes.visible
+                && self.paper_side_has_focus()
+                && self.editor_input_mode() == super::EditorInputMode::Vim)
             && (!self.notebook_screen()
                 || (!self.notebook.is_editing() && !self.notebook.sources_open()))
         {
@@ -835,7 +842,9 @@ impl Workspace {
                 self.handle_content_key(code);
             }
             Focus::Content => return false,
-            Focus::Assistant if self.notes.visible => return self.notes.scroll(mouse),
+            Focus::Assistant if self.notes.visible => {
+                return self.notes.scroll(mouse, self.editor_input_mode());
+            }
             Focus::Assistant => {
                 if self.active_document().is_some() {
                     self.assistant.scroll_chat(down);

@@ -180,9 +180,10 @@ const BINDINGS: &[(&str, &str, &str)] = &[
         "Keep a copy after a save error",
     ),
     ("Notes", EDITOR_ACTIONS_HINT, "Actions for the reading pane"),
-    ("Notes", "Ctrl+u / Ctrl+r", "Undo / redo"),
+    ("Notes (Standard)", "Ctrl+u / Ctrl+r", "Undo / redo"),
     ("Notes (Vim)", "h/j/k/l or arrows", "Move the notes caret"),
-    ("Notes (Vim)", "w/b", "Move by word"),
+    ("Notes (Vim)", "w/b/e", "Move by word"),
+    ("Notes (Vim)", "u / Ctrl+r", "Undo / redo"),
     (
         "Notes (Vim)",
         "i / Esc",

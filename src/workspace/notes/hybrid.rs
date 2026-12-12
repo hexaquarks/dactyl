@@ -1,10 +1,40 @@
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ratatui::{Frame, buffer::Buffer, layout::Rect, text::Line, widgets::Widget};
+use std::collections::HashMap;
+
+use ratatui::{Frame, buffer::Buffer, layout::Rect, style::Style, text::Line, widgets::Widget};
 use ratatui_textarea::{CursorMove, DataCursor, TextArea};
 
-use crate::markdown::Markdown;
+use crate::{markdown::Markdown, theme};
 
-use super::{draw_editor, editor_widget};
+use super::{draw_editor, editor_widget, gutter, vim::Selection};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Cursor {
+    Hidden,
+    Block,
+    Insert,
+}
+
+impl Cursor {
+    fn draw(self, frame: &mut Frame, area: Rect, raw: &mut TextArea<'_>) {
+        if self != Self::Insert {
+            draw_editor(frame, area, raw, self == Self::Block);
+            return;
+        }
+
+        // Keep the insertion point visible even when the terminal hides its caret.
+        raw.set_cursor_style(Style::new().fg(theme::GREEN).bold().underlined());
+        frame.render_widget(&*raw, area);
+
+        // Rendering updates the viewport when only the tail of a long line fits.
+        let caret = raw.screen_cursor();
+        let (top, left) = raw.scroll_offset();
+        let x = caret.col.saturating_sub(usize::from(left));
+        let y = caret.row.saturating_sub(usize::from(top));
+        if x < usize::from(area.width) && y < usize::from(area.height) {
+            frame.set_cursor_position((area.x + x as u16, area.y + y as u16));
+        }
+    }
+}
 
 #[derive(Default)]
 pub(super) struct Hybrid {
@@ -16,33 +46,18 @@ pub(super) struct Hybrid {
     top_wrap: usize,
 }
 
-pub(super) fn navigate(widget: &mut TextArea<'_>, key: KeyEvent) {
-    if key.modifiers != KeyModifiers::NONE {
-        return;
-    }
-
-    let movement = match key.code {
-        KeyCode::Char('h') | KeyCode::Left => CursorMove::Back,
-        KeyCode::Char('j') | KeyCode::Down => CursorMove::Down,
-        KeyCode::Char('k') | KeyCode::Up => CursorMove::Up,
-        KeyCode::Char('l') | KeyCode::Right => CursorMove::Forward,
-        KeyCode::Char('w') => CursorMove::WordForward,
-        KeyCode::Char('b') => CursorMove::WordBack,
-        KeyCode::Home => CursorMove::Head,
-        KeyCode::End => CursorMove::End,
-        _ => return,
-    };
-    widget.move_cursor(movement);
-}
-
 impl Hybrid {
     pub(super) fn draw(
         &mut self,
         frame: &mut Frame,
         area: Rect,
         widget: &TextArea<'_>,
-        focused: bool,
+        cursor: Cursor,
+        vim: bool,
+        selection: Option<&Selection>,
     ) {
+        let gutter = gutter::Gutter::new(area, widget.lines().len(), vim);
+        let area = gutter.text;
         self.height = area.height;
         self.update_markdown(widget, area.width);
 
@@ -53,40 +68,56 @@ impl Hybrid {
         widget.render(scratch_area, &mut scratch);
 
         let DataCursor(source_line, column) = widget.cursor();
-        let mut raw = editor_widget(&widget.lines()[source_line]);
+        let source = &widget.lines()[source_line];
+
+        // An insertion point just past the right edge needs a cell on the next
+        // wrap. Pad only the displayed line, leaving the draft untouched.
+        let mut raw = if cursor == Cursor::Insert && column == source.chars().count() {
+            editor_widget(&format!("{source} "))
+        } else {
+            editor_widget(source)
+        };
+
         (&raw).render(scratch_area, &mut scratch);
         raw.move_cursor(CursorMove::End);
         let raw_height = raw.screen_cursor().row + 1;
         copy_line_selection(widget, &mut raw, source_line, column);
 
         let active = source_line - self.first_line;
-        let starts = self.row_starts(active, raw_height);
+        let mut selected = self.selected_source(widget, active, selection, &mut scratch);
+        let starts = self.row_starts(active, raw_height, &selected);
         let height = usize::from(area.height);
         let offset = self.keep_cursor_visible(&starts, active, raw.screen_cursor().row, height);
         let mut y = area.y;
 
         for (index, rows) in self.rendered.iter().enumerate().skip(self.top_line) {
             let skipped = offset.saturating_sub(starts[index]);
+            let remaining = starts[index + 1] - starts[index] - skipped;
+            let visible = remaining.min(usize::from(area.bottom() - y)) as u16;
+            let line_area = Rect::new(area.x, y, area.width, visible);
+            let source = self.first_line + index;
+            gutter.draw(frame, line_area, source, skipped, index == active);
+
             if index == active {
-                let visible = (raw_height - skipped).min(usize::from(area.bottom() - y)) as u16;
-                draw_editor(
-                    frame,
-                    Rect::new(area.x, y, area.width, visible),
-                    &mut raw,
-                    focused,
-                );
-                y += visible;
+                cursor.draw(frame, line_area, &mut raw);
+                if vim {
+                    gutter::highlight(frame, line_area, &raw, true, selection, source);
+                }
+            } else if let Some(line) = selected.get_mut(&index) {
+                // A clipped first line should show its tail. Other selected lines
+                // start at the top, including a partially visible final line.
+                if skipped == 0 {
+                    line.move_cursor(CursorMove::Head);
+                }
+                draw_editor(frame, line_area, line, false);
+                gutter::highlight(frame, line_area, line, false, selection, source);
             } else {
-                for line in rows
-                    .iter()
-                    .skip(skipped)
-                    .take(usize::from(area.bottom() - y))
-                {
+                for (line, y) in rows.iter().skip(skipped).zip(y..line_area.bottom()) {
                     frame.render_widget(line, Rect::new(area.x, y, area.width, 1));
-                    y += 1;
                 }
             }
 
+            y = line_area.bottom();
             if y == area.bottom() {
                 break;
             }
@@ -133,7 +164,42 @@ impl Hybrid {
         self.width = width;
     }
 
-    fn row_starts(&self, active: usize, raw_height: usize) -> Vec<usize> {
+    // Reveal the Markdown source inside a Visual range. The cache already
+    // bounds this projection to a few pages even for a whole-document selection.
+    fn selected_source(
+        &self,
+        widget: &TextArea<'_>,
+        active: usize,
+        selection: Option<&Selection>,
+        scratch: &mut Buffer,
+    ) -> HashMap<usize, TextArea<'static>> {
+        let mut selected = HashMap::new();
+        let Some(selection) = selection else {
+            return selected;
+        };
+
+        for index in 0..self.rendered.len() {
+            let row = self.first_line + index;
+            let text = &widget.lines()[row];
+            if index == active || selection.row_columns(row, text).is_none() {
+                continue;
+            }
+
+            let mut line = editor_widget(text);
+            (&line).render(scratch.area, scratch);
+            line.move_cursor(CursorMove::End);
+            selected.insert(index, line);
+        }
+
+        selected
+    }
+
+    fn row_starts(
+        &self,
+        active: usize,
+        raw_height: usize,
+        selected: &HashMap<usize, TextArea<'_>>,
+    ) -> Vec<usize> {
         let mut starts = Vec::with_capacity(self.rendered.len() + 1);
         let mut next = 0;
 
@@ -141,6 +207,8 @@ impl Hybrid {
             starts.push(next);
             next += if index == active {
                 raw_height
+            } else if let Some(line) = selected.get(&index) {
+                line.screen_cursor().row + 1
             } else {
                 rows.len()
             };
@@ -197,4 +265,137 @@ fn copy_line_selection(
     }
 
     raw.move_cursor(CursorMove::Jump(0, column as u16));
+}
+
+#[cfg(test)]
+mod tests {
+    use ratatui::{Terminal, backend::TestBackend};
+
+    use super::*;
+
+    fn render(
+        hybrid: &mut Hybrid,
+        widget: &TextArea<'_>,
+        size: (u16, u16),
+        vim: bool,
+        selection: Option<&Selection>,
+    ) -> Buffer {
+        let mut terminal = Terminal::new(TestBackend::new(size.0, size.1)).unwrap();
+        terminal
+            .draw(|frame| hybrid.draw(frame, frame.area(), widget, Cursor::Block, vim, selection))
+            .unwrap();
+
+        terminal.backend().buffer().clone()
+    }
+
+    #[test]
+    fn insert_caret_stays_visible_at_a_wrap_boundary() {
+        let mut widget = editor_widget("abcdefgh");
+        widget.move_cursor(CursorMove::End);
+        let mut hybrid = Hybrid::default();
+        let mut terminal = Terminal::new(TestBackend::new(10, 2)).unwrap();
+        terminal
+            .draw(|frame| {
+                hybrid.draw(frame, frame.area(), &widget, Cursor::Insert, true, None);
+            })
+            .unwrap();
+
+        let backend = terminal.backend();
+        assert!(backend.cursor_visible());
+        assert_eq!(widget.lines(), &["abcdefgh"]);
+        let cell = &backend.buffer()[backend.cursor_position()];
+        assert_eq!(cell.symbol(), " ");
+        assert_eq!(cell.fg, theme::GREEN);
+    }
+
+    #[test]
+    fn source_numbers_skip_wraps_and_follow_resize_and_mode_changes() {
+        let widget = editor_widget("alpha beta gamma\n\ntail");
+        let mut hybrid = Hybrid::default();
+
+        let wrapped = render(&mut hybrid, &widget, (10, 6), true, None);
+        assert_eq!(wrapped[(0, 0)].symbol(), "1");
+        for y in 1..3 {
+            assert_eq!(wrapped[(0, y)].symbol(), " ");
+            assert_eq!(wrapped[(9, y)].bg, theme::ELEVATED);
+        }
+        assert_eq!(wrapped[(0, 3)].symbol(), "2");
+        assert_eq!(wrapped[(0, 4)].symbol(), "3");
+        assert_eq!(wrapped[(2, 0)].bg, theme::FOCUS);
+
+        let wide = render(&mut hybrid, &widget, (25, 4), true, None);
+        assert_eq!(wide[(0, 1)].symbol(), "2");
+        let standard = render(&mut hybrid, &widget, (25, 4), false, None);
+        assert_eq!(standard[(0, 0)].symbol(), "a");
+        assert_ne!(standard[(24, 0)].bg, theme::ELEVATED);
+
+        let tiny = render(&mut hybrid, &widget, (3, 1), true, None);
+        assert_eq!(tiny[(0, 0)].symbol(), "a");
+    }
+
+    #[test]
+    fn viewport_shows_absolute_numbers_and_omits_a_clipped_wrap_label() {
+        let text = format!("{}alpha beta gamma", "row\n".repeat(99));
+        let mut widget = editor_widget(&text);
+        let mut hybrid = Hybrid::default();
+        widget.move_cursor(CursorMove::Bottom);
+        widget.move_cursor(CursorMove::Head);
+
+        let bottom = render(&mut hybrid, &widget, (30, 3), true, None);
+        assert_eq!(bottom[(0, 2)].symbol(), "1");
+        assert_eq!(bottom[(1, 2)].symbol(), "0");
+        assert_eq!(bottom[(2, 2)].symbol(), "0");
+        assert_eq!(bottom[(1, 1)].symbol(), "9");
+
+        widget.move_cursor(CursorMove::End);
+        let clipped = render(&mut hybrid, &widget, (12, 2), true, None);
+        assert_eq!(clipped[(2, 0)].symbol(), " ");
+        assert_eq!(clipped[(2, 1)].symbol(), " ");
+        assert_eq!(clipped[(4, 1)].symbol(), "g");
+    }
+
+    #[test]
+    fn visual_block_uses_source_columns_across_wide_glyphs_and_wraps() {
+        let mut widget = editor_widget("abc界efghij\nabcdefghij");
+        widget.move_cursor(CursorMove::Jump(1, 6));
+        let selection = Selection::Block {
+            rows: 0..2,
+            columns: 3..7,
+        };
+        let selected = theme::selected_control(theme::TEXT).bg.unwrap();
+        let mut hybrid = Hybrid::default();
+        let buffer = render(&mut hybrid, &widget, (8, 5), true, Some(&selection));
+
+        let highlighted: String = buffer
+            .content()
+            .iter()
+            .filter(|cell| cell.bg == selected || cell.bg == theme::FOCUS)
+            .map(|cell| cell.symbol().trim())
+            .collect();
+        assert_eq!(highlighted, "界efgdefg");
+    }
+
+    #[test]
+    fn visual_selection_reveals_source_and_highlights_only_selected_cells() {
+        let mut widget = editor_widget("**bold**\nnext\n**last**");
+        widget.move_cursor(CursorMove::Jump(1, 1));
+        let mut hybrid = Hybrid::default();
+        let range = Selection::Characters(DataCursor(0, 2)..DataCursor(1, 2));
+        let selected = theme::selected_control(theme::TEXT).bg.unwrap();
+
+        let buffer = render(&mut hybrid, &widget, (20, 4), true, Some(&range));
+        assert_eq!(buffer[(2, 0)].symbol(), "*");
+        assert_ne!(buffer[(3, 0)].bg, selected);
+        assert_eq!(buffer[(4, 0)].bg, selected);
+        assert_eq!(buffer[(2, 1)].bg, selected);
+        assert_eq!(buffer[(3, 1)].bg, theme::FOCUS);
+        assert_eq!(buffer[(4, 1)].bg, theme::ELEVATED);
+        assert_eq!(buffer[(2, 2)].symbol(), "l");
+
+        let lines = Selection::Lines(0..2);
+        let buffer = render(&mut hybrid, &widget, (20, 4), true, Some(&lines));
+        assert_eq!(buffer[(19, 0)].bg, selected);
+        assert_eq!(buffer[(19, 1)].bg, selected);
+        assert_ne!(buffer[(19, 2)].bg, selected);
+    }
 }

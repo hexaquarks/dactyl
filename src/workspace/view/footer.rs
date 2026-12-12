@@ -599,11 +599,14 @@ fn route_controls(workspace: &Workspace, layout: &WorkspaceLayout, footer: &mut 
     }
 
     if let Some(reader) = &workspace.reader {
-        let editing_vim_notes = workspace.focus.get() == Focus::Assistant
+        let escape_label = if workspace.focus.get() == Focus::Assistant
             && workspace.notes.visible
-            && workspace.notes.inserting()
-            && workspace.editor_input_mode() == EditorInputMode::Vim;
-        let escape_label = if editing_vim_notes { "Normal" } else { "Back" };
+            && workspace.editor_input_mode() == EditorInputMode::Vim
+        {
+            workspace.notes.vim_escape_label().unwrap_or("Back")
+        } else {
+            "Back"
+        };
         footer.shortcut(StatusCommand::Key(KeyCode::Esc), "Esc", escape_label);
         if layout.paper.is_empty() {
             footer.link(StatusCommand::FocusPdf, "PDF");

@@ -12,7 +12,7 @@ use dactyl::library::{Library, ReadingPosition};
 use dactyl::paper::{Paper, PaperId};
 use dactyl::projects::{ProjectCommand, ProjectId};
 use dactyl::workspace::{Workspace, research::ResearchStore};
-use ratatui::{Terminal, backend::TestBackend, layout::Rect};
+use ratatui::{Terminal, backend::TestBackend, layout::Rect, style::Modifier};
 use tempfile::TempDir;
 use time::OffsetDateTime;
 use tokio::sync::oneshot;
@@ -880,6 +880,114 @@ fn hybrid_notes_refresh_after_scrolling_pasting_and_undoing_outside_the_first_wi
 
     press_control(&mut workspace, 's');
     assert_eq!(fs::read_to_string(path).unwrap(), source);
+}
+
+#[test]
+fn vim_insert_cursor_tracks_wrapped_text_and_hides_outside_insert() {
+    let profile = Profile::new();
+    let source = format!("{}λ\n", "survey ".repeat(25));
+    fs::write(profile.notes_path(1), source).unwrap();
+
+    let mut workspace = profile.workspace();
+    open(&mut workspace, profile.paper(1));
+    toggle_notes(&mut workspace);
+    change_notes_mode(&mut workspace, KeyCode::Right);
+
+    let mut terminal = Terminal::new(TestBackend::new(60, 16)).unwrap();
+    let mut render = |workspace: &Workspace| {
+        terminal.draw(|frame| workspace.draw(frame)).unwrap();
+        let backend = terminal.backend();
+        assert_eq!(backend.cursor_visible(), workspace.vim_insert_cursor());
+        backend.clone()
+    };
+
+    type_text(&mut workspace, "$");
+    let normal = render(&workspace);
+    assert!(!normal.cursor_visible());
+    let block = normal
+        .buffer()
+        .content()
+        .iter()
+        .find(|cell| cell.symbol() == "λ")
+        .unwrap();
+    assert_eq!(block.bg, dactyl::theme::FOCUS);
+
+    type_text(&mut workspace, "i");
+    let insert = render(&workspace);
+    assert!(insert.cursor_visible());
+    let caret = &insert.buffer()[insert.cursor_position()];
+    assert_eq!(caret.symbol(), "λ");
+    assert_eq!(caret.fg, dactyl::theme::GREEN);
+    assert!(caret.modifier.contains(Modifier::UNDERLINED));
+
+    prefix(&mut workspace, 's');
+    assert!(!render(&workspace).cursor_visible());
+    press(&mut workspace, KeyCode::Esc);
+    assert!(render(&workspace).cursor_visible());
+
+    press(&mut workspace, KeyCode::Esc);
+    type_text(&mut workspace, "v");
+    assert!(!render(&workspace).cursor_visible());
+
+    press(&mut workspace, KeyCode::Esc);
+    type_text(&mut workspace, "ji");
+    let blank = render(&workspace);
+    assert!(blank.cursor_visible());
+    assert_eq!(blank.buffer()[blank.cursor_position()].symbol(), " ");
+
+    change_notes_mode(&mut workspace, KeyCode::Left);
+    assert!(!render(&workspace).cursor_visible());
+}
+
+#[test]
+fn vim_routes_search_changes_and_undo_through_the_paper_draft() {
+    let profile = Profile::new();
+    let path = profile.notes_path(1);
+    let original = "survey one\nsurvey two\nend";
+    fs::write(&path, original).unwrap();
+
+    let mut workspace = profile.workspace();
+    open(&mut workspace, profile.paper(1));
+    toggle_notes(&mut workspace);
+    change_notes_mode(&mut workspace, KeyCode::Right);
+
+    type_text(&mut workspace, "/");
+    assert!(workspace.handle_paste("two".into()));
+    assert!(screen(&workspace).contains("/two"));
+    press(&mut workspace, KeyCode::Enter);
+    type_text(&mut workspace, "ciwβ");
+    press(&mut workspace, KeyCode::Esc);
+    type_text(&mut workspace, "k.");
+    press_control(&mut workspace, 's');
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        "survey β\nsurvey β\nend"
+    );
+
+    type_text(&mut workspace, "2u");
+    press_control(&mut workspace, 's');
+    assert_eq!(fs::read_to_string(&path).unwrap(), original);
+
+    press_control(&mut workspace, 'r');
+    press_control(&mut workspace, 'd');
+    assert!(screen(&workspace).contains("VIM NORMAL"));
+    press_control(&mut workspace, 's');
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        "survey one\nsurvey β\nend"
+    );
+
+    type_text(&mut workspace, "ggd");
+    press(&mut workspace, KeyCode::Esc);
+    type_text(&mut workspace, "Vj");
+    assert!(screen(&workspace).contains("VIM V-LINE"));
+    change_notes_mode(&mut workspace, KeyCode::Left);
+    type_text(&mut workspace, "dd");
+    press_control(&mut workspace, 's');
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        "survey one\nddsurvey β\nend"
+    );
 }
 
 #[test]
