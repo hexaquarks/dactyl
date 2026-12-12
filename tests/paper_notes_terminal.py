@@ -143,9 +143,19 @@ class Screen:
 
     def open_notes(self):
         self.keys("C-x", "m")
-        visible = self.expect("AI Chat  |  Notes")
-        header = next(row for row in visible.splitlines() if "AI Chat  |  Notes" in row)
-        assert "Ctrl-x m" not in header, visible
+
+        # Both tabs are always visible. Wait for Notes to own input before pasting.
+        deadline = time.monotonic() + TIMEOUT
+        while time.monotonic() < deadline:
+            for row in self.capture(styles=True).splitlines():
+                header = SGR.sub("", row)
+                if "AI Chat  |  Notes" in header and is_bold(row, "Notes"):
+                    assert "Ctrl-x m" not in header, header
+                    return
+
+            time.sleep(POLL_INTERVAL)
+
+        raise AssertionError(f"Notes did not become active. Terminal:\n{self.capture()}")
 
     def enable_vim(self):
         self.keys("C-x", "s")
@@ -180,10 +190,11 @@ class Screen:
             self.expect("Dactyl exited 0", "Terminal restored")
 
 
-def assert_bold(capture, phrase):
+def is_bold(capture, phrase):
     bold = False
     before, remainder = capture.split(phrase, 1)
     assert remainder, capture
+
     for match in SGR.finditer(before):
         for code in match[1].split(";"):
             if code in ("", "0", "22"):
@@ -191,7 +202,42 @@ def assert_bold(capture, phrase):
             elif code == "1":
                 bold = True
 
-    assert bold, f"Expected bold text for {phrase!r}: {capture!r}"
+    return bold
+
+
+def assert_bold(capture, phrase):
+    assert is_bold(capture, phrase), f"Expected bold text for {phrase!r}: {capture!r}"
+
+
+def test_transferred_note_reopens_without_the_cached_sidecar(runner, directory):
+    screen = Screen(runner, directory)
+    sidecar = screen.profile / "pdf" / screen.note.name
+    original = "# Evidence\n\nCompare slopes [PDF p. 2]."
+    addition = "\nRepeat with control."
+    sidecar.write_text(original)
+
+    with screen:
+        screen.open_paper()
+        assert not screen.note.exists()
+        screen.open_notes()
+        screen.expect("# Evidence", "Compare slopes")
+        screen.expect_note(original)
+
+        screen.keys("M->", "End")
+        screen.paste(addition)
+        screen.expect_note(original + addition)
+        assert sidecar.read_text() == original
+        screen.exit_dactyl()
+
+    # Remove just the fixture sidecar so the reader can still open its offline PDF.
+    sidecar.unlink()
+    with screen:
+        screen.open_paper()
+        screen.resize(58, 18)
+        screen.open_notes()
+        screen.expect("Compare slopes", "Repeat with control.")
+        screen.expect_note(original + addition)
+        screen.exit_dactyl()
 
 
 def test_vim_notes_and_offline_reopen(runner, directory):
@@ -353,6 +399,7 @@ if __name__ == "__main__":
         directory = Path(temporary)
         runner = build_fixture_runner(directory)
         scenarios = [
+            test_transferred_note_reopens_without_the_cached_sidecar,
             test_vim_notes_and_offline_reopen,
             test_compact_scroll_resize_and_paper_keys,
             test_mode_header_clicks_keep_drafts_in_short_layout,
