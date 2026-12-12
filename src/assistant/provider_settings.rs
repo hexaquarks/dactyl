@@ -127,7 +127,7 @@ fn lock_current_profile(
     Ok(lock)
 }
 
-fn check_profile(path: Option<&Path>, expected: &Profile) -> Result<(), AssistantError> {
+pub(super) fn check_profile(path: Option<&Path>, expected: &Profile) -> Result<(), AssistantError> {
     if let Some(path) = path
         && Profile::load(path).as_ref() != Ok(expected)
     {

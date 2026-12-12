@@ -118,7 +118,12 @@ def main():
     respond(read_request("config/read"), config={"mcp_servers": {"fixture-mcp": {"enabled": True}}})
     thread = read_request("thread/start")
     (DIRECTORY / "thread").write_text(json.dumps(thread["params"]))
-    respond(thread, thread={"id": THREAD_ID})
+    properties = {"ephemeral": True, "path": None}
+    override = DIRECTORY / "thread-properties"
+    if override.exists():
+        properties = json.loads(override.read_text())
+
+    respond(thread, thread={"id": THREAD_ID, **properties})
     inventory = read_request("mcpServerStatus/list")
     assert inventory["params"]["threadId"] == THREAD_ID
     status = "connected" if (DIRECTORY / "mcp-enabled").exists() else "disabled"

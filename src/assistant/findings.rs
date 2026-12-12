@@ -11,7 +11,7 @@ use crate::{
 use super::{
     Assistant, AssistantError,
     panel::{findings_rows, thinking_frame},
-    prompt::build_findings_prompt,
+    prompt::{FindingsPrompt, build_findings_prompt},
     session::AnswerJob,
 };
 
@@ -24,13 +24,14 @@ enum Source {
 pub(crate) struct Findings {
     pub(crate) paper_id: PaperId,
     source: Option<Source>,
+    quote: Option<String>,
     state: State,
 }
 
 enum State {
     Pending {
         reply: AnswerJob,
-        source: Receiver<Source>,
+        source: Receiver<(Source, Option<String>)>,
     },
     Complete {
         answer: String,
@@ -58,6 +59,7 @@ impl Findings {
         Self {
             paper_id,
             source: None,
+            quote: None,
             state,
         }
     }
@@ -69,8 +71,8 @@ impl Findings {
         cache: Option<PdfCache>,
     ) -> State {
         let (send_source, source) = oneshot::channel();
-        let request = assistant.start_answer(async move {
-            let prompt = prepare_prompt(paper, document, cache).await?;
+        let request = assistant.start_findings(async move {
+            let FindingsPrompt { prompt, quote } = prepare_prompt(paper, document, cache).await?;
 
             let source = if prompt.supplied_pages.is_empty() {
                 Source::Abstract
@@ -78,7 +80,7 @@ impl Findings {
                 Source::Pdf
             };
             send_source
-                .send(source)
+                .send((source, quote))
                 .map_err(|_| AssistantError::Unavailable)?;
 
             Ok(prompt)
@@ -96,7 +98,8 @@ impl Findings {
         };
 
         let result = reply.poll_result();
-        let source_changed = if let Ok(source) = source.try_recv() {
+        let source_changed = if let Ok((source, quote)) = source.try_recv() {
+            self.quote = quote;
             self.source = Some(source);
             true
         } else {
@@ -130,10 +133,9 @@ impl Findings {
         matches!(self.state, State::Pending { .. })
     }
 
-    pub(crate) fn source_label(&self, compact: bool) -> Option<&'static str> {
+    pub(crate) fn source_label(&self) -> Option<&'static str> {
         match self.source? {
-            Source::Pdf if compact => Some("PDF excerpts"),
-            Source::Pdf => Some("Full paper (PDF excerpts)"),
+            Source::Pdf => None,
             Source::Abstract => Some("Abstract only"),
         }
     }
@@ -153,9 +155,15 @@ impl Findings {
 
     pub(crate) fn rows(&self, width: usize) -> Vec<Line<'static>> {
         match &self.state {
-            State::Pending { reply, .. } if reply.thinking_step().is_none() => {
+            State::Pending { reply, .. }
+                if self.quote.is_none() && reply.thinking_step().is_none() =>
+            {
                 findings_rows(reply.preview().unwrap_or_default(), None, width)
             }
+            State::Pending { .. } | State::Failed(_) => self
+                .quote
+                .as_ref()
+                .map_or_else(Vec::new, |quote| quote_rows(quote, width)),
             State::Complete {
                 answer,
                 cited_pages,
@@ -165,11 +173,18 @@ impl Findings {
     }
 }
 
+fn quote_rows(quote: &str, width: usize) -> Vec<Line<'static>> {
+    textwrap::wrap(&format!("“{quote}”"), width)
+        .into_iter()
+        .map(|row| Line::styled(row.into_owned(), crate::theme::text()))
+        .collect()
+}
+
 async fn prepare_prompt(
     paper: Paper,
     document: Option<PdfDocument>,
     cache: Option<PdfCache>,
-) -> Result<super::AssistantPrompt, AssistantError> {
+) -> Result<FindingsPrompt, AssistantError> {
     if document.is_none() && cache.is_none() {
         return build_findings_prompt(&paper, &[]).ok_or(AssistantError::NoPaperEvidence);
     }
@@ -180,7 +195,7 @@ async fn prepare_prompt(
     thread::Builder::new()
         .name("findings-evidence".to_owned())
         .spawn(move || {
-            let document = document.or_else(|| cache?.open_cached(&paper.id, false).ok()?);
+            let document = document.or_else(|| available_document(cache?, &paper));
             let pages = document.as_ref().map_or(&[][..], PdfDocument::pages);
             let _ = send_prompt.send(build_findings_prompt(&paper, pages));
         })
@@ -190,6 +205,16 @@ async fn prepare_prompt(
         .await
         .map_err(|_| AssistantError::Unavailable)?
         .ok_or(AssistantError::NoPaperEvidence)
+}
+
+fn available_document(cache: PdfCache, paper: &Paper) -> Option<PdfDocument> {
+    // A thumbnail download can hold the transfer lock for several seconds.
+    // Use the abstract immediately when the PDF has not arrived yet.
+    if !paper.summary.trim().is_empty() && cache.local_preview_pdf(&paper.id).ok()?.is_none() {
+        return None;
+    }
+
+    cache.open_cached(&paper.id, false).ok()?
 }
 
 fn error_feedback(error: AssistantError) -> String {

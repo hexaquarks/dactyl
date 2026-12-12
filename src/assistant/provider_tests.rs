@@ -7,7 +7,7 @@ use tokio::runtime::{Builder, Runtime};
 
 use super::AnswerProgress;
 use super::answer_progress::preview_markdown;
-use super::prompt::AssistantPrompt;
+use super::prompt::{AssistantPrompt, PromptKind};
 use super::provider::{Answer, AssistantError, AssistantTransport, Codex, Passage, render_answer};
 
 const WAIT_FOR_FIXTURE: Duration = Duration::from_secs(3);
@@ -18,11 +18,13 @@ fn codex_receives_structured_paper_evidence_and_runs_with_read_only_flags() {
     let result = runtime()
         .block_on(fixture.codex().answer(&prompt()))
         .unwrap();
-    let (answer, pages) = render_answer(result, &[3]).unwrap();
+    let (answer, pages) = render_answer(result, &[3], PromptKind::Chat).unwrap();
 
     assert_eq!(answer, "The fixture reports ten photons.\n[PDF p. 3]");
     assert_eq!(pages, [3]);
     assert_cli_restrictions(&fixture);
+    assert!(fixture.read("arguments").contains("sqlite_home="));
+    assert_eq!(fixture.turn()["effort"], "medium");
 
     let evidence = fixture.read("prompt");
     assert!(
@@ -32,6 +34,45 @@ fn codex_receives_structured_paper_evidence_and_runs_with_read_only_flags() {
     );
     assert!(evidence.contains("Synthetic excerpt for page 3"));
     assert!(!fixture.path.join("cached-paper.pdf").exists());
+}
+
+#[test]
+fn quick_findings_reuse_the_codex_index_with_temporary_logs_and_an_ephemeral_thread() {
+    let fixture = CliFixture::app_server();
+    let mut request = prompt();
+    request.kind = PromptKind::Findings;
+
+    runtime()
+        .block_on(fixture.codex().answer(&request))
+        .unwrap();
+
+    assert_cli_restrictions(&fixture);
+    assert!(!fixture.read("arguments").contains("sqlite_home="));
+    assert_eq!(fixture.turn()["effort"], "low");
+}
+
+#[test]
+fn findings_withhold_evidence_unless_codex_confirms_an_ephemeral_thread() {
+    let mut request = prompt();
+    request.kind = PromptKind::Findings;
+
+    for properties in [
+        r#"{"ephemeral":false,"path":null}"#,
+        r#"{"ephemeral":true,"path":"saved.jsonl"}"#,
+        r#"{"ephemeral":true}"#,
+        r#"{"path":null}"#,
+    ] {
+        let fixture = CliFixture::app_server();
+        fs::write(fixture.path.join("thread-properties"), properties).unwrap();
+
+        let error = runtime()
+            .block_on(fixture.codex().answer(&request))
+            .unwrap_err();
+
+        assert_eq!(error, AssistantError::CodexFailed);
+        assert!(fixture.path.join("thread").exists());
+        assert!(!fixture.path.join("prompt").exists());
+    }
 }
 
 #[test]
@@ -55,7 +96,10 @@ fn codex_app_server_publishes_a_delta_before_the_turn_completes() {
 
     fs::write(fixture.path.join("release"), "").unwrap();
     let answer = runtime.block_on(task).unwrap().unwrap();
-    assert_eq!(render_answer(answer, &[3]).unwrap().1, [3]);
+    assert_eq!(
+        render_answer(answer, &[3], PromptKind::Chat).unwrap().1,
+        [3]
+    );
 }
 
 #[test]
@@ -220,6 +264,26 @@ fn a_malformed_cli_reply_is_recoverable() {
 }
 
 #[test]
+fn findings_validate_and_keep_pages_without_displaying_them() {
+    let text = "The two stars were closer together than expected.";
+    let finding = |pages| Answer {
+        passages: vec![Passage {
+            text: text.to_owned(),
+            pages,
+        }],
+        evidence_limit: String::new(),
+    };
+
+    let render = |pages| render_answer(finding(pages), &[1, 3], PromptKind::Findings);
+    let (paragraph, sources) = render(vec![3, 1]).unwrap();
+
+    assert_eq!(paragraph, text);
+    assert_eq!(sources, [1, 3]);
+    assert_eq!(render(vec![]), Err(AssistantError::InvalidReply));
+    assert_eq!(render(vec![1, 2]), Err(AssistantError::InvalidReply));
+}
+
+#[test]
 fn renderer_rejects_page_numbers_outside_the_supplied_evidence() {
     let answer = Answer {
         passages: vec![Passage {
@@ -230,7 +294,7 @@ fn renderer_rejects_page_numbers_outside_the_supplied_evidence() {
     };
 
     assert_eq!(
-        render_answer(answer, &[1, 3]),
+        render_answer(answer, &[1, 3], PromptKind::Chat),
         Err(AssistantError::InvalidReply)
     );
 }
@@ -247,7 +311,7 @@ fn renderer_rejects_inline_pdf_citations_in_passages() {
         };
 
         assert_eq!(
-            render_answer(answer, &[1, 3]),
+            render_answer(answer, &[1, 3], PromptKind::Chat),
             Err(AssistantError::InvalidReply),
             "inline citation with {space:?}"
         );
@@ -263,7 +327,7 @@ fn renderer_rejects_inline_pdf_citations_in_evidence_limits() {
         };
 
         assert_eq!(
-            render_answer(answer, &[1, 3]),
+            render_answer(answer, &[1, 3], PromptKind::Chat),
             Err(AssistantError::InvalidReply),
             "inline citation with {space:?}"
         );
@@ -277,7 +341,7 @@ fn renderer_accepts_an_evidence_limited_answer_without_citations() {
         evidence_limit: "The supplied pages do not include the calibration table.".to_owned(),
     };
 
-    let (text, pages) = render_answer(answer, &[3]).unwrap();
+    let (text, pages) = render_answer(answer, &[3], PromptKind::Chat).unwrap();
 
     assert_eq!(
         text,
@@ -296,13 +360,14 @@ fn rendered_replies_strip_non_printing_terminal_controls() {
         evidence_limit: String::new(),
     };
 
-    let (text, _) = render_answer(answer, &[1]).unwrap();
+    let (text, _) = render_answer(answer, &[1], PromptKind::Chat).unwrap();
 
     assert_eq!(text, "The threshold was ten photons.\n[PDF p. 1]");
 }
 
 fn prompt() -> AssistantPrompt {
     AssistantPrompt {
+        kind: PromptKind::Chat,
         instructions: "Answer with physical PDF citations.".to_owned(),
         input: "Synthetic excerpt for page 3".to_owned(),
         supplied_pages: vec![3],
@@ -312,6 +377,7 @@ fn prompt() -> AssistantPrompt {
 fn assert_cli_restrictions(fixture: &CliFixture) {
     let args = fixture.read("arguments");
     let expected = [
+        "log_dir=",
         "approval_policy=\"never\"",
         "sandbox_mode=\"read-only\"",
         "openai_base_url=\"https://chatgpt.com/backend-api/codex\"",
@@ -341,8 +407,11 @@ fn assert_cli_restrictions(fixture: &CliFixture) {
         thread["config"]["mcp_servers"]["fixture-mcp"]["enabled"],
         false
     );
-    let turn: serde_json::Value = serde_json::from_str(&fixture.read("turn")).unwrap();
-    assert_eq!(turn["outputSchema"], super::provider::answer_schema());
+
+    assert_eq!(
+        fixture.turn()["outputSchema"],
+        super::provider::answer_schema()
+    );
 
     let cwd = PathBuf::from(fixture.read("cwd").trim());
     assert_ne!(cwd, std::env::current_dir().unwrap());
@@ -403,6 +472,10 @@ exec python3 "$fixture/codex_app_server.py"
 
     fn executable(&self) -> PathBuf {
         self.path.join("codex")
+    }
+
+    fn turn(&self) -> serde_json::Value {
+        serde_json::from_str(&self.read("turn")).unwrap()
     }
 
     fn read(&self, name: &str) -> String {

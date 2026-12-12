@@ -73,6 +73,90 @@ fn findings_are_explicit_and_preserve_the_selected_paper() {
 }
 
 #[test]
+fn findings_quote_the_abstract_while_waiting_and_clear_it_on_selection_change() {
+    let (sender, requests) = std::sync::mpsc::channel();
+    let mut workspace = Workspace::default().with_assistant_transport(FindingsFixture(sender));
+    let request = browse_galaxies(&mut workspace);
+    let mut papers = parse_feed(PAPERS).unwrap();
+    let result = "We find no evidence for a second population.";
+    papers[0].summary = format!("We studied nearby galaxies. {result}");
+    workspace.finish_discovery(Completion {
+        generation: request.generation,
+        result: Ok(FeedResults::Papers(papers)),
+    });
+
+    press(&mut workspace, KeyCode::Char('i'));
+    let request = requests.recv_timeout(PDF_FIXTURE_TIMEOUT).unwrap();
+    let screen = wait_for_discovery_text(&mut workspace, &format!("“{result}”"));
+    assert!(screen.contains("Abstract only"), "{screen}");
+    assert!(!screen.contains("[PDF p."), "{screen}");
+    assert!(workspace.assistant_reply_pending());
+
+    press(&mut workspace, KeyCode::Down);
+    let _ = request.finish(Ok(finding_answer("Stale finding.", vec![])));
+    workspace.poll();
+    let screen = render(&workspace, 120, 32);
+    assert!(!screen.contains(result), "{screen}");
+    assert!(!screen.contains("Stale finding."), "{screen}");
+}
+
+#[test]
+fn findings_reuse_only_completed_answers_for_the_same_evidence() {
+    let profile = tempfile::tempdir().unwrap();
+    let cache = profile.path().join("pdf");
+    std::fs::create_dir(&cache).unwrap();
+    let workspace = Workspace::with_profile(profile.path().join("library"), cache.clone()).unwrap();
+    let (mut workspace, requests) = findings_workspace(workspace);
+
+    press(&mut workspace, KeyCode::Char('i'));
+    let request = requests.recv_timeout(PDF_FIXTURE_TIMEOUT).unwrap();
+    let finding = "A finding from the abstract.";
+    request.finish(Ok(finding_answer(finding, vec![]))).unwrap();
+    wait_for_discovery_text(&mut workspace, finding);
+
+    press(&mut workspace, KeyCode::Esc);
+    press(&mut workspace, KeyCode::Down);
+    press(&mut workspace, KeyCode::Up);
+    press(&mut workspace, KeyCode::Char('i'));
+    wait_for_discovery_text(&mut workspace, finding);
+    assert!(requests.try_recv().is_err());
+
+    press(&mut workspace, KeyCode::Esc);
+    std::fs::write(cache.join("2501.01234v3.pdf"), PDF).unwrap();
+    press(&mut workspace, KeyCode::Char('i'));
+    let request = requests.recv_timeout(PDF_FIXTURE_TIMEOUT).unwrap();
+    assert!(request.input["excerpts"].is_array());
+    request
+        .finish(Ok(finding_answer("Updated finding.", vec![3])))
+        .unwrap();
+
+    let screen = wait_for_discovery_text(&mut workspace, "Updated finding.");
+    assert!(!screen.contains("[PDF p."), "{screen}");
+    assert!(!screen.contains(finding), "{screen}");
+}
+
+#[test]
+fn stopped_findings_are_not_reused_when_the_provider_finishes_before_polling() {
+    let (mut workspace, requests) = findings_workspace(Workspace::default());
+    press(&mut workspace, KeyCode::Char('i'));
+    let request = requests.recv_timeout(PDF_FIXTURE_TIMEOUT).unwrap();
+    request
+        .finish(Ok(finding_answer("Discarded answer.", vec![])))
+        .unwrap();
+
+    press(&mut workspace, KeyCode::Esc);
+    press(&mut workspace, KeyCode::Esc);
+    press(&mut workspace, KeyCode::Char('i'));
+    let retry = requests.recv_timeout(PDF_FIXTURE_TIMEOUT).unwrap();
+    retry
+        .finish(Ok(finding_answer("Fresh answer.", vec![])))
+        .unwrap();
+
+    let screen = wait_for_discovery_text(&mut workspace, "Fresh answer.");
+    assert!(!screen.contains("Discarded answer."), "{screen}");
+}
+
+#[test]
 fn a_late_stop_click_cannot_restart_findings() {
     let (mut workspace, requests) = findings_workspace(Workspace::default());
     press(&mut workspace, KeyCode::Char('i'));
@@ -130,13 +214,14 @@ fn findings_click_uses_cached_physical_pages_without_touching_reader_chat() {
     request
         .finish(Ok(finding_answer(finding, vec![3])))
         .unwrap();
-    let screen = wait_for_discovery_text(&mut workspace, "[PDF p. 3]");
-    assert!(screen.contains("Full paper (PDF excerpts)"), "{screen}");
-    assert!(screen.contains(finding), "{screen}");
+
+    let screen = wait_for_discovery_text(&mut workspace, finding);
+    assert!(!screen.contains("PDF excerpts"), "{screen}");
+    assert!(!screen.contains("[PDF p."), "{screen}");
 
     terminal.draw(|frame| workspace.draw(frame)).unwrap();
     let buffer = terminal.backend().buffer();
-    let heading = find_label(buffer, "Full paper (PDF excerpts)");
+    let heading = find_label(buffer, "Findings");
     let body = find_label(buffer, "The third physical page");
     assert_eq!(body.y, heading.y + 2);
 

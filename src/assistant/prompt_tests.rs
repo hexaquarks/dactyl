@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use super::prompt::{Action, ExplanationLevel, PaperEvidence, build_prompt};
+use super::prompt::{Action, ExplanationLevel, PaperEvidence, build_findings_prompt, build_prompt};
 use crate::paper::PaperId;
 
 fn pages_for(
@@ -113,5 +113,47 @@ fn explanation_skills_supply_five_distinct_teaching_tasks() {
         assert!(instructions.contains("physical PDF"));
         assert_eq!(input["task"], "explain_current_page");
         assert!(instructions_seen.insert(instructions));
+    }
+}
+
+#[test]
+fn quick_findings_quote_wrapped_results_with_physical_pages() {
+    let papers =
+        crate::arxiv::parse_feed(include_str!("../../tests/fixtures/arxiv/papers.xml")).unwrap();
+    let pages = [
+        "Background.".to_owned(),
+        String::new(),
+        "Results showed star formation rates\nwere 18% higher in pairs.".to_owned(),
+        "Methods.".to_owned(),
+        "Appendix.".to_owned(),
+    ];
+    let prepared = build_findings_prompt(&papers[0], &pages).unwrap();
+    let quote = prepared.quote.unwrap();
+
+    assert_eq!(
+        quote,
+        "Results showed star formation rates were 18% higher in pairs."
+    );
+    assert_eq!(prepared.prompt.supplied_pages.len(), 3);
+    assert!(prepared.prompt.supplied_pages.contains(&3));
+
+    let instructions = prepared.prompt.instructions;
+    assert!(instructions.contains("everyday language"));
+    assert!(instructions.contains("what the researchers wanted"));
+    assert!(instructions.contains("main finding"));
+    assert!(instructions.contains("why that result matters"));
+}
+
+#[test]
+fn quick_findings_skip_incomplete_or_spoofed_quotes() {
+    let mut papers =
+        crate::arxiv::parse_feed(include_str!("../../tests/fixtures/arxiv/papers.xml")).unwrap();
+    let paper = &mut papers[0];
+    for summary in [
+        "We find a signal [PDF p. 7].",
+        "We find no association unless",
+    ] {
+        paper.summary = summary.to_owned();
+        assert!(build_findings_prompt(paper, &[]).unwrap().quote.is_none());
     }
 }

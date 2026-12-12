@@ -6,7 +6,7 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{ChildStdin, ChildStdout, Command};
 
 use super::{Answer, AssistantError, MAX_REPLY_BYTES, RunningCodex, answer_schema, parse_answer};
-use crate::assistant::{AnswerProgress, AssistantPrompt};
+use crate::assistant::{AnswerProgress, AssistantPrompt, prompt::PromptKind};
 
 const MAX_RPC_LINE_BYTES: u64 = 256 * 1024;
 const MAX_RPC_BYTES: usize = 8 * 1024 * 1024;
@@ -52,12 +52,10 @@ impl AppServer {
         self.initialize().await?;
         self.require_chatgpt_login().await?;
         let mcp_servers = self.disable_configured_mcp_servers().await?;
-        let thread = self
-            .start_thread(model, &prompt.instructions, mcp_servers)
-            .await?;
+        let thread = self.start_thread(model, prompt, mcp_servers).await?;
         self.require_disabled_mcp_servers(&thread).await?;
 
-        self.run_turn(&thread, &prompt.input, progress, admit).await
+        self.run_turn(&thread, prompt, progress, admit).await
     }
 
     async fn initialize(&mut self) -> Result<(), AssistantError> {
@@ -108,7 +106,7 @@ impl AppServer {
     async fn start_thread(
         &mut self,
         model: &str,
-        instructions: &str,
+        prompt: &AssistantPrompt,
         mcp_servers: Map<String, Value>,
     ) -> Result<String, AssistantError> {
         let response = self
@@ -117,7 +115,7 @@ impl AppServer {
                 json!({
                     "model": model,
                     "modelProvider": "openai",
-                    "baseInstructions": instructions,
+                    "baseInstructions": prompt.instructions,
                     "developerInstructions": "",
                     "ephemeral": true,
                     "sandbox": "read-only",
@@ -127,7 +125,13 @@ impl AppServer {
             )
             .await?;
 
-        Ok(required_text(&response["thread"]["id"])?.to_owned())
+        let thread = &response["thread"];
+        let ephemeral = thread["ephemeral"] == true && thread.get("path") == Some(&Value::Null);
+        if prompt.kind == PromptKind::Findings && !ephemeral {
+            return Err(AssistantError::CodexFailed);
+        }
+
+        Ok(required_text(&thread["id"])?.to_owned())
     }
 
     async fn require_disabled_mcp_servers(
@@ -171,14 +175,18 @@ impl AppServer {
     async fn run_turn(
         &mut self,
         thread_id: &str,
-        input: &str,
+        prompt: &AssistantPrompt,
         progress: Option<&AnswerProgress>,
         admit: impl FnOnce() -> Result<Option<File>, AssistantError> + Send,
     ) -> Result<Answer, AssistantError> {
+        let effort = match prompt.kind {
+            PromptKind::Chat => "medium",
+            PromptKind::Findings => "low",
+        };
         let params = json!({
             "threadId": thread_id,
-            "input": [{"type": "text", "text": input, "text_elements": []}],
-            "effort": "medium",
+            "input": [{"type": "text", "text": prompt.input, "text_elements": []}],
+            "effort": effort,
             "outputSchema": answer_schema(),
         });
 
