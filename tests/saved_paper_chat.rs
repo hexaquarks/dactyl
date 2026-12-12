@@ -233,7 +233,7 @@ fn a_failed_paper_save_never_checkpoints_its_chat() {
     wait_for_screen(&mut workspace, "measured signal");
 
     save(&mut workspace);
-    wait_for_screen(&mut workspace, "Save failed");
+    wait_for_screen(&mut workspace, "Bookmark failed");
     drop(workspace);
 
     assert!(!profile.transcript_path(&paper.id).exists());
