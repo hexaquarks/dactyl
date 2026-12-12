@@ -178,7 +178,17 @@ fn subject_search_and_date_jump_find_deduplicated_cross_listings() {
     });
 
     press(&mut workspace, KeyCode::Char('s'), KeyModifiers::NONE);
-    assert!(render(&workspace, width, height).contains("Filter subjects"));
+    press(&mut workspace, KeyCode::Char('j'), KeyModifiers::NONE);
+    let highlighted = render(&workspace, width, height);
+    assert!(highlighted.contains("Followed subjects"), "{highlighted}");
+    assert!(highlighted.contains("s  All subjects"), "{highlighted}");
+
+    press(&mut workspace, KeyCode::Esc, KeyModifiers::NONE);
+    let cancelled = render(&workspace, width, height);
+    assert!(!cancelled.contains("Followed subjects"), "{cancelled}");
+    assert!(cancelled.contains("Recent arrival"), "{cancelled}");
+
+    press(&mut workspace, KeyCode::Char('s'), KeyModifiers::NONE);
     for character in "machine learning".chars() {
         press(&mut workspace, KeyCode::Char(character), KeyModifiers::NONE);
     }
