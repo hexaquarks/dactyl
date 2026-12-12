@@ -8,8 +8,8 @@ use super::{draw_editor, editor_widget};
 
 #[derive(Default)]
 pub(super) struct Hybrid {
-    source: String,
     width: u16,
+    first_line: usize,
     rendered: Vec<Vec<Line<'static>>>,
     height: u16,
     top_line: usize,
@@ -52,13 +52,14 @@ impl Hybrid {
         let mut scratch = Buffer::empty(scratch_area);
         widget.render(scratch_area, &mut scratch);
 
-        let DataCursor(active, column) = widget.cursor();
-        let mut raw = editor_widget(&widget.lines()[active]);
+        let DataCursor(source_line, column) = widget.cursor();
+        let mut raw = editor_widget(&widget.lines()[source_line]);
         (&raw).render(scratch_area, &mut scratch);
         raw.move_cursor(CursorMove::End);
         let raw_height = raw.screen_cursor().row + 1;
-        copy_line_selection(widget, &mut raw, active, column);
+        copy_line_selection(widget, &mut raw, source_line, column);
 
+        let active = source_line - self.first_line;
         let starts = self.row_starts(active, raw_height);
         let height = usize::from(area.height);
         let offset = self.keep_cursor_visible(&starts, active, raw.screen_cursor().row, height);
@@ -92,20 +93,43 @@ impl Hybrid {
         }
     }
 
+    pub(super) fn page_rows(&self) -> usize {
+        usize::from(self.height.max(1))
+    }
+
     pub(super) fn page(&self, widget: &mut TextArea<'_>, down: bool) {
-        let height = i16::try_from(self.height).unwrap_or(i16::MAX).max(1);
+        let height = i16::try_from(self.page_rows()).unwrap_or(i16::MAX);
         let rows = if down { height } else { -height };
         widget.scroll((rows, 0));
     }
 
+    pub(super) fn invalidate(&mut self) {
+        self.rendered.clear();
+    }
+
     fn update_markdown(&mut self, widget: &TextArea<'_>, width: u16) {
-        let source = widget.lines().join("\n");
-        if self.width == width && self.source == source {
+        // Each source line occupies at least one display row. One page on either
+        // side covers every possible viewport containing the cursor.
+        let active = widget.cursor().0;
+        let count = widget.lines().len();
+        let page = self.page_rows();
+        let start = active.saturating_sub(page);
+        let end = (active + page + 1).min(count);
+
+        if self.width == width
+            && start >= self.first_line
+            && end <= self.first_line + self.rendered.len()
+        {
             return;
         }
 
-        self.rendered = Markdown::rows_by_source_line(&source, usize::from(width));
-        self.source = source;
+        // Keep another page on each side so scrolling normally reuses the cache.
+        let window = start.saturating_sub(page)..(end + page).min(count);
+        let source = widget.lines().join("\n");
+        let top_source_line = self.first_line + self.top_line;
+        self.first_line = window.start;
+        self.top_line = top_source_line.saturating_sub(self.first_line);
+        self.rendered = Markdown::rows_by_source_line(&source, usize::from(width), window);
         self.width = width;
     }
 

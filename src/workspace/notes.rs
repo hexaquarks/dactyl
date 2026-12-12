@@ -138,7 +138,7 @@ impl Notes {
         let markdown = clipboard_markdown(text);
         if !markdown.is_empty() && editor.widget.get_mut().insert_str(markdown) {
             editor.inserting = mode == EditorInputMode::Vim;
-            draft.save = SaveState::Pending(Instant::now() + AUTOSAVE_DELAY);
+            draft.mark_changed();
             return true;
         }
 
@@ -191,7 +191,7 @@ impl Notes {
         } else if let Ok(editor) = &mut draft.editor
             && editor.handle_key(key, mode)
         {
-            draft.save = SaveState::Pending(Instant::now() + AUTOSAVE_DELAY);
+            draft.mark_changed();
         }
 
         true
@@ -524,6 +524,14 @@ impl Editor {
 }
 
 impl Draft {
+    fn mark_changed(&mut self) {
+        if let Ok(editor) = &mut self.editor {
+            editor.hybrid.get_mut().invalidate();
+        }
+
+        self.save = SaveState::Pending(Instant::now() + AUTOSAVE_DELAY);
+    }
+
     fn flush(&mut self) -> io::Result<()> {
         if matches!(self.save, SaveState::Clean | SaveState::Recovered(_)) {
             return Ok(());

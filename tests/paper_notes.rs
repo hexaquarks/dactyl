@@ -839,6 +839,50 @@ fn hybrid_notes_edit_the_active_source_line_and_preserve_blank_lines() {
 }
 
 #[test]
+fn hybrid_notes_refresh_after_scrolling_pasting_and_undoing_outside_the_first_window() {
+    const EDIT_ROW: usize = 80;
+
+    let profile = Profile::new();
+    let path = profile.notes_path(1);
+    let source = (0..100)
+        .map(|index| format!("## Row {index:03}\n"))
+        .collect::<String>();
+    fs::write(&path, &source).unwrap();
+
+    let mut workspace = profile.workspace();
+    open(&mut workspace, profile.paper(1));
+    toggle_notes(&mut workspace);
+    assert!(screen(&workspace).contains("## Row 000"));
+
+    for _ in 0..EDIT_ROW {
+        press(&mut workspace, KeyCode::Down);
+    }
+
+    assert!(screen_at(&workspace, 100, 20).contains("## Row 080"));
+
+    assert!(workspace.handle_paste("**Edited**\n".into()));
+    let edited = screen_at(&workspace, 100, 20);
+    assert!(edited.contains("Edited"));
+    assert!(edited.contains("## Row 080"));
+
+    press_control(&mut workspace, 'u');
+    press(&mut workspace, KeyCode::Up);
+    let restored = screen_at(&workspace, 100, 20);
+    assert!(!restored.contains("Edited"));
+    assert!(restored.contains("## Row 079"));
+    assert!(restored.contains("Row 080"));
+
+    for _ in 0..EDIT_ROW - 1 {
+        press(&mut workspace, KeyCode::Up);
+    }
+
+    assert!(screen(&workspace).contains("## Row 000"));
+
+    press_control(&mut workspace, 's');
+    assert_eq!(fs::read_to_string(path).unwrap(), source);
+}
+
+#[test]
 fn standard_notes_type_directly_and_preserve_source_bytes_through_undo() {
     let profile = Profile::new();
     let path = profile.notes_path(1);
