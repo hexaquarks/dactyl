@@ -244,7 +244,7 @@ fn compact_saved_shows_the_full_queue_failure_and_a_clickable_retry_menu() {
 
     let saved = wait_at(
         &mut workspace,
-        "Paper saved. Couldn’t add to queue. Retry.",
+        "Bookmarked. Couldn’t add to queue. Retry.",
         55,
         13,
     );

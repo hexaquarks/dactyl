@@ -465,7 +465,7 @@ impl Source {
         if self.already_saved {
             "Add to project"
         } else {
-            "Save & add to project"
+            "Bookmark & add to project"
         }
     }
 }

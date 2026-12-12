@@ -281,7 +281,7 @@ impl ResearchStore {
 
         Err(io::Error::new(
             io::ErrorKind::NotFound,
-            format!("Save {id} before adding it to the reading queue"),
+            format!("Bookmark {id} before adding it to the reading queue"),
         ))
     }
 

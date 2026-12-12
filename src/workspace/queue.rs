@@ -463,11 +463,11 @@ fn add_feedback(reply: &QueueReply) -> &'static str {
     match &reply.result {
         Ok(snapshot) if matches!(snapshot.outcome, QueueOutcome::Unchanged) => IN_READING_QUEUE,
         Ok(_) => "Added to reading queue",
-        Err(_) if reply.saved.is_some() => "Paper saved. Couldn’t add to queue. Retry.",
+        Err(_) if reply.saved.is_some() => "Bookmarked. Couldn’t add to queue. Retry.",
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             "Paper removed from Library. Retry."
         }
-        Err(_) => "Could not save paper to Library. Retry.",
+        Err(_) => "Could not bookmark paper. Retry.",
     }
 }
 

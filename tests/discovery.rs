@@ -3375,7 +3375,7 @@ fn actions_saves_metadata_and_the_pdf_downloads_when_the_reader_opens() {
 
     press(&mut workspace, KeyCode::Char('a'));
     let menu = render(&workspace, 55, 13);
-    assert!(menu.contains("Save to library"), "{menu}");
+    assert!(menu.contains("Bookmark"), "{menu}");
     assert!(menu.contains(&paper_id.to_string()), "{menu}");
     press(&mut workspace, KeyCode::Esc);
 

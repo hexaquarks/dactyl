@@ -979,7 +979,7 @@ fn inbox_actions_save_or_queue_exact_editions_without_reading_or_fetching_them()
 
     click_label(&mut workspace, 100, 24, "Galaxies & their neighbors");
     click_label(&mut workspace, 100, 24, "a  Actions");
-    click_label(&mut workspace, 100, 24, "Save to library");
+    click_label(&mut workspace, 100, 24, "Bookmark");
     wait(&mut workspace, |workspace| {
         Library::new(library.clone())
             .load()
@@ -991,7 +991,7 @@ fn inbox_actions_save_or_queue_exact_editions_without_reading_or_fetching_them()
 
     click_label(&mut workspace, 100, 24, &queued.title);
     press(&mut workspace, KeyCode::Char('a'), KeyModifiers::NONE);
-    click_label(&mut workspace, 100, 24, "Save & queue");
+    click_label(&mut workspace, 100, 24, "Bookmark & queue");
     wait(&mut workspace, |workspace| {
         render(workspace, 100, 24).contains("Added to reading queue")
     });

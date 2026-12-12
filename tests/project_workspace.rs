@@ -801,7 +801,7 @@ fn unsaved_browse_selection_is_saved_only_when_project_add_is_confirmed() {
     app.wait("Replication evidence");
 
     app.actions();
-    app.click("Save & add to project", 0);
+    app.click("Bookmark & add to project", 0);
     app.press(KeyCode::Enter);
     app.wait("Project name");
     assert!(app.workspace.handle_paste("Cancelled".into()));
@@ -811,7 +811,7 @@ fn unsaved_browse_selection_is_saved_only_when_project_add_is_confirmed() {
     assert!(app.library.load().unwrap().position(&edition).is_none());
 
     app.actions();
-    app.click("Save & add to project", 0);
+    app.click("Bookmark & add to project", 0);
     app.press(KeyCode::Enter);
     assert!(app.workspace.handle_paste("Agent evaluations".into()));
     app.press(KeyCode::Enter);
@@ -893,7 +893,7 @@ fn project_add_from_unsaved_reader_keeps_the_resume_page() {
     }
 
     app.actions();
-    app.click("Save & add to project", 0);
+    app.click("Bookmark & add to project", 0);
     app.press(KeyCode::Enter);
     assert!(app.workspace.handle_paste("Replication".into()));
     app.press(KeyCode::Enter);
@@ -943,7 +943,7 @@ fn returning_from_browse_reindexes_project_rows_after_a_new_save() {
     });
     app.wait("Aardvark replication");
     app.actions();
-    app.click("Save to library", 0);
+    app.click("Bookmark", 0);
     app.assert_sidebar_count("Saved papers", "2 papers");
 
     app.press(KeyCode::Esc);
@@ -970,7 +970,7 @@ fn failed_project_write_reports_when_the_source_was_saved_and_allows_retry() {
     app.wait("Page 1 / 9");
 
     app.actions();
-    app.click("Save & add to project", 0);
+    app.click("Bookmark & add to project", 0);
     let directory = app._profile.path().join("library/workspace");
     let original = fs::metadata(&directory).unwrap().permissions();
     let mut read_only = original.clone();
@@ -982,7 +982,7 @@ fn failed_project_write_reports_when_the_source_was_saved_and_allows_retry() {
         screen.contains("Permission denied") || screen.contains("Project add failed.")
     });
     fs::set_permissions(directory, original).unwrap();
-    app.wait("Paper saved. Project add failed.");
+    app.wait("Bookmarked. Project add failed.");
 
     assert!(app.library.load().unwrap().position(&paper.id).is_some());
     assert!(
@@ -991,7 +991,7 @@ fn failed_project_write_reports_when_the_source_was_saved_and_allows_retry() {
             .is_empty()
     );
     let screen = app.screen();
-    assert!(!screen.contains("Save & add to project"), "{screen}");
+    assert!(!screen.contains("Bookmark & add to project"), "{screen}");
 
     app.press(KeyCode::Enter);
     app.wait("Added to Agent evaluations");
