@@ -578,9 +578,13 @@ fn reopening_browse_remembers_a_followed_subject_until_it_is_unfollowed() {
     complete(&mut workspace, followed, PAPERS);
 
     reopen_sidebar_browse(&mut workspace, 160, 44);
-    let remembered = workspace.take_discovery_update().unwrap();
-    assert_eq!(parameter(&remembered, "search_query"), "cat:astro-ph.GA");
-    complete(&mut workspace, remembered, PAPERS);
+    assert!(workspace.take_discovery_update().is_none());
+    let remembered = render(&workspace, 160, 44);
+    assert!(
+        remembered.contains("Astrophysics of Galaxies"),
+        "{remembered}"
+    );
+    assert!(workspace.selected_paper().is_some());
 
     let mut restarted = Workspace::with_profile(library, cache).unwrap();
     open_from_navigation(&mut restarted);
@@ -599,8 +603,13 @@ fn reopening_browse_remembers_a_followed_subject_until_it_is_unfollowed() {
         LEFT_CLICK
     ));
     reopen_sidebar_browse(&mut workspace, 160, 44);
-    let fallback = workspace.take_discovery_update().unwrap();
-    assert_eq!(parameter(&fallback, "search_query"), "cat:cs.PL");
+    assert!(workspace.take_discovery_update().is_none());
+    let fallback = render(&workspace, 160, 44);
+    assert!(fallback.contains("Programming Languages"), "{fallback}");
+    assert!(
+        fallback.contains("Galaxies & their neighbors"),
+        "{fallback}"
+    );
 }
 
 fn seed_browse_favorites(library: &std::path::Path) {
@@ -1407,8 +1416,15 @@ fn search_keeps_the_first_result_row_through_resize_apply_and_clear() {
     press(&mut workspace, KeyCode::Esc);
     assert!(mouse_at(&mut workspace, &mut compact, "Clear", LEFT_CLICK));
 
+    assert!(workspace.take_discovery_update().is_none());
+    assert_eq!(
+        find_label_after_draw(&workspace, &mut compact, title),
+        first
+    );
+
+    type_text(&mut workspace, "/empty");
+    press(&mut workspace, KeyCode::Enter);
     let request = workspace.take_discovery_update().unwrap();
-    assert_eq!(parameter(&request, "search_query"), "cat:astro-ph.GA");
     complete(&mut workspace, request, EMPTY);
     let empty = find_label_after_draw(&workspace, &mut compact, "No papers found");
     press(&mut workspace, KeyCode::Char('/'));

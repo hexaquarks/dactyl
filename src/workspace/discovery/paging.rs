@@ -1,22 +1,43 @@
-use std::collections::HashSet;
+use std::{collections::HashSet, time::Instant};
 
-use super::{Discovery, FeedResults, Paper, Request, Results};
+use super::{Discovery, FeedResults, ListPosition, ListScroll, Paper, Query, Request, Results};
 use crate::arxiv::MAX_RESULTS;
 
 const APPEND_DISTANCE: usize = 5;
 
 #[derive(Clone, Default)]
 pub(super) struct Paging {
+    pub(super) fetched: Option<Instant>,
     // Count raw entries, including overlaps that are removed from the visible list.
     next: Option<usize>,
+    // Only this prefix has been seen since the latest first-page refresh.
+    confirmed: usize,
     buffered: Option<Vec<Paper>>,
     approaching: bool,
 }
 
+impl Paging {
+    pub(super) fn first(count: usize, last: bool) -> Self {
+        Self {
+            fetched: Some(Instant::now()),
+            next: next_offset(0, count, last),
+            confirmed: count,
+            ..Self::default()
+        }
+    }
+}
+
+pub(super) enum Fetch {
+    Initial,
+    Refresh,
+    Next,
+}
+
 impl Discovery {
-    pub(super) fn request(&mut self, query: Option<crate::arxiv::Query>) {
+    pub(super) fn request(&mut self, fetch: Option<(Fetch, Query)>) {
         self.generation += 1;
-        self.pending = query.is_some();
+        let (pending, query) = fetch.unzip();
+        self.pending = pending;
         self.update = Some(Request {
             generation: self.generation,
             query,
@@ -24,41 +45,38 @@ impl Discovery {
     }
 
     pub(super) fn load_first_page(&mut self, mut papers: Vec<Paper>, last: bool) {
-        if self
-            .active_query
-            .as_ref()
-            .is_some_and(|query| query.is_recent())
-        {
-            self.paging.next = next_offset(0, papers.len(), last);
+        if self.active_query.as_ref().is_some_and(Query::is_recent) {
+            self.paging = Paging::first(papers.len(), last);
             remove_duplicates(&[], &mut papers);
+            self.paging.confirmed = papers.len();
         }
 
         self.results = Results::Loaded {
             papers: papers.into(),
             announcements: false,
         };
+        self.save_favorite();
         self.prefetch();
     }
 
     pub(super) fn prefetch(&mut self) {
-        if self.pending || self.paging.buffered.is_some() {
+        if self.pending.is_some() || self.paging.buffered.is_some() {
             return;
         }
 
         if let (Some(start), Some(query)) = (self.paging.next, &self.active_query) {
-            self.request(Some(query.page(start)));
+            self.request(Some((Fetch::Next, query.page(start))));
         }
     }
 
     pub(super) fn approach_end(&mut self, end: usize) {
-        let Results::Loaded { papers, .. } = &self.results else {
+        if self.paging.confirmed == 0 {
             return;
-        };
+        }
 
-        self.paging.approaching = end >= papers.len().saturating_sub(APPEND_DISTANCE);
-        if self.paging.approaching {
-            self.append_buffer();
-            // A failed page leaves the offset intact. Retry only on another navigation.
+        self.paging.approaching = end >= self.paging.confirmed.saturating_sub(APPEND_DISTANCE);
+        // A failed page leaves the offset intact. Retry only on another navigation.
+        if self.paging.approaching && !self.append_buffer() {
             self.prefetch();
         }
     }
@@ -74,32 +92,84 @@ impl Discovery {
             _ => return false,
         };
 
-        let next = next_offset(start, incoming.len(), last);
-        remove_duplicates(papers, &mut incoming);
+        self.paging.next = next_offset(start, incoming.len(), last);
+        remove_duplicates(&papers[..self.paging.confirmed], &mut incoming);
         if incoming.is_empty() {
-            self.paging.next = None;
+            if self.paging.next.is_none() && self.paging.confirmed < papers.len() {
+                // The server reached the end before the retained papers reappeared.
+                self.insert_page(self.paging.confirmed, incoming);
+                return true;
+            }
+
+            // A full overlap advances the offset, but wait for input before trying again.
             return false;
         }
 
-        self.paging.next = next;
         self.paging.buffered = Some(incoming);
         self.paging.approaching && self.append_buffer()
     }
 
     fn append_buffer(&mut self) -> bool {
-        let Results::Loaded { papers, .. } = &mut self.results else {
-            return false;
-        };
         let Some(incoming) = self.paging.buffered.take() else {
             return false;
         };
 
-        let mut combined = papers.to_vec();
-        combined.extend(incoming);
-        *papers = combined.into();
+        self.insert_page(self.paging.confirmed, incoming);
         self.paging.approaching = false;
         self.prefetch();
         true
+    }
+
+    pub(super) fn refresh_page(&mut self, mut fresh: Vec<Paper>, last: bool) {
+        let count = fresh.len();
+        let approaching = self.paging.approaching;
+        self.paging = Paging::first(count, last);
+        self.paging.approaching = approaching;
+        remove_duplicates(&[], &mut fresh);
+        self.insert_page(0, fresh);
+        self.save_favorite();
+        self.prefetch();
+    }
+
+    // Cached papers keep the reader's place, but never count towards an API offset.
+    // Insert each page ahead of the unverified tail and move both anchors by ID.
+    fn insert_page(&mut self, at: usize, page: Vec<Paper>) {
+        let Results::Loaded { papers, .. } = &self.results else {
+            return;
+        };
+
+        let mut combined = papers[..at].to_vec();
+        combined.extend(page);
+        self.paging.confirmed = combined.len();
+        if self.paging.next.is_some() && at < papers.len() {
+            let mut tail = papers[at..].to_vec();
+            remove_duplicates(&combined, &mut tail);
+            combined.extend(tail);
+        }
+
+        let locate = |paper: &Paper| combined.iter().position(|item| item.id == paper.id);
+        let selected = papers.get(self.result_cursor).and_then(locate);
+        let top = self.hits.get_mut().papers.scroll.position();
+        let record = papers.get(top.record).and_then(locate);
+
+        self.result_cursor =
+            selected.unwrap_or_else(|| self.result_cursor.min(combined.len().saturating_sub(1)));
+        let scroll = &mut self.hits.get_mut().papers.scroll;
+        if let Some(record) = record {
+            if record != top.record {
+                *scroll = ListScroll::at(ListPosition { record, ..top });
+            }
+        } else {
+            *scroll = ListScroll::default();
+        }
+
+        self.results = Results::Loaded {
+            papers: combined.into(),
+            announcements: false,
+        };
+        if selected.is_none() {
+            self.close_details();
+        }
     }
 }
 
