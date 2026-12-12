@@ -516,7 +516,7 @@ impl Sidebar {
                 .take(usize::from(bounds.height))
                 .collect::<Vec<_>>();
 
-            let style = entry_style(selected, active, hovered);
+            let style = entry_style(entry, selected, active, hovered);
             let marker_column = entry.marker_column(bounds, area.x);
             if let Some(color) = style.bg {
                 let tint_start = marker_column.max(bounds.x);
@@ -930,10 +930,10 @@ fn draw_selection_rail(frame: &mut Frame, bounds: Rect, column: u16, focused: bo
     }
 }
 
-fn entry_style(selected: bool, active: bool, hovered: bool) -> Style {
+fn entry_style(entry: Entry, selected: bool, active: bool, hovered: bool) -> Style {
     let title = theme::title(selected);
 
-    if selected || active {
+    if entry != Entry::Following && (selected || active) {
         title.bg(theme::SELECTION)
     } else if hovered {
         title.bg(theme::DIVIDER)
@@ -1173,7 +1173,81 @@ mod tests {
     }
 
     #[test]
-    fn following_toggles_from_both_rows_and_keeps_focus_distinct_from_the_destination() {
+    fn following_parent_keeps_keyboard_focus_without_filling_the_row() {
+        let mut sidebar = Sidebar {
+            selected: Entry::Leaf(Destination::Inbox),
+            ..Sidebar::default()
+        };
+        let mut terminal = Terminal::new(TestBackend::new(24, 28)).unwrap();
+        let render = |terminal: &mut Terminal<TestBackend>, sidebar: &Sidebar| {
+            terminal
+                .draw(|frame| {
+                    sidebar.draw(
+                        frame,
+                        frame.area(),
+                        FAVORITES,
+                        Presentation {
+                            active: Destination::Inbox,
+                            focused: true,
+                            allow_hover: true,
+                            ..Presentation::default()
+                        },
+                    );
+                })
+                .unwrap();
+        };
+
+        assert!(sidebar.handle_key(KeyCode::Down, FAVORITES).is_none());
+        for (key, disclosure) in [(KeyCode::Left, "▸"), (KeyCode::Right, "▾")] {
+            assert!(sidebar.handle_key(key, FAVORITES).is_none());
+            render(&mut terminal, &sidebar);
+
+            let following = bounds(&sidebar, Entry::Following);
+            let inbox = bounds(&sidebar, Entry::Leaf(Destination::Inbox));
+            let buffer = terminal.backend().buffer();
+            let expander = Position::new(following.right() - 1, following.y);
+            assert_eq!(buffer[expander].symbol(), disclosure);
+
+            for position in following.positions() {
+                assert_ne!(buffer[position].bg, theme::SELECTION);
+            }
+
+            for y in following.y..following.bottom() {
+                assert_eq!(buffer[(following.x, y)].symbol(), "▏");
+                assert_eq!(buffer[(following.x, y)].fg, theme::FOCUS);
+            }
+
+            for y in inbox.y..inbox.bottom() {
+                assert_eq!(buffer[(inbox.x, y)].symbol(), "▏");
+                assert_eq!(buffer[(inbox.x, y)].fg, theme::MUTED);
+                assert_eq!(buffer[(inbox.right() - 1, y)].bg, theme::SELECTION);
+            }
+        }
+
+        let following = bounds(&sidebar, Entry::Following);
+        let hovered_title = Position::new(following.x + ROOT_TITLE_COLUMN as u16, following.y);
+        assert!(sidebar.hover(Some(hovered_title)));
+        render(&mut terminal, &sidebar);
+
+        let buffer = terminal.backend().buffer();
+        assert_eq!(buffer[hovered_title].bg, theme::DIVIDER);
+        assert_eq!(buffer[(following.x, following.y)].fg, theme::FOCUS);
+
+        assert!(sidebar.hover(None));
+        assert!(sidebar.handle_key(KeyCode::Down, FAVORITES).is_none());
+        render(&mut terminal, &sidebar);
+
+        let child = bounds(&sidebar, Entry::Leaf(Destination::Followed(FAVORITES[0])));
+        let buffer = terminal.backend().buffer();
+        assert_eq!(buffer[(child.right() - 1, child.y)].bg, theme::SELECTION);
+        assert!(matches!(
+            sidebar.handle_key(KeyCode::Enter, FAVORITES),
+            Some(Action::Navigate(Destination::Followed(code))) if code == FAVORITES[0]
+        ));
+    }
+
+    #[test]
+    fn following_toggles_from_both_rows_and_the_disclosure() {
         let mut sidebar = Sidebar::default();
         let buffer = draw(&sidebar, 24, 28, FAVORITES);
         let following = bounds(&sidebar, Entry::Following);
@@ -1185,19 +1259,7 @@ mod tests {
         assert!(sidebar.following_open);
 
         let buffer = draw(&sidebar, 24, 28, FAVORITES);
-        let saved = bounds(&sidebar, Entry::Leaf(Destination::Saved));
         assert_eq!(buffer[expander].symbol(), "▾");
-        for (row, marker, shade) in [
-            (saved, theme::MUTED, theme::SELECTION),
-            (following, theme::FOCUS, theme::SELECTION),
-        ] {
-            assert_eq!(row.height, 2);
-            for y in row.y..row.bottom() {
-                assert_eq!(buffer[(row.x, y)].symbol(), "▏");
-                assert_eq!(buffer[(row.x, y)].fg, marker);
-                assert_eq!(buffer[(row.right() - 1, y)].bg, shade);
-            }
-        }
 
         let subtitle = Position::new(title.x, title.y + 1);
         assert!(sidebar.click(subtitle, FAVORITES).is_none());
