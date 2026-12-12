@@ -141,11 +141,11 @@ fn a_pending_delta_renders_before_completion_and_disappears_on_switch() {
     let screen = terminal.backend().to_string();
     assert!(screen.contains("A telescope saw 10 photons"), "{screen}");
     assert!(
-        screen.contains(&format!("Streaming ({seconds}s)")),
+        screen.contains(&format!("Working ({seconds}s)")),
         "{screen}"
     );
     assert!(screen.contains("Esc  cancel"), "{screen}");
-    assert!(!screen.contains("Thinking"), "{screen}");
+    assert!(!screen.contains("Streaming"), "{screen}");
     assert!(assistant.turns().is_empty());
 
     assert!(!assistant.advance_progress(later));
@@ -165,7 +165,7 @@ fn a_pending_delta_renders_before_completion_and_disappears_on_switch() {
         .unwrap();
     let unfocused = terminal.backend().to_string();
     assert!(
-        unfocused.contains(&format!("Streaming ({}s)", seconds + 1)),
+        unfocused.contains(&format!("Working ({}s)", seconds + 1)),
         "{unfocused}"
     );
     assert!(!unfocused.contains("Esc"), "{unfocused}");
@@ -854,7 +854,7 @@ fn a_submitted_question_appears_in_history_and_cancel_restores_the_draft() {
     let pending = terminal.backend().to_string();
     assert!(pending.contains("> q"));
     assert!(!pending.contains("› q"));
-    assert!(pending.contains("Thinking (0s)"));
+    assert!(pending.contains("Working (0s)"));
 
     key(&mut assistant, paper, KeyCode::Esc, KeyModifiers::NONE);
     terminal

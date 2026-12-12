@@ -339,10 +339,8 @@ enum Reply<'a> {
 impl AnswerJob {
     pub(super) fn progress_label(&self, width: usize) -> String {
         let seconds = self.elapsed_seconds();
-        let label = match self.thinking_step() {
-            Some(step) => format!("{} Thinking ({seconds}s)", thinking_frame(step)),
-            None => format!("Streaming ({seconds}s)"),
-        };
+        let spinner = self.thinking_step().map_or(" ", thinking_frame);
+        let label = format!("{spinner} Working ({seconds}s)");
 
         if Line::from(label.as_str()).width() <= width {
             return label;

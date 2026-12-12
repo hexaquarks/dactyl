@@ -50,7 +50,7 @@ fn findings_are_explicit_and_preserve_the_selected_paper() {
 
     for width in [120, 55] {
         let pending = render(&workspace, width, 24);
-        assert!(pending.contains("Thinking (0s)"), "{pending}");
+        assert!(pending.contains("Working (0s)"), "{pending}");
     }
 
     assert_eq!(request.input["paper_version"], paper_id.to_string());
@@ -93,7 +93,7 @@ fn findings_hide_the_stop_key_while_the_prefix_consumes_escape() {
     press(&mut workspace, KeyCode::Esc);
     let pending = render(&workspace, 120, 24);
     assert!(pending.contains("Esc  Stop"), "{pending}");
-    assert!(pending.contains("Thinking (0s)"), "{pending}");
+    assert!(pending.contains("Working (0s)"), "{pending}");
 }
 
 #[test]
@@ -263,7 +263,9 @@ fn switching_papers_and_stopping_findings_drop_in_flight_replies() {
     press(&mut workspace, KeyCode::Char('i'));
     let first = requests.recv_timeout(PDF_FIXTURE_TIMEOUT).unwrap();
     first.push(r#"{"passages":[{"text":"Old findings body"#);
-    wait_for_discovery_text(&mut workspace, "Old findings body");
+    let partial = wait_for_discovery_text(&mut workspace, "Old findings body");
+    assert!(partial.contains("Working ("), "{partial}");
+    assert!(!partial.contains("Streaming"), "{partial}");
 
     press(&mut workspace, KeyCode::Down);
     let screen = render(&workspace, 120, 32);
@@ -308,7 +310,7 @@ fn offline_and_provider_errors_allow_an_explicit_retry() {
 
         let screen = wait_for_discovery_text(&mut workspace, message);
         assert!(screen.contains("(1/2)"), "{screen}");
-        assert!(!screen.contains("Streaming"), "{screen}");
+        assert!(!screen.contains("Working ("), "{screen}");
         assert!(requests.try_recv().is_err());
         press(&mut workspace, KeyCode::Esc);
     }
