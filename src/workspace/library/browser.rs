@@ -467,7 +467,10 @@ fn draw_paper_card(
 
     let inset = row::CONTENT_INSET.min(area.width.saturating_sub(1));
     let mut text = Rect::new(area.x + inset, area.y, area.width - inset, area.height);
-    let title = render_prose(&paper.title);
+    let mut title = render_prose(&paper.title);
+    if slice.height == 1 && dashboard.noted.contains(&paper.id) {
+        title.to_mut().insert_str(0, "Notes  |  ");
+    }
 
     if slice.height == 1 {
         let line = format!("{}  {title}", paper.id);
@@ -544,7 +547,14 @@ fn paper_metadata(
     let id = &paper.id;
     let mut metadata = Line::default();
     let queue = &dashboard.queue;
+    if dashboard.noted.contains(id) {
+        metadata.push_span(Span::styled("Notes", Style::new().fg(theme::ACCENT)));
+    }
+
     if queue.is_finished(id) {
+        if metadata.width() > 0 {
+            metadata.push_span(Span::styled(COMPACT_METADATA_SEPARATOR, theme::muted()));
+        }
         metadata.push_span(Span::styled("Finished", theme::muted()));
     }
 
@@ -573,6 +583,12 @@ fn paper_metadata(
         metadata.push_span(Span::styled(arxiv, theme::muted()));
     } else if can_stack {
         return vec![metadata, Line::styled(arxiv, theme::muted())];
+    } else if dashboard.noted.contains(id) {
+        // Keep the exact edition visible when Notes and reading progress share one line.
+        let edition = format!("{COMPACT_METADATA_SEPARATOR}{id}");
+        if metadata.width() + edition.len() <= width {
+            metadata.push_span(Span::styled(edition, theme::muted()));
+        }
     }
 
     vec![metadata]

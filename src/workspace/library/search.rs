@@ -8,13 +8,13 @@ use crate::theme;
 
 use super::Origin;
 
-pub(super) struct Search {
-    pub(super) previous: Origin,
+pub(in crate::workspace) struct Search<T = Origin> {
+    pub(in crate::workspace) previous: T,
     field: RefCell<TextArea<'static>>,
 }
 
-impl Search {
-    pub(super) fn new(query: String, previous: Origin) -> Self {
+impl<T> Search<T> {
+    pub(in crate::workspace) fn new(query: String, previous: T) -> Self {
         let mut field = TextArea::new(vec![query]);
         field.set_style(theme::text().bg(theme::ELEVATED));
         field.set_cursor_line_style(Style::default());
@@ -26,11 +26,11 @@ impl Search {
         }
     }
 
-    pub(super) fn query(&self) -> String {
+    pub(in crate::workspace) fn query(&self) -> String {
         self.field.borrow().lines()[0].trim().to_owned()
     }
 
-    pub(super) fn edit(&mut self, key: KeyEvent) -> bool {
+    pub(in crate::workspace) fn edit(&mut self, key: KeyEvent) -> bool {
         let field = self.field.get_mut();
         match (key.code, key.modifiers) {
             (KeyCode::Char('u'), KeyModifiers::CONTROL) => {
@@ -55,7 +55,7 @@ impl Search {
         }
     }
 
-    pub(super) fn paste(&mut self, text: &str) {
+    pub(in crate::workspace) fn paste(&mut self, text: &str) {
         let printable: String = text
             .chars()
             .filter(|character| !character.is_control() || character.is_whitespace())
@@ -64,7 +64,7 @@ impl Search {
         self.field.get_mut().insert_str(single_line);
     }
 
-    pub(super) fn draw(&self, frame: &mut Frame, area: Rect, focused: bool) {
+    pub(in crate::workspace) fn draw(&self, frame: &mut Frame, area: Rect, focused: bool) {
         let mut field = self.field.borrow_mut();
         let caret = if focused {
             Style::new().fg(theme::CANVAS).bg(theme::FOCUS)

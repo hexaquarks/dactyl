@@ -1,7 +1,7 @@
 pub(super) mod browser;
 mod filter;
 pub(super) mod row;
-mod search;
+pub(super) mod search;
 pub(super) mod thumbnails;
 mod view;
 
@@ -48,6 +48,7 @@ const PDF_AVAILABILITY_INTERVAL: Duration = Duration::from_secs(2);
 #[derive(Default)]
 pub(super) struct Dashboard {
     worker: Option<LibraryWorker>,
+    pub(super) noted: HashSet<PaperId>,
     saved: SavedPapers,
     pub(super) queue: QueueView,
     project_replies: Vec<ProjectReply>,
@@ -432,6 +433,11 @@ impl Dashboard {
                 Reply::Project(reply) => self.project_replies.push(reply),
                 Reply::SavedListWritten => continue,
                 Reply::PaneSizesSaved(result) => self.pane_save_failed = result.is_err(),
+                Reply::NoteIds(result) => {
+                    if let Ok(ids) = result {
+                        self.noted = ids;
+                    }
+                }
                 Reply::Loaded(result) => self.finish_load(result),
                 Reply::Queue(reply) => self.finish_queue_job(*reply),
                 Reply::Saved(id, result) => self.finish_save(id, result),
@@ -577,6 +583,17 @@ impl Dashboard {
             }
             (false, None) => {}
         }
+    }
+
+    pub(super) fn refresh_note_ids(&self) {
+        self.send(Request::NoteIds);
+    }
+
+    pub(super) fn request_notes(
+        &self,
+        results: std::sync::mpsc::Sender<super::all_notes::Catalog>,
+    ) {
+        self.send(Request::Notes(results));
     }
 
     pub(super) fn request_projects(&self) -> bool {

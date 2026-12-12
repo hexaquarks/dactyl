@@ -38,9 +38,10 @@ const GROUP_GAP: u16 = 1;
 const BRAND_ROWS: u16 = 2;
 const TITLE_ROWS: u16 = 1;
 const STANDARD_ENTRY_ROWS: u16 = 2;
-const ROOTS: [Entry; 4] = [
+const ROOTS: [Entry; 5] = [
     Entry::Leaf(Destination::Saved),
     Entry::Leaf(Destination::ReadingQueue),
+    Entry::Leaf(Destination::AllNotes),
     Entry::Leaf(Destination::Browse),
     Entry::Leaf(Destination::Inbox),
 ];
@@ -49,6 +50,7 @@ const ROOTS: [Entry; 4] = [
 pub(super) enum Destination {
     #[default]
     Saved,
+    AllNotes,
     ReadingQueue,
     Browse,
     Inbox,
@@ -166,6 +168,7 @@ impl Default for Entry {
 struct SidebarIcons {
     saved: &'static str,
     queue: &'static str,
+    notes: &'static str,
     browse: &'static str,
     inbox: &'static str,
     following: &'static str,
@@ -176,6 +179,7 @@ impl SidebarIcons {
     // Ghostty bundles these monochrome symbols.
     const GHOSTTY: Self = Self {
         saved: "",
+        notes: "",
         queue: "",
         browse: "",
         inbox: "",
@@ -185,6 +189,7 @@ impl SidebarIcons {
 
     const PORTABLE: Self = Self {
         saved: "⚑",
+        notes: "▤",
         queue: "≡",
         browse: "⚲",
         inbox: "✦",
@@ -203,6 +208,7 @@ impl SidebarIcons {
     fn destination(&self, destination: Destination) -> &'static str {
         match destination {
             Destination::Saved => self.saved,
+            Destination::AllNotes => self.notes,
             Destination::ReadingQueue => self.queue,
             Destination::Browse => self.browse,
             Destination::Inbox => self.inbox,
@@ -451,7 +457,12 @@ impl Sidebar {
             Entry::Following.height() + Entry::Leaf(Destination::Followed(code)).height()
         });
         let grouped_height = group_heading_rows + root_rows + manage_rows + following_rows;
-        let content = draw_brand(frame, area, grouped_height);
+        // Keep the first project reachable before spending two rows on branding.
+        let project_rows = self
+            .active_projects
+            .first()
+            .map_or(0, |_| STANDARD_ENTRY_ROWS);
+        let content = draw_brand(frame, area, grouped_height + project_rows);
         let entries = self.entries(favorites);
         let selected = self.selection_index(&entries);
 
@@ -686,6 +697,13 @@ impl Entry {
                 sidebar.icons.destination(Destination::ReadingQueue),
                 super::queue::TITLE,
                 Some(&format!("{} to read", counts.up_next)),
+                secondary,
+            ),
+            Self::Leaf(Destination::AllNotes) => destination_lines(
+                width,
+                sidebar.icons.destination(Destination::AllNotes),
+                super::all_notes::TITLE,
+                None,
                 secondary,
             ),
             Self::Leaf(Destination::Browse) => destination_lines(
@@ -1137,6 +1155,7 @@ mod tests {
         for icons in [SidebarIcons::GHOSTTY, SidebarIcons::PORTABLE] {
             for glyph in [
                 icons.saved,
+                icons.notes,
                 icons.queue,
                 icons.browse,
                 icons.inbox,
@@ -1534,7 +1553,7 @@ mod tests {
             following_open: true,
             ..Sidebar::default()
         };
-        let buffer = draw(&sidebar, 11, 15, FAVORITES);
+        let buffer = draw(&sidebar, 11, 17, FAVORITES);
         let first = bounds(&sidebar, Entry::Leaf(Destination::Followed(FAVORITES[0])));
         let last = bounds(&sidebar, Entry::Leaf(Destination::Followed(FAVORITES[1])));
         let rail = first.x + ROOT_TITLE_COLUMN as u16;
@@ -1579,7 +1598,7 @@ mod tests {
         sidebar.update_projects(&projects);
         sidebar.selected = Entry::Project(id);
 
-        let mut terminal = Terminal::new(TestBackend::new(8, 13)).unwrap();
+        let mut terminal = Terminal::new(TestBackend::new(8, 15)).unwrap();
         terminal
             .draw(|frame| {
                 sidebar.draw(

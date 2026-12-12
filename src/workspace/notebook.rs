@@ -57,6 +57,7 @@ pub(super) struct Document {
     edit_preview: bool,
     typing: bool,
     selected_control: usize,
+    edit_on_load: bool,
     loaded: bool,
     feedback: Option<String>,
     failed: bool,
@@ -204,6 +205,7 @@ impl Notebook {
             edit_preview: false,
             typing: false,
             selected_control: 0,
+            edit_on_load: false,
             loaded: false,
             feedback: None,
             failed: false,
@@ -218,6 +220,16 @@ impl Notebook {
         self.load();
 
         true
+    }
+
+    pub(super) fn edit_when_loaded(&mut self) {
+        if let Some(document) = &mut self.document {
+            if document.loaded {
+                document.begin_edit();
+            } else {
+                document.edit_on_load = true;
+            }
+        }
     }
 
     fn load(&mut self) {
@@ -427,10 +439,11 @@ impl Notebook {
 
     pub(super) fn close(&mut self) {
         self.visible = false;
-        if let Some(doc) = &mut self.document
-            && doc.edit.is_some()
-        {
-            doc.finish_edit();
+        if let Some(doc) = &mut self.document {
+            doc.edit_on_load = false;
+            if doc.edit.is_some() {
+                doc.finish_edit();
+            }
         }
     }
 
@@ -1005,6 +1018,9 @@ impl Document {
                 self.failed = false;
                 self.feedback = None;
                 self.sync_preview();
+                if std::mem::take(&mut self.edit_on_load) {
+                    self.begin_edit();
+                }
                 self.refresh_sources();
             }
             Outcome::Loaded(Err(error)) => self.fail(format!("Could not load notebook. {error}")),

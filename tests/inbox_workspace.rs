@@ -1473,6 +1473,7 @@ fn open_inbox(workspace: &mut Workspace) {
     press(workspace, KeyCode::Down, KeyModifiers::NONE);
     press(workspace, KeyCode::Down, KeyModifiers::NONE);
     press(workspace, KeyCode::Down, KeyModifiers::NONE);
+    press(workspace, KeyCode::Down, KeyModifiers::NONE);
     press(workspace, KeyCode::Enter, KeyModifiers::NONE);
 }
 

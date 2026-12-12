@@ -1660,7 +1660,7 @@ fn following_scrollbar_accepts_track_click_drag_wheel_and_resize() {
     );
     let artificial = label_in(&workspace, taller, sidebar, "Artificial");
 
-    for _ in 0..16 {
+    for _ in 0..18 {
         mouse(
             &mut workspace,
             taller,
@@ -1672,7 +1672,7 @@ fn following_scrollbar_accepts_track_click_drag_wheel_and_resize() {
     assert!(!scrolled.contains("Artificial"), "{scrolled}");
     assert!(workspace.take_discovery_update().is_none());
 
-    for _ in 0..16 {
+    for _ in 0..18 {
         mouse(&mut workspace, taller, artificial, MouseEventKind::ScrollUp);
     }
     let visible = label_in(&workspace, taller, sidebar, "Artificial");
@@ -1915,7 +1915,7 @@ fn cross_listed_subjects_keep_names_and_click_targets_in_a_compact_library() {
 #[test]
 fn sidebar_group_headings_and_gaps_do_not_activate_destinations() {
     let profile = TestProfile::new();
-    for (width, height) in [(112, 24), (48, 20)] {
+    for (width, height) in [(112, 24), (48, 22)] {
         let mut workspace = saved_dashboard(&profile, &["Atlas"]);
         press(&mut workspace, KeyCode::Tab);
 
@@ -1952,7 +1952,7 @@ fn sidebar_group_headings_and_gaps_do_not_activate_destinations() {
 fn short_sidebar_expansion_leaves_room_for_the_first_subject() {
     let profile = TestProfile::new();
     profile.star_subjects(&["astro-ph.GA"]);
-    for (width, height) in [(48, 14), (12, 14), (12, 15)] {
+    for (width, height) in [(48, 16), (12, 16), (12, 17)] {
         let mut workspace = saved_dashboard(&profile, &["Atlas"]);
         press(&mut workspace, KeyCode::Tab);
 
@@ -2002,6 +2002,10 @@ fn short_library_scrolls_complete_destinations_at_mixed_row_heights() {
         queue.contains("Reading queue") && queue.contains("0 to read"),
         "{queue}"
     );
+
+    press(&mut workspace, KeyCode::Char('j'));
+    let notes = render_at(&workspace, screen.width, screen.height);
+    assert!(notes.contains("All notes"), "{notes}");
 
     press(&mut workspace, KeyCode::Char('j'));
     let browse = render_at(&workspace, screen.width, screen.height);

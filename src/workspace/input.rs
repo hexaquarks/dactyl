@@ -29,11 +29,14 @@ impl Workspace {
     }
 
     pub fn vim_insert_cursor(&self) -> bool {
+        if self.notes_focused() {
+            return self.all_notes.editor.vim_inserting();
+        }
         self.notes.visible && self.notes.vim_inserting() && self.paper_side_has_focus()
     }
 
     pub fn accepts_paste(&self) -> bool {
-        if self.notebook_screen() || self.notebook.capture.is_some() {
+        if self.notes_screen() || self.notebook_screen() || self.notebook.capture.is_some() {
             return true;
         }
         if self.questions.overlay_open() {
@@ -75,6 +78,10 @@ impl Workspace {
 
         if self.notebook.capture.is_some() {
             return self.notebook.paste(&text);
+        }
+        if self.notes_focused() && !self.overlay_open() {
+            self.prefix.cancel();
+            return self.all_notes.paste(&text, self.editor_input_mode());
         }
         if self.notebook_screen() && self.focus.get() == Focus::Content && !self.overlay_open() {
             self.prefix.cancel();
@@ -201,6 +208,11 @@ impl Workspace {
             PrefixInput::Pass => {}
         }
 
+        if self.notes_focused() && self.all_notes.typing() {
+            self.notes_key(key);
+            return ControlFlow::Continue(());
+        }
+
         if (key.code, key.modifiers) == (KeyCode::Char(OPEN_QUEUE_KEY), KeyModifiers::NONE)
             && let Some(id) = self.queue_shortcut_target().cloned()
         {
@@ -245,6 +257,15 @@ impl Workspace {
 
     fn handle_pane_key(&mut self, key: KeyEvent) {
         let tab = matches!(key.code, KeyCode::Tab | KeyCode::BackTab);
+        if self.notes_focused()
+            && !tab
+            && key.code != KeyCode::Char('?')
+            && !key.modifiers.contains(KeyModifiers::CONTROL)
+        {
+            self.notes_key(key);
+            return;
+        }
+
         let help = key.code == KeyCode::Char('?') && !self.notebook.is_editing();
         if self.notebook_screen()
             && self.focus.get() == Focus::Content
@@ -451,6 +472,7 @@ impl Workspace {
     }
 
     fn cancel_list_drags(&mut self) {
+        self.all_notes.cancel_drag();
         self.sidebar.cancel_scroll_drag();
         self.dashboard.cancel_scroll_drag();
         self.dashboard.queue.cancel_drag();
@@ -566,6 +588,9 @@ impl Workspace {
         }
         if filter_focused {
             return self.handle_library_field_mouse(mouse, screen, &layout);
+        }
+        if self.notes_screen() && self.notes_mouse(mouse, layout.paper) {
+            return true;
         }
         if self.notebook_screen()
             && matches!(
@@ -798,6 +823,10 @@ impl Workspace {
                 let action = self.dashboard.queue.key(key);
                 self.apply_queue_action(action);
             }
+            Some(view::StatusCommand::Key(key)) if self.notes_screen() => {
+                self.focus_pane(Focus::Content);
+                self.notes_key(KeyEvent::from(key));
+            }
             Some(view::StatusCommand::Key(key)) if self.project_screen() => {
                 self.focus_pane(Focus::Content);
                 self.handle_project_key(KeyEvent::from(key));
@@ -893,6 +922,7 @@ impl Workspace {
             || self.browse.is_some()
             || self.library_field_has_focus()
             || self.focus.get() == Focus::Assistant
+            || (self.notes_focused() && self.all_notes.typing())
             || (self.notebook_screen() && self.notebook.is_editing())
         {
             return false;

@@ -797,6 +797,7 @@ fn prefix_feedback_and_searchable_help_keep_the_workspace_underneath() {
 
     press(&mut workspace, KeyCode::Char('j'));
     press(&mut workspace, KeyCode::Char('j'));
+    press(&mut workspace, KeyCode::Char('j'));
     press(&mut workspace, KeyCode::Enter);
     let browse = text(&draw(&workspace, COLUMNS, ROWS));
     assert!(browse.contains("Subjects"), "{browse}");
@@ -1381,6 +1382,7 @@ fn mouse_focus_divider_and_browse_routing_follow_the_rendered_workspace() {
     assert_eq!(draw(&workspace, COLUMNS, ROWS), restored);
 
     prefix(&mut workspace, 'r');
+    press(&mut workspace, KeyCode::Char('j'));
     press(&mut workspace, KeyCode::Char('j'));
     press(&mut workspace, KeyCode::Char('j'));
     press(&mut workspace, KeyCode::Enter);
