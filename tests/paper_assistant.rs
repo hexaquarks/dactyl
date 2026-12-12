@@ -340,9 +340,19 @@ fn compact_draft_shows_the_full_question_before_submission() {
         press(&mut workspace, KeyCode::Char(character));
     }
 
+    // Shrinking the pane can scroll the draft. Restoring it must reveal the first row again.
+    let short = render_at(&workspace, 60, 16);
+    assert!(short.contains("summing the result."), "{short}");
+
     let screen = render_at(&workspace, 60, 20);
     assert!(screen.contains("› Explain how subtracting"), "{screen}");
+    assert!(screen.contains("photon count and why"), "{screen}");
     assert!(screen.contains("before summing the result."), "{screen}");
+
+    let mut rows = screen.lines().rev();
+    rows.find(|row| row.contains("Esc  Back"))
+        .expect("local shortcuts");
+    assert!(rows.next().unwrap().contains("────"), "{screen}");
     assert!(requests.try_recv().is_err());
 
     press(&mut workspace, KeyCode::Enter);
