@@ -1,5 +1,12 @@
 # Dactyl
 
+<p align="center">
+  <a href="https://github.com/hexaquarks/dactyl/actions/workflows/tests.yml"><img alt="Tests" src="https://img.shields.io/github/actions/workflow/status/hexaquarks/dactyl/tests.yml?branch=main&amp;label=tests" /></a>
+  <a href="https://app.codecov.io/gh/hexaquarks/dactyl"><img alt="Coverage" src="https://img.shields.io/codecov/c/github/hexaquarks/dactyl/main" /></a>
+  <a href="Cargo.toml"><img alt="Version" src="https://img.shields.io/badge/version-0.1.0-blue" /></a>
+  <a href="LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/license-MIT-blue" /></a>
+</p>
+
 **Work in progress.**
 
 Dactyl is a terminal app for reading arXiv papers.
