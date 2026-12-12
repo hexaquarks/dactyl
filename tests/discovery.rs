@@ -3432,6 +3432,49 @@ fn actions_saves_metadata_and_the_pdf_downloads_when_the_reader_opens() {
 }
 
 #[test]
+fn an_existing_saved_paper_loads_a_cover_before_the_reader_caches_its_pdf() {
+    let profile = tempfile::tempdir().unwrap();
+    let library = profile.path().join("library");
+    let pdfs = profile.path().join("pdf");
+    let edition_path = "/pdf/astro-ph/9901234v2";
+    let (url, server) = serve_pdf(edition_path);
+    let feed = PAPERS.replace("https://arxiv.org/pdf/astro-ph/9901234v2", &url);
+    let paper = parse_feed(&feed)
+        .unwrap()
+        .into_iter()
+        .find(|paper| paper.pdf_url == url)
+        .unwrap();
+    let id = paper.id.clone();
+    let cached_pdf = pdfs.join("astro-ph_9901234v2.pdf");
+    Library::new(library.clone())
+        .save(paper, ReadingPosition::default())
+        .unwrap();
+
+    let mut workspace = Workspace::with_profile(library, pdfs.clone()).unwrap();
+    press(&mut workspace, KeyCode::Tab);
+    let deadline = Instant::now() + PDF_FIXTURE_TIMEOUT;
+    loop {
+        workspace.poll();
+        let screen = render(&workspace, 120, 28);
+        if screen.contains("▀") {
+            break;
+        }
+
+        assert!(Instant::now() < deadline, "{screen}");
+        thread::sleep(WORKER_POLL_INTERVAL);
+    }
+
+    let request = server.join().unwrap();
+    assert_eq!(request.split_whitespace().nth(1), Some(edition_path));
+    assert!(!cached_pdf.exists());
+    assert!(!pdfs.join("thumbnails").exists());
+
+    press(&mut workspace, KeyCode::Enter);
+    wait_for_document(&mut workspace, &id);
+    assert!(cached_pdf.is_file());
+}
+
+#[test]
 fn switching_to_following_and_back_restores_the_active_browse_search() {
     for (width, height) in [(160, 44), (55, 13)] {
         let profile = tempfile::tempdir().unwrap();

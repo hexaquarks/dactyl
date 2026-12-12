@@ -46,6 +46,7 @@ impl PdfCache {
         id: &PaperId,
         repair: bool,
     ) -> io::Result<Option<PdfDocument>> {
+        let _transfer = self.reserve_pdf(id, None)?;
         match self.plan_open(id, repair)? {
             OpenPlan::Cached(document) => Ok(Some(document)),
             OpenPlan::Download { .. } => Ok(None),
@@ -59,6 +60,7 @@ impl PdfCache {
         repair: bool,
         download_started: impl FnOnce(),
     ) -> io::Result<PdfDocument> {
+        let _transfer = self.reserve_pdf(id, None)?;
         let (path, corrupt_digest) = match self.plan_open(id, repair)? {
             OpenPlan::Cached(document) => return Ok(document),
             OpenPlan::Download {

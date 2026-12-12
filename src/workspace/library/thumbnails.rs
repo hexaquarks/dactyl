@@ -1,5 +1,5 @@
 use std::{
-    collections::HashSet,
+    collections::HashMap,
     io,
     num::{NonZeroU32, NonZeroUsize},
     ops::Range,
@@ -20,8 +20,8 @@ use ratatui::{
 
 use crate::{
     page_graphics::{PdfRevision, Thumbnail, ThumbnailRenderer},
-    paper::PaperId,
-    pdf::PdfCache,
+    paper::{Paper, PaperId},
+    pdf::{PdfCache, PreviewPdf},
     theme,
     workspace::pdf_loading::{PdfLoading, Surface},
 };
@@ -35,7 +35,7 @@ pub(in crate::workspace) fn draw_thumbnail(
     frame: &mut Frame,
     area: Rect,
     rows: Range<u16>,
-    id: &PaperId,
+    paper: &Paper,
     thumbnails: Option<&mut Thumbnails>,
     loading: &PdfLoading,
 ) {
@@ -47,7 +47,7 @@ pub(in crate::workspace) fn draw_thumbnail(
         height: HEIGHT,
         ..area
     };
-    let status = thumbnails.draw(frame, bounds, rows.clone(), id);
+    let status = thumbnails.draw(frame, bounds, rows.clone(), paper);
     let center = HEIGHT / 2;
     if !rows.contains(&center) {
         return;
@@ -56,7 +56,7 @@ pub(in crate::workspace) fn draw_thumbnail(
     let label = match status {
         Status::Ready => return,
         Status::Loading { active: true } => {
-            loading.draw(frame, middle, Surface::Library, id, None);
+            loading.draw(frame, middle, Surface::Library, &paper.id, None);
             return;
         }
         Status::Loading { active: false } => return,
@@ -72,8 +72,21 @@ pub(in crate::workspace) fn draw_thumbnail(
 #[derive(Clone, Eq, Hash, PartialEq)]
 struct Key {
     id: PaperId,
-    revision: PdfRevision,
+    source: Source,
     bounds: Size,
+}
+
+#[derive(Clone, Eq, Hash, PartialEq)]
+struct Source {
+    url: String,
+    revision: Revision,
+}
+
+#[derive(Clone, Copy, Eq, Hash, PartialEq)]
+enum Revision {
+    Missing,
+    Staged(PdfRevision),
+    Cached(PdfRevision),
 }
 
 enum Status {
@@ -87,7 +100,7 @@ pub(in crate::workspace) struct Thumbnails {
     renderer: ThumbnailRenderer,
     visible: Vec<Key>,
     cache: LruCache<Key, Thumbnail>,
-    unavailable: HashSet<Key>,
+    unavailable: HashMap<PaperId, Source>,
     active: Option<Job>,
     retired: Vec<NonZeroU32>,
 }
@@ -99,7 +112,7 @@ impl Default for Thumbnails {
             renderer: ThumbnailRenderer::default(),
             visible: Vec::new(),
             cache: LruCache::new(RETAINED_THUMBNAILS),
-            unavailable: HashSet::new(),
+            unavailable: HashMap::new(),
             active: None,
             retired: Vec::new(),
         }
@@ -122,46 +135,50 @@ impl Thumbnails {
         self.visible.clear();
     }
 
-    fn draw(&mut self, frame: &mut Frame, bounds: Rect, rows: Range<u16>, id: &PaperId) -> Status {
+    fn draw(&mut self, frame: &mut Frame, bounds: Rect, rows: Range<u16>, paper: &Paper) -> Status {
         let Some(pdfs) = &self.pdfs else {
             return Status::Unavailable;
         };
-        let revision = pdfs
-            .cached_path(id)
-            .and_then(|path| PdfRevision::read(&path));
-        let Ok(revision) = revision else {
+        let Ok(revision) = Revision::probe(pdfs, &paper.id) else {
             return Status::Unavailable;
         };
 
-        // Reuse the prepared page when resizing changes only the margins.
-        let key = self
+        let ready = self
             .cache
             .iter()
             .find(|(key, thumbnail)| {
-                key.id == *id
-                    && key.revision == revision
+                key.id == paper.id
+                    && key.source.matches(paper, revision)
                     && thumbnail.matches_bounds(bounds.as_size())
             })
-            .map(|(key, _)| key.clone())
-            .unwrap_or_else(|| Key {
-                id: id.clone(),
+            .map(|(key, _)| key.clone());
+        if let Some(key) = ready {
+            self.cache
+                .get_mut(&key)
+                .unwrap()
+                .draw_rows(frame, bounds, rows);
+            self.visible.push(key);
+
+            return Status::Ready;
+        }
+
+        let key = Key {
+            id: paper.id.clone(),
+            source: Source {
+                url: paper.pdf_url.clone(),
                 revision,
-                bounds: bounds.as_size(),
-            });
+            },
+            bounds: bounds.as_size(),
+        };
+        let failed = self.failed(&key);
         self.visible.push(key.clone());
 
-        if let Some(thumbnail) = self.cache.get_mut(&key) {
-            thumbnail.draw_rows(frame, bounds, rows);
-            Status::Ready
-        } else if self.unavailable.contains(&key) {
-            Status::Unavailable
-        } else {
-            let active = self
-                .active
-                .as_ref()
-                .is_some_and(|job| job.key == key && !job.is_cancelled());
-            Status::Loading { active }
+        if failed {
+            return Status::Unavailable;
         }
+
+        let active = self.active.as_ref().is_some_and(|job| job.key.id == key.id);
+        Status::Loading { active }
     }
 
     pub(in crate::workspace) fn is_pending(&self) -> bool {
@@ -171,19 +188,19 @@ impl Thumbnails {
     fn next_key(&self) -> Option<&Key> {
         self.visible
             .iter()
-            .find(|key| !self.cache.contains(key) && !self.unavailable.contains(key))
+            .find(|key| !self.cache.contains(key) && !self.failed(key))
+    }
+
+    fn failed(&self, key: &Key) -> bool {
+        self.unavailable.get(&key.id) == Some(&key.source)
     }
 
     pub(in crate::workspace) fn poll(&mut self) -> bool {
-        self.unavailable.retain(|key| self.visible.contains(key));
-
-        if let Some(job) = &self.active
-            && !self.visible.contains(&job.key)
-        {
-            job.cancel();
+        if self.finish_job() {
+            // Draw again using the resolved source before picking more work from the frame.
+            return true;
         }
 
-        let changed = self.finish_job();
         if self.active.is_none()
             && let Some(key) = self.next_key().cloned()
             && let Some(pdfs) = &self.pdfs
@@ -191,14 +208,14 @@ impl Thumbnails {
             match Job::start(key.clone(), pdfs.clone(), self.renderer.clone()) {
                 Ok(job) => self.active = Some(job),
                 Err(_) => {
-                    self.unavailable.insert(key);
+                    self.unavailable.insert(key.id, key.source);
                 }
             }
 
             return true;
         }
 
-        changed
+        false
     }
 
     fn finish_job(&mut self) -> bool {
@@ -213,15 +230,14 @@ impl Thumbnails {
         };
 
         let job = self.active.take().unwrap();
-        if job.is_cancelled() {
-            return false;
-        }
-
-        let key = job.key.clone();
-        if let Some(thumbnail) = result {
+        let mut key = job.key.clone();
+        if let Some((revision, thumbnail)) = result {
+            self.unavailable.remove(&key.id);
+            key.source.revision = revision;
             self.keep(key, thumbnail);
         } else {
-            self.unavailable.insert(key);
+            // A failed source stays failed across scrolls and resizes for this session.
+            self.unavailable.insert(key.id, key.source);
         }
 
         true
@@ -265,10 +281,41 @@ impl Thumbnails {
     }
 }
 
+impl Source {
+    fn matches(&self, paper: &Paper, revision: Revision) -> bool {
+        if let Revision::Cached(_) = revision {
+            return self.revision == revision;
+        }
+
+        // A prepared cover can outlive its temporary PDF in the preview LRU.
+        self.url == paper.pdf_url
+            && (self.revision == revision
+                || matches!(self.revision, Revision::Staged(_)) && revision == Revision::Missing)
+    }
+}
+
+impl Revision {
+    fn probe(pdfs: &PdfCache, id: &PaperId) -> io::Result<Self> {
+        match pdfs.local_preview_pdf(id)? {
+            Some(pdf) => Self::read(&pdf),
+            None => Ok(Self::Missing),
+        }
+    }
+
+    fn read(pdf: &PreviewPdf) -> io::Result<Self> {
+        let revision = PdfRevision::read(pdf.path())?;
+
+        Ok(match pdf {
+            PreviewPdf::Cached(_) => Self::Cached(revision),
+            PreviewPdf::Staged(_) => Self::Staged(revision),
+        })
+    }
+}
+
 struct Job {
     key: Key,
     cancelled: Arc<AtomicBool>,
-    result: Receiver<io::Result<Thumbnail>>,
+    result: Receiver<io::Result<(Revision, Thumbnail)>>,
     worker: Option<JoinHandle<()>>,
 }
 
@@ -296,10 +343,6 @@ impl Job {
     fn cancel(&self) {
         self.cancelled.store(true, Ordering::Relaxed);
     }
-
-    fn is_cancelled(&self) -> bool {
-        self.cancelled.load(Ordering::Relaxed)
-    }
 }
 
 impl Drop for Job {
@@ -316,10 +359,22 @@ fn load_thumbnail(
     pdfs: &PdfCache,
     renderer: &ThumbnailRenderer,
     cancelled: &AtomicBool,
-) -> io::Result<Thumbnail> {
-    // Saved covers only use local files. Opening a paper owns any network request.
-    let pdf = pdfs.cached_path(&key.id)?;
-    let image = pdfs.thumbnail_path(&key.id, key.revision.bytes)?;
+) -> io::Result<(Revision, Thumbnail)> {
+    let _transfer = pdfs.reserve_pdf(&key.id, Some(cancelled))?;
+    let pdf = match pdfs.local_preview_pdf(&key.id)? {
+        Some(pdf) => pdf,
+        None => pdfs.download_preview_pdf(&key.id, &key.source.url, cancelled)?,
+    };
+    let revision = Revision::read(&pdf)?;
 
-    renderer.render_cached(&pdf, &image, key.revision, key.bounds, cancelled)
+    let thumbnail = match revision {
+        Revision::Cached(revision) => {
+            let image = pdfs.thumbnail_path(&key.id, revision.bytes)?;
+            renderer.render_cached(pdf.path(), &image, revision, key.bounds, cancelled)?
+        }
+        _ => renderer.render(pdf.path(), key.bounds, cancelled)?,
+    };
+    pdfs.keep_preview(key.id.clone(), pdf);
+
+    Ok((revision, thumbnail))
 }
