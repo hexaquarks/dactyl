@@ -15,7 +15,7 @@ use tokio::process::{Child, ChildStderr, Command};
 use tokio::time::timeout;
 
 use super::AnswerProgress;
-use super::prompt::AssistantPrompt;
+use super::prompt::{AssistantPrompt, PromptKind};
 
 mod codex_stream;
 
@@ -276,7 +276,7 @@ impl Codex {
 
         let workspace = tempfile::tempdir().map_err(|_| AssistantError::Unavailable)?;
         self.check_login(workspace.path()).await?;
-        let command = self.app_server_command(workspace.path());
+        let command = self.app_server_command(workspace.path(), prompt.kind);
         let server = {
             let _profile_guard = admit()?;
             codex_stream::AppServer::spawn(command)?
@@ -321,7 +321,7 @@ impl Codex {
             .map_err(|_| AssistantError::LoginRequired)?
     }
 
-    fn app_server_command(&self, workspace: &Path) -> Command {
+    fn app_server_command(&self, workspace: &Path, kind: PromptKind) -> Command {
         let mut command = self.command(workspace);
         command.args([
             "-c",
@@ -353,11 +353,18 @@ impl Codex {
             r#"otel.metrics_exporter="none""#,
             "-c",
             &format!("log_dir={}", json!(workspace.join("logs"))),
-            "-c",
-            &format!("sqlite_home={}", json!(workspace.join("state"))),
             "--enable",
             "skip_host_skill_discovery",
         ]);
+
+        // A fresh SQLite directory makes Codex index every past session before initialization.
+        // Findings uses the existing index and verifies its new thread is ephemeral before sending evidence.
+        if kind == PromptKind::Chat {
+            command.args([
+                "-c",
+                &format!("sqlite_home={}", json!(workspace.join("state"))),
+            ]);
+        }
 
         for feature in DISABLED_FEATURES {
             command.args(["--disable", feature]);

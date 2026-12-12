@@ -23,6 +23,8 @@ fn codex_receives_structured_paper_evidence_and_runs_with_read_only_flags() {
     assert_eq!(answer, "The fixture reports ten photons.\n[PDF p. 3]");
     assert_eq!(pages, [3]);
     assert_cli_restrictions(&fixture);
+    assert!(fixture.read("arguments").contains("sqlite_home="));
+    assert_eq!(fixture.turn()["effort"], "medium");
 
     let evidence = fixture.read("prompt");
     assert!(
@@ -35,17 +37,42 @@ fn codex_receives_structured_paper_evidence_and_runs_with_read_only_flags() {
 }
 
 #[test]
-fn codex_uses_low_effort_for_quick_findings() {
+fn quick_findings_reuse_the_codex_index_with_temporary_logs_and_an_ephemeral_thread() {
     let fixture = CliFixture::app_server();
     let mut request = prompt();
     request.kind = PromptKind::Findings;
+
     runtime()
         .block_on(fixture.codex().answer(&request))
         .unwrap();
 
-    let turn: serde_json::Value = serde_json::from_str(&fixture.read("turn")).unwrap();
-    assert_eq!(turn["effort"], "low");
-    assert_eq!(turn["outputSchema"], super::provider::answer_schema());
+    assert_cli_restrictions(&fixture);
+    assert!(!fixture.read("arguments").contains("sqlite_home="));
+    assert_eq!(fixture.turn()["effort"], "low");
+}
+
+#[test]
+fn findings_withhold_evidence_unless_codex_confirms_an_ephemeral_thread() {
+    let mut request = prompt();
+    request.kind = PromptKind::Findings;
+
+    for properties in [
+        r#"{"ephemeral":false,"path":null}"#,
+        r#"{"ephemeral":true,"path":"saved.jsonl"}"#,
+        r#"{"ephemeral":true}"#,
+        r#"{"path":null}"#,
+    ] {
+        let fixture = CliFixture::app_server();
+        fs::write(fixture.path.join("thread-properties"), properties).unwrap();
+
+        let error = runtime()
+            .block_on(fixture.codex().answer(&request))
+            .unwrap_err();
+
+        assert_eq!(error, AssistantError::CodexFailed);
+        assert!(fixture.path.join("thread").exists());
+        assert!(!fixture.path.join("prompt").exists());
+    }
 }
 
 #[test]
@@ -327,6 +354,7 @@ fn prompt() -> AssistantPrompt {
 fn assert_cli_restrictions(fixture: &CliFixture) {
     let args = fixture.read("arguments");
     let expected = [
+        "log_dir=",
         "approval_policy=\"never\"",
         "sandbox_mode=\"read-only\"",
         "openai_base_url=\"https://chatgpt.com/backend-api/codex\"",
@@ -356,9 +384,11 @@ fn assert_cli_restrictions(fixture: &CliFixture) {
         thread["config"]["mcp_servers"]["fixture-mcp"]["enabled"],
         false
     );
-    let turn: serde_json::Value = serde_json::from_str(&fixture.read("turn")).unwrap();
-    assert_eq!(turn["effort"], "medium");
-    assert_eq!(turn["outputSchema"], super::provider::answer_schema());
+
+    assert_eq!(
+        fixture.turn()["outputSchema"],
+        super::provider::answer_schema()
+    );
 
     let cwd = PathBuf::from(fixture.read("cwd").trim());
     assert_ne!(cwd, std::env::current_dir().unwrap());
@@ -419,6 +449,10 @@ exec python3 "$fixture/codex_app_server.py"
 
     fn executable(&self) -> PathBuf {
         self.path.join("codex")
+    }
+
+    fn turn(&self) -> serde_json::Value {
+        serde_json::from_str(&self.read("turn")).unwrap()
     }
 
     fn read(&self, name: &str) -> String {

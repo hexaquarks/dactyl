@@ -52,9 +52,7 @@ impl AppServer {
         self.initialize().await?;
         self.require_chatgpt_login().await?;
         let mcp_servers = self.disable_configured_mcp_servers().await?;
-        let thread = self
-            .start_thread(model, &prompt.instructions, mcp_servers)
-            .await?;
+        let thread = self.start_thread(model, prompt, mcp_servers).await?;
         self.require_disabled_mcp_servers(&thread).await?;
 
         self.run_turn(&thread, prompt, progress, admit).await
@@ -108,7 +106,7 @@ impl AppServer {
     async fn start_thread(
         &mut self,
         model: &str,
-        instructions: &str,
+        prompt: &AssistantPrompt,
         mcp_servers: Map<String, Value>,
     ) -> Result<String, AssistantError> {
         let response = self
@@ -117,7 +115,7 @@ impl AppServer {
                 json!({
                     "model": model,
                     "modelProvider": "openai",
-                    "baseInstructions": instructions,
+                    "baseInstructions": prompt.instructions,
                     "developerInstructions": "",
                     "ephemeral": true,
                     "sandbox": "read-only",
@@ -127,7 +125,13 @@ impl AppServer {
             )
             .await?;
 
-        Ok(required_text(&response["thread"]["id"])?.to_owned())
+        let thread = &response["thread"];
+        let ephemeral = thread["ephemeral"] == true && thread.get("path") == Some(&Value::Null);
+        if prompt.kind == PromptKind::Findings && !ephemeral {
+            return Err(AssistantError::CodexFailed);
+        }
+
+        Ok(required_text(&thread["id"])?.to_owned())
     }
 
     async fn require_disabled_mcp_servers(
