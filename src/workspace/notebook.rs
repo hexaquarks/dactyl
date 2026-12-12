@@ -145,6 +145,24 @@ pub(super) enum Navigation {
     CloseSources,
 }
 
+fn scroll_editor(editor: &mut TextArea<'_>, mouse: MouseEvent) {
+    if mouse.kind == MouseEventKind::ScrollDown {
+        // TextArea normally clamps the viewport on draw. While batching, the next
+        // screen row maps to the same text position once we reach the last wrap.
+        let top = usize::from(editor.scroll_offset().0);
+        if editor.screen_to_data(top, 0) == editor.screen_to_data(top + 1, 0) {
+            return;
+        }
+    }
+
+    if matches!(
+        mouse.kind,
+        MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
+    ) {
+        editor.input(mouse);
+    }
+}
+
 impl Notebook {
     pub(super) fn in_profile(library: PathBuf) -> Self {
         Self {
@@ -756,12 +774,7 @@ impl Notebook {
         if let Some(editor) = &mut doc.edit
             && !doc.edit_preview
         {
-            if matches!(
-                mouse.kind,
-                MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
-            ) {
-                editor.get_mut().input(mouse);
-            }
+            scroll_editor(editor.get_mut(), mouse);
         } else {
             let preview = doc.preview.get_mut();
             if mouse.kind == MouseEventKind::Down(MouseButton::Left)
@@ -1224,6 +1237,34 @@ mod tests {
     use crate::projects::{ProjectCommand, Projects};
 
     use super::*;
+
+    #[test]
+    fn wheel_reverses_from_the_last_wrapped_editor_row_before_redraw() {
+        use ratatui::{Terminal, backend::TestBackend};
+
+        let mut editor = editor_widget("alpha beta gamma delta");
+        let mut terminal = Terminal::new(TestBackend::new(7, 2)).unwrap();
+        terminal
+            .draw(|frame| {
+                draw_editor(frame, frame.area(), &mut editor, true);
+            })
+            .unwrap();
+
+        let mut wheel = MouseEvent {
+            kind: MouseEventKind::ScrollDown,
+            column: 1,
+            row: 1,
+            modifiers: KeyModifiers::NONE,
+        };
+        for _ in 0..10 {
+            scroll_editor(&mut editor, wheel);
+        }
+        assert_eq!(editor.scroll_offset().0, 3);
+
+        wheel.kind = MouseEventKind::ScrollUp;
+        scroll_editor(&mut editor, wheel);
+        assert_eq!(editor.scroll_offset().0, 2);
+    }
 
     #[test]
     fn typing_and_escape_during_autosave_commit_the_newest_draft() {

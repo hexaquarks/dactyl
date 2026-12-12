@@ -526,7 +526,9 @@ impl Assistant {
         if let Some(conversation) = self.conversation_mut() {
             let offset = conversation.scroll.get().unwrap_or_default();
             let offset = if down {
-                offset.saturating_add(1)
+                offset
+                    .saturating_add(1)
+                    .min(conversation.scroll_limit.get())
             } else {
                 offset.saturating_sub(1)
             };
@@ -714,6 +716,7 @@ pub(super) struct Conversation {
     pub caret: usize,
     pub draft_top_row: Cell<usize>,
     pub scroll: Cell<Option<u16>>,
+    pub scroll_limit: Cell<u16>,
     turns: Vec<Turn>,
     history_start: usize,
     notice: Option<Notice>,

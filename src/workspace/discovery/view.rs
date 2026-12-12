@@ -156,8 +156,7 @@ pub(in crate::workspace) fn draw(
     if let Some(scroll) = discovery.abstract_scroll.get()
         && let Some(paper) = discovery.selected_paper()
     {
-        let (scroll, body) = draw_abstract(frame, layout.body, paper, scroll);
-        hits.abstract_body = body;
+        let scroll = draw_abstract(frame, layout.body, paper, scroll, &mut hits);
         discovery.abstract_scroll.set(Some(scroll));
         if workspace_visible {
             hits.hover_actions(frame, &workspace.hover.borrow());
@@ -1534,9 +1533,15 @@ fn draw_preview_abstract(frame: &mut Frame, area: Rect, text: &str, scroll: &mut
     scroll.draw(frame, area, rows, visible.start, true);
 }
 
-fn draw_abstract(frame: &mut Frame, mut area: Rect, paper: &Paper, scroll: u16) -> (u16, Rect) {
+fn draw_abstract(
+    frame: &mut Frame,
+    mut area: Rect,
+    paper: &Paper,
+    scroll: u16,
+    hits: &mut HitAreas,
+) -> u16 {
     if area.is_empty() {
-        return (scroll, area);
+        return scroll;
     }
 
     area.width = area.width.min(ABSTRACT_MEASURE);
@@ -1578,10 +1583,13 @@ fn draw_abstract(frame: &mut Frame, mut area: Rect, paper: &Paper, scroll: u16) 
     let last_line = abstract_text
         .line_count(body.width)
         .saturating_sub(usize::from(body.height));
-    let scroll = scroll.min(u16::try_from(last_line).unwrap_or(u16::MAX));
+    hits.abstract_body = body;
+    hits.abstract_scroll_limit = u16::try_from(last_line).unwrap_or(u16::MAX);
+
+    let scroll = scroll.min(hits.abstract_scroll_limit);
     frame.render_widget(abstract_text.scroll((scroll, 0)), body);
 
-    (scroll, body)
+    scroll
 }
 
 pub(in crate::workspace) fn footer_controls(workspace: &Workspace, footer: &mut PaneFooter) {

@@ -478,21 +478,63 @@ def test_native_seam_contains_both_image_only_pages(binary, profile):
         assert red[red_middle] > red[red_middle + 1]
         assert green[green_middle + 1] > green[green_middle]
 
+        # Check individual rows at a deliberate pace, below the rapid swipe threshold.
+        slow_tick_seconds = 0.06
         # The last forward step reaches row zero of page two.
         forward_rows = [*range(SEAM_ROW + 1, FIRST_PAGE_ROWS), 0]
         for down, up in ((b"j", b"k"), (WHEEL_DOWN_PAPER, WHEEL_UP_PAPER)):
             for row in forward_rows:
+                time.sleep(slow_tick_seconds)
                 terminal.send(down)
                 moved = terminal.wait(lambda data: kitty_row(row) in data and viewport_frame(data))
                 assert graphic(moved) is None, "Forward scroll should reuse uploaded pages"
 
             for row in range(FIRST_PAGE_ROWS - 1, SEAM_ROW - 1, -1):
+                time.sleep(slow_tick_seconds)
                 terminal.send(up)
                 moved = terminal.wait(lambda data: kitty_row(row) in data and viewport_frame(data))
                 assert kitty_row(0) in moved, "Reverse scroll should show both pages at the seam"
                 assert graphic(moved) is None, "Reverse scroll should reuse uploaded pages"
 
         terminal.quit()
+
+
+def test_queued_wheel_reports_do_not_gain_speed_while_draining(binary, profile):
+    record = create_profile(profile, source="continuous-pages.pdf")
+    with launch(binary, profile) as terminal:
+        terminal.image()
+
+        # One write simulates a backlog after a slow frame. Save must see the
+        # exact distance, even when the loop needs multiple frames to catch up.
+        down_ticks = 36
+        up_ticks = 16
+        terminal.send(WHEEL_DOWN_PAPER * down_ticks + WHEEL_UP_PAPER * up_ticks + b"s")
+        terminal.wait(FRAME_END)
+        terminal.quit()
+
+    position = json.loads(record.read_text())["position"]
+    assert position["pdf_scroll_row"] == down_ticks - up_ticks, position
+
+
+def test_wheel_burst_reverses_across_the_seam_before_the_next_key(binary, profile):
+    start = FIRST_PAGE_ROWS - 2
+    record = create_profile(profile, source="continuous-pages.pdf", scroll_row=start)
+    with launch(binary, profile) as terminal:
+        terminal.wait(lambda data: len(list(graphics(data))) == 2)
+
+        # Cross onto page two, return to page one, then move down one row by keyboard.
+        terminal.send(WHEEL_DOWN_PAPER * 3 + WHEEL_UP_PAPER * 3 + DOWN)
+        moved = terminal.wait(lambda data: kitty_row(start + 1) in data and viewport_frame(data))
+        assert kitty_row(0) in moved
+        assert graphic(moved) is None
+
+        terminal.send(b"s")
+        terminal.wait(FRAME_END)
+        terminal.quit()
+
+    position = json.loads(record.read_text())["position"]
+    assert position["page"] == 1, position
+    assert position["pdf_scroll_row"] == start + 1, position
 
 
 def test_wheel_advances_and_reverses_the_original_page(binary, profile):
@@ -1061,6 +1103,8 @@ if __name__ == "__main__":
             test_question_capture_keeps_the_presented_page_during_a_pending_turn,
             test_native_seam_contains_both_image_only_pages,
             test_wheel_advances_and_reverses_the_original_page,
+            test_queued_wheel_reports_do_not_gain_speed_while_draining,
+            test_wheel_burst_reverses_across_the_seam_before_the_next_key,
             test_help_does_not_retire_or_reupload_displayed_pages,
             test_herdr_uses_kitty_without_opt_in,
             test_herdr_scroll_repositions_retained_page,

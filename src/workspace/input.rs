@@ -527,19 +527,28 @@ impl Workspace {
         if self.handle_inbox_overlay(Event::Mouse(mouse)) {
             return true;
         }
+
+        // Browse can route wheel reports from the last frame's hit areas. Rebuilding
+        // the pane layout and favorites for each tick delays queued reversals.
+        if self.browse.is_some() && is_wheel(mouse) && self.pane_drag.is_none() {
+            return self.screen.get() == screen
+                && (self.sidebar.wheel(mouse) || self.handle_discovery_mouse(mouse, screen));
+        }
+
         let filter_focused = self.library_field_has_focus();
         if self.notebook_screen() && self.notebook.scrollbar_mouse(mouse) {
             self.focus_pane(Focus::Content);
             return true;
         }
-        if (!filter_focused || is_wheel(mouse)) && self.handle_list_mouse(mouse, screen) {
+
+        let layout = self.workspace_layout(screen);
+        if (!filter_focused || is_wheel(mouse)) && self.handle_list_mouse(mouse, screen, &layout) {
             return true;
         }
         if self.handle_pane_drag(mouse, screen) {
             self.graphics.get_mut().end_drag();
             return true;
         }
-        let layout = self.workspace_layout(screen);
         let point = Position::new(mouse.column, mouse.row);
         if self.screen.get() == screen
             && mouse.kind == MouseEventKind::Down(MouseButton::Left)
@@ -548,10 +557,10 @@ impl Workspace {
             return true;
         }
         if self.browse.is_some() {
-            return self.handle_browse_mouse(mouse, screen);
+            return self.handle_browse_mouse(mouse, screen, &layout);
         }
         if filter_focused {
-            return self.handle_library_field_mouse(mouse, screen);
+            return self.handle_library_field_mouse(mouse, screen, &layout);
         }
         if self.notebook_screen()
             && matches!(
@@ -560,10 +569,7 @@ impl Workspace {
                     | MouseEventKind::ScrollUp
                     | MouseEventKind::ScrollDown
             )
-            && self
-                .workspace_layout(screen)
-                .paper
-                .contains(Position::new(mouse.column, mouse.row))
+            && layout.paper.contains(point)
         {
             if !is_wheel(mouse) || !self.notebook.sources_open() {
                 self.focus_pane(Focus::Content);
@@ -576,10 +582,15 @@ impl Workspace {
             return true;
         }
 
-        self.handle_pdf_drag(mouse) || self.handle_workspace_mouse(mouse, screen)
+        self.handle_pdf_drag(mouse) || self.handle_workspace_mouse(mouse, &layout)
     }
 
-    fn handle_library_field_mouse(&mut self, mouse: MouseEvent, screen: Rect) -> bool {
+    fn handle_library_field_mouse(
+        &mut self,
+        mouse: MouseEvent,
+        screen: Rect,
+        layout: &view::WorkspaceLayout,
+    ) -> bool {
         if self.screen.get() != screen {
             return false;
         }
@@ -588,7 +599,6 @@ impl Workspace {
         }
 
         let point = Position::new(mouse.column, mouse.row);
-        let layout = self.workspace_layout(screen);
         if mouse.kind == MouseEventKind::Down(MouseButton::Left)
             && self.dashboard.searching()
             && layout.tree.contains(point)
@@ -608,13 +618,17 @@ impl Workspace {
         true
     }
 
-    fn handle_list_mouse(&mut self, mouse: MouseEvent, screen: Rect) -> bool {
+    fn handle_list_mouse(
+        &mut self,
+        mouse: MouseEvent,
+        screen: Rect,
+        layout: &view::WorkspaceLayout,
+    ) -> bool {
         if self.screen.get() != screen {
             self.cancel_list_drags();
             return false;
         }
 
-        let layout = self.workspace_layout(screen);
         let wheel = is_wheel(mouse);
         if !layout.tree.is_empty()
             && self
@@ -686,15 +700,19 @@ impl Workspace {
         false
     }
 
-    fn handle_browse_mouse(&mut self, mouse: MouseEvent, screen: Rect) -> bool {
+    fn handle_browse_mouse(
+        &mut self,
+        mouse: MouseEvent,
+        screen: Rect,
+        layout: &view::WorkspaceLayout,
+    ) -> bool {
         if self.screen.get() != screen {
             return false;
         }
 
         let point = Position::new(mouse.column, mouse.row);
-        let layout = self.workspace_layout(screen);
         if layout.tree.contains(point) {
-            return self.handle_workspace_mouse(mouse, screen);
+            return self.handle_workspace_mouse(mouse, layout);
         }
         let clicked_pane =
             layout.paper.contains(point) && mouse.kind == MouseEventKind::Down(MouseButton::Left);
@@ -708,13 +726,20 @@ impl Workspace {
             }
         }
 
-        let (redraw, action) = self.discovery.handle_mouse(mouse, screen);
-        self.apply_discovery_action(action);
-        redraw || focus_changed
+        self.handle_discovery_mouse(mouse, screen) || focus_changed
     }
 
-    fn handle_workspace_mouse(&mut self, mouse: MouseEvent, screen: Rect) -> bool {
-        let layout = self.workspace_layout(screen);
+    fn handle_discovery_mouse(&mut self, mouse: MouseEvent, screen: Rect) -> bool {
+        let (redraw, action) = self.discovery.handle_mouse(mouse, screen);
+        self.apply_discovery_action(action);
+        redraw
+    }
+
+    fn handle_workspace_mouse(
+        &mut self,
+        mouse: MouseEvent,
+        layout: &view::WorkspaceLayout,
+    ) -> bool {
         let point = Position::new(mouse.column, mouse.row);
         let pane = layout
             .panes()

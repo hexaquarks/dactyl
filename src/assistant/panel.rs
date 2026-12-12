@@ -315,6 +315,10 @@ fn draw_transcript(
         .unwrap_or(default_offset);
     let offset = offset.min(last_offset).min(usize::from(u16::MAX));
 
+    // Several wheel reports can reach the bottom and reverse before the next draw.
+    conversation
+        .scroll_limit
+        .set(u16::try_from(last_offset).unwrap_or(u16::MAX));
     conversation.scroll.set(Some(offset as u16));
     for (row, line) in (area.top()..area.bottom()).zip(rows.iter().skip(offset)) {
         let row_area = Rect::new(area.x, row, area.width, 1);
