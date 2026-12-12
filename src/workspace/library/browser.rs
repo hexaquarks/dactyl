@@ -25,7 +25,6 @@ use crate::{
     workspace::{
         input::{is_list_navigation, move_list_selection},
         pdf_loading::PdfLoading,
-        queue::IN_READING_QUEUE,
         text::wrapped_excerpt,
     },
 };
@@ -545,9 +544,7 @@ fn paper_metadata(
     let id = &paper.id;
     let mut metadata = Line::default();
     let queue = &dashboard.queue;
-    if queue.contains(id) {
-        metadata.push_span(Span::styled(IN_READING_QUEUE, theme::muted()));
-    } else if queue.is_finished(id) {
+    if queue.is_finished(id) {
         metadata.push_span(Span::styled("Finished", theme::muted()));
     }
 
@@ -563,9 +560,6 @@ fn paper_metadata(
             } else {
                 COMPACT_METADATA_SEPARATOR
             };
-            if status_width + separator.len() > width && queue.contains(id) {
-                metadata = Line::styled("In queue", theme::muted());
-            }
             metadata.push_span(Span::styled(separator, theme::muted()));
         }
         metadata.push_span(progress);

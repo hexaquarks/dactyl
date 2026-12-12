@@ -13,7 +13,8 @@ use super::{
     confirmation::{Confirmation, ConfirmedAction, DialogAction},
     keybindings::{
         ACTIONS_KEY, ATTACH_EVIDENCE_KEY, CLEAR_SAVED_FILTERS_KEY, EDITOR_ACTIONS_KEY,
-        KEYBINDINGS_KEY, OPEN_NOTEBOOK_KEY, PrefixInput, REMOVE_PAPER_KEY, SETTINGS_KEY,
+        KEYBINDINGS_KEY, OPEN_NOTEBOOK_KEY, OPEN_QUEUE_KEY, PrefixInput, REMOVE_PAPER_KEY,
+        SETTINGS_KEY,
     },
     paper_side,
     research::SavedMemberships,
@@ -200,7 +201,11 @@ impl Workspace {
             PrefixInput::Pass => {}
         }
 
-        if (key.code, key.modifiers) == (KeyCode::Char('d'), KeyModifiers::CONTROL)
+        if (key.code, key.modifiers) == (KeyCode::Char(OPEN_QUEUE_KEY), KeyModifiers::NONE)
+            && let Some(id) = self.queue_shortcut_target().cloned()
+        {
+            self.open_queue_entry(id);
+        } else if (key.code, key.modifiers) == (KeyCode::Char('d'), KeyModifiers::CONTROL)
             && !(self.notes.visible
                 && self.paper_side_has_focus()
                 && self.editor_input_mode() == super::EditorInputMode::Vim)
@@ -766,7 +771,7 @@ impl Workspace {
     ) -> bool {
         match view::status_command(layout, self, point) {
             Some(view::StatusCommand::OpenQueue) => {
-                self.execute_current_action(super::actions::Command::OpenQueue);
+                self.open_selected_queue_entry();
             }
             Some(view::StatusCommand::RetryNoteMembership) => self.retry_browse_note_membership(),
             Some(view::StatusCommand::Prefix(command)) => {

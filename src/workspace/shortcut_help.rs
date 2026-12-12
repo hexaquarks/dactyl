@@ -16,8 +16,8 @@ use crate::{
 
 use super::keybindings::{
     ABSTRACT_HINT, ACTIONS_HINT, ADD_PAPERS_HINT, ATTACH_EVIDENCE_HINT, CLEAR_SAVED_FILTERS_HINT,
-    EDITOR_ACTIONS_HINT, EDITOR_PREVIEW_HINT, EDITOR_RECOVERY_HINT, OPEN_NOTEBOOK_HINT, Prefix,
-    REMOVE_PAPER_HINT,
+    EDITOR_ACTIONS_HINT, EDITOR_PREVIEW_HINT, EDITOR_RECOVERY_HINT, OPEN_NOTEBOOK_HINT,
+    OPEN_QUEUE_HINT, Prefix, REMOVE_PAPER_HINT,
 };
 
 const HELP_WIDTH: u16 = 90;
@@ -146,6 +146,11 @@ const BINDINGS: &[(&str, &str, &str)] = &[
     ("Paper", "0", "Fit whole PDF page"),
     ("Paper", "[ / ]", "Pan PDF left / right"),
     ("Paper", "s", "Bookmark (add to Saved papers)"),
+    (
+        "Paper",
+        OPEN_QUEUE_HINT,
+        "Open queue for the selected paper",
+    ),
     ("Paper", ACTIONS_HINT, "Actions for the displayed PDF page"),
     ("Questions", "n", "New project question"),
     ("Questions", "f", "Show Open or Resolved"),

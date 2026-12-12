@@ -93,6 +93,7 @@ impl Workspace {
                 }
             }
             Command::Actions => self.open_actions(),
+            Command::OpenQueue => self.open_selected_queue_entry(),
             Command::NextProblem => {
                 let count = self.inbox.status().detail_count();
                 self.inbox.view.next_problem(count);
@@ -112,7 +113,12 @@ impl Workspace {
                 preview: &self.discovery.preview,
                 loading: &self.pdf_loading,
             };
-            dialog.draw(frame, panel);
+            dialog.draw(
+                frame,
+                panel,
+                self.dashboard.queue.contains(dialog.paper_id()),
+            );
+            dialog.hover_actions(frame, &self.hover.borrow());
             if self
                 .selected_inbox_paper()
                 .is_some_and(|paper| &paper.id == dialog.paper_id())
@@ -126,7 +132,11 @@ impl Workspace {
 
     pub(in crate::workspace) fn handle_inbox_overlay(&mut self, event: Event) -> bool {
         if let Some(dialog) = &mut self.inbox.view.preview_dialog {
-            if dialog.dismiss(event) {
+            if self.dashboard.queue.contains(dialog.paper_id()) && dialog.opens_queue(&event) {
+                let id = dialog.paper_id().clone();
+                self.inbox.view.preview_dialog = None;
+                self.open_queue_entry(id);
+            } else if dialog.dismiss(event) {
                 self.inbox.view.preview_dialog = None;
             }
             return true;

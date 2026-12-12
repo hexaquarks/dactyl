@@ -14,9 +14,10 @@ use crate::{
     scrollbar::{ListPosition, ListRows, ListScroll, Scroll, clamp_selection},
     theme,
     workspace::{
+        actions::Command as PaperCommand,
         discovery::preview::{Preview, ResultList},
         input::{is_list_navigation, move_list_selection},
-        keybindings::ACTIONS_HINT,
+        keybindings::{ACTIONS_HINT, OPEN_QUEUE_HINT},
         pdf_loading::{PdfLoading, Surface},
         text::truncate,
         view::below_header,
@@ -44,6 +45,7 @@ pub(in crate::workspace) struct Controls<'a> {
     pub icon: &'static str,
     pub focused: bool,
     pub actions_available: bool,
+    pub queued: bool,
     pub loading: &'a PdfLoading,
     pub preview: &'a RefCell<Preview>,
     pub visible: bool,
@@ -115,6 +117,7 @@ pub(in crate::workspace) enum Command {
     Refresh,
     Browse,
     Actions,
+    OpenQueue,
     NextProblem,
     ShowMore(usize),
 }
@@ -560,14 +563,7 @@ impl InboxView {
             self.draw_rows(frame, body, state, controls.focused, &mut hits);
         }
         if !footer.is_empty() {
-            self.draw_footer(
-                frame,
-                footer,
-                state,
-                status.retry,
-                controls.actions_available,
-                &mut hits,
-            );
+            self.draw_footer(frame, footer, state, status.retry, &controls, &mut hits);
         }
     }
 
@@ -964,7 +960,7 @@ impl InboxView {
         area: Rect,
         state: &InboxState,
         retry: bool,
-        actions_available: bool,
+        paper_controls: &Controls<'_>,
         hits: &mut HitTargets,
     ) {
         if area.is_empty() {
@@ -994,8 +990,15 @@ impl InboxView {
             }
         }
 
-        if actions_available && event.is_some() {
+        if paper_controls.actions_available && event.is_some() {
             controls.push((ACTIONS_HINT, "Actions", Command::Actions));
+            if paper_controls.queued {
+                controls.push((
+                    OPEN_QUEUE_HINT,
+                    PaperCommand::OpenQueue.label(),
+                    Command::OpenQueue,
+                ));
+            }
         }
 
         let is_drawn = |command| {
@@ -1061,13 +1064,31 @@ impl InboxView {
             + controls.len().saturating_sub(1);
         let gap = u16::from(!compact && spaced_width <= usize::from(area.width));
 
+        // Preserve Preview and Mark read hit targets alongside Open queue.
+        let minimum = |key: &str, command| {
+            if paper_controls.queued && matches!(command, Command::Preview | Command::ToggleRead) {
+                theme::keycap(key).width()
+            } else {
+                0
+            }
+        };
+        let mut reserved: usize = controls
+            .iter()
+            .map(|(key, _, command, _)| minimum(key, *command))
+            .sum();
         let mut x = area.x;
         for (key, label, command, mut text) in controls {
-            let remaining = usize::from(area.right().saturating_sub(x));
+            reserved -= minimum(key, command);
+            let remaining = usize::from(area.right().saturating_sub(x)).saturating_sub(reserved);
             if text.width() > remaining {
                 text = match command {
                     Command::Open => {
                         Line::from(theme::action_label(label, theme::primary_action()))
+                    }
+                    Command::OpenQueue | Command::Preview | Command::ToggleRead
+                        if paper_controls.queued =>
+                    {
+                        Line::from(theme::keycap(key))
                     }
                     Command::ToggleRead => {
                         theme::shortcuts(&[(key, label.trim_start_matches("Mark "))])

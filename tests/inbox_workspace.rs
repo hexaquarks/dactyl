@@ -1001,18 +1001,32 @@ fn inbox_actions_save_or_queue_exact_editions_without_reading_or_fetching_them()
     press(&mut workspace, KeyCode::Char('a'), KeyModifiers::NONE);
     click_label(&mut workspace, 100, 24, "Bookmark & queue");
     wait(&mut workspace, |workspace| {
-        render(workspace, 100, 24).contains("Added to reading queue")
+        render(workspace, 100, 24).contains("o  Open queue")
     });
 
     let feedback = render(&workspace, 100, 24);
     let lines: Vec<_> = feedback.lines().collect();
     let notice = lines
         .iter()
-        .position(|line| line.contains("Added to reading queue"))
+        .position(|line| line.contains("o  Open queue"))
         .unwrap();
 
-    assert!(lines[notice - 1].contains("Actions"), "{feedback}");
-    assert!(lines[notice - 2].contains("────"), "{feedback}");
+    assert!(lines[notice].contains("Actions"), "{feedback}");
+    assert!(lines[notice - 1].contains("────"), "{feedback}");
+    assert!(!feedback.contains("Added to reading queue"), "{feedback}");
+
+    press(&mut workspace, KeyCode::Char('p'), KeyModifiers::NONE);
+    let preview = render(&workspace, 55, 20);
+    assert!(
+        preview
+            .lines()
+            .any(|row| row.contains("Close preview") && row.contains("o  Open queue")),
+        "{preview}"
+    );
+    click_label(&mut workspace, 55, 20, "Open queue");
+    wait(&mut workspace, |workspace| {
+        render(workspace, 55, 20).contains("Up next")
+    });
 
     assert_no_pdf_requests(&mut workspace, &pdf_requests);
     assert!(!pdf.exists());

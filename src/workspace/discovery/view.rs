@@ -1597,6 +1597,9 @@ pub(in crate::workspace) fn footer_controls(workspace: &Workspace, footer: &mut 
     let escape = StatusCommand::Key(KeyCode::Esc);
     if discovery.abstract_scroll.get().is_some() {
         footer.shortcut(escape, "Esc", "Papers");
+        if workspace.queue_shortcut_target().is_some() {
+            footer.queue_shortcut();
+        }
         return;
     }
 
@@ -1619,7 +1622,11 @@ pub(in crate::workspace) fn footer_controls(workspace: &Workspace, footer: &mut 
     };
 
     if discovery.pane == Pane::Papers && discovery.selected_paper().is_some() {
-        footer.browse_paper_controls(dismiss, workspace.action_target().is_some());
+        footer.browse_paper_controls(
+            dismiss,
+            workspace.action_target().is_some(),
+            workspace.queue_shortcut_target().is_some(),
+        );
     } else {
         if let Some(label) = dismiss {
             footer.shortcut(escape, "Esc", label);
