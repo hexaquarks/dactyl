@@ -2,13 +2,14 @@ use ratatui::{Frame, style::Color};
 
 use crate::workspace::{
     Workspace, actions::Menu, confirmation::Confirmation, notebook_capture::Capture,
-    shortcut_help::ShortcutHelp,
+    settings::SettingsDialog, shortcut_help::ShortcutHelp,
 };
 
 enum Overlay<'a> {
     Provider,
     Inbox,
     NotebookCapture(&'a Capture),
+    Settings(&'a SettingsDialog),
     Shortcuts(&'a ShortcutHelp),
     Actions(&'a Menu),
     Questions,
@@ -28,6 +29,7 @@ impl Workspace {
                 .then_some(Overlay::Provider),
             self.notebook.capture.as_ref().map(Overlay::NotebookCapture),
             self.inbox_overlay_open().then_some(Overlay::Inbox),
+            self.settings.as_ref().map(Overlay::Settings),
             self.shortcuts.as_ref().map(Overlay::Shortcuts),
             self.actions.as_ref().map(Overlay::Actions),
             self.questions.overlay_open().then_some(Overlay::Questions),
@@ -52,6 +54,7 @@ pub(super) fn draw(frame: &mut Frame, workspace: &Workspace) {
             Overlay::Provider => workspace.assistant.draw_provider_dialog(frame),
             Overlay::Inbox => workspace.draw_inbox_overlay(frame),
             Overlay::NotebookCapture(capture) => capture.draw(frame),
+            Overlay::Settings(dialog) => dialog.draw(frame),
             Overlay::Shortcuts(help) => help.draw(frame),
             Overlay::Actions(menu) => menu.draw(frame),
             Overlay::Questions => workspace.questions.draw_overlay(frame, frame.area()),

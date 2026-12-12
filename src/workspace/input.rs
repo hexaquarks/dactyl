@@ -13,10 +13,11 @@ use super::{
     confirmation::{Confirmation, ConfirmedAction, DialogAction},
     keybindings::{
         ACTIONS_KEY, ATTACH_EVIDENCE_KEY, CLEAR_SAVED_FILTERS_KEY, EDITOR_ACTIONS_KEY,
-        OPEN_NOTEBOOK_KEY, PrefixInput, REMOVE_PAPER_KEY,
+        KEYBINDINGS_KEY, OPEN_NOTEBOOK_KEY, PrefixInput, REMOVE_PAPER_KEY, SETTINGS_KEY,
     },
     paper_side,
     research::SavedMemberships,
+    settings::SettingsDialog,
     shortcut_help::ShortcutHelp,
     view,
 };
@@ -38,7 +39,8 @@ impl Workspace {
         }
 
         // Bracket pastes on lists too, so clipboard text cannot trigger local shortcuts.
-        self.actions.is_some()
+        self.settings.is_some()
+            || self.actions.is_some()
             || self.inbox_overlay_open()
             || self.accepts_provider_paste()
             || self.discovery_has_focus()
@@ -61,6 +63,11 @@ impl Workspace {
     }
 
     pub fn handle_paste(&mut self, mut text: String) -> bool {
+        if self.settings.is_some() {
+            text.zeroize();
+            return false;
+        }
+
         if self.notebook.capture.is_some() {
             return self.notebook.paste(&text);
         }
@@ -169,6 +176,9 @@ impl Workspace {
             if help.handle(Event::Key(key), self.screen.get()) {
                 self.shortcuts = None;
             }
+            return ControlFlow::Continue(());
+        }
+        if self.handle_settings(Event::Key(key), self.screen.get()) {
             return ControlFlow::Continue(());
         }
         if self.handle_inbox_overlay(Event::Key(key)) {
@@ -361,7 +371,8 @@ impl Workspace {
             'r' => self.show_tree(),
             // The wide workspace has one row of work panes, so both commands use the same zoom.
             'z' | 'u' => self.toggle_workspace_expansion(),
-            '?' => self.open_shortcut_help(),
+            SETTINGS_KEY => self.open_settings(),
+            KEYBINDINGS_KEY => self.open_shortcut_help(),
             _ => {}
         }
     }
@@ -405,7 +416,13 @@ impl Workspace {
         }
     }
 
-    fn open_shortcut_help(&mut self) {
+    fn open_settings(&mut self) {
+        self.cancel_pending_input();
+        self.graphics.get_mut().set_occluded(true);
+        self.settings = Some(SettingsDialog::new(self.editor_input_mode()));
+    }
+
+    pub(super) fn open_shortcut_help(&mut self) {
         self.graphics.get_mut().set_occluded(true);
         self.shortcuts = Some(ShortcutHelp::default());
     }
@@ -494,6 +511,9 @@ impl Workspace {
             if help.handle(Event::Mouse(mouse), screen) {
                 self.shortcuts = None;
             }
+            return true;
+        }
+        if self.handle_settings(Event::Mouse(mouse), screen) {
             return true;
         }
         if self.handle_inbox_overlay(Event::Mouse(mouse)) {

@@ -218,7 +218,7 @@ fn compact_saved_queue_result_preserves_actions_and_the_queue_link() {
     let tiny = wait_at(&mut workspace, "Added to reading queue", 36, 7);
     assert!(tiny.contains("▌   2611.34934v1"), "{tiny}");
     assert!(tiny.contains("Actions"), "{tiny}");
-    assert!(tiny.contains("Ctrl-x ?"), "{tiny}");
+    assert!(tiny.contains("Ctrl-x s"), "{tiny}");
     assert!(tiny.contains("Open queue"), "{tiny}");
 
     let saved = wait_at(&mut workspace, "Open queue", 55, 13);

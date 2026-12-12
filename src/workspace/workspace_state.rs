@@ -17,9 +17,13 @@ pub(super) struct PaneSizes {
 
 impl PaneSizes {
     pub(super) fn path(library: &Path) -> PathBuf {
-        // The library treats JSON files at its root as saved papers.
-        library.join("workspace").join("pane-sizes.json")
+        profile_path(library, "pane-sizes.json")
     }
+}
+
+pub(super) fn profile_path(library: &Path, filename: &str) -> PathBuf {
+    // The library treats JSON files at its root as saved papers.
+    library.join("workspace").join(filename)
 }
 
 pub(super) fn load<T: DeserializeOwned + Default>(path: &Path) -> T {

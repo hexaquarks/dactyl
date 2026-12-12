@@ -24,6 +24,7 @@ mod queue;
 mod queue_worker;
 mod reader;
 pub mod research;
+mod settings;
 mod shortcut_help;
 mod sidebar;
 mod terminal_icons;
@@ -55,6 +56,8 @@ use navigation::{BrowseVisit, ReaderOrigin};
 use notes::Notes;
 use pane_navigation::PaneDrag;
 use pdf_loads::{LoadMode, PdfLoads};
+pub use settings::EditorInputMode;
+use settings::{EditorSettings, SettingsDialog};
 use shortcut_help::ShortcutHelp;
 use sidebar::{Destination, Sidebar};
 use workspace_state::PaneSizes;
@@ -68,6 +71,9 @@ pub struct Workspace {
     pane_drag: Option<PaneDrag>,
     zoom: Option<Focus>,
     prefix: Prefix,
+    settings: Option<SettingsDialog>,
+    editor_settings: EditorSettings,
+    editor_settings_path: Option<PathBuf>,
     shortcuts: Option<ShortcutHelp>,
     actions: Option<actions::Menu>,
     confirmation: Option<Confirmation>,
@@ -109,6 +115,9 @@ impl Default for Workspace {
             pane_drag: None,
             zoom: None,
             prefix: Prefix::default(),
+            settings: None,
+            editor_settings: EditorSettings::default(),
+            editor_settings_path: None,
             shortcuts: None,
             actions: None,
             confirmation: None,
@@ -156,6 +165,8 @@ impl Workspace {
 
         let sizes_path = PaneSizes::path(&library_dir);
         let pane_sizes = workspace_state::load(&sizes_path);
+        let settings_path = EditorSettings::path(&library_dir);
+        let editor_settings = workspace_state::load(&settings_path);
 
         let notebook = notebook::Notebook::in_profile(library_dir.clone());
         let inbox = inbox::session::Inbox::with_profile(&library_dir)?;
@@ -167,6 +178,8 @@ impl Workspace {
             inbox,
             dashboard,
             pane_sizes,
+            editor_settings,
+            editor_settings_path: Some(settings_path),
             pdf_loads: Some(PdfLoads::new(cache)),
             discovery,
             assistant,

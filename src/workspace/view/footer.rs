@@ -1,7 +1,7 @@
 use crossterm::event::KeyCode;
 use ratatui::{
     Frame,
-    layout::{Constraint, Layout, Margin, Position, Rect},
+    layout::{Margin, Position, Rect},
     text::{Line, Span},
     widgets::{Block, Paragraph},
 };
@@ -14,7 +14,8 @@ use crate::workspace::{
     actions::{Command, Source},
     keybindings::{
         ACTIONS_HINT, ADD_PAPERS_HINT, ADD_PAPERS_KEY, ATTACH_EVIDENCE_HINT, EDITOR_ACTIONS_HINT,
-        OPEN_NOTEBOOK_HINT, Prefix, REMOVE_PAPER_HINT, REMOVE_PAPER_KEY,
+        KEYBINDINGS_KEY, OPEN_NOTEBOOK_HINT, Prefix, REMOVE_PAPER_HINT, REMOVE_PAPER_KEY,
+        SETTINGS_KEY,
     },
     navigation::ReaderOrigin,
     sidebar::Destination,
@@ -702,54 +703,132 @@ fn add_actions(workspace: &Workspace, footer: &mut PaneFooter) {
 struct GlobalStatus {
     indicator: Option<Span<'static>>,
     tree: Line<'static>,
-    controls: Line<'static>,
-    settings_width: u16,
+    tree_area: Rect,
+    controls: PaneFooter,
 }
 
 impl GlobalStatus {
     fn new(layout: &WorkspaceLayout, workspace: &Workspace) -> Self {
+        let area = layout.status;
+        let width = usize::from(area.width);
+        let indicator = if workspace.prefix.armed && !workspace.overlay_open() {
+            Self::prefix_indicator(width)
+        } else {
+            None
+        };
+        let indicator_width = indicator.as_ref().map_or(0, Span::width);
+        let width = width - indicator_width;
+
         let prefix = Prefix::LABEL;
-        let settings_key = format!("{prefix} ?");
-        let settings = theme::shortcuts(&[(&settings_key, "Settings")]);
         let tree_key = format!("{prefix} t");
         let tree_label = if layout.tree.is_empty() {
             "Show tree"
         } else {
             "Hide tree"
         };
-        let mut tree = theme::shortcuts(&[(&tree_key, tree_label)]);
+        let tree = theme::shortcuts(&[(&tree_key, tree_label)]);
+        let controls = Self::right_controls(area, width, tree.width());
 
-        let width = usize::from(layout.status.width);
-        let indicator = if workspace.prefix.armed && !workspace.overlay_open() {
-            Self::prefix_indicator(width)
+        let tree_width = if tree.width() + CONTROL_GAP <= width - usize::from(controls.area.width) {
+            tree.width() as u16
         } else {
-            None
+            0
         };
-        let width = width - indicator.as_ref().map_or(0, Span::width);
+        let tree_area = Rect::new(
+            area.x + indicator_width as u16,
+            area.y,
+            tree_width,
+            area.height,
+        );
 
-        let full = theme::shortcuts(&[(prefix, "Prefix"), (&settings_key, "Settings")]);
-        let controls = if tree.width() + full.width() <= width {
-            full
-        } else if settings.width() <= width {
-            settings.clone()
-        } else {
-            let key = theme::keycap(&settings_key);
-            if indicator.is_some() && key.width() > width {
-                Line::default()
-            } else {
-                Line::from(key)
-            }
-        };
-
-        if tree.width() + controls.width() > width {
-            tree = Line::default();
-        }
         Self {
             indicator,
             tree,
-            settings_width: settings.width().min(controls.width()) as u16,
+            tree_area,
             controls,
         }
+    }
+
+    fn right_controls(area: Rect, width: usize, tree_width: usize) -> PaneFooter {
+        let prefix = Prefix::LABEL;
+        let settings_key = format!("{prefix} {SETTINGS_KEY}");
+        let keybindings_key = format!("{prefix} {KEYBINDINGS_KEY}");
+        let settings = theme::shortcuts(&[(&settings_key, "Settings")]);
+        let settings_keycap = Line::from(theme::keycap(&settings_key));
+        let keybindings_keycap = Line::from(theme::keycap(&keybindings_key));
+        let (settings_keycap, keybindings_keycap) = if settings_keycap.width() > width {
+            (
+                Line::from(theme::keycap(&SETTINGS_KEY.to_string())),
+                Line::from(theme::keycap(&KEYBINDINGS_KEY.to_string())),
+            )
+        } else {
+            (settings_keycap, keybindings_keycap)
+        };
+
+        let both_keycaps = settings_keycap.width() + CONTROL_GAP + keybindings_keycap.width();
+        let labeled_settings_and_keycap =
+            settings.width() + CONTROL_GAP + keybindings_keycap.width();
+        let compact_settings = both_keycaps <= width && labeled_settings_and_keycap > width;
+        let settings = if compact_settings || settings.width() > width {
+            settings_keycap
+        } else {
+            settings
+        };
+
+        let keybindings = Self::keybindings_control(
+            &keybindings_key,
+            keybindings_keycap,
+            width.saturating_sub(settings.width() + CONTROL_GAP),
+            tree_width,
+        );
+        let actions_width = settings.width()
+            + keybindings
+                .as_ref()
+                .map_or(0, |line| CONTROL_GAP + line.width());
+
+        let prefix_hint = theme::shortcuts(&[(prefix, "Prefix")]);
+        let mut controls = PaneFooter::new(width as u16, 1);
+        if tree_width + CONTROL_GAP + prefix_hint.width() + CONTROL_GAP + actions_width <= width {
+            controls.push(prefix_hint, None);
+        }
+
+        controls.push(settings, Some(StatusCommand::Prefix(SETTINGS_KEY)));
+        if let Some(keybindings) = keybindings {
+            controls.push(keybindings, Some(StatusCommand::Prefix(KEYBINDINGS_KEY)));
+        }
+
+        let used = controls.lines.first().map_or(0, Line::width) as u16;
+        controls.dock(
+            Rect::new(area.right() - used, area.y, used, area.height),
+            false,
+        );
+        controls
+    }
+
+    fn keybindings_control(
+        key: &str,
+        keycap: Line<'static>,
+        available: usize,
+        tree_width: usize,
+    ) -> Option<Line<'static>> {
+        let keybindings = theme::shortcuts(&[(key, "Keybindings")]);
+        let help = theme::shortcuts(&[(key, "Help")]);
+        let with_tree = available.saturating_sub(tree_width + CONTROL_GAP);
+
+        // Try shorter labels before dropping the tree toggle.
+        if keybindings.width() <= with_tree {
+            return Some(keybindings);
+        }
+        if help.width() <= with_tree {
+            return Some(help);
+        }
+        if keycap.width() <= with_tree {
+            return Some(keycap);
+        }
+
+        [help, keycap]
+            .into_iter()
+            .find(|line| line.width() <= available)
     }
 
     fn prefix_indicator(width: usize) -> Option<Span<'static>> {
@@ -763,27 +842,6 @@ impl GlobalStatus {
         let style = theme::text().fg(theme::CANVAS).bg(theme::ACCENT).bold();
         (indicator.width() <= width).then(|| indicator.style(style))
     }
-
-    fn settings_area(&self, controls: Rect) -> Rect {
-        let width = self.settings_width.min(controls.width);
-        Rect::new(controls.right() - width, controls.y, width, controls.height)
-    }
-
-    fn areas(&self, area: Rect) -> [Rect; 4] {
-        let indicator_width = self.indicator.as_ref().map_or(0, Span::width) as u16;
-        let controls_width = self
-            .controls
-            .width()
-            .min(usize::from(area.width - indicator_width)) as u16;
-
-        Layout::horizontal([
-            Constraint::Length(indicator_width),
-            Constraint::Length(self.tree.width() as u16),
-            Constraint::Min(0),
-            Constraint::Length(controls_width),
-        ])
-        .areas(area)
-    }
 }
 
 pub(super) fn global_command(
@@ -796,15 +854,11 @@ pub(super) fn global_command(
     }
 
     let status = GlobalStatus::new(layout, workspace);
-    let [_, tree, _, controls] = status.areas(layout.status);
-    if tree.contains(point) {
+    if status.tree_area.contains(point) {
         return Some(StatusCommand::Prefix('t'));
     }
-    if status.settings_area(controls).contains(point) {
-        return Some(StatusCommand::Prefix('?'));
-    }
 
-    None
+    status.controls.command_at(point)
 }
 
 pub(super) fn draw_status_bar(frame: &mut Frame, layout: &WorkspaceLayout, workspace: &Workspace) {
@@ -814,20 +868,22 @@ pub(super) fn draw_status_bar(frame: &mut Frame, layout: &WorkspaceLayout, works
     }
 
     let status = GlobalStatus::new(layout, workspace);
-    let [indicator, tree, _, controls] = status.areas(area);
     frame.render_widget(Block::default().style(theme::text()), area);
-    let settings = status.settings_area(controls);
     if let Some(label) = status.indicator {
-        frame.render_widget(Line::from(label), indicator);
+        let indicator_area = Rect {
+            width: label.width() as u16,
+            ..area
+        };
+        frame.render_widget(Line::from(label), indicator_area);
     }
 
-    frame.render_widget(Paragraph::new(status.tree), tree);
-    frame.render_widget(Paragraph::new(status.controls), controls);
+    frame.render_widget(Paragraph::new(status.tree), status.tree_area);
+    status.controls.draw(frame);
 
     if !workspace.overlay_open() {
         let hover = workspace.hover.borrow();
-        hover.paint(frame, tree);
-        hover.paint(frame, settings);
+        hover.paint(frame, status.tree_area);
+        status.controls.hover_actions(frame, &hover);
     }
 }
 
