@@ -11,7 +11,7 @@ use crate::{
 use super::{
     Assistant, AssistantError,
     panel::{findings_rows, thinking_frame},
-    prompt::{FindingsPrompt, SourceQuote, build_findings_prompt},
+    prompt::{FindingsPrompt, build_findings_prompt},
     session::AnswerJob,
 };
 
@@ -24,14 +24,14 @@ enum Source {
 pub(crate) struct Findings {
     pub(crate) paper_id: PaperId,
     source: Option<Source>,
-    quote: Option<SourceQuote>,
+    quote: Option<String>,
     state: State,
 }
 
 enum State {
     Pending {
         reply: AnswerJob,
-        source: Receiver<(Source, Option<SourceQuote>)>,
+        source: Receiver<(Source, Option<String>)>,
     },
     Complete {
         answer: String,
@@ -135,7 +135,7 @@ impl Findings {
 
     pub(crate) fn source_label(&self) -> Option<&'static str> {
         match self.source? {
-            Source::Pdf => Some("PDF excerpts"),
+            Source::Pdf => None,
             Source::Abstract => Some("Abstract only"),
         }
     }
@@ -163,7 +163,7 @@ impl Findings {
             State::Pending { .. } | State::Failed(_) => self
                 .quote
                 .as_ref()
-                .map_or_else(Vec::new, |quote| quote.rows(width)),
+                .map_or_else(Vec::new, |quote| quote_rows(quote, width)),
             State::Complete {
                 answer,
                 cited_pages,
@@ -173,18 +173,11 @@ impl Findings {
     }
 }
 
-impl SourceQuote {
-    fn rows(&self, width: usize) -> Vec<Line<'static>> {
-        let mut text = format!("“{}”", self.text);
-        if let Some(page) = self.page {
-            text.push_str(&format!(" [PDF p. {page}]"));
-        }
-
-        textwrap::wrap(&text, width)
-            .into_iter()
-            .map(|row| Line::styled(row.into_owned(), crate::theme::text()))
-            .collect()
-    }
+fn quote_rows(quote: &str, width: usize) -> Vec<Line<'static>> {
+    textwrap::wrap(&format!("“{quote}”"), width)
+        .into_iter()
+        .map(|row| Line::styled(row.into_owned(), crate::theme::text()))
+        .collect()
 }
 
 async fn prepare_prompt(

@@ -491,14 +491,9 @@ impl Drop for RunningCodex {
 pub(super) fn render_answer(
     answer: Answer,
     supplied_pages: &[usize],
+    kind: PromptKind,
 ) -> Result<(String, Vec<usize>), AssistantError> {
-    render_grounded_answer(answer, Some(supplied_pages))
-}
-
-pub(super) fn render_grounded_answer(
-    answer: Answer,
-    supplied_pages: Option<&[usize]>,
-) -> Result<(String, Vec<usize>), AssistantError> {
+    let abstract_only = kind == PromptKind::Findings && supplied_pages.is_empty();
     let mut paragraphs = Vec::new();
     let mut cited_pages = Vec::new();
 
@@ -507,15 +502,18 @@ pub(super) fn render_grounded_answer(
         let text = text.trim();
         let mut pages = passage.pages;
 
-        let valid_pages = match supplied_pages {
-            Some(supplied) => !pages.is_empty() && pages.iter().all(|page| supplied.contains(page)),
-            None => pages.is_empty(),
+        let valid_pages = if abstract_only {
+            pages.is_empty()
+        } else {
+            !pages.is_empty() && pages.iter().all(|page| supplied_pages.contains(page))
         };
+
         if text.is_empty() || has_inline_pdf_citation(text) || !valid_pages {
             return Err(AssistantError::InvalidReply);
         }
 
-        if supplied_pages.is_none() {
+        if kind == PromptKind::Findings {
+            cited_pages.extend(pages);
             paragraphs.push(text.to_owned());
             continue;
         }

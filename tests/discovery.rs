@@ -130,7 +130,8 @@ fn findings_reuse_only_completed_answers_for_the_same_evidence() {
         .finish(Ok(finding_answer("Updated finding.", vec![3])))
         .unwrap();
 
-    let screen = wait_for_discovery_text(&mut workspace, "[PDF p. 3]");
+    let screen = wait_for_discovery_text(&mut workspace, "Updated finding.");
+    assert!(!screen.contains("[PDF p."), "{screen}");
     assert!(!screen.contains(finding), "{screen}");
 }
 
@@ -213,13 +214,14 @@ fn findings_click_uses_cached_physical_pages_without_touching_reader_chat() {
     request
         .finish(Ok(finding_answer(finding, vec![3])))
         .unwrap();
-    let screen = wait_for_discovery_text(&mut workspace, "[PDF p. 3]");
-    assert!(screen.contains("PDF excerpts"), "{screen}");
-    assert!(screen.contains(finding), "{screen}");
+
+    let screen = wait_for_discovery_text(&mut workspace, finding);
+    assert!(!screen.contains("PDF excerpts"), "{screen}");
+    assert!(!screen.contains("[PDF p."), "{screen}");
 
     terminal.draw(|frame| workspace.draw(frame)).unwrap();
     let buffer = terminal.backend().buffer();
-    let heading = find_label(buffer, "PDF excerpts");
+    let heading = find_label(buffer, "Findings");
     let body = find_label(buffer, "The third physical page");
     assert_eq!(body.y, heading.y + 2);
 

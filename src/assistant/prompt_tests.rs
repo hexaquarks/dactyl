@@ -130,14 +130,18 @@ fn quick_findings_quote_wrapped_results_with_physical_pages() {
     let prepared = build_findings_prompt(&papers[0], &pages).unwrap();
     let quote = prepared.quote.unwrap();
 
-    assert_eq!(quote.page, Some(3));
     assert_eq!(
-        quote.text,
+        quote,
         "Results showed star formation rates were 18% higher in pairs."
     );
     assert_eq!(prepared.prompt.supplied_pages.len(), 3);
     assert!(prepared.prompt.supplied_pages.contains(&3));
-    assert!(prepared.prompt.instructions.contains("one plain sentence"));
+
+    let instructions = prepared.prompt.instructions;
+    assert!(instructions.contains("everyday language"));
+    assert!(instructions.contains("what the researchers wanted"));
+    assert!(instructions.contains("main finding"));
+    assert!(instructions.contains("why that result matters"));
 }
 
 #[test]

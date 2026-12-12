@@ -26,9 +26,7 @@ use super::prompt::{
     Action, AssistantPrompt, ExplanationLevel, MAX_QUESTION_BYTES, PaperEvidence, Turn,
     build_prompt,
 };
-use super::provider::{
-    AssistantError, AssistantTransport, DEFAULT_CODEX_MODEL, render_answer, render_grounded_answer,
-};
+use super::provider::{AssistantError, AssistantTransport, DEFAULT_CODEX_MODEL, render_answer};
 use super::provider_login::{LoginPoll, ProviderDialog};
 use super::provider_profile::Provider;
 use super::provider_settings::{ProviderSettings, check_profile};
@@ -665,11 +663,7 @@ impl Assistant {
                     None => backends.answer(profile?, &prompt, path, progress).await,
                 }?;
 
-                let rendered = if prompt.supplied_pages.is_empty() {
-                    render_grounded_answer(answer, None)
-                } else {
-                    render_answer(answer, &prompt.supplied_pages)
-                }?;
+                let rendered = render_answer(answer, &prompt.supplied_pages, prompt.kind)?;
 
                 Ok(CompletedAnswer {
                     rendered,

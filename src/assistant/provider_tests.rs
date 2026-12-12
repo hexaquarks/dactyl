@@ -18,7 +18,7 @@ fn codex_receives_structured_paper_evidence_and_runs_with_read_only_flags() {
     let result = runtime()
         .block_on(fixture.codex().answer(&prompt()))
         .unwrap();
-    let (answer, pages) = render_answer(result, &[3]).unwrap();
+    let (answer, pages) = render_answer(result, &[3], PromptKind::Chat).unwrap();
 
     assert_eq!(answer, "The fixture reports ten photons.\n[PDF p. 3]");
     assert_eq!(pages, [3]);
@@ -96,7 +96,10 @@ fn codex_app_server_publishes_a_delta_before_the_turn_completes() {
 
     fs::write(fixture.path.join("release"), "").unwrap();
     let answer = runtime.block_on(task).unwrap().unwrap();
-    assert_eq!(render_answer(answer, &[3]).unwrap().1, [3]);
+    assert_eq!(
+        render_answer(answer, &[3], PromptKind::Chat).unwrap().1,
+        [3]
+    );
 }
 
 #[test]
@@ -261,6 +264,26 @@ fn a_malformed_cli_reply_is_recoverable() {
 }
 
 #[test]
+fn findings_validate_and_keep_pages_without_displaying_them() {
+    let text = "The two stars were closer together than expected.";
+    let finding = |pages| Answer {
+        passages: vec![Passage {
+            text: text.to_owned(),
+            pages,
+        }],
+        evidence_limit: String::new(),
+    };
+
+    let render = |pages| render_answer(finding(pages), &[1, 3], PromptKind::Findings);
+    let (paragraph, sources) = render(vec![3, 1]).unwrap();
+
+    assert_eq!(paragraph, text);
+    assert_eq!(sources, [1, 3]);
+    assert_eq!(render(vec![]), Err(AssistantError::InvalidReply));
+    assert_eq!(render(vec![1, 2]), Err(AssistantError::InvalidReply));
+}
+
+#[test]
 fn renderer_rejects_page_numbers_outside_the_supplied_evidence() {
     let answer = Answer {
         passages: vec![Passage {
@@ -271,7 +294,7 @@ fn renderer_rejects_page_numbers_outside_the_supplied_evidence() {
     };
 
     assert_eq!(
-        render_answer(answer, &[1, 3]),
+        render_answer(answer, &[1, 3], PromptKind::Chat),
         Err(AssistantError::InvalidReply)
     );
 }
@@ -288,7 +311,7 @@ fn renderer_rejects_inline_pdf_citations_in_passages() {
         };
 
         assert_eq!(
-            render_answer(answer, &[1, 3]),
+            render_answer(answer, &[1, 3], PromptKind::Chat),
             Err(AssistantError::InvalidReply),
             "inline citation with {space:?}"
         );
@@ -304,7 +327,7 @@ fn renderer_rejects_inline_pdf_citations_in_evidence_limits() {
         };
 
         assert_eq!(
-            render_answer(answer, &[1, 3]),
+            render_answer(answer, &[1, 3], PromptKind::Chat),
             Err(AssistantError::InvalidReply),
             "inline citation with {space:?}"
         );
@@ -318,7 +341,7 @@ fn renderer_accepts_an_evidence_limited_answer_without_citations() {
         evidence_limit: "The supplied pages do not include the calibration table.".to_owned(),
     };
 
-    let (text, pages) = render_answer(answer, &[3]).unwrap();
+    let (text, pages) = render_answer(answer, &[3], PromptKind::Chat).unwrap();
 
     assert_eq!(
         text,
@@ -337,7 +360,7 @@ fn rendered_replies_strip_non_printing_terminal_controls() {
         evidence_limit: String::new(),
     };
 
-    let (text, _) = render_answer(answer, &[1]).unwrap();
+    let (text, _) = render_answer(answer, &[1], PromptKind::Chat).unwrap();
 
     assert_eq!(text, "The threshold was ten photons.\n[PDF p. 1]");
 }
