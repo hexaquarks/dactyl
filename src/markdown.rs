@@ -58,8 +58,19 @@ impl Markdown {
         Self::parse_with_options(source, width, false, Some(follow))
     }
 
-    pub(crate) fn rows_by_source_line(source: &str, width: usize) -> Vec<Vec<Line<'static>>> {
+    pub(crate) fn rows_by_source_line(
+        source: &str,
+        width: usize,
+        lines: Range<usize>,
+    ) -> Vec<Vec<Line<'static>>> {
         let mut source_lines = SourceLines::new(source);
+        let start = source_lines.starts[lines.start];
+        let end = source_lines
+            .starts
+            .get(lines.end)
+            .copied()
+            .unwrap_or(source.len());
+
         let options = parser_options();
         let parser_source = normalize_tex_delimiters(source, options);
         let mut renderer = Renderer {
@@ -69,11 +80,30 @@ impl Markdown {
             ..Renderer::default()
         };
 
+        // Parse the whole document for reference definitions. Render complete intersecting
+        // blocks so a window starting inside a list or fence inherits its context.
+        let mut depth = 0;
+        let mut include_block = false;
         for (event, range) in Parser::new_ext(&parser_source, options).into_offset_iter() {
-            source_lines.render(&mut renderer, event, range);
+            if depth == 0 {
+                if range.start >= end {
+                    break;
+                }
+                include_block = range.end > start;
+            }
+
+            match event {
+                Event::Start(_) => depth += 1,
+                Event::End(_) => depth -= 1,
+                _ => {}
+            }
+
+            if include_block {
+                source_lines.render(&mut renderer, event, range);
+            }
         }
 
-        source_lines.rows(renderer.finish(), width)
+        source_lines.rows(renderer.finish(), width, lines)
     }
 
     pub(crate) fn linked_rows(&self, width: usize) -> Vec<(Line<'static>, Vec<RowLink>)> {
@@ -191,10 +221,15 @@ impl SourceLines {
         }
     }
 
-    fn rows(mut self, markdown: Markdown, width: usize) -> Vec<Vec<Line<'static>>> {
+    fn rows(
+        mut self,
+        markdown: Markdown,
+        width: usize,
+        lines: Range<usize>,
+    ) -> Vec<Vec<Line<'static>>> {
         self.rendered[self.current].end = markdown.text.len();
-        self.rendered
-            .into_iter()
+        self.rendered[lines]
+            .iter()
             .map(|range| {
                 let slice = &markdown.text[range.clone()];
                 let text = slice.trim_matches('\n');
@@ -936,10 +971,36 @@ mod source_line_tests {
     use super::*;
 
     #[test]
+    fn windows_match_full_rows_inside_blocks_and_across_reference_definitions() {
+        let source = concat!(
+            "# Survey\n\n",
+            "1. **First**\n",
+            "2. [Second][plot]\n",
+            "   - nested item\n\n",
+            "```rust\n",
+            "    let signal = 1;\n",
+            "    let noise = 2;\n",
+            "```\n\n",
+            "> A quote\n",
+            "> over two lines\n\n",
+            "[plot]: https://example.org/figure\n",
+        );
+        let count = source.split('\n').count();
+        let width = 12;
+        let full = Markdown::rows_by_source_line(source, width, 0..count);
+
+        for (line, expected) in full.iter().enumerate() {
+            let window = Markdown::rows_by_source_line(source, width, line..line + 1);
+            assert_eq!(&window[0], expected, "source line {line}");
+        }
+    }
+
+    #[test]
     fn keeps_wrapped_rows_and_blank_lines_at_their_source_line() {
         let source =
             "# Heading\n\n**first** second third\nsoft break\n\n```\n  alpha\n  beta\n```\n";
-        let lines = Markdown::rows_by_source_line(source, 12);
+        let count = source.split('\n').count();
+        let lines = Markdown::rows_by_source_line(source, 12, 0..count);
         let text: Vec<Vec<_>> = lines
             .iter()
             .map(|rows| rows.iter().map(ToString::to_string).collect())
