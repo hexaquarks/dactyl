@@ -106,6 +106,113 @@ fn project_notebook_reopens_saved_markdown_and_keeps_paper_notes_separate() {
 }
 
 #[test]
+fn project_notebooks_share_one_paper_note_without_sharing_synthesis() {
+    let profile = Profile::new();
+    let paper = profile.paper(1);
+    Library::new(profile.library_dir())
+        .save(paper.clone(), ReadingPosition::default())
+        .unwrap();
+    fs::write(profile.notes_path(1), "Original observation").unwrap();
+    fs::write(profile.notes_path(2), "Other edition").unwrap();
+
+    let store = ResearchStore::new(profile.library_dir());
+    let create_project = |name: &str| {
+        store
+            .apply_project(ProjectCommand::Create {
+                name: name.into(),
+                papers: vec![paper.id.clone()],
+            })
+            .unwrap()
+            .id
+    };
+    let audit = create_project(NOTEBOOK_PROJECT);
+    let replication = create_project("Replication");
+
+    let synthesis = "Audit only. [Evidence](dactyl://arxiv/astro-ph%2F0601001/v1?p=2)";
+    let notebook = profile.notebook_path(audit);
+    fs::create_dir_all(notebook.parent().unwrap()).unwrap();
+    fs::write(&notebook, synthesis).unwrap();
+
+    let mut workspace = profile.workspace();
+    open_notebook(&mut workspace);
+    wait_for_text(&mut workspace, "Audit only");
+
+    let short = screen_at(&workspace, 36, 7);
+    assert!(short.contains("Audit only"), "{short}");
+
+    let compact = screen_at(&workspace, 36, 10);
+    for action in ["Edit", "Paper notes", "Sources", "Back"] {
+        assert!(compact.contains(action), "{compact}");
+    }
+
+    press(&mut workspace, KeyCode::Char('p'));
+    wait_for_text(&mut workspace, "Original observation");
+
+    let results = screen(&workspace);
+    assert!(!results.contains("Other edition"), "{results}");
+    assert!(!results.contains("Audit only"), "{results}");
+
+    press(&mut workspace, KeyCode::Char('e'));
+    type_text(&mut workspace, "Shared ");
+    press(&mut workspace, KeyCode::Esc);
+    wait_for_text(&mut workspace, "Shared Original observation");
+
+    press(&mut workspace, KeyCode::Esc);
+    wait_for_text(&mut workspace, "Audit only");
+
+    press(&mut workspace, KeyCode::Esc);
+    wait_for_text(&mut workspace, "x  Remove");
+    press(&mut workspace, KeyCode::Char('x'));
+    press(&mut workspace, KeyCode::Tab);
+    press(&mut workspace, KeyCode::Enter);
+    wait_for_text(&mut workspace, "No papers in this project");
+
+    open_notebook(&mut workspace);
+    wait_for_text(&mut workspace, "Audit only");
+
+    press(&mut workspace, KeyCode::Char('p'));
+    wait_for_text(&mut workspace, "No matching notes");
+    press(&mut workspace, KeyCode::Esc);
+    wait_for_text(&mut workspace, "Audit only");
+
+    press(&mut workspace, KeyCode::Char('g'));
+    assert!(screen(&workspace).contains("astro-ph/0601001v1  p. 2"));
+    press(&mut workspace, KeyCode::Enter);
+    wait_for_document(&mut workspace, &paper.id);
+    assert_eq!(workspace.active_document().unwrap().2.page, 2);
+
+    assert_eq!(fs::read_to_string(notebook).unwrap(), synthesis);
+    drop(workspace);
+
+    let mut workspace = profile.workspace();
+    wait_for_text(&mut workspace, "Replication");
+
+    // Replication is the last project and its notebook is the last child.
+    press(&mut workspace, KeyCode::End);
+    press(&mut workspace, KeyCode::Right);
+    press(&mut workspace, KeyCode::End);
+    press(&mut workspace, KeyCode::Enter);
+    wait_for_text(&mut workspace, "Write first note");
+
+    click_label(&mut workspace, "Paper notes");
+    wait_for_text(&mut workspace, "Shared Original observation");
+
+    press(&mut workspace, KeyCode::Char('e'));
+    type_text(&mut workspace, "Updated ");
+    press(&mut workspace, KeyCode::Esc);
+
+    assert_eq!(
+        fs::read_to_string(profile.notes_path(1)).unwrap(),
+        "Updated Shared Original observation"
+    );
+    assert_eq!(
+        fs::read_to_string(profile.notes_path(2)).unwrap(),
+        "Other edition"
+    );
+    assert!(!profile.notebook_path(replication).exists());
+}
+
+#[test]
 fn notebook_conflict_keeps_editor_focus_and_recovers_local_bytes() {
     let profile = Profile::new();
     let project = profile.create_notebook_project();
@@ -1480,7 +1587,7 @@ fn all_notes_searches_across_types_and_restores_nested_notebook_origins() {
     assert!(!screen(&workspace).contains("Shared paper findings"));
     press(&mut workspace, KeyCode::Enter);
     wait_for(&mut workspace, |app| screen(app).contains("Sources"));
-    workspace.open_project_paper_notes(project);
+    press(&mut workspace, KeyCode::Char('p'));
     wait_for(&mut workspace, |app| {
         screen(app).contains("Shared paper findings")
     });
@@ -1734,6 +1841,10 @@ fn open(workspace: &mut Workspace, paper: Paper) {
     let id = paper.id.clone();
     workspace.open(paper);
     wait_for_document(workspace, &id);
+}
+
+fn wait_for_text(workspace: &mut Workspace, text: &str) {
+    wait_for(workspace, |workspace| screen(workspace).contains(text));
 }
 
 fn wait_for_document(workspace: &mut Workspace, id: &PaperId) {

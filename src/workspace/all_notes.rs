@@ -214,7 +214,7 @@ impl Workspace {
     }
 
     /// Show only the paper notes belonging to the current notebook's project.
-    pub fn open_project_paper_notes(&mut self, project_id: ProjectId) {
+    pub(super) fn open_project_paper_notes(&mut self, project_id: ProjectId) {
         if !self.notebook_screen()
             || self.destination != Destination::ProjectNotebook(project_id)
             || !self.notebook.ready_to_leave()

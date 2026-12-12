@@ -200,6 +200,7 @@ const BINDINGS: &[(&str, &str, &str)] = &[
         OPEN_NOTEBOOK_HINT,
         "Open the notebook after appending",
     ),
+    ("Notebook", "p", "Open project paper notes"),
     ("Notebook", "e / g", "Edit notebook / show Sources"),
     (
         "Notebook",
