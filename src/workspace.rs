@@ -397,7 +397,8 @@ impl Workspace {
         let notes_changed = self.notes.poll(now);
         let notebook_changed = self.notebook.poll(now);
         self.ensure_noted_paper();
-        let thinking_changed = self.assistant.advance_thinking(now) && self.chat_feedback_visible();
+        let chat_progress_changed =
+            self.assistant.advance_progress(now) && self.chat_feedback_visible();
         let findings_changed = self.discovery.poll_findings(now);
         let favorites_changed = self.discovery.poll_favorites();
         self.observe_follow_changes();
@@ -412,7 +413,7 @@ impl Workspace {
             || assistant_changed
             || notes_changed
             || notebook_changed
-            || thinking_changed
+            || chat_progress_changed
             || findings_changed
             || favorites_changed
             || inbox_changed

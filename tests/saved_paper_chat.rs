@@ -496,7 +496,7 @@ fn streamed_cancelled_and_invalid_replies_leave_the_previous_checkpoint_intact()
     wait_for_screen(&mut workspace, "Visible partial");
 
     save(&mut workspace);
-    wait_for_screen(&mut workspace, "Streaming");
+    wait_for_screen(&mut workspace, "Working (");
     assert_eq!(profile.storage().load(&paper.id).unwrap(), existing);
 
     focus_chat(&mut workspace);

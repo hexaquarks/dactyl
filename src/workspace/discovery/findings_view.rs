@@ -111,7 +111,7 @@ impl Viewport {
 fn findings_rows(findings: &Findings, width: u16) -> Vec<Line<'static>> {
     let mut rows = Vec::new();
     let width = usize::from(width);
-    if let Some(feedback) = findings.feedback() {
+    if let Some(feedback) = findings.feedback(width) {
         let style = if findings.is_pending() {
             theme::muted()
         } else {

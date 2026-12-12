@@ -48,6 +48,11 @@ fn findings_are_explicit_and_preserve_the_selected_paper() {
     press(&mut workspace, KeyCode::Char('i'));
     let request = requests.recv_timeout(PDF_FIXTURE_TIMEOUT).unwrap();
 
+    for width in [120, 55] {
+        let pending = render(&workspace, width, 24);
+        assert!(pending.contains("Working (0s)"), "{pending}");
+    }
+
     assert_eq!(request.input["paper_version"], paper_id.to_string());
     assert!(request.input["abstract"].is_string());
     assert!(request.input.get("earlier_dialogue").is_none());
@@ -70,6 +75,25 @@ fn findings_are_explicit_and_preserve_the_selected_paper() {
     assert!(requests.recv_timeout(UNEXPECTED_REQUEST_WAIT).is_err());
     press(&mut workspace, KeyCode::Char('i'));
     assert!(requests.recv_timeout(UNEXPECTED_REQUEST_WAIT).is_err());
+}
+
+#[test]
+fn findings_hide_the_stop_key_while_the_prefix_consumes_escape() {
+    let (mut workspace, requests) = findings_workspace(Workspace::default());
+    press(&mut workspace, KeyCode::Char('i'));
+    let _request = requests.recv_timeout(PDF_FIXTURE_TIMEOUT).unwrap();
+
+    let prefix = KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL);
+    assert_eq!(workspace.handle_key(prefix), ControlFlow::Continue(()));
+
+    let armed = render(&workspace, 120, 24);
+    assert!(armed.contains("Stop"), "{armed}");
+    assert!(!armed.contains("Esc  Stop"), "{armed}");
+
+    press(&mut workspace, KeyCode::Esc);
+    let pending = render(&workspace, 120, 24);
+    assert!(pending.contains("Esc  Stop"), "{pending}");
+    assert!(pending.contains("Working (0s)"), "{pending}");
 }
 
 #[test]
@@ -239,7 +263,9 @@ fn switching_papers_and_stopping_findings_drop_in_flight_replies() {
     press(&mut workspace, KeyCode::Char('i'));
     let first = requests.recv_timeout(PDF_FIXTURE_TIMEOUT).unwrap();
     first.push(r#"{"passages":[{"text":"Old findings body"#);
-    wait_for_discovery_text(&mut workspace, "Old findings body");
+    let partial = wait_for_discovery_text(&mut workspace, "Old findings body");
+    assert!(partial.contains("Working ("), "{partial}");
+    assert!(!partial.contains("Streaming"), "{partial}");
 
     press(&mut workspace, KeyCode::Down);
     let screen = render(&workspace, 120, 32);
@@ -284,7 +310,7 @@ fn offline_and_provider_errors_allow_an_explicit_retry() {
 
         let screen = wait_for_discovery_text(&mut workspace, message);
         assert!(screen.contains("(1/2)"), "{screen}");
-        assert!(!screen.contains("Streaming"), "{screen}");
+        assert!(!screen.contains("Working ("), "{screen}");
         assert!(requests.try_recv().is_err());
         press(&mut workspace, KeyCode::Esc);
     }

@@ -1613,6 +1613,7 @@ pub(in crate::workspace) fn footer_controls(workspace: &Workspace, footer: &mut 
         footer.shortcut(StatusCommand::Key(KeyCode::Char('r')), "r", "Retry");
     }
 
+    let escape_available = !workspace.prefix.armed && !workspace.overlay_open();
     let dismiss = if discovery.findings_pending() {
         Some("Stop")
     } else if discovery.findings.is_some() {
@@ -1624,12 +1625,17 @@ pub(in crate::workspace) fn footer_controls(workspace: &Workspace, footer: &mut 
     if discovery.pane == Pane::Papers && discovery.selected_paper().is_some() {
         footer.browse_paper_controls(
             dismiss,
+            escape_available,
             workspace.action_target().is_some(),
             workspace.queue_shortcut_target().is_some(),
         );
     } else {
         if let Some(label) = dismiss {
-            footer.shortcut(escape, "Esc", label);
+            if escape_available {
+                footer.shortcut(escape, "Esc", label);
+            } else {
+                footer.link(escape, label);
+            }
         }
 
         if discovery.pane == Pane::Categories {

@@ -114,6 +114,12 @@ fn a_pending_delta_renders_before_completion_and_disappears_on_switch() {
     );
     key(&mut assistant, paper, KeyCode::Enter, KeyModifiers::NONE);
     let held = requests.recv_timeout(FIXTURE_TIMEOUT).unwrap();
+
+    let later = Instant::now() + Duration::from_secs(26);
+    assert!(assistant.advance_progress(later));
+    let seconds = assistant.pending_reply().unwrap().elapsed_seconds();
+    assert!(seconds >= 26);
+
     let progress = held.progress.unwrap();
     progress
         .push(r#"{"passages":[{"text":"A telescope saw 10 photons"#)
@@ -134,9 +140,35 @@ fn a_pending_delta_renders_before_completion_and_disappears_on_switch() {
         .unwrap();
     let screen = terminal.backend().to_string();
     assert!(screen.contains("A telescope saw 10 photons"), "{screen}");
-    assert!(screen.contains("Streaming"), "{screen}");
-    assert!(!screen.contains("Thinking"), "{screen}");
+    assert!(
+        screen.contains(&format!("Working ({seconds}s)")),
+        "{screen}"
+    );
+    assert!(screen.contains("Esc  cancel"), "{screen}");
+    assert!(!screen.contains("Streaming"), "{screen}");
     assert!(assistant.turns().is_empty());
+
+    assert!(!assistant.advance_progress(later));
+    assert!(assistant.advance_progress(later + Duration::from_secs(1)));
+
+    terminal
+        .draw(|frame| {
+            assistant.draw(
+                frame,
+                frame.area(),
+                Some(1),
+                false,
+                Color::Blue,
+                Color::Gray,
+            );
+        })
+        .unwrap();
+    let unfocused = terminal.backend().to_string();
+    assert!(
+        unfocused.contains(&format!("Working ({}s)", seconds + 1)),
+        "{unfocused}"
+    );
+    assert!(!unfocused.contains("Esc"), "{unfocused}");
 
     updates.clear();
     assistant.select_paper(Some(&second));
@@ -822,7 +854,7 @@ fn a_submitted_question_appears_in_history_and_cancel_restores_the_draft() {
     let pending = terminal.backend().to_string();
     assert!(pending.contains("> q"));
     assert!(!pending.contains("› q"));
-    assert!(pending.contains("Thinking"));
+    assert!(pending.contains("Working (0s)"));
 
     key(&mut assistant, paper, KeyCode::Esc, KeyModifiers::NONE);
     terminal
@@ -832,6 +864,7 @@ fn a_submitted_question_appears_in_history_and_cancel_restores_the_draft() {
         .unwrap();
 
     let cancelled = terminal.backend().to_string();
+    assert!(!cancelled.contains("(0s)"));
     assert!(cancelled.contains("› q"));
     assert!(cancelled.contains("Request cancelled."));
 }
