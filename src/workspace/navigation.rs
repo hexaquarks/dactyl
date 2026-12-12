@@ -127,7 +127,7 @@ impl Workspace {
     }
 
     fn restore_panes(&mut self, origin: PaneOrigin) {
-        self.destination = origin.destination;
+        self.destination = origin.destination.available();
         self.focus.set(origin.focus);
         self.last_work_pane = origin.last_work_pane;
         self.zoom = origin.zoom;
@@ -563,5 +563,35 @@ impl PaneOrigin {
             zoom: None,
             sidebar: None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::projects::Projects;
+
+    #[test]
+    fn question_return_addresses_keep_the_project_when_restoring_panes_or_leaving_a_reader() {
+        let mut projects = Projects::default();
+        let id = projects.create("Replication").unwrap();
+        let questions = Destination::ProjectQuestions(id);
+        let expected = if cfg!(feature = "project-questions") {
+            questions
+        } else {
+            Destination::ProjectPapers(id)
+        };
+
+        let mut workspace = Workspace::default();
+        workspace.project_ui.replace(projects);
+        workspace.destination = questions;
+        workspace.show_discovery();
+        workspace.dismiss_browse();
+        assert!(workspace.destination == expected);
+
+        workspace.destination = Destination::Saved;
+        workspace.reader_origin = Some(ReaderOrigin::ProjectQuestions(id));
+        workspace.return_from_paper();
+        assert!(workspace.destination == expected);
     }
 }

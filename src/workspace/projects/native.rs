@@ -51,7 +51,7 @@ impl Workspace {
         self.reader_origin = None;
         self.discovery.clear_findings();
         self.reset_reader();
-        self.destination = destination;
+        self.destination = destination.available();
         self.focus_pane(Focus::Content);
         self.dashboard.refresh();
         self.refresh_projects();

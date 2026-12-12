@@ -13,10 +13,11 @@ use dactyl::{
     arxiv::{Completion, FeedResults},
     library::{Library, ReadingPosition},
     paper::{Paper, PaperId},
-    project_questions::QuestionState,
-    projects::{ProjectCommand, ProjectId, Projects},
+    projects::{ProjectCommand, ProjectId},
     workspace::{Workspace, research::ResearchStore},
 };
+#[cfg(feature = "project-questions")]
+use dactyl::{project_questions::QuestionState, projects::Projects};
 use ratatui::{Terminal, backend::TestBackend, layout::Rect, text::Line};
 use tempfile::TempDir;
 
@@ -26,6 +27,94 @@ const PROJECT: &str = "Agent evaluations";
 const QUESTION: &str = "Did both studies use the same inference budget?";
 const SIDEBAR_WIDTH: usize = 32;
 const WIDE: Rect = Rect::new(0, 0, 160, 44);
+
+#[test]
+fn project_counts_and_reader_actions_follow_the_questions_feature() {
+    let enabled = cfg!(feature = "project-questions");
+    let fixture = Fixture::new();
+    fixture.seed_question();
+
+    let mut workspace = fixture.workspace();
+    wait_for_text(&mut workspace, PROJECT);
+    click(&mut workspace, "Manage projects");
+    let manager = wait_for_text(&mut workspace, "New project");
+    assert_eq!(manager.contains("1 open"), enabled, "{manager}");
+
+    click(&mut workspace, "Saved papers");
+    expand_project(&mut workspace);
+    let tree = wait_for_text(&mut workspace, "Notebook");
+    assert_eq!(tree.contains("Open questions"), enabled, "{tree}");
+    assert!(tree.contains("Agent evaluations | Papers"));
+
+    key(&mut workspace, KeyCode::Down);
+    key(&mut workspace, KeyCode::Enter);
+    wait_for_text(&mut workspace, &fixture.a.title);
+    key(&mut workspace, KeyCode::Enter);
+    wait_for_page(&mut workspace, 2);
+
+    key(&mut workspace, KeyCode::Char('a'));
+    let menu = wait_for_text(&mut workspace, "Send this page to notebook");
+    assert_eq!(menu.contains("Capture project question"), enabled);
+    assert_eq!(menu.contains("Add this page to a question"), enabled);
+}
+
+#[test]
+fn keybindings_only_show_project_commands_when_questions_are_enabled() {
+    let enabled = cfg!(feature = "project-questions");
+    let mut workspace = Workspace::default();
+    draw(&workspace, WIDE);
+
+    prefix(&mut workspace, '?');
+    for character in "/question".chars() {
+        key(&mut workspace, KeyCode::Char(character));
+    }
+
+    let help = wait_for_text(&mut workspace, "Send question");
+    assert_eq!(help.contains("New project question"), enabled);
+    assert_eq!(help.contains("Attach the displayed evidence page"), enabled);
+}
+
+#[test]
+fn notebook_links_keep_their_question_evidence_after_unlinking_a_saved_paper() {
+    use dactyl::{paper_source::PaperSource, workspace::questions::QuestionMutation};
+
+    let fixture = Fixture::new();
+    fixture.seed_question();
+
+    let seeded = fixture.store.load_projects().unwrap();
+    let question = &seeded.get(fixture.project).unwrap().questions()[0];
+    let evidence = PaperSource::new(fixture.b.clone(), std::num::NonZeroUsize::new(3).unwrap());
+    let before = fixture
+        .store
+        .apply_question(QuestionMutation::Attach {
+            project: fixture.project,
+            question: question.id(),
+            source: evidence,
+        })
+        .unwrap()
+        .projects;
+
+    // The notebook must still resolve a citation backed only by question evidence.
+    fixture.store.unlink_saved(&fixture.b.id).unwrap();
+    fixture.write_notebook("[Replication notes](dactyl://arxiv/2610.90002/v1?p=3)");
+
+    let mut workspace = fixture.workspace();
+    open_notebook(&mut workspace);
+    click(&mut workspace, "Replication notes");
+    wait_for_page(&mut workspace, 3);
+    assert_eq!(workspace.active_document().unwrap().0.id, fixture.b.id);
+    key(&mut workspace, KeyCode::Esc);
+    wait_for_text(&mut workspace, "Replication notes");
+    key(&mut workspace, KeyCode::Esc);
+    wait_for_text(&mut workspace, "Agent evaluations | Papers");
+    drop(workspace);
+
+    let after = fixture.store.load_projects().unwrap();
+    assert_eq!(
+        before.get(fixture.project).unwrap().questions(),
+        after.get(fixture.project).unwrap().questions()
+    );
+}
 
 #[test]
 fn reader_actions_capture_the_displayed_page_and_restore_the_reader_after_opening_notebook() {
@@ -80,8 +169,7 @@ fn paper_only_notebook_link_uses_the_saved_position_and_keeps_preview_offset() {
     fs::write(path, markdown).unwrap();
 
     let mut workspace = fixture.workspace();
-    open_questions(&mut workspace);
-    click(&mut workspace, "Notebook");
+    open_notebook(&mut workspace);
     wait_for_text(&mut workspace, "Beginning of notebook");
     key(&mut workspace, KeyCode::End);
     let scrolled = wait_for_text(&mut workspace, "Continue reading B");
@@ -96,6 +184,7 @@ fn paper_only_notebook_link_uses_the_saved_position_and_keeps_preview_offset() {
     assert!(!restored.contains("Beginning of notebook"));
 }
 
+#[cfg(feature = "project-questions")]
 #[test]
 fn question_to_notebook_uses_the_shared_reader_and_restores_its_sources() {
     let fixture = Fixture::new();
@@ -306,6 +395,7 @@ fn start_notebook_excerpt(workspace: &mut Workspace) {
     key(workspace, KeyCode::Enter);
 }
 
+#[cfg(feature = "project-questions")]
 #[test]
 fn capture_attach_open_both_sources_resolve_and_restart_through_the_workspace() {
     let fixture = Fixture::new();
@@ -404,6 +494,7 @@ fn capture_attach_open_both_sources_resolve_and_restart_through_the_workspace() 
     );
 }
 
+#[cfg(feature = "project-questions")]
 #[test]
 fn changing_a_conflicting_staged_project_name_keeps_the_question_and_origin() {
     let fixture = Fixture::new();
@@ -461,6 +552,7 @@ fn changing_a_conflicting_staged_project_name_keeps_the_question_and_origin() {
     assert_eq!(captured.origin().unwrap().page().get(), 2);
 }
 
+#[cfg(feature = "project-questions")]
 #[test]
 fn an_archived_question_project_preserves_the_draft_and_has_no_stale_actions() {
     let fixture = Fixture::new();
@@ -493,6 +585,7 @@ fn an_archived_question_project_preserves_the_draft_and_has_no_stale_actions() {
     assert_eq!(archived.questions()[0].text(), QUESTION);
 }
 
+#[cfg(feature = "project-questions")]
 #[test]
 fn source_survives_library_unlink_and_failed_pdf_retry_returns_to_the_question() {
     let fixture = Fixture::new();
@@ -537,6 +630,7 @@ fn source_survives_library_unlink_and_failed_pdf_retry_returns_to_the_question()
     );
 }
 
+#[cfg(feature = "project-questions")]
 #[test]
 fn failed_question_write_keeps_the_draft_and_retry_uses_the_same_origin() {
     let fixture = Fixture::new();
@@ -569,6 +663,7 @@ fn failed_question_write_keeps_the_draft_and_retry_uses_the_same_origin() {
     assert_eq!(questions[0].origin().unwrap().page().get(), 2);
 }
 
+#[cfg(feature = "project-questions")]
 #[test]
 fn a_conflicting_edit_shows_the_current_question_and_keeps_the_users_draft() {
     use dactyl::workspace::questions::QuestionMutation;
@@ -612,6 +707,7 @@ fn a_conflicting_edit_shows_the_current_question_and_keeps_the_users_draft() {
     });
 }
 
+#[cfg(feature = "project-questions")]
 #[test]
 fn answering_a_rewritten_question_requires_review_before_saving_the_draft() {
     use dactyl::workspace::questions::QuestionMutation;
@@ -695,6 +791,7 @@ fn answering_a_rewritten_question_requires_review_before_saving_the_draft() {
     }
 }
 
+#[cfg(feature = "project-questions")]
 #[test]
 fn compact_evidence_chooser_attaches_the_displayed_page_and_returns_to_detail() {
     let fixture = Fixture::new();
@@ -754,6 +851,7 @@ fn compact_evidence_chooser_attaches_the_displayed_page_and_returns_to_detail() 
     assert!(draw(&workspace, compact).contains("Evidence"));
 }
 
+#[cfg(feature = "project-questions")]
 #[test]
 fn hovering_over_questions_does_not_move_keyboard_focus_from_the_tree() {
     let fixture = Fixture::new();
@@ -775,6 +873,7 @@ fn hovering_over_questions_does_not_move_keyboard_focus_from_the_tree() {
     assert!(!draw(&workspace, WIDE).contains("Save question"));
 }
 
+#[cfg(feature = "project-questions")]
 #[test]
 fn clicking_attach_in_the_evidence_reader_works_while_chat_has_focus() {
     let fixture = Fixture::new();
@@ -789,6 +888,7 @@ fn clicking_attach_in_the_evidence_reader_works_while_chat_has_focus() {
     wait_for_text(&mut workspace, "Add this page to a question");
 }
 
+#[cfg(feature = "project-questions")]
 #[test]
 fn reopening_the_same_pinned_edition_through_browse_keeps_the_question_back_address() {
     let fixture = Fixture::new();
@@ -808,6 +908,7 @@ fn reopening_the_same_pinned_edition_through_browse_keeps_the_question_back_addr
     wait_for_text(&mut workspace, QUESTION);
 }
 
+#[cfg(feature = "project-questions")]
 #[test]
 fn choosing_an_evidence_page_preserves_its_target_through_a_browse_detour() {
     let fixture = Fixture::new();
@@ -840,6 +941,7 @@ fn choosing_an_evidence_page_preserves_its_target_through_a_browse_detour() {
     assert_eq!(actual.page().get(), 3);
 }
 
+#[cfg(feature = "project-questions")]
 #[test]
 fn reopening_the_evidence_edition_through_browse_preserves_each_back_stop() {
     let fixture = Fixture::new();
@@ -867,6 +969,7 @@ fn reopening_the_evidence_edition_through_browse_preserves_each_back_stop() {
     assert!(workspace.active_document().is_none());
 }
 
+#[cfg(feature = "project-questions")]
 #[test]
 fn held_profile_lock_leaves_question_save_cancelable_and_retryable() {
     let fixture = Fixture::new();
@@ -907,6 +1010,7 @@ fn held_profile_lock_leaves_question_save_cancelable_and_retryable() {
     fixture.wait_for_question(&mut workspace, |record| record.text() == "Keep this retry");
 }
 
+#[cfg(feature = "project-questions")]
 #[test]
 fn out_of_range_page_never_opens_the_last_page_as_a_substitute() {
     let fixture = Fixture::new();
@@ -1028,6 +1132,7 @@ impl Fixture {
             .unwrap();
     }
 
+    #[cfg(feature = "project-questions")]
     fn wait_for_question(
         &self,
         workspace: &mut Workspace,
@@ -1097,6 +1202,7 @@ fn wait_for_page(workspace: &mut Workspace, page: usize) {
     }
 }
 
+#[cfg(feature = "project-questions")]
 fn begin_choosing_evidence(workspace: &mut Workspace) {
     key(workspace, KeyCode::Enter);
     key(workspace, KeyCode::Char('a'));
@@ -1128,17 +1234,22 @@ fn open_reader_action(workspace: &mut Workspace, action: &str) {
     click(workspace, action);
 }
 
-fn open_questions(workspace: &mut Workspace) {
+fn expand_project(workspace: &mut Workspace) {
     wait_for_text(workspace, PROJECT);
     click(workspace, PROJECT);
     prefix(workspace, 'r');
     key(workspace, KeyCode::Right);
+}
+
+#[cfg(feature = "project-questions")]
+fn open_questions(workspace: &mut Workspace) {
+    expand_project(workspace);
     click(workspace, "Open questions");
     wait_for_text(workspace, "Agent evaluations / Open questions");
 }
 
 fn open_notebook(workspace: &mut Workspace) {
-    open_questions(workspace);
+    expand_project(workspace);
     click(workspace, "Notebook");
     wait_for_text(workspace, "Agent evaluations / Notebook");
 }

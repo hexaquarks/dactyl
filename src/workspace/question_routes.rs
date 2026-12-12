@@ -21,6 +21,14 @@ use crate::{
     },
 };
 
+pub(super) fn visible_open_question_count(project: &Project) -> usize {
+    if super::PROJECT_QUESTIONS_ENABLED {
+        project.open_question_count()
+    } else {
+        0
+    }
+}
+
 struct Roster<'a> {
     projects: Vec<(&'a Project, Vec<&'a Paper>)>,
 }
@@ -207,7 +215,7 @@ impl Workspace {
     }
 
     pub(super) fn evidence_target(&self) -> Option<EvidenceTarget> {
-        if self.browse.is_some() {
+        if !super::PROJECT_QUESTIONS_ENABLED || self.browse.is_some() {
             return None;
         }
 

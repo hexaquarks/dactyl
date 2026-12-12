@@ -62,6 +62,9 @@ use shortcut_help::ShortcutHelp;
 use sidebar::{Destination, Sidebar};
 use workspace_state::PaneSizes;
 
+// Only gate the workspace UI. Projects and notebook citations always retain their sources.
+const PROJECT_QUESTIONS_ENABLED: bool = cfg!(feature = "project-questions");
+
 pub struct Workspace {
     sidebar: Sidebar,
     wide_tree_visible: bool,

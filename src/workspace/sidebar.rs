@@ -17,8 +17,10 @@ use crate::{
 };
 
 use super::{
+    PROJECT_QUESTIONS_ENABLED,
     input::{is_list_navigation, move_list_selection},
     library::TITLE as SAVED_LABEL,
+    question_routes::visible_open_question_count,
     terminal_icons::ghostty_icons_available,
     text::truncate,
     view::below_header,
@@ -58,6 +60,13 @@ pub(super) enum Destination {
 }
 
 impl Destination {
+    pub(super) fn available(self) -> Self {
+        match self {
+            Self::ProjectQuestions(id) if !PROJECT_QUESTIONS_ENABLED => Self::ProjectPapers(id),
+            _ => self,
+        }
+    }
+
     pub(super) fn heading(self, mut title: Line<'static>, width: u16) -> Line<'static> {
         let prefix = self.heading_prefix().style(Style::new().fg(theme::ACCENT));
 
@@ -249,7 +258,7 @@ impl Sidebar {
                 id: project.id(),
                 name: project.name().to_owned(),
                 papers: project.papers().len(),
-                open_questions: project.open_question_count(),
+                open_questions: visible_open_question_count(project),
             })
             .collect();
 
@@ -269,7 +278,10 @@ impl Sidebar {
 
     pub(super) fn restore(&mut self, origin: Origin, favorites: &[&'static str]) {
         self.following_open = origin.following_open;
-        self.selected = origin.selected;
+        self.selected = match origin.selected {
+            Entry::Leaf(destination) => Entry::Leaf(destination.available()),
+            entry => entry,
+        };
 
         let entries = self.entries(favorites);
         self.selected = entries[self.selection_index(&entries)];
@@ -564,7 +576,9 @@ impl Sidebar {
             entries.push(Entry::Project(id));
             if self.expanded_projects.contains(&id) {
                 entries.push(Entry::Leaf(Destination::ProjectPapers(id)));
-                entries.push(Entry::Leaf(Destination::ProjectQuestions(id)));
+                if PROJECT_QUESTIONS_ENABLED {
+                    entries.push(Entry::Leaf(Destination::ProjectQuestions(id)));
+                }
                 entries.push(Entry::Leaf(Destination::ProjectNotebook(id)));
             }
         }
@@ -1025,6 +1039,7 @@ mod tests {
 
         for destination in [
             Destination::ProjectPapers(project),
+            #[cfg(feature = "project-questions")]
             Destination::ProjectQuestions(project),
             Destination::ProjectNotebook(project),
         ] {
@@ -1037,10 +1052,13 @@ mod tests {
             ));
         }
 
-        let questions = bounds(
-            &sidebar,
-            Entry::Leaf(Destination::ProjectQuestions(project)),
-        );
+        let entry = Entry::Leaf(Destination::ProjectQuestions(project));
+        if !PROJECT_QUESTIONS_ENABLED {
+            assert!(!sidebar.entries(&[]).contains(&entry));
+            return;
+        }
+
+        let questions = bounds(&sidebar, entry);
         let label: String = questions
             .positions()
             .map(|point| buffer[point].symbol())
@@ -1280,6 +1298,8 @@ mod tests {
 
         let mut projects = Projects::default();
         let project = projects.create("Observational data").unwrap();
+        // Leave enough rows to scroll past the title even when Questions is hidden.
+        projects.create("Replication").unwrap();
         projects.create("Zeta").unwrap();
         let entry = Entry::Project(project);
         let mut sidebar = Sidebar {
@@ -1411,8 +1431,6 @@ mod tests {
             let first_project = bounds(&sidebar, Entry::Project(first));
             let last_project = bounds(&sidebar, Entry::Project(last));
             let first_papers = bounds(&sidebar, Entry::Leaf(Destination::ProjectPapers(first)));
-            let first_questions =
-                bounds(&sidebar, Entry::Leaf(Destination::ProjectQuestions(first)));
             let first_notebook = bounds(&sidebar, Entry::Leaf(Destination::ProjectNotebook(first)));
             let last_papers = bounds(&sidebar, Entry::Leaf(Destination::ProjectPapers(last)));
             let last_notebook = bounds(&sidebar, Entry::Leaf(Destination::ProjectNotebook(last)));
@@ -1428,15 +1446,19 @@ mod tests {
             let top = find_symbol(&buffer, first_project, "├");
             let nested = find_symbol(&buffer, first_papers, "├");
             assert!(nested.x > top.x);
-            for child in [first_papers, first_questions, first_notebook] {
-                for y in child.y..child.bottom() {
-                    assert_eq!(buffer[(top.x, y)].symbol(), "│");
-                }
+            for y in first_papers.y..first_notebook.bottom() {
+                assert_eq!(buffer[(top.x, y)].symbol(), "│");
             }
-            assert_eq!(buffer[(nested.x, first_questions.y)].symbol(), "├");
+
+            if PROJECT_QUESTIONS_ENABLED {
+                let questions = bounds(&sidebar, Entry::Leaf(Destination::ProjectQuestions(first)));
+                assert_eq!(buffer[(nested.x, questions.y)].symbol(), "├");
+                assert_eq!(questions.y, first_papers.bottom());
+                assert_eq!(first_notebook.y, questions.bottom());
+            } else {
+                assert_eq!(first_notebook.y, first_papers.bottom());
+            }
             assert_eq!(buffer[(nested.x, first_notebook.y)].symbol(), "└");
-            assert_eq!(first_questions.y, first_papers.y + 1);
-            assert_eq!(first_notebook.y, first_questions.y + 1);
 
             assert_eq!(buffer[(top.x, last_project.y)].symbol(), "└");
             assert_eq!(buffer[(top.x, last_papers.y)].symbol(), " ");
@@ -1617,11 +1639,37 @@ mod tests {
     }
 
     #[test]
+    fn restoring_a_question_selection_keeps_the_same_project() {
+        let mut projects = Projects::default();
+        let id = projects.create("Replication").unwrap();
+        let questions = Destination::ProjectQuestions(id);
+        let mut sidebar = Sidebar {
+            expanded_projects: HashSet::from([id]),
+            ..Sidebar::default()
+        };
+        sidebar.update_projects(&projects);
+
+        let mut saved = sidebar.origin();
+        saved.selected = Entry::Leaf(questions);
+        sidebar.restore(saved, &[]);
+
+        let expected = if PROJECT_QUESTIONS_ENABLED {
+            questions
+        } else {
+            Destination::ProjectPapers(id)
+        };
+        assert!(matches!(
+            sidebar.handle_key(KeyCode::Enter, &[]),
+            Some(Action::Navigate(destination)) if destination == expected
+        ));
+    }
+
+    #[test]
     fn active_leaf_preserves_the_ancestor_guide_in_an_overflowing_sidebar() {
         let mut projects = Projects::default();
         let first = projects.create("Observational data").unwrap();
         projects.create("Zeta").unwrap();
-        let destination = Destination::ProjectQuestions(first);
+        let destination = Destination::ProjectPapers(first);
         let mut sidebar = Sidebar {
             selected: Entry::Leaf(destination),
             expanded_projects: HashSet::from([first]),

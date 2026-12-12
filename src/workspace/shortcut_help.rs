@@ -225,6 +225,10 @@ impl ShortcutHelp {
         let mut previous_group = "";
 
         for &(group, shortcut, label) in BINDINGS {
+            if group == "Questions" && !super::PROJECT_QUESTIONS_ENABLED {
+                continue;
+            }
+
             let keys = shortcut.replace("prefix+", &format!("{} ", Prefix::LABEL));
             let searchable = format!("{group} {shortcut} {keys} {label}").to_lowercase();
             if !searchable.contains(&query) {
