@@ -229,7 +229,7 @@ impl Vim {
             'D' => Edit::Operate(Operator::Delete, Target::Motion(Motion::LineEnd)),
             'C' => Edit::Operate(Operator::Change, Target::Motion(Motion::LineEnd)),
             'Y' => Edit::Operate(Operator::Yank, Target::Lines),
-            '~' => Edit::Operate(Operator::ToggleCase, Target::CharactersRight),
+            '~' => Edit::ToggleCase,
             'p' | 'P' => Edit::Paste(ch == 'p'),
             'J' => Edit::Join(true),
             'u' => return self.rewind(widget, count, false),

@@ -62,6 +62,31 @@ pub(super) enum Selection {
     },
 }
 
+impl Selection {
+    pub(super) fn row_columns(&self, row: usize, line: &str) -> Option<Range<usize>> {
+        match self {
+            Self::Characters(range) if (range.start.0..=range.end.0).contains(&row) => {
+                let start = if row == range.start.0 {
+                    range.start.1
+                } else {
+                    0
+                };
+                let end = if row == range.end.0 {
+                    range.end.1
+                } else {
+                    line_end(line)
+                };
+                (start < end || row < range.end.0).then_some(start..end)
+            }
+            Self::Lines(rows) if rows.contains(&row) => Some(0..line_end(line)),
+            Self::Block { rows, columns } if rows.contains(&row) => {
+                Some(edit::block_columns(line, columns))
+            }
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Visual {
     kind: VisualKind,
@@ -163,6 +188,7 @@ enum Edit {
     Insert(InsertAt),
     Operate(Operator, Target),
     Replace(char),
+    ToggleCase,
     Paste(bool),
     PasteOver(SelectionSize, bool),
     Join(bool),
@@ -569,6 +595,7 @@ impl Vim {
 
                 return (steps, operator == Operator::Change);
             }
+            Edit::ToggleCase => edit::toggle_case(widget, count),
             Edit::Replace(ch) => self.replace_character(widget, ch, count),
             Edit::Paste(after) => self
                 .register

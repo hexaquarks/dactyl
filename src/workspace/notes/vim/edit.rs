@@ -279,6 +279,23 @@ fn line_operator(widget: &mut TextArea<'_>, rows: Range<usize>, operator: Operat
     steps
 }
 
+// Normal ~ advances past the replacement, unlike g~ and Visual ~.
+// A case conversion can change the character count, as in ß becoming SS.
+pub(super) fn toggle_case(widget: &mut TextArea<'_>, count: Count) -> usize {
+    let from = widget.cursor();
+    let line = &widget.lines()[from.0];
+    let end = DataCursor(from.0, advance(line, from.1, count.get()));
+    let text = text_in(widget.lines(), &(from..end));
+    let replacement = transform(&text, Operator::ToggleCase);
+
+    if replacement == text {
+        jump(widget, DataCursor(from.0, normal_column(line, end.1)));
+        return 0;
+    }
+
+    replace(widget, from..end, &replacement)
+}
+
 fn transform(text: &str, operator: Operator) -> String {
     match operator {
         Operator::Lowercase => text.to_lowercase(),

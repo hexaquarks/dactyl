@@ -269,3 +269,17 @@ fn visual_repeat_counts_graphemes_and_paste_preserves_register_shape() {
     buffer.keys("u");
     assert_eq!(buffer.text(), "ab\ncd");
 }
+
+#[test]
+fn case_toggle_moves_past_the_replacement_and_stops_at_the_last_grapheme() {
+    let mut buffer = Buffer::new("aß1xy");
+    buffer.keys("2~");
+    assert_eq!(buffer.text(), "ASS1xy");
+    assert_eq!(buffer.widget.cursor(), (0, 3));
+
+    buffer.keys("~");
+    assert_eq!(buffer.widget.cursor(), (0, 4));
+    buffer.keys("2~");
+    assert_eq!(buffer.text(), "ASS1XY");
+    assert_eq!(buffer.widget.cursor(), (0, 5));
+}

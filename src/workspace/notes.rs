@@ -1,3 +1,4 @@
+mod gutter;
 mod hybrid;
 mod vim;
 
@@ -386,10 +387,16 @@ impl Notes {
             body.height -= 1;
         }
 
-        editor
-            .hybrid
-            .borrow_mut()
-            .draw(frame, body, &editor.widget.borrow(), focused);
+        let widget = editor.widget.borrow();
+        let selection = editor.vim.selection(&widget);
+        editor.hybrid.borrow_mut().draw(
+            frame,
+            body,
+            &widget,
+            focused,
+            mode == EditorInputMode::Vim,
+            selection.as_ref(),
+        );
     }
 }
 
