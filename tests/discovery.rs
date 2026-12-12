@@ -199,7 +199,7 @@ fn findings_click_uses_cached_physical_pages_without_touching_reader_chat() {
     assert!(mouse_at(
         &mut workspace,
         &mut terminal,
-        "Findings [i]",
+        "i  Findings",
         LEFT_CLICK,
     ));
     let request = requests.recv_timeout(PDF_FIXTURE_TIMEOUT).unwrap();
@@ -623,7 +623,7 @@ fn fresh_papers_offers_subject_selection_or_search_without_requesting_a_feed() {
 }
 
 #[test]
-fn split_paper_results_keep_navigation_without_the_global_scope_control() {
+fn split_paper_results_keep_search_without_repeating_navigation_hints() {
     let mut workspace = Workspace::default();
     let request = browse_galaxies(&mut workspace);
     complete(&mut workspace, request, PAPERS);
@@ -631,7 +631,9 @@ fn split_paper_results_keep_navigation_without_the_global_scope_control() {
     for width in [72, 92, 160] {
         let screen = render(&workspace, width, 26);
         let labels = screen.split_whitespace().collect::<Vec<_>>().join(" ");
-        assert!(labels.contains("j/k Browse"), "{screen}");
+        assert!(labels.contains("/ Search"), "{screen}");
+        assert!(!labels.contains("j/k Browse"), "{screen}");
+        assert!(!labels.contains("Tab Focus"), "{screen}");
         assert!(!labels.contains("All arXiv"), "{screen}");
     }
 }
@@ -1371,10 +1373,10 @@ fn assert_short_paper_hints(width: u16, height: u16) {
     let screen = render(&workspace, width, height);
     let labels = screen_text(&screen);
     assert!(screen.contains("▌ Galaxies & their neighbors"), "{screen}");
-    assert!(labels.contains("b Abstract"), "{screen}");
-    assert!(labels.contains("Enter Open"), "{screen}");
     assert!(labels.contains("Subjects"), "{screen}");
-    assert!(labels.contains("a Actions"), "{screen}");
+    for action in ["Open", "Findings", "Abstract", "Actions"] {
+        assert!(labels.contains(action), "{screen}");
+    }
 
     prefix(&mut workspace, 'a');
     assert!(!render(&workspace, width, height).contains("Save to library"));
@@ -1438,10 +1440,7 @@ fn compact_abstract_scrolls_and_returns_to_the_same_result() {
     assert_eq!(title, heading + 2, "{preview}");
     assert!(preview.contains(opening), "{preview}");
     assert!(!preview.contains(ending), "{preview}");
-    assert!(
-        preview.contains("Papers") && preview.contains("Scroll"),
-        "{preview}"
-    );
+    assert!(screen_text(&preview).contains("Esc Papers"), "{preview}");
 
     press(&mut workspace, KeyCode::Tab);
     press(&mut workspace, KeyCode::Enter);
@@ -1660,7 +1659,7 @@ fn wide_browse_fills_the_content_area_beside_the_sidebar() {
     let preview = find_heading(buffer, "Preview", &[""]);
     let all = find_label(buffer, "All");
     let favorites = find_label(buffer, "Favorites");
-    let open = find_label(buffer, "› Open");
+    let open = find_label(buffer, "Open");
 
     assert_eq!(buffer[all].fg, theme::TEXT);
     assert_ne!(buffer[all].bg, theme::CANVAS);
@@ -2115,7 +2114,7 @@ fn subjects_background_fills_the_list_through_its_last_visible_row() {
         let first = find_label_after_draw(&workspace, &mut terminal, "+ Computer Science");
         let buffer = terminal.backend().buffer();
         let last = find_label(buffer, "+ Statistics");
-        let footer = find_label(buffer, "› Choose");
+        let footer = find_label(buffer, "Enter  Choose");
         assert!(last.y + 1 < footer.y);
 
         let scrollbar_column = first.x + list_width - 1;
@@ -2134,7 +2133,7 @@ fn subjects_background_fills_the_list_through_its_last_visible_row() {
             }
         }
 
-        let empty = Position::new(first.x, footer.y - 1);
+        let empty = Position::new(first.x, footer.y - 2);
         assert_eq!(buffer[empty].symbol(), " ");
         assert!(!send_mouse(&mut workspace, buffer.area, empty, LEFT_CLICK));
     }
@@ -2526,12 +2525,7 @@ fn wide_picker_click_on_a_wrapped_title_previews_before_opening() {
     );
     assert!(picker.contains("An earlier study of galaxy"), "{picker}");
 
-    assert!(mouse_at(
-        &mut workspace,
-        &mut terminal,
-        "› Open",
-        LEFT_CLICK
-    ));
+    assert!(mouse_at(&mut workspace, &mut terminal, "Open", LEFT_CLICK));
     let reader = render(&workspace, 128, 38);
     assert!(reader.contains("9901234v2"), "{reader}");
     assert!(!reader.contains("(2/2)"), "{reader}");
@@ -2667,42 +2661,88 @@ fn find_heading(buffer: &Buffer, label: &str, glyphs: &[&str]) -> Position {
 }
 
 #[test]
-fn browse_shades_only_the_shortcut_in_abstract_and_findings_controls() {
-    for (width, height) in [(132, 42), (38, 23)] {
+fn browse_groups_paper_actions_on_one_row_with_a_single_primary_button() {
+    for (width, height) in [(132, 42), (55, 15), (38, 23)] {
         let mut workspace = Workspace::default();
         let request = browse_galaxies(&mut workspace);
         complete(&mut workspace, request, PAPERS);
 
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
-        terminal.draw(|frame| workspace.draw(frame)).unwrap();
+        let open = find_label_after_draw(&workspace, &mut terminal, "Open");
         let buffer = terminal.backend().buffer();
+        let screen = terminal.backend().to_string();
+        assert_eq!(buffer[open].bg, theme::PRIMARY_ACTION);
 
-        for (label, shortcut) in [("Abstract", "[b]"), ("Findings", "[i]")] {
-            let control = find_label(buffer, &format!("{label} {shortcut}"));
-            let shortcut_start = control.x + label.len() as u16 + 1;
-            let shortcut_end = shortcut_start + shortcut.len() as u16;
+        for label in ["Open", "Findings", "Abstract", "Actions"] {
+            let action = find_label(buffer, label);
+            assert_eq!(action.y, open.y, "{screen}");
+            assert_eq!(screen.matches(label).count(), 1, "{screen}");
+        }
 
-            for x in control.x..shortcut_start {
-                assert_eq!(
-                    buffer[(x, control.y)].bg,
-                    theme::CANVAS,
-                    "{label} at {width} columns"
-                );
-            }
-
-            for x in shortcut_start..shortcut_end {
-                assert_eq!(
-                    buffer[(x, control.y)].bg,
-                    theme::KEYCAP,
-                    "{shortcut} at {width} columns"
-                );
+        if width >= 55 {
+            for control in ["Enter  Open", "i  Findings", "b  Abstract", "a  Actions"] {
+                let key = find_label(buffer, control);
+                assert_eq!(buffer[key].bg, theme::KEYCAP, "{screen}");
             }
         }
     }
 }
 
 #[test]
-fn compact_scope_count_stays_clear_of_the_inline_findings_button() {
+fn compact_browse_keeps_search_and_paper_controls_interactive() {
+    let mut workspace = Workspace::default();
+    let request = browse_galaxies(&mut workspace);
+    complete(&mut workspace, request, PAPERS);
+    let mut terminal = Terminal::new(TestBackend::new(55, 20)).unwrap();
+
+    let scope = find_label_after_draw(&workspace, &mut terminal, "Astrophysics of Galaxies");
+    let first = find_label(terminal.backend().buffer(), "Galaxies & their neighbors");
+    assert_eq!(first.y, scope.y + 2);
+
+    for label in [
+        "Search", "Recent", "Any date", "Open", "Findings", "Abstract", "Actions",
+    ] {
+        let position = find_label_after_draw(&workspace, &mut terminal, label);
+        let buffer = terminal.backend().buffer();
+        let normal = buffer[position].clone();
+        assert!(send_mouse(
+            &mut workspace,
+            buffer.area,
+            position,
+            MouseEventKind::Moved
+        ));
+
+        terminal.draw(|frame| workspace.draw(frame)).unwrap();
+        assert_ne!(terminal.backend().buffer()[position], normal, "{label}");
+    }
+
+    assert!(mouse_at(
+        &mut workspace,
+        &mut terminal,
+        "Abstract",
+        LEFT_CLICK
+    ));
+    assert!(mouse_at(
+        &mut workspace,
+        &mut terminal,
+        "Esc  Papers",
+        LEFT_CLICK
+    ));
+    assert!(mouse_at(
+        &mut workspace,
+        &mut terminal,
+        "Search",
+        LEFT_CLICK
+    ));
+    type_text(&mut workspace, "stellar");
+    assert!(mouse_at(&mut workspace, &mut terminal, "Apply", LEFT_CLICK));
+
+    let search = workspace.take_discovery_update().unwrap();
+    assert!(parameter(&search, "search_query").contains("stellar"));
+}
+
+#[test]
+fn compact_findings_stays_in_the_footer_below_the_scope_count() {
     let mut workspace = Workspace::default();
     let request = browse_galaxies(&mut workspace);
     complete_numbered_results(&mut workspace, request, 25, 0);
@@ -2715,7 +2755,7 @@ fn compact_scope_count_stays_clear_of_the_inline_findings_button() {
     let buffer = terminal.backend().buffer();
     let findings = find_label(buffer, "Findings");
     assert_eq!(buffer[findings].bg, theme::CANVAS);
-    assert!(findings.y < count.y);
+    assert!(findings.y > count.y);
     assert_eq!(count.y, find_label(buffer, "Astrophysics").y);
 }
 
@@ -3463,6 +3503,7 @@ fn actions_saves_metadata_and_the_pdf_downloads_when_the_reader_opens() {
     press(&mut workspace, KeyCode::Char('a'));
     let menu = render(&workspace, 55, 13);
     assert!(menu.contains("Bookmark"), "{menu}");
+    assert!(menu.contains("i  Findings"), "{menu}");
     assert!(menu.contains(&paper_id.to_string()), "{menu}");
     press(&mut workspace, KeyCode::Esc);
 
@@ -3487,6 +3528,11 @@ fn actions_saves_metadata_and_the_pdf_downloads_when_the_reader_opens() {
         thread::sleep(WORKER_POLL_INTERVAL);
     }
 
+    let short = render(&workspace, 36, 7);
+    assert!(short.contains("PDF downloads on open"), "{short}");
+    assert!(short.contains("Findings"), "{short}");
+    assert!(short.contains("Actions"), "{short}");
+
     let library = Library::new(library_path);
     assert_eq!(
         library.load().unwrap().position(&paper_id),
@@ -3508,8 +3554,8 @@ fn actions_saves_metadata_and_the_pdf_downloads_when_the_reader_opens() {
     loop {
         workspace.poll();
         let screen = render(&workspace, 55, 13);
-        let footer = screen.lines().rev().nth(1).unwrap();
-        if footer.contains("Saved") && !footer.contains("PDF downloads on open") {
+        let feedback = screen.lines().rev().nth(2).unwrap();
+        if feedback.contains("Saved") && !feedback.contains("PDF downloads on open") {
             break;
         }
 

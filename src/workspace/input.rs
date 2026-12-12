@@ -760,6 +760,7 @@ impl Workspace {
             }
             Some(view::StatusCommand::CancelEvidence) => self.finish_evidence_page_choice(),
             Some(view::StatusCommand::Key(key)) if self.browse.is_some() => {
+                self.focus_pane(Focus::Content);
                 self.handle_browse_key(KeyEvent::from(key));
             }
             Some(view::StatusCommand::Key(key)) if self.on_reading_queue() => {

@@ -1,5 +1,6 @@
 use std::borrow::Cow;
 
+use crossterm::event::KeyCode;
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Margin, Rect, Size},
@@ -17,12 +18,11 @@ use crate::{
     theme,
     workspace::{
         Workspace,
-        keybindings::{ABSTRACT_HINT, ACTIONS_HINT},
         library::row::publication_line,
         pdf_loading::{PdfLoading, Surface},
         terminal_icons::ghostty_icons_available,
         text::{truncate, wrapped_excerpt},
-        view::{below_header, draw_empty_state},
+        view::{PaneFooter, StatusCommand, below_header, draw_empty_state},
     },
 };
 
@@ -108,10 +108,6 @@ const FEED_CONTROL_GAP: u16 = 2;
 const CONTROL_GAP_ROWS: u16 = 1;
 const MIN_ROWS_WITH_FEED_CONTROLS: u16 = 4;
 const ANNOUNCEMENTS_SOURCE: &str = "arXiv daily announcements";
-const INLINE_FINDINGS_WIDTH: u16 = 13;
-const MIN_INLINE_FINDINGS_COLUMNS: u16 = 32;
-const SHORT_FINDINGS_WIDTH: u16 = 10;
-const MIN_SHORT_FINDINGS_COLUMNS: u16 = 26;
 pub(super) const MIN_FINDINGS_COLUMNS: u16 = 70;
 const FINDINGS_LIST_WIDTH: u16 = 30;
 const MIN_FINDINGS_LIST_ROWS: u16 = 3;
@@ -129,55 +125,32 @@ pub(in crate::workspace) fn draw(
     let loading = &workspace.pdf_loading;
 
     let pane = discovery.visible_pane();
-    let layout = FormLayout::new(area, pane, framed);
+    let layout = FormLayout::new(area, framed, discovery);
     let [categories, papers] = layout.content_areas(pane);
     let split = !categories.is_empty() && !papers.is_empty();
-    let (back, action) = button_labels(discovery);
-    let has_findings_action = can_show_findings(discovery);
-    let mut findings =
-        (has_findings_action && discovery.findings.is_none()).then_some("Findings [i]");
-    let show_abstract = has_findings_action && discovery.findings.is_none();
-    let mut buttons = layout.button_areas(back, action, has_findings_action, show_abstract);
-    let (inline_findings, inline_label) = inline_findings_button(papers);
-    if findings.is_some() && buttons[2].is_empty() && area.height > 3 && !inline_findings.is_empty()
-    {
-        buttons[2] = inline_findings;
-        findings = Some(inline_label);
-    }
-
-    if findings.is_none() {
-        buttons[2] = Rect::default();
-    }
-    let help = workspace_help_line(workspace, layout.help_width(), split);
-    let toggle = layout.toggle_area(!split && discovery.input.is_none() && back.is_none(), pane);
-    layout.draw(frame, toggle, pane, help, workspace.destination);
+    let browsing = discovery.input.is_none() && discovery.abstract_scroll.get().is_none();
+    let needs_toggle =
+        !split || (pane == Pane::Papers && matches!(discovery.results, Results::Idle));
+    let toggle = (browsing && needs_toggle).then_some(pane.other());
 
     let mut hits = discovery.hits.borrow_mut();
-    hits.reset(frame.area(), buttons);
-    hits.pane_toggle = toggle;
+    hits.reset(frame.area());
+    layout.draw_heading(frame, workspace.destination, toggle, browsing, &mut hits);
+
     if let Some(scroll) = discovery.abstract_scroll.get()
         && let Some(paper) = discovery.selected_paper()
     {
         let (scroll, body) = draw_abstract(frame, layout.body, paper, scroll);
         hits.abstract_body = body;
         discovery.abstract_scroll.set(Some(scroll));
-        FormLayout::draw_buttons(frame, buttons, back, action, findings);
         if workspace_visible {
             hits.hover_actions(frame, &workspace.hover.borrow());
         }
         return;
     }
 
-    // Reserve the eventual inline button during loading so controls stay on the same row.
-    let loaded_buttons = layout.button_areas(None, Some("Open"), true, true);
-    let toolbar_width = if area.height > 3 && loaded_buttons[2].is_empty() {
-        papers.width - inline_findings.width
-    } else {
-        papers.width
-    };
     let results_column = ResultsColumn {
         area: papers,
-        toolbar_width,
         split,
     };
     let results = draw_results(
@@ -196,7 +169,6 @@ pub(in crate::workspace) fn draw(
         &mut hits,
         results.column_rows,
     );
-    FormLayout::draw_buttons(frame, buttons, back, action, findings);
     if workspace_visible {
         hits.hover_actions(frame, &workspace.hover.borrow());
     }
@@ -252,54 +224,6 @@ pub(in crate::workspace) fn draw_preview_thumbnail(
 
     let status_row = Rect::new(bounds.x, bounds.bottom() - 1, bounds.width, 1);
     frame.render_widget(Line::styled(label, theme::muted()), status_row);
-}
-
-fn inline_findings_button(papers: Rect) -> (Rect, &'static str) {
-    let (width, label) = if papers.width >= MIN_INLINE_FINDINGS_COLUMNS {
-        (INLINE_FINDINGS_WIDTH, "Findings [i]")
-    } else if papers.width >= MIN_SHORT_FINDINGS_COLUMNS {
-        (SHORT_FINDINGS_WIDTH, "Findings")
-    } else {
-        return (Rect::default(), "");
-    };
-
-    (Rect::new(papers.right() - width, papers.y, width, 1), label)
-}
-
-fn can_show_findings(discovery: &Discovery) -> bool {
-    discovery.pane == Pane::Papers
-        && discovery.input.is_none()
-        && discovery.abstract_scroll.get().is_none()
-        && discovery.selected_paper().is_some()
-}
-
-fn button_labels(discovery: &Discovery) -> (Option<&'static str>, Option<&'static str>) {
-    if discovery.abstract_scroll.get().is_some() {
-        return (Some("Back"), None);
-    }
-    if discovery.input.is_some() {
-        return (Some("Back"), Some("Apply"));
-    }
-    let dismiss = if discovery.findings_pending() {
-        Some("Stop [Esc]")
-    } else if discovery.findings.is_some() {
-        Some("Back")
-    } else {
-        None
-    };
-    if discovery.pane == Pane::Categories && discovery.tree.cursor.is_some() {
-        return (dismiss, Some("Choose"));
-    }
-    if discovery.pane == Pane::Papers {
-        if discovery.selected_paper().is_some() {
-            return (dismiss, Some("Open"));
-        }
-        if discovery.can_retry() {
-            return (dismiss, Some("Retry"));
-        }
-    }
-
-    (dismiss, None)
 }
 
 #[derive(Clone, Copy)]
@@ -613,7 +537,6 @@ fn tree_item(
 #[derive(Clone, Copy)]
 struct ResultsColumn {
     area: Rect,
-    toolbar_width: u16,
     split: bool,
 }
 
@@ -811,11 +734,18 @@ fn draw_results(
         list_top: scope_top + ALIGNED_HEADING_ROWS + ALIGNED_HEADING_GAP,
     });
     let body = below_header(content, controls_gap + scope_gap);
-    if let Results::Loaded { papers, .. } = &discovery.results
-        && !papers.is_empty()
-    {
+    if has_papers {
         let focused = focused && discovery.pane == Pane::Papers && discovery.input.is_none();
-        let thumbnail = draw_papers(frame, body, discovery, papers, hits, preview, focused);
+        let needs_list_gap = has_scope_heading && scope_gap == 0;
+        let thumbnail = draw_papers(
+            frame,
+            body,
+            discovery,
+            hits,
+            preview,
+            focused,
+            needs_list_gap,
+        );
         return DrawnResults {
             thumbnail,
             column_rows,
@@ -904,7 +834,7 @@ fn draw_results_header(
     let top_toolbar = discovery.input.is_none()
         && discovery.findings.is_none()
         && area.height > MIN_ROWS_WITH_FEED_CONTROLS
-        && controls_width + hidden_sort_key <= usize::from(column.toolbar_width);
+        && controls_width + hidden_sort_key <= usize::from(area.width);
 
     // Leave room above the Subjects tabs for a persistent filter in the aligned layout.
     let reserve_filter_row = top_toolbar
@@ -916,9 +846,9 @@ fn draw_results_header(
     let fallback_position = if !top_toolbar {
         let offset = heading.width() as u16 + SCOPE_COUNT_GAP;
         Rect::new(
-            area.x + offset.min(column.toolbar_width),
+            area.x + offset.min(area.width),
             area.y,
-            column.toolbar_width.saturating_sub(offset),
+            area.width.saturating_sub(offset),
             1,
         )
     } else {
@@ -979,7 +909,7 @@ fn draw_clear_query(frame: &mut Frame, field: Rect, discovery: &Discovery, hits:
         return;
     }
 
-    let clear = feed_control(Some("x"), "Clear");
+    let clear = theme::shortcuts(&[("x", "Clear")]);
     let width = clear.width() as u16;
     if field.width >= width + MIN_DRAFT_COLUMNS {
         hits.clear_query = Rect::new(field.right() - width, field.y, width, 1);
@@ -1148,8 +1078,9 @@ fn feed_controls(discovery: &Discovery, sort_key_available: bool) -> [Line<'stat
         Feed::Hot => "Hot",
     };
     let feed_key = sort_key_available.then_some("s");
-    let feed = feed_control(feed_key, feed_label);
-    let date = feed_control(Some("d"), &discovery.publication_window.label());
+    let feed = feed_control(feed_key, feed_label, discovery.feed != Feed::Recent);
+    let window = discovery.publication_window;
+    let date = feed_control(Some("d"), &window.label(), window != Default::default());
 
     [feed, date]
 }
@@ -1176,14 +1107,12 @@ fn draw_feed_controls(
     body
 }
 
-fn feed_control(key: Option<&str>, label: &str) -> Line<'static> {
-    let mut control = Line::default();
-    if let Some(key) = key {
-        control.push_span(theme::keycap(key));
+fn feed_control(key: Option<&str>, label: &str, active: bool) -> Line<'static> {
+    let style = theme::active_tab(active);
+    match key {
+        Some(key) => theme::keycap_action(key, label, style),
+        None => Line::from(theme::action_label(label, style)),
     }
-
-    control.push_span(Span::styled(format!(" {label} "), theme::title(false)));
-    control
 }
 
 fn scope_label(discovery: &Discovery) -> Cow<'static, str> {
@@ -1224,17 +1153,20 @@ fn draw_papers(
     frame: &mut Frame,
     area: Rect,
     discovery: &Discovery,
-    papers: &[Paper],
     hits: &mut HitAreas,
     preview: PaperPreviewLayout,
     focused: bool,
+    needs_list_gap: bool,
 ) -> Option<Rect> {
     if area.is_empty() {
         return None;
     }
 
+    let Results::Loaded { papers, .. } = &discovery.results else {
+        return None;
+    };
     let paper = discovery.selected_paper()?;
-    let (list, thumbnail) = if let Some(findings) = &discovery.findings {
+    let (mut list, thumbnail) = if let Some(findings) = &discovery.findings {
         let [list, reply] = findings_layout(frame, area);
         hits.findings.draw(frame, reply, findings);
         (list, None)
@@ -1242,6 +1174,11 @@ fn draw_papers(
         let abstract_scroll = hits.preview_abstract(&paper.id);
         draw_paper_layout(frame, area, paper, preview, abstract_scroll)
     };
+
+    // A compact cover can need the full height even when the adjacent list has room.
+    if needs_list_gap && thumbnail.is_some() && list.height > MIN_COMPACT_PAPER_LIST_ROWS {
+        list = below_header(list, ALIGNED_HEADING_GAP);
+    }
 
     let gap = u16::from(list.height >= MIN_SPACED_LIST_ROWS);
     let title_limit = if thumbnail.is_some() {
@@ -1633,7 +1570,7 @@ fn draw_preview(frame: &mut Frame, area: Rect, paper: &Paper, abstract_scroll: &
     let (label, text) = if paper.summary.is_empty() {
         ("Selected paper", &paper.title)
     } else {
-        ("Abstract", &paper.summary)
+        ("Preview", &paper.summary)
     };
     frame.render_widget(
         Line::styled(label, theme::muted().add_modifier(Modifier::BOLD)),
@@ -1713,197 +1650,71 @@ fn draw_abstract(frame: &mut Frame, mut area: Rect, paper: &Paper, scroll: u16) 
     (scroll, body)
 }
 
-type Binding = (&'static str, &'static str);
-
-const ABSTRACT_BINDING: Binding = (ABSTRACT_HINT, "Abstract");
-const ACTIONS_BINDING: Binding = (ACTIONS_HINT, "Actions");
-const FOOTER_GAP: usize = 1;
-const OPEN_HINT: Binding = ("Enter", "Open");
-const BROWSE_HINT: Binding = ("j/k", "Browse");
-const CATEGORY_LIST_HINT: Binding = ("v", "Lists");
-const COMPACT_HELP_WIDTH: usize = 56;
-
-pub(in crate::workspace) fn help_area(
+pub(in crate::workspace) fn footer_areas(
     area: Rect,
-    workspace: &Workspace,
     framed: bool,
-    show_feedback: bool,
-) -> Rect {
-    let pane = workspace.discovery.visible_pane();
-    let layout = FormLayout::new(area, pane, framed);
-    let [subjects, papers] = layout.content_areas(pane);
-    let split = !subjects.is_empty() && !papers.is_empty();
-    let help = layout.help_area();
-    if show_feedback {
-        return help;
-    }
-
-    let used = workspace_help_line(workspace, layout.help_width(), split).width();
-    let offset = (used + FOOTER_GAP).min(usize::from(help.width)) as u16;
-
-    Rect::new(help.x + offset, help.y, help.width - offset, help.height)
+    discovery: &Discovery,
+) -> [Rect; 2] {
+    let layout = FormLayout::new(area, framed, discovery);
+    [layout.divider, layout.footer]
 }
 
-fn workspace_help_line(workspace: &Workspace, width: usize, split: bool) -> Line<'static> {
-    let help = help_line(&workspace.discovery, width, split);
-    if workspace.action_target().is_none() {
-        return help;
-    }
-
-    let controls: &[Binding] = if width > COMPACT_HELP_WIDTH && workspace.browse_can_go_back() {
-        &[ACTIONS_BINDING, ("Esc", "Back")]
-    } else {
-        &[ACTIONS_BINDING]
-    };
-    let controls_width = theme::shortcuts(controls).width() + FOOTER_GAP;
-    if help.width() + controls_width <= width {
-        return help;
-    }
-
-    help_line(
-        &workspace.discovery,
-        width.saturating_sub(controls_width),
-        split,
-    )
-}
-
-fn help_line(discovery: &Discovery, width: usize, split: bool) -> Line<'static> {
+pub(in crate::workspace) fn footer_controls(workspace: &Workspace, footer: &mut PaneFooter) {
+    let discovery = &workspace.discovery;
+    let escape = StatusCommand::Key(KeyCode::Esc);
     if discovery.abstract_scroll.get().is_some() {
-        return fit_shortcuts(&[("Esc", "Papers"), ("j/k", "Scroll")], &[], width);
-    }
-    if discovery.input.is_some() {
-        return fit_shortcuts(
-            &[("Enter", "Apply"), ("Esc", "Back")],
-            &[("Ctrl+U", "Clear")],
-            width,
-        );
+        footer.shortcut(escape, "Esc", "Papers");
+        return;
     }
 
-    let pane = discovery.pane;
-    let has_selected_paper = discovery.selected_paper().is_some();
+    if discovery.input.is_some() {
+        footer.open_shortcut("Apply");
+        footer.shortcut(escape, "Esc", "Back");
+        return;
+    }
+
+    if discovery.can_retry() {
+        footer.shortcut(StatusCommand::Key(KeyCode::Char('r')), "r", "Retry");
+    }
+
     let dismiss = if discovery.findings_pending() {
-        Some(("Esc", "Stop"))
+        Some("Stop")
     } else if discovery.findings.is_some() {
-        Some(("Esc", "Back"))
+        Some("Back")
     } else {
         None
     };
 
-    // Both panes are labeled in the split view. Keep room for actions on a selected paper.
-    let tab = if split && pane == Pane::Papers && has_selected_paper {
-        ("Tab", "Focus")
+    if discovery.pane == Pane::Papers && discovery.selected_paper().is_some() {
+        footer.browse_paper_controls(dismiss, workspace.action_target().is_some());
     } else {
-        ("Tab", pane.other().label())
-    };
-    let mut primary = Vec::new();
-    if discovery.can_retry() {
-        primary.push(("r", "Retry"));
-    }
+        if let Some(label) = dismiss {
+            footer.shortcut(escape, "Esc", label);
+        }
 
-    let mut secondary = Vec::new();
-    match pane {
-        Pane::Categories => {
-            primary.push(tab);
+        if discovery.pane == Pane::Categories {
             if discovery.tree.cursor.is_some() {
-                primary.push(("Enter", "Choose"));
+                footer.open_shortcut("Choose");
             }
 
             if let Some(index) = discovery.subject_for_follow_shortcut() {
-                let action = if discovery.tree.is_favorite(index) {
+                let label = if discovery.tree.is_favorite(index) {
                     "Unfollow"
                 } else {
                     "Follow"
                 };
-                secondary.push(("s", action));
+
+                footer.shortcut(StatusCommand::Key(KeyCode::Char('s')), "s", label);
             }
 
-            primary.extend(dismiss);
-            secondary.push(CATEGORY_LIST_HINT);
-            let full_actions: Vec<_> = primary.iter().chain(&secondary).copied().collect();
-            if compact_shortcuts(&full_actions, true).width() > width {
-                return fit_shortcuts(&secondary, &[("Tab", ""), ("Enter", "")], width);
-            }
-
-            secondary.extend([("f", "Filter"), BROWSE_HINT, ("/", "Search")]);
-        }
-        Pane::Papers => {
-            secondary.push(("/", "Search"));
-            if has_selected_paper {
-                primary.extend([OPEN_HINT, ABSTRACT_BINDING]);
-                secondary.push(BROWSE_HINT);
-            }
-
-            primary.push(tab);
-            primary.extend(dismiss);
-            if !discovery.text.is_empty() {
-                secondary.push(("x", "Clear query"));
-            }
+            footer.shortcut(StatusCommand::Key(KeyCode::Char('f')), "f", "Filter");
+            footer.shortcut(StatusCommand::Key(KeyCode::Char('v')), "v", "Lists");
         }
     }
 
-    if width <= COMPACT_HELP_WIDTH {
-        if pane == Pane::Papers && has_selected_paper {
-            primary.retain(|binding| *binding != tab);
-        }
-        secondary.truncate(2usize.saturating_sub(primary.len()));
+    if dismiss.is_none() && workspace.browse_can_go_back() {
+        footer.shortcut(escape, "Esc", "Back");
     }
-    let line = fit_shortcuts(&primary, &secondary, width);
-    if line.width() > width && primary.contains(&ABSTRACT_BINDING) {
-        let compact = fit_shortcuts(&[OPEN_HINT, ABSTRACT_BINDING, ("Tab", "")], &[], width);
-        if compact.width() <= width {
-            return compact;
-        }
-
-        return fit_shortcuts(&[OPEN_HINT, ABSTRACT_BINDING], &[], width);
-    }
-
-    line
-}
-
-fn fit_shortcuts(primary: &[Binding], secondary: &[Binding], width: usize) -> Line<'static> {
-    let mut bindings = primary.to_vec();
-    for binding in secondary {
-        bindings.push(*binding);
-        let padded_fits = theme::shortcuts(&bindings).width() <= width;
-        let compact_fits = compact_shortcuts(&bindings, true).width() <= width;
-        if !padded_fits && !compact_fits {
-            bindings.pop();
-        }
-    }
-
-    let line = theme::shortcuts(&bindings);
-    if line.width() <= width {
-        return line;
-    }
-
-    let compact = compact_shortcuts(&bindings, true);
-    if compact.width() <= width {
-        compact
-    } else {
-        compact_shortcuts(primary, false)
-    }
-}
-
-fn compact_shortcuts(bindings: &[Binding], keycaps: bool) -> Line<'static> {
-    let mut spans = Vec::new();
-    for (index, &(key, action)) in bindings.iter().enumerate() {
-        if index > 0 {
-            let gap = if keycaps { " " } else { "  " };
-            spans.push(Span::raw(gap));
-        }
-
-        if keycaps {
-            spans.push(theme::keycap(key));
-            spans.push(Span::styled(action, theme::muted()));
-        } else {
-            spans.push(Span::styled(key, Style::new().fg(theme::TEXT).bold()));
-            if !action.is_empty() {
-                spans.push(Span::styled(format!(" {action}"), theme::muted()));
-            }
-        }
-    }
-
-    Line::from(spans)
 }
 
 #[cfg(test)]

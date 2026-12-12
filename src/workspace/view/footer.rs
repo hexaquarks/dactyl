@@ -13,9 +13,9 @@ use crate::workspace::{
     EditorInputMode, Focus, Workspace,
     actions::{Command, Source},
     keybindings::{
-        ACTIONS_HINT, ADD_PAPERS_HINT, ADD_PAPERS_KEY, ATTACH_EVIDENCE_HINT, EDITOR_ACTIONS_HINT,
-        KEYBINDINGS_KEY, OPEN_NOTEBOOK_HINT, Prefix, REMOVE_PAPER_HINT, REMOVE_PAPER_KEY,
-        SETTINGS_KEY,
+        ABSTRACT_HINT, ABSTRACT_KEY, ACTIONS_HINT, ADD_PAPERS_HINT, ADD_PAPERS_KEY,
+        ATTACH_EVIDENCE_HINT, EDITOR_ACTIONS_HINT, KEYBINDINGS_KEY, OPEN_NOTEBOOK_HINT, Prefix,
+        REMOVE_PAPER_HINT, REMOVE_PAPER_KEY, SETTINGS_KEY,
     },
     navigation::ReaderOrigin,
     sidebar::Destination,
@@ -44,13 +44,13 @@ pub(in crate::workspace) enum StatusCommand {
 }
 
 #[derive(Default)]
-pub(super) struct PaneFooter {
+pub(in crate::workspace) struct PaneFooter {
     pane: Option<Rect>,
     area: Rect,
     rule: Rect,
     lines: Vec<Line<'static>>,
     actions: Vec<(usize, u16, u16, StatusCommand)>,
-    clear_help: bool,
+    gap: usize,
     pub(super) saved_warning: bool,
     width: usize,
     max_rows: usize,
@@ -61,13 +61,13 @@ impl PaneFooter {
         Self {
             width: usize::from(width),
             max_rows,
+            gap: CONTROL_GAP,
             ..Self::default()
         }
     }
 
-    fn dock(&mut self, area: Rect, clear_help: bool) {
+    fn dock(&mut self, area: Rect) {
         self.area = area;
-        self.clear_help = clear_help;
     }
 
     fn place(&mut self, pane: Rect, content: Rect, draw_rule: bool) {
@@ -94,10 +94,6 @@ impl PaneFooter {
     }
 
     pub(super) fn draw(&self, frame: &mut Frame) {
-        if self.clear_help && !self.lines.is_empty() {
-            frame.render_widget(ratatui::widgets::Clear, self.area);
-        }
-
         if !self.rule.is_empty() {
             let rule = Line::styled(
                 "─".repeat(usize::from(self.rule.width)),
@@ -142,7 +138,7 @@ impl PaneFooter {
 
     fn fits_width(&self, width: usize) -> bool {
         let used = self.lines.last().map_or(0, Line::width);
-        let gap = if used > 0 { CONTROL_GAP } else { 0 };
+        let gap = if used > 0 { self.gap } else { 0 };
 
         used + gap + width <= self.width
     }
@@ -162,7 +158,7 @@ impl PaneFooter {
         let row = self.lines.len() - 1;
         let current = &mut self.lines[row];
         if current.width() > 0 {
-            current.push_span(" ".repeat(CONTROL_GAP));
+            current.push_span(" ".repeat(self.gap));
         }
         let start = current.width() as u16;
         current.spans.append(&mut line.spans);
@@ -180,7 +176,12 @@ impl PaneFooter {
         }
     }
 
-    fn shortcut(&mut self, command: StatusCommand, key: &str, label: &str) {
+    pub(in crate::workspace) fn shortcut(
+        &mut self,
+        command: StatusCommand,
+        key: &str,
+        label: &str,
+    ) {
         let control = theme::shortcuts(&[(key, label)]);
         if self.fits(&control) {
             self.push(control, Some(command));
@@ -189,7 +190,7 @@ impl PaneFooter {
         }
     }
 
-    fn open_shortcut(&mut self, label: &str) {
+    pub(in crate::workspace) fn open_shortcut(&mut self, label: &str) {
         let command = StatusCommand::Key(KeyCode::Enter);
         let style = theme::primary_action();
         let control = theme::keycap_action("Enter", label, style);
@@ -198,6 +199,77 @@ impl PaneFooter {
             self.push(control, Some(command));
         } else {
             self.push(Line::from(theme::action_label(label, style)), Some(command));
+        }
+    }
+
+    pub(in crate::workspace) fn browse_paper_controls(
+        &mut self,
+        dismiss: Option<&'static str>,
+        actions: bool,
+    ) {
+        let findings = match dismiss {
+            Some(label) => (StatusCommand::Key(KeyCode::Esc), "Esc", label),
+            None => (StatusCommand::Key(KeyCode::Char('i')), "i", "Findings"),
+        };
+        let abstract_control = (
+            StatusCommand::Key(KeyCode::Char(ABSTRACT_KEY)),
+            ABSTRACT_HINT,
+            "Abstract",
+        );
+        let mut controls = vec![findings, abstract_control];
+        if actions {
+            controls.push((StatusCommand::Actions, ACTIONS_HINT, "Actions"));
+        }
+
+        let open = theme::keycap_action("Enter", "Open", theme::primary_action());
+        let full_width = open.width()
+            + controls
+                .iter()
+                .map(|(_, key, label)| CONTROL_GAP + theme::shortcuts(&[(key, label)]).width())
+                .sum::<usize>();
+        if full_width > self.width {
+            self.gap = 1;
+        }
+
+        let labels_width = controls
+            .iter()
+            .map(|(_, _, label)| label.len() + self.gap)
+            .sum::<usize>();
+        let open_label = theme::action_label("Open", theme::primary_action());
+        let show_labels = open_label.width() + labels_width <= self.width;
+        if open.width() + labels_width <= self.width {
+            self.open_shortcut("Open");
+        } else {
+            self.push(
+                Line::from(open_label),
+                Some(StatusCommand::Key(KeyCode::Enter)),
+            );
+        }
+
+        // Prefer complete labels. On the smallest screens keep a hit target for every key.
+        let minimum_width = |key: &str, label: &str| {
+            if show_labels {
+                label.len()
+            } else {
+                theme::keycap(key).width()
+            }
+        };
+        let mut reserved = controls
+            .iter()
+            .map(|(_, key, label)| minimum_width(key, label) + self.gap)
+            .sum::<usize>();
+        for (command, key, label) in controls {
+            reserved -= minimum_width(key, label) + self.gap;
+            let shortcut = theme::shortcuts(&[(key, label)]);
+            let control = if self.fits_width(shortcut.width() + reserved) {
+                shortcut
+            } else if self.fits_width(label.len() + reserved) {
+                Line::styled(label, theme::muted())
+            } else {
+                Line::from(theme::keycap(key))
+            };
+
+            self.push(control, Some(command));
         }
     }
 
@@ -251,15 +323,6 @@ impl PaneFooter {
 }
 
 pub(super) fn place(workspace: &Workspace, layout: &mut WorkspaceLayout) {
-    if workspace.overlay_open() {
-        return;
-    }
-
-    if workspace.project_screen() && workspace.destination == Destination::ManageProjects {
-        place_project_manager(workspace, layout);
-        return;
-    }
-
     if workspace.browse.is_some() {
         let framed = super::browse_has_frame(layout.paper);
         let content = if framed {
@@ -267,20 +330,21 @@ pub(super) fn place(workspace: &Workspace, layout: &mut WorkspaceLayout) {
         } else {
             layout.paper
         };
-        let show_feedback = workspace.project_ui.feedback().is_some()
-            || workspace.discovery.selected_paper().is_some_and(|paper| {
-                let dashboard = &workspace.dashboard;
-                dashboard.membership_error(&paper.id).is_some()
-                    || dashboard.queue.add_notice(&paper.id).is_some()
-                    || dashboard.browse_save_status(&paper.id).is_some()
-            });
-        let area = super::discovery::view::help_area(content, workspace, framed, show_feedback);
-        if !area.is_empty() && layout.browse_note_status.is_empty() {
-            let mut footer = PaneFooter::new(area.width, 1);
-            route_controls(workspace, layout, &mut footer);
-            footer.dock(area, show_feedback);
-            layout.footer = footer;
+        let [divider, area] =
+            super::discovery::view::footer_areas(content, framed, &workspace.discovery);
+        if !area.is_empty() {
+            layout.footer = browse_footer(workspace, layout, divider, area);
         }
+
+        return;
+    }
+
+    if workspace.overlay_open() {
+        return;
+    }
+
+    if workspace.project_screen() && workspace.destination == Destination::ManageProjects {
+        place_project_manager(workspace, layout);
         return;
     }
 
@@ -355,6 +419,41 @@ pub(super) fn place(workspace: &Workspace, layout: &mut WorkspaceLayout) {
     let draw_rule = paper_list && content.height >= MIN_ROWS_WITH_RULE;
     footer.place(pane, content, draw_rule);
     layout.footer = footer;
+}
+
+fn browse_footer(
+    workspace: &Workspace,
+    layout: &WorkspaceLayout,
+    divider: Rect,
+    area: Rect,
+) -> PaneFooter {
+    let mut footer = PaneFooter::new(area.width, 1);
+    workspace_feedback(workspace, &mut footer);
+    if let Some(feedback) = workspace.project_ui.feedback() {
+        footer.project_feedback(feedback);
+    }
+
+    if layout.browse_note_status.is_empty()
+        && let Some((paper, source)) = workspace.action_target()
+    {
+        paper_feedback(workspace, &mut footer, &paper.id, source);
+    }
+
+    // Feedback replaces the divider so the paper controls stay at the bottom.
+    if footer.lines.is_empty() {
+        footer.rule = divider;
+        footer.dock(area);
+    } else if !divider.is_empty() {
+        footer.dock(divider.union(area));
+        footer.max_rows = 2;
+        footer.new_row();
+    } else {
+        footer.dock(area);
+        return footer;
+    }
+
+    super::discovery::view::footer_controls(workspace, &mut footer);
+    footer
 }
 
 fn place_project_manager(workspace: &Workspace, layout: &mut WorkspaceLayout) {
@@ -571,7 +670,7 @@ fn project_paper_controls(workspace: &Workspace, footer: &mut PaneFooter) {
     }
 }
 
-fn route_controls(workspace: &Workspace, layout: &WorkspaceLayout, footer: &mut PaneFooter) {
+fn workspace_feedback(workspace: &Workspace, footer: &mut PaneFooter) {
     if workspace.dashboard.pane_save_failed {
         footer.notice("Could not save pane sizes", true);
     }
@@ -582,6 +681,10 @@ fn route_controls(workspace: &Workspace, layout: &WorkspaceLayout, footer: &mut 
             "Open notebook",
         );
     }
+}
+
+fn route_controls(workspace: &Workspace, layout: &WorkspaceLayout, footer: &mut PaneFooter) {
+    workspace_feedback(workspace, footer);
     if workspace.notebook_screen() {
         return;
     }
@@ -652,7 +755,6 @@ fn route_controls(workspace: &Workspace, layout: &WorkspaceLayout, footer: &mut 
     }
 
     if !workspace.on_reading_queue()
-        && layout.browse_note_status.is_empty()
         && let Some((paper, source)) = action_target
     {
         paper_feedback(workspace, footer, &paper.id, source);
@@ -660,9 +762,6 @@ fn route_controls(workspace: &Workspace, layout: &WorkspaceLayout, footer: &mut 
 
     if !actions_before_feedback && !workspace.inbox_screen() {
         add_actions(workspace, footer);
-    }
-    if workspace.browse.is_some() && workspace.browse_can_go_back() {
-        footer.shortcut(StatusCommand::Key(KeyCode::Esc), "Esc", "Back");
     }
 }
 
@@ -847,10 +946,7 @@ impl GlobalStatus {
         }
 
         let used = controls.lines.first().map_or(0, Line::width) as u16;
-        controls.dock(
-            Rect::new(area.right() - used, area.y, used, area.height),
-            false,
-        );
+        controls.dock(Rect::new(area.right() - used, area.y, used, area.height));
         controls
     }
 
@@ -947,7 +1043,7 @@ mod tests {
 
         for (width, expected) in [(available, " Enter  Open "), (available - 1, " Open ")] {
             let mut footer = PaneFooter::new(width, 1);
-            footer.dock(Rect::new(0, 0, width, 1), false);
+            footer.dock(Rect::new(0, 0, width, 1));
             footer.open_shortcut("Open");
 
             let line = &footer.lines[0];

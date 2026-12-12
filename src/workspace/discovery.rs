@@ -440,15 +440,6 @@ impl Discovery {
         };
 
         let action = match target {
-            Target::Cancel => self.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)),
-            Target::Primary if self.input.is_some() => {
-                self.apply_input();
-                None
-            }
-            Target::Primary if self.pane == Pane::Papers && self.can_retry() => {
-                self.handle_picker_key(KeyCode::Char('r'))
-            }
-            Target::Primary => self.handle_picker_key(KeyCode::Enter),
             Target::Abstract => {
                 self.handle_abstract_key(KeyEvent::new(direction, KeyModifiers::NONE));
                 None
@@ -458,8 +449,6 @@ impl Discovery {
                 self.pane = self.pane.other();
                 None
             }
-            Target::Findings => self.request_findings(),
-            Target::ShowAbstract => self.handle_results_key(KeyCode::Char(ABSTRACT_KEY)),
             Target::Feed => {
                 self.cycle_feed();
                 None
