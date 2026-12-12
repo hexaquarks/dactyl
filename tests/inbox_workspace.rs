@@ -237,23 +237,31 @@ fn preview_shortcut_tracks_the_layout_and_leaves_the_paper_unread() {
 
     let compact = render(&workspace, 72, 24);
     assert!(compact.contains("p  Preview"), "{compact}");
-    assert!(!compact.contains("PDF page 1"), "{compact}");
+    assert!(!compact.contains(['▀', '▄']), "{compact}");
+
     press(&mut workspace, KeyCode::Char('p'), KeyModifiers::NONE);
     wait(&mut workspace, |workspace| {
         let screen = render(workspace, 72, 24);
-        screen.contains("Close preview") && screen.contains("PDF page 1")
+        screen.contains("Close preview") && screen.contains(['▀', '▄'])
     });
+    let dialog = render(&workspace, 72, 24);
+    assert!(!dialog.contains("PDF page"), "{dialog}");
     press(&mut workspace, KeyCode::Esc, KeyModifiers::NONE);
 
+    let closed = render(&workspace, 72, 24);
+    assert!(!closed.contains(['▀', '▄']), "{closed}");
+
     wait(&mut workspace, |workspace| {
-        render(workspace, 150, 40).contains("PDF page 1")
+        render(workspace, 150, 40).contains(['▀', '▄'])
     });
     let wide = render(&workspace, 150, 40);
+    assert!(!wide.contains("PDF page"), "{wide}");
     assert!(!wide.contains("p  Preview"), "{wide}");
     assert!(wide.contains("a  Actions"), "{wide}");
     press(&mut workspace, KeyCode::Char('p'), KeyModifiers::NONE);
     let after_key = render(&workspace, 150, 40);
-    assert!(after_key.contains("PDF page 1"), "{after_key}");
+    assert!(after_key.contains(['▀', '▄']), "{after_key}");
+    assert!(!after_key.contains("PDF page"), "{after_key}");
     assert!(!after_key.contains("Close preview"), "{after_key}");
 
     let short = render(&workspace, 150, 16);

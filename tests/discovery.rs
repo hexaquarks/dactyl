@@ -1573,7 +1573,6 @@ fn wide_browse_fills_the_content_area_beside_the_sidebar() {
     let sort = find_label(buffer, "Recent");
     let date = find_label(buffer, "Any date");
     let preview = find_heading(buffer, "Preview", &[""]);
-    let pdf_page = find_label(buffer, "PDF page 1");
     let all = find_label(buffer, "All");
     let favorites = find_label(buffer, "Favorites");
     let open = find_label(buffer, "› Open");
@@ -1627,11 +1626,19 @@ fn wide_browse_fills_the_content_area_beside_the_sidebar() {
 
     assert!(subjects.x < papers.x && papers.x < preview.x);
     assert!(preview.x > buffer.area.width / 2);
-    assert_eq!(preview.x, pdf_page.x);
+
+    // One blank row separates the full-height cover from the paper title.
+    let cover_rows = 15;
+    let title_row = preview.y + 2 + cover_rows + 1;
+    let title = (preview.x..buffer.area.right())
+        .map(|x| buffer[(x, title_row)].symbol())
+        .collect::<String>();
+    assert!(title.starts_with("Galaxies & their neighbors"), "{title}");
+
     assert_eq!(buffer[preview].bg, theme::BACKGROUND);
     assert_eq!(buffer[(preview.x, preview.y + 1)].symbol(), " ");
     for gutter in [papers.x - 1, preview.x - 2] {
-        for y in subjects.y..=pdf_page.y {
+        for y in subjects.y..=title_row {
             assert_eq!(buffer[(gutter, y)].symbol(), " ");
         }
     }
@@ -2180,9 +2187,13 @@ fn discover_control_gaps_keep_the_first_records_and_preview_aligned() {
             assert_eq!(buffer[(preview.x, feed.y + 1)].bg, theme::BACKGROUND);
         }
         if width == 80 {
-            let caption = find_label(buffer, "PDF page 1");
-            assert_eq!(buffer[(caption.x, first.y)].bg, theme::CANVAS);
-            assert_eq!(buffer[(caption.x, feed.y + 1)].bg, theme::BACKGROUND);
+            let cover = buffer
+                .area
+                .positions()
+                .find(|position| matches!(buffer[*position].symbol(), "▀" | "▄"))
+                .expect("compact cover");
+            assert!(cover.y >= first.y);
+            assert_eq!(buffer[(cover.x, feed.y + 1)].bg, theme::BACKGROUND);
         }
 
         let gap = Position::new(first.x, feed.y + 1);
@@ -2842,10 +2853,7 @@ fn resizing_discover_keeps_the_cached_page_beside_the_selected_title_at_80_colum
 
     press(&mut workspace, KeyCode::Up);
     let revisited = render(&workspace, 132, 42);
-    assert!(
-        revisited.contains("PDF page 1") && revisited.contains(['▀', '▄']),
-        "{revisited}"
-    );
+    assert_unlabeled_cover(&revisited);
 
     // A portrait page fits at its wide-gallery size on the first compact frame.
     let compact = render(&workspace, 80, 24);
@@ -2854,16 +2862,10 @@ fn resizing_discover_keeps_the_cached_page_beside_the_selected_title_at_80_colum
         compact.contains("▌ Galaxies & their neighbors"),
         "{compact}"
     );
-    assert!(
-        compact.contains("PDF page 1") && compact.contains(['▀', '▄']),
-        "{compact}"
-    );
+    assert_unlabeled_cover(&compact);
 
     let short = render(&workspace, 80, 23);
-    assert!(
-        short.contains("PDF page 1") && short.contains(['▀', '▄']),
-        "{short}"
-    );
+    assert_unlabeled_cover(&short);
 
     // The tree and Subjects both take space once the outer workspace splits.
     let split = render(&workspace, 100, 32);
@@ -2874,10 +2876,7 @@ fn resizing_discover_keeps_the_cached_page_beside_the_selected_title_at_80_colum
     // Check the inline preview alone and just above the minimum width beside both lists.
     for width in [47, 49, 104, 106] {
         let tight = render(&workspace, width, 32);
-        assert!(
-            tight.contains("PDF page 1") && tight.contains(['▀', '▄']),
-            "{width} columns:\n{tight}"
-        );
+        assert_unlabeled_cover(&tight);
     }
 
     wait_for_thumbnail(&mut workspace, 132, 28);
@@ -2917,10 +2916,7 @@ fn confirming_a_downloaded_thumbnail_opens_the_same_cached_pdf() {
     assert!(!opened_path.exists());
 
     let wide = render(&workspace, 132, 42);
-    assert!(
-        wide.contains("PDF page 1") && wide.contains(['▀', '▄']),
-        "{wide}"
-    );
+    assert_unlabeled_cover(&wide);
 
     press(&mut workspace, KeyCode::Enter);
     let deadline = Instant::now() + PDF_FIXTURE_TIMEOUT;
@@ -2938,6 +2934,11 @@ fn confirming_a_downloaded_thumbnail_opens_the_same_cached_pdf() {
     }
 }
 
+fn assert_unlabeled_cover(screen: &str) {
+    assert!(screen.contains(['▀', '▄']), "{screen}");
+    assert!(!screen.contains("PDF page"), "{screen}");
+}
+
 fn wait_for_thumbnail(workspace: &mut Workspace, width: u16, height: u16) {
     let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
     let deadline = Instant::now() + PDF_FIXTURE_TIMEOUT;
@@ -2945,7 +2946,8 @@ fn wait_for_thumbnail(workspace: &mut Workspace, width: u16, height: u16) {
         workspace.poll();
         terminal.draw(|frame| workspace.draw(frame)).unwrap();
         let screen = terminal.backend().to_string();
-        if screen.contains("PDF page 1") && screen.contains(['▀', '▄']) {
+        if screen.contains(['▀', '▄']) {
+            assert!(!screen.contains("PDF page"), "{screen}");
             return;
         }
 
