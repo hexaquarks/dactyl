@@ -296,6 +296,13 @@ impl ListScroll {
         self.start
     }
 
+    /// Wheel reports can arrive in a batch before the next draw.
+    pub(crate) fn visible_end(&self, count: usize) -> usize {
+        self.bar
+            .as_ref()
+            .map_or(count, |bar| self.visible(&bar.rows, None).end)
+    }
+
     pub(crate) fn position(&self) -> ListPosition {
         ListPosition {
             record: self.start,

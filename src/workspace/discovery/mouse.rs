@@ -93,9 +93,16 @@ impl HitAreas {
         }
     }
 
-    pub(super) fn wheel(&mut self, mouse: MouseEvent, screen: Rect) -> bool {
-        self.screen == screen
-            && (self.categories.scroll.wheel(mouse) || self.papers.scroll.wheel(mouse))
+    pub(super) fn wheel(&mut self, mouse: MouseEvent, screen: Rect) -> Option<Pane> {
+        if self.screen != screen {
+            return None;
+        }
+
+        if self.categories.scroll.wheel(mouse) {
+            return Some(Pane::Categories);
+        }
+
+        self.papers.scroll.wheel(mouse).then_some(Pane::Papers)
     }
 
     pub(super) fn preview_abstract(&mut self, paper: &PaperId) -> &mut ListScroll {

@@ -2,6 +2,7 @@ pub(super) mod favorites;
 mod findings_view;
 mod form;
 mod mouse;
+mod paging;
 pub(super) mod preview;
 mod tree;
 pub(super) mod view;
@@ -51,7 +52,9 @@ pub(super) struct Discovery {
     active_query: Option<Query>,
     generation: u64,
     update: Option<Request>,
+    pending: bool,
     results: Results,
+    paging: paging::Paging,
     result_cursor: usize,
     abstract_scroll: Cell<Option<u16>>,
     findings: Option<Findings>,
@@ -77,6 +80,7 @@ pub(super) struct Origin {
     publication_window: PublicationWindow,
     query: Option<Query>,
     results: Results,
+    paging: paging::Paging,
     selected: Option<PaperId>,
     categories_top: ListPosition,
     papers_top: ListPosition,
@@ -144,6 +148,7 @@ impl Discovery {
             publication_window: self.publication_window,
             query: self.active_query.clone(),
             results: self.results.clone(),
+            paging: self.paging.clone(),
             selected: self.selected_paper().map(|paper| paper.id.clone()),
             categories_top: hits.categories.scroll.position(),
             papers_top: hits.papers.scroll.position(),
@@ -173,8 +178,10 @@ impl Discovery {
         self.clear_findings();
 
         // Ignore any response from a query sent during the detour.
-        self.generation += 1;
-        self.update = None;
+        if self.pending {
+            self.request(None);
+        }
+        self.paging = origin.paging;
         self.result_cursor = match (&origin.results, origin.selected) {
             (Results::Loaded { papers, .. }, Some(selected)) => papers
                 .iter()
@@ -192,6 +199,8 @@ impl Discovery {
         if matches!(self.results, Results::Loading) {
             // The shared arXiv client only serves the newest request.
             self.queue_query(true);
+        } else {
+            self.prefetch();
         }
     }
 
@@ -410,7 +419,13 @@ impl Discovery {
         if self.hits.get_mut().scroll_preview_abstract(mouse, screen) {
             return (true, None);
         }
-        if self.hits.get_mut().wheel(mouse, screen) {
+        if let Some(pane) = self.hits.get_mut().wheel(mouse, screen) {
+            if pane == Pane::Papers {
+                let panel = &self.hits.get_mut().papers;
+                let end = panel.scroll.visible_end(panel.items.len());
+                self.approach_end(end);
+            }
+
             return (true, None);
         }
 
@@ -429,7 +444,8 @@ impl Discovery {
                         self.tree.cursor = items.get(index).copied();
                     }
                     Pane::Papers => {
-                        self.result_cursor = clamp_selection(self.result_cursor, &window)
+                        self.result_cursor = clamp_selection(self.result_cursor, &window);
+                        self.approach_end(window.end);
                     }
                 }
             }
@@ -671,6 +687,14 @@ impl Discovery {
             _ => {}
         }
 
+        if matches!(
+            key,
+            KeyCode::Down | KeyCode::Char('j') | KeyCode::End | KeyCode::PageDown
+        ) && self.findings.is_none()
+        {
+            self.approach_end(self.result_cursor + 1);
+        }
+
         None
     }
 
@@ -691,7 +715,7 @@ impl Discovery {
         }
 
         self.clear_findings();
-        self.generation += 1;
+        self.paging = paging::Paging::default();
         self.active_query = query.clone();
         self.results = if query.is_some() {
             Results::Loading
@@ -700,10 +724,7 @@ impl Discovery {
         };
         self.result_cursor = 0;
         self.hits.get_mut().papers.scroll = ListScroll::default();
-        self.update = Some(Request {
-            generation: self.generation,
-            query,
-        });
+        self.request(query);
     }
 
     pub(super) fn take_update(&mut self) -> Option<Request> {
@@ -711,15 +732,24 @@ impl Discovery {
     }
 
     pub(super) fn finish(&mut self, completion: Completion) -> bool {
-        if completion.generation != self.generation || !matches!(self.results, Results::Loading) {
+        if completion.generation != self.generation || !self.pending {
             return false;
         }
 
+        self.pending = false;
+        if !matches!(self.results, Results::Loading) {
+            return self.finish_page(completion.result);
+        }
+
         self.results = match completion.result {
-            Ok(FeedResults::Papers(papers)) => Results::Loaded {
-                papers: papers.into(),
-                announcements: false,
-            },
+            Ok(FeedResults::Papers(papers)) => {
+                self.load_first_page(papers, false);
+                return true;
+            }
+            Ok(FeedResults::LastPage(papers)) => {
+                self.load_first_page(papers, true);
+                return true;
+            }
             Ok(FeedResults::Announcements(papers)) => Results::Loaded {
                 papers: papers.into(),
                 announcements: true,

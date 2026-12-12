@@ -70,6 +70,7 @@ fn compact_date(date: Date) -> String {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Query {
+    pub(super) start: usize,
     category: Option<String>,
     terms: Vec<String>,
     pub(super) feed: Feed,
@@ -111,12 +112,24 @@ impl Query {
         }
 
         Some(Self {
+            start: 0,
             category: category.map(str::to_owned),
             terms,
             feed,
             today,
             window,
         })
+    }
+
+    pub(crate) fn page(&self, start: usize) -> Self {
+        Self {
+            start,
+            ..self.clone()
+        }
+    }
+
+    pub(crate) fn is_recent(&self) -> bool {
+        self.feed == Feed::Recent
     }
 
     fn search_expression(&self) -> String {
@@ -150,8 +163,9 @@ impl Query {
         self.category.is_some() || !self.terms.is_empty() || self.window != PublicationWindow::Any
     }
 
-    pub(super) fn announcement_category(&self) -> Option<&str> {
-        if self.feed == Feed::Recent
+    pub(crate) fn announcement_category(&self) -> Option<&str> {
+        if self.start == 0
+            && self.feed == Feed::Recent
             && self.terms.is_empty()
             && self.window == PublicationWindow::Any
         {
@@ -194,6 +208,11 @@ impl Query {
     pub fn url(&self, endpoint: &Url) -> Url {
         let mut url = endpoint.clone();
         url.query_pairs_mut().extend_pairs(self.parameters());
+        if self.start > 0 {
+            url.query_pairs_mut()
+                .append_pair("start", &self.start.to_string());
+        }
+
         url
     }
 }

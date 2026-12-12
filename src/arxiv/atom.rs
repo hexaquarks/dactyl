@@ -52,6 +52,26 @@ pub fn parse_search_page(xml: &str) -> Result<SearchPage, FeedError> {
     })
 }
 
+// Browse also accepts plain Atom feeds. Inbox coverage requires both counts.
+pub(super) fn browse_page(xml: &str, start: usize) -> Result<(Vec<Paper>, bool), FeedError> {
+    let document = read_feed(xml)?;
+    let root = document.root_element();
+    let papers = read_entries(root, parse_entry)?;
+
+    if let Ok(actual) = paging_count(root, "startIndex")
+        && actual != start
+    {
+        return Err(FeedError::Incomplete(format!(
+            "expected offset {start}, got {actual}"
+        )));
+    }
+
+    let at_end =
+        paging_count(root, "totalResults").is_ok_and(|total| start + papers.len() >= total);
+
+    Ok((papers, at_end))
+}
+
 fn paging_count(root: Node<'_, '_>, name: &str) -> Result<usize, FeedError> {
     let mut fields = root
         .children()

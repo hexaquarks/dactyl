@@ -4542,6 +4542,7 @@ fn wheeling_the_subjects_leaves_keyboard_focus_on_the_papers() {
     let mut workspace = Workspace::default();
     let request = browse_galaxies(&mut workspace);
     complete_numbered_results(&mut workspace, request, 25, 12);
+    next_page(&mut workspace, 25);
 
     press(&mut workspace, KeyCode::Tab);
     press(&mut workspace, KeyCode::Char('f'));
@@ -4862,4 +4863,104 @@ fn browse_subject_star_and_wrapped_row_have_separate_hover_feedback() {
     assert_ne!(row_hovered[title].bg, baseline[title].bg);
     assert_eq!(row_hovered[title].bg, row_hovered[continuation].bg);
     assert!(workspace.take_discovery_update().is_none());
+}
+
+fn next_page(workspace: &mut Workspace, start: usize) -> Request {
+    let request = workspace.take_discovery_update().unwrap();
+    let endpoint = reqwest::Url::parse("http://localhost/query").unwrap();
+    let url = request.query.as_ref().unwrap().url(&endpoint);
+    let offset = url.query_pairs().find(|(key, _)| key == "start").unwrap();
+
+    assert_eq!(offset.1, start.to_string());
+    assert_eq!(parameter(&request, "max_results"), "25");
+    request
+}
+
+#[test]
+fn prefetch_timeout_waits_for_navigation_and_rejects_late_completions() {
+    let mut workspace = Workspace::default();
+    let first = browse_galaxies(&mut workspace);
+    complete_numbered_results(&mut workspace, first, 25, 0);
+    let page = next_page(&mut workspace, 25);
+    press(&mut workspace, KeyCode::End);
+    let before = render(&workspace, 120, 26);
+
+    let timeout = Completion {
+        generation: page.generation,
+        result: Err("request timed out after 15 seconds".into()),
+    };
+    assert!(!workspace.finish_discovery(timeout));
+    workspace.poll();
+    assert_eq!(render(&workspace, 120, 26), before);
+    assert!(workspace.take_discovery_update().is_none());
+
+    press(&mut workspace, KeyCode::Down);
+    let retry = next_page(&mut workspace, 25);
+    press(&mut workspace, KeyCode::Down);
+    assert!(workspace.take_discovery_update().is_none());
+
+    complete(&mut workspace, page, EMPTY);
+    complete(&mut workspace, retry, PAPERS);
+    assert!(render(&workspace, 120, 26).contains("(25/27)"));
+    assert!(workspace.take_discovery_update().is_none());
+}
+
+#[test]
+fn prefetch_buffers_one_page_and_uses_raw_offsets_after_overlap() {
+    let mut workspace = Workspace::default();
+    let first = browse_galaxies(&mut workspace);
+    complete_numbered_results(&mut workspace, first, 25, 0);
+    let page = next_page(&mut workspace, 25);
+
+    let original = parse_feed(PAPERS).unwrap().remove(0);
+    let mut papers: Vec<_> = (26..=50)
+        .map(|number| {
+            let mut paper = original.clone();
+            paper.id = PaperId::new(format!("2501.{number:05}"), NonZeroU32::MIN);
+            paper
+        })
+        .collect();
+    papers[0].id = workspace.selected_paper().unwrap().id.clone();
+    workspace.finish_discovery(Completion {
+        generation: page.generation,
+        result: Ok(FeedResults::Papers(papers)),
+    });
+    assert!(render(&workspace, 120, 26).contains("(1/25)"));
+    assert!(workspace.take_discovery_update().is_none());
+
+    press(&mut workspace, KeyCode::End);
+    assert!(render(&workspace, 120, 26).contains("(25/49)"));
+    let third = next_page(&mut workspace, 50);
+
+    type_text(&mut workspace, "/stars");
+    press(&mut workspace, KeyCode::Enter);
+    let search = workspace.take_discovery_update().unwrap();
+    complete_numbered_results(&mut workspace, search, 25, 0);
+    let text_page = next_page(&mut workspace, 25);
+    assert_eq!(parameter(&text_page, "sortBy"), "relevance");
+
+    complete(&mut workspace, third, PAPERS);
+    press(&mut workspace, KeyCode::End);
+    assert!(render(&workspace, 120, 26).contains("(25/25)"));
+    complete(&mut workspace, text_page, EMPTY);
+    press(&mut workspace, KeyCode::Down);
+    assert!(workspace.take_discovery_update().is_none());
+}
+
+#[test]
+fn wheel_appends_prefetched_results_without_moving_selection() {
+    let mut workspace = Workspace::default();
+    let first = browse_galaxies(&mut workspace);
+    complete_numbered_results(&mut workspace, first, 25, 0);
+    let page = next_page(&mut workspace, 25);
+    complete(&mut workspace, page, PAPERS);
+
+    let mut terminal = Terminal::new(TestBackend::new(54, 18)).unwrap();
+    let (top, _) = scrollbar_endpoints(&workspace, &mut terminal);
+    let area = terminal.backend().buffer().area;
+    for _ in 0..100 {
+        send_mouse(&mut workspace, area, top, MouseEventKind::ScrollDown);
+    }
+
+    assert!(render(&workspace, 54, 18).contains("(1/27)"));
 }
