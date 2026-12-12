@@ -77,7 +77,7 @@ const MAX_THUMBNAIL_ROWS: u16 = 10;
 const MAX_DETAILS_THUMBNAIL_ROWS: u16 = 15;
 const MIN_DETAILS_ABSTRACT_ROWS: u16 = 2;
 const DETAILS_EXCERPT_AND_GAP_ROWS: u16 = 7;
-const THUMBNAIL_SIDE_INSET: u16 = 2;
+pub(super) const THUMBNAIL_SIDE_INSET: u16 = 2;
 const THUMBNAIL_MARGIN: Margin = Margin::new(THUMBNAIL_SIDE_INSET, 0);
 const COMPACT_THUMBNAIL_WIDTH: u16 = 16;
 pub(super) const COMPACT_THUMBNAIL_BOUNDS: Size = Size::new(
@@ -92,8 +92,6 @@ const MIN_COMPACT_LIST_WIDTH: u16 = 28;
 const COMPACT_GUTTER: u16 = 1;
 pub(super) const MIN_INLINE_PREVIEW_COLUMNS: u16 =
     MIN_COMPACT_LIST_WIDTH + COMPACT_GUTTER + COMPACT_THUMBNAIL_WIDTH;
-const THUMBNAIL_CAPTION_ROWS: u16 = 1;
-const COMPACT_PREVIEW_ROWS: u16 = MAX_THUMBNAIL_ROWS + THUMBNAIL_CAPTION_ROWS;
 const MAX_DETAILS_TITLE_ROWS: usize = 3;
 const ABSTRACT_MEASURE: u16 = 76;
 const ABSTRACT_TITLE_ROWS: u16 = 3;
@@ -204,14 +202,14 @@ pub(in crate::workspace) fn draw(
     }
 
     if workspace_visible
-        && let Some([image, caption]) = results.thumbnail
+        && let Some(bounds) = results.thumbnail
         && let Results::Loaded { papers, .. } = &discovery.results
         && let Some(paper) = papers.get(discovery.result_cursor)
     {
         let mut preview = discovery.preview.borrow_mut();
         draw_preview_thumbnail(
             frame,
-            [image, caption],
+            bounds,
             paper,
             &mut preview,
             loading,
@@ -229,28 +227,31 @@ pub(in crate::workspace) fn draw(
 
 pub(in crate::workspace) fn draw_preview_thumbnail(
     frame: &mut Frame,
-    [image, caption]: [Rect; 2],
+    bounds: Rect,
     paper: &Paper,
     preview: &mut super::preview::Preview,
     loading: &PdfLoading,
     surface: Surface,
 ) {
+    let image = bounds.inner(THUMBNAIL_MARGIN);
     if image.is_empty() {
         return;
     }
 
     let label = match preview.draw(frame, image, paper) {
-        Status::Ready => "PDF page 1",
+        Status::Ready => return,
         Status::Loading => {
             if !loading.draw(frame, image, surface, &paper.id, None) {
                 return;
             }
             "Loading preview…"
         }
-        Status::Unavailable if caption.width == COMPACT_THUMBNAIL_WIDTH => "No preview",
+        Status::Unavailable if bounds.width <= COMPACT_THUMBNAIL_WIDTH => "No preview",
         Status::Unavailable => "PDF preview unavailable",
     };
-    frame.render_widget(Line::styled(label, theme::muted()), caption);
+
+    let status_row = Rect::new(bounds.x, bounds.bottom() - 1, bounds.width, 1);
+    frame.render_widget(Line::styled(label, theme::muted()), status_row);
 }
 
 fn inline_findings_button(papers: Rect) -> (Rect, &'static str) {
@@ -309,7 +310,7 @@ struct BrowseColumnRows {
 
 #[derive(Default)]
 struct DrawnResults {
-    thumbnail: Option<[Rect; 2]>,
+    thumbnail: Option<Rect>,
     column_rows: Option<BrowseColumnRows>,
 }
 
@@ -722,8 +723,10 @@ fn draw_results(
         } else {
             0
         };
-        if content.width >= MIN_INLINE_PREVIEW_COLUMNS && content.height >= COMPACT_PREVIEW_ROWS {
-            scope_spacing = scope_spacing.min(content.height - COMPACT_PREVIEW_ROWS);
+        if content.width >= MIN_INLINE_PREVIEW_COLUMNS
+            && content.height >= MAX_THUMBNAIL_ROWS + CONTROL_GAP_ROWS
+        {
+            scope_spacing = scope_spacing.min(content.height - MAX_THUMBNAIL_ROWS);
         }
 
         PaperPreviewLayout::inline(below_header(content, scope_spacing))
@@ -1225,7 +1228,7 @@ fn draw_papers(
     hits: &mut HitAreas,
     preview: PaperPreviewLayout,
     focused: bool,
-) -> Option<[Rect; 2]> {
+) -> Option<Rect> {
     if area.is_empty() {
         return None;
     }
@@ -1308,12 +1311,12 @@ enum PaperPreviewLayout {
 impl PaperPreviewLayout {
     fn inline(area: Rect) -> Self {
         let thumbnail =
-            area.width >= MIN_INLINE_PREVIEW_COLUMNS && area.height >= COMPACT_PREVIEW_ROWS;
+            area.width >= MIN_INLINE_PREVIEW_COLUMNS && area.height >= MAX_THUMBNAIL_ROWS;
 
         // Give the abstract up to a quarter of the body when the page still fits beside the list.
         let excerpt_rows = (area.height / 4).clamp(MIN_EXCERPT_ROWS, MAX_EXCERPT_ROWS);
         let fits_excerpt = area.height >= MIN_PREVIEW_BODY_ROWS
-            && (!thumbnail || area.height >= COMPACT_PREVIEW_ROWS + excerpt_rows);
+            && (!thumbnail || area.height >= MAX_THUMBNAIL_ROWS + excerpt_rows);
 
         Self::Inline {
             thumbnail,
@@ -1330,7 +1333,7 @@ impl PaperPreviewLayout {
             } => {
                 // Keep two wrapped records, or the rows for a preview when it already fits.
                 let list_rows = if thumbnail {
-                    COMPACT_PREVIEW_ROWS
+                    MAX_THUMBNAIL_ROWS
                 } else {
                     MIN_COMPACT_PAPER_LIST_ROWS
                 };
@@ -1346,7 +1349,7 @@ fn draw_paper_layout(
     paper: &Paper,
     preview: PaperPreviewLayout,
     abstract_scroll: &mut ListScroll,
-) -> (Rect, Option<[Rect; 2]>) {
+) -> (Rect, Option<Rect>) {
     let (thumbnail, excerpt_rows) = match preview {
         PaperPreviewLayout::Details { heading_row } => {
             let [list, _, mut details] = Layout::horizontal([
@@ -1389,14 +1392,12 @@ fn draw_paper_layout(
         Constraint::Length(COMPACT_THUMBNAIL_WIDTH),
     ])
     .areas(results);
-    let [image, caption, _] = Layout::vertical([
-        Constraint::Length(MAX_THUMBNAIL_ROWS),
-        Constraint::Length(THUMBNAIL_CAPTION_ROWS),
-        Constraint::Fill(1),
-    ])
-    .areas(preview);
+    let thumbnail = Rect {
+        height: preview.height.min(MAX_THUMBNAIL_ROWS),
+        ..preview
+    };
 
-    (list, Some([image.inner(THUMBNAIL_MARGIN), caption]))
+    (list, Some(thumbnail))
 }
 
 pub(in crate::workspace) fn draw_paper_details(
@@ -1404,7 +1405,7 @@ pub(in crate::workspace) fn draw_paper_details(
     area: Rect,
     paper: &Paper,
     abstract_scroll: &mut ListScroll,
-) -> [Rect; 2] {
+) -> Rect {
     let title = wrapped_excerpt(
         &render_prose(&paper.title),
         usize::from(area.width),
@@ -1414,7 +1415,7 @@ pub(in crate::workspace) fn draw_paper_details(
     let heading_rows = 1;
     let heading_gap = 1;
     let title_rows = title.len() as u16;
-    let text_rows = heading_rows + heading_gap + THUMBNAIL_CAPTION_ROWS + title_rows;
+    let text_rows = heading_rows + heading_gap + title_rows;
     let base_image_rows = (area.height / 2).min(MAX_THUMBNAIL_ROWS);
     let short_image_rows = area
         .height
@@ -1430,13 +1431,12 @@ pub(in crate::workspace) fn draw_paper_details(
         .max(short_image_rows);
 
     // Spend the row on the abstract when the larger page uses the remaining space.
-    let caption_gap = u16::from(area.height > text_rows + image_rows + MIN_DETAILS_ABSTRACT_ROWS);
-    let [heading, _, image, caption, _, title_area, abstract_area] = Layout::vertical([
+    let title_gap = u16::from(area.height > text_rows + image_rows + MIN_DETAILS_ABSTRACT_ROWS);
+    let [heading, _, image, _, title_area, abstract_area] = Layout::vertical([
         Constraint::Length(heading_rows),
         Constraint::Length(heading_gap),
         Constraint::Length(image_rows),
-        Constraint::Length(THUMBNAIL_CAPTION_ROWS),
-        Constraint::Length(caption_gap),
+        Constraint::Length(title_gap),
         Constraint::Length(title_rows),
         Constraint::Min(0),
     ])
@@ -1457,7 +1457,7 @@ pub(in crate::workspace) fn draw_paper_details(
         draw_preview_abstract(frame, abstract_area, &paper.summary, abstract_scroll);
     }
 
-    [image.inner(THUMBNAIL_MARGIN), caption]
+    image
 }
 
 struct Choice<'a> {

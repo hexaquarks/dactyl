@@ -4,7 +4,7 @@ use ratatui::{Terminal, backend::TestBackend};
 
 use super::*;
 use crate::workspace::{
-    discovery::view::draw_preview_thumbnail,
+    discovery::view::{DETAILS_THUMBNAIL_BOUNDS, THUMBNAIL_SIDE_INSET, draw_preview_thumbnail},
     pdf_loading::{PdfLoading, Surface},
 };
 
@@ -451,8 +451,10 @@ fn a_warm_cover_draws_immediately_and_a_miss_clears_it_before_showing_feedback()
     let warm = paper(0);
     let cold = paper(1);
     let loading = PdfLoading::default();
-    let bounds = Size::new(24, 14);
-    let mut terminal = Terminal::new(TestBackend::new(bounds.width, bounds.height + 1)).unwrap();
+    let bounds = DETAILS_THUMBNAIL_BOUNDS;
+    let width = bounds.width + 2 * THUMBNAIL_SIDE_INSET;
+    let mut terminal = Terminal::new(TestBackend::new(width, bounds.height)).unwrap();
+
     preview.cache(Request::new(&warm, bounds).key, render_fixture(bounds));
 
     let mut render = |paper, now| {
@@ -460,11 +462,10 @@ fn a_warm_cover_draws_immediately_and_a_miss_clears_it_before_showing_feedback()
         loading.begin_frame(now);
         terminal
             .draw(|frame| {
-                let image = Rect::new(0, 0, bounds.width, bounds.height);
-                let caption = Rect::new(0, bounds.height, bounds.width, 1);
+                let area = frame.area();
                 draw_preview_thumbnail(
                     frame,
-                    [image, caption],
+                    area,
                     paper,
                     &mut preview,
                     &loading,
@@ -478,7 +479,7 @@ fn a_warm_cover_draws_immediately_and_a_miss_clears_it_before_showing_feedback()
 
     let now = Instant::now();
     let ready = render(&warm, now);
-    assert!(ready.contains("PDF page 1"));
+    assert!(!ready.contains("PDF page"));
     assert!(ready.contains(['▀', '▄']));
 
     let pending = render(&cold, now);
