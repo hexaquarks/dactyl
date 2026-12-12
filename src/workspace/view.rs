@@ -1,7 +1,7 @@
 mod footer;
 mod overlays;
 
-pub(super) use footer::StatusCommand;
+pub(super) use footer::{PaneFooter, StatusCommand};
 
 use ratatui::{
     Frame,

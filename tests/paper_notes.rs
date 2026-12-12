@@ -624,7 +624,7 @@ fn compact_browse_shows_the_full_note_warning_and_a_clickable_retry() {
 
     let screen_size = Rect::new(0, 0, 55, 13);
     let view = screen_at(&workspace, screen_size.width, screen_size.height);
-    assert!(view.contains("Note saved locally."), "{view}");
+    assert_eq!(view.matches("Note saved locally.").count(), 1, "{view}");
     let retry = "Retry adding paper to library";
     let (row, column) = view
         .lines()

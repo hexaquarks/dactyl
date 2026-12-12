@@ -9,8 +9,6 @@ use crate::{
 use super::{Pane, findings_view::Viewport, tree::CategoryList};
 
 pub(super) enum Target {
-    Cancel,
-    Primary,
     TogglePane,
     Feed,
     Date,
@@ -20,14 +18,12 @@ pub(super) enum Target {
     Star(usize),
     Choice(Pane, usize),
     Abstract,
-    ShowAbstract,
-    Findings,
 }
 
 #[derive(Default)]
 pub(super) struct HitAreas {
     screen: Rect,
-    buttons: [Rect; 4],
+    pub(super) search: Rect,
     pub(super) categories: Panel,
     pub(super) category_tabs: [(Rect, CategoryList); 2],
     pub(super) stars: Vec<(Rect, usize)>,
@@ -41,13 +37,13 @@ pub(super) struct HitAreas {
 }
 
 impl HitAreas {
-    pub(super) fn reset(&mut self, screen: Rect, buttons: [Rect; 4]) {
+    pub(super) fn reset(&mut self, screen: Rect) {
         if self.screen != screen {
             self.findings.end_drag();
             self.preview_abstract.cancel_drag();
         }
         self.screen = screen;
-        self.buttons = buttons;
+        self.search = Rect::default();
         self.pane_toggle = Rect::default();
         self.clear_query = Rect::default();
         self.abstract_body = Rect::default();
@@ -62,6 +58,7 @@ impl HitAreas {
     pub(super) fn hover_actions(&self, frame: &mut ratatui::Frame, hover: &crate::theme::Hover) {
         let controls = [
             self.pane_toggle,
+            self.search,
             self.clear_query,
             self.papers.feed,
             self.papers.date,
@@ -69,14 +66,7 @@ impl HitAreas {
         let tabs = self.category_tabs.iter().map(|&(area, _)| area);
         let stars = self.stars.iter().map(|&(area, _)| area);
 
-        hover.paint_all(
-            frame,
-            self.buttons
-                .into_iter()
-                .chain(controls)
-                .chain(tabs)
-                .chain(stars),
-        );
+        hover.paint_all(frame, controls.into_iter().chain(tabs).chain(stars));
 
         let rows = self
             .panels()
@@ -163,18 +153,8 @@ impl HitAreas {
         if self.pane_toggle.contains(position) {
             return Some(Target::TogglePane);
         }
-        let [cancel, primary, findings, abstract_button] = self.buttons;
-        if cancel.contains(position) {
-            return Some(Target::Cancel);
-        }
-        if primary.contains(position) {
-            return Some(Target::Primary);
-        }
-        if findings.contains(position) {
-            return Some(Target::Findings);
-        }
-        if abstract_button.contains(position) {
-            return Some(Target::ShowAbstract);
+        if self.search.contains(position) {
+            return Some(Target::Field(Pane::Papers));
         }
 
         if self.clear_query.contains(position) {
