@@ -500,6 +500,14 @@ pub(super) fn place(workspace: &Workspace, layout: &mut WorkspaceLayout) {
         route_controls(workspace, layout, &mut footer);
     }
 
+    if workspace.focus.get() == Focus::Content && workspace.paper_row_note().is_some() {
+        let key = KeyCode::Char(crate::workspace::all_notes::NOTE_KEY);
+        footer.push(
+            theme::shortcuts(&[("n", "Notes")]),
+            Some(StatusCommand::Key(key)),
+        );
+    }
+
     footer.place(pane, content, min_body_rows);
 
     // These views draw their own shortcuts immediately above any route feedback.

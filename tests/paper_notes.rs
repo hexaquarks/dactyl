@@ -1517,6 +1517,50 @@ fn all_notes_opens_the_exact_cached_source_and_returns_to_search() {
 }
 
 #[test]
+fn saved_note_shortcut_switches_drafts_safely_after_sidebar_filter_navigation() {
+    let profile = Profile::new();
+    let library = Library::new(profile.library_dir());
+    for version in [1, 2] {
+        let mut paper = profile.paper(version);
+        paper.title = format!("Edition {version}");
+        library.save(paper, ReadingPosition::default()).unwrap();
+        fs::write(profile.notes_path(version), format!("Draft {version}")).unwrap();
+    }
+
+    let mut workspace = profile.workspace();
+    press(&mut workspace, KeyCode::Tab);
+    wait_for(&mut workspace, |app| screen(app).contains("n  Notes"));
+    press(&mut workspace, KeyCode::Char('n'));
+    let first = if screen(&workspace).contains("Draft 1") {
+        1
+    } else {
+        2
+    };
+    type_text(&mut workspace, "First ");
+
+    prefix(&mut workspace, 'r');
+    press(&mut workspace, KeyCode::Home);
+    press(&mut workspace, KeyCode::Char('f'));
+    press(&mut workspace, KeyCode::Esc);
+    wait_for(&mut workspace, |app| screen(app).contains("n  Notes"));
+    press(&mut workspace, KeyCode::Down);
+    press(&mut workspace, KeyCode::Char('n'));
+    let second = if first == 1 { 2 } else { 1 };
+    assert!(screen(&workspace).contains(&format!("Draft {second}")));
+    type_text(&mut workspace, "Next ");
+    press(&mut workspace, KeyCode::Esc);
+
+    assert_eq!(
+        fs::read_to_string(profile.notes_path(first)).unwrap(),
+        format!("First Draft {first}")
+    );
+    assert_eq!(
+        fs::read_to_string(profile.notes_path(second)).unwrap(),
+        format!("Next Draft {second}")
+    );
+}
+
+#[test]
 fn all_notes_opens_notebook_in_edit_mode_and_searches_its_updated_contents() {
     let profile = Profile::new();
     let project = profile.create_notebook_project();

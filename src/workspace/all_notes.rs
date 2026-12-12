@@ -24,6 +24,7 @@ pub(super) use catalog::Catalog;
 use catalog::{Entry, Kind, Source};
 
 pub(super) const TITLE: &str = "All notes";
+pub(super) const NOTE_KEY: char = 'n';
 
 #[derive(Default)]
 pub(super) struct AllNotes {
@@ -233,6 +234,21 @@ impl Workspace {
         self.destination = Destination::AllNotes;
         self.focus_pane(Focus::Content);
         self.reload_notes();
+    }
+
+    pub(super) fn paper_row_note(&self) -> Option<&Paper> {
+        if self.reader.is_some() || self.browse.is_some() {
+            return None;
+        }
+
+        let paper = match self.destination {
+            Destination::Saved if !self.dashboard.editing_filter() => {
+                self.dashboard.openable_paper()
+            }
+            Destination::ProjectPapers(_) => self.selected_project_paper(),
+            _ => None,
+        }?;
+        self.dashboard.noted.contains(&paper.id).then_some(paper)
     }
 
     pub(super) fn edit_paper_note(&mut self, paper: Paper) {

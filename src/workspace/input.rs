@@ -10,6 +10,7 @@ use crate::{paper::Paper, scrollbar::is_wheel};
 
 use super::{
     Destination, Focus, Workspace,
+    all_notes::NOTE_KEY,
     confirmation::{Confirmation, ConfirmedAction, DialogAction},
     keybindings::{
         ACTIONS_KEY, ATTACH_EVIDENCE_KEY, CLEAR_SAVED_FILTERS_KEY, EDITOR_ACTIONS_KEY,
@@ -263,6 +264,13 @@ impl Workspace {
             && !key.modifiers.contains(KeyModifiers::CONTROL)
         {
             self.notes_key(key);
+            return;
+        }
+        if self.focus.get() == Focus::Content
+            && (key.code, key.modifiers) == (KeyCode::Char(NOTE_KEY), KeyModifiers::NONE)
+            && let Some(paper) = self.paper_row_note().cloned()
+        {
+            self.edit_paper_note(paper);
             return;
         }
 
@@ -826,6 +834,12 @@ impl Workspace {
             Some(view::StatusCommand::Key(key)) if self.notes_screen() => {
                 self.focus_pane(Focus::Content);
                 self.notes_key(KeyEvent::from(key));
+            }
+            Some(view::StatusCommand::Key(KeyCode::Char(NOTE_KEY)))
+                if self.paper_row_note().is_some() =>
+            {
+                self.focus_pane(Focus::Content);
+                self.handle_pane_key(KeyCode::Char(NOTE_KEY).into());
             }
             Some(view::StatusCommand::Key(key)) if self.project_screen() => {
                 self.focus_pane(Focus::Content);
