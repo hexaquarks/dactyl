@@ -107,7 +107,10 @@ impl Pane {
 
 #[derive(Clone)]
 enum Input {
-    Filter(String),
+    Filter {
+        draft: String,
+        original_top: ListPosition,
+    },
     Search(String),
 }
 
@@ -297,7 +300,7 @@ impl Discovery {
 
     fn draft_mut(&mut self) -> Option<&mut String> {
         match self.input.as_mut()? {
-            Input::Filter(draft) | Input::Search(draft) => Some(draft),
+            Input::Filter { draft, .. } | Input::Search(draft) => Some(draft),
         }
     }
 
@@ -329,7 +332,11 @@ impl Discovery {
 
         match (key.code, key.modifiers) {
             (KeyCode::Enter, _) => self.apply_input(),
-            (KeyCode::Esc, _) => self.input = None,
+            (KeyCode::Esc, _) => {
+                if let Some(Input::Filter { original_top, .. }) = self.input.take() {
+                    self.hits.get_mut().categories.scroll = ListScroll::at(original_top);
+                }
+            }
             (KeyCode::Backspace, _) => {
                 draft.pop();
             }
@@ -347,7 +354,7 @@ impl Discovery {
 
     fn apply_input(&mut self) {
         match self.input.take() {
-            Some(Input::Filter(filter)) => {
+            Some(Input::Filter { draft: filter, .. }) => {
                 self.tree.set_filter(filter);
                 self.hits.get_mut().categories.scroll = ListScroll::default();
                 self.pane = Pane::Categories;
@@ -363,7 +370,7 @@ impl Discovery {
 
     fn visible_pane(&self) -> Pane {
         match self.input {
-            Some(Input::Filter(_)) => Pane::Categories,
+            Some(Input::Filter { .. }) => Pane::Categories,
             Some(Input::Search(_)) => Pane::Papers,
             None => self.pane,
         }
@@ -514,7 +521,10 @@ impl Discovery {
     fn begin_input(&mut self, pane: Pane) {
         self.clear_findings();
         self.input = Some(match pane {
-            Pane::Categories => Input::Filter(self.tree.filter.clone()),
+            Pane::Categories => Input::Filter {
+                draft: self.tree.filter.clone(),
+                original_top: self.hits.get_mut().categories.scroll.position(),
+            },
             Pane::Papers => Input::Search(self.text.clone()),
         });
     }

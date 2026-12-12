@@ -25,6 +25,12 @@ const MIN_PADDED_WIDTH: u16 = 24;
 // Preserve the result details and thumbnail budget in short Browse panes.
 const MIN_INSET_BROWSE_HEIGHT: u16 = 27;
 
+pub(super) enum SearchControl {
+    Hidden,
+    Shortcut,
+    Applied,
+}
+
 pub(super) struct FormLayout {
     pub(super) body: Rect,
     heading: Rect,
@@ -78,7 +84,7 @@ impl FormLayout {
         frame: &mut Frame,
         destination: Destination,
         toggle: Option<Pane>,
-        show_search: bool,
+        search: SearchControl,
         hits: &mut HitAreas,
     ) {
         let mut heading = self.heading;
@@ -97,7 +103,7 @@ impl FormLayout {
             hits.pane_toggle = draw_header_control(frame, &mut heading, control);
         }
 
-        if show_search {
+        if matches!(search, SearchControl::Shortcut) {
             let available = heading.width.saturating_sub(title_width + HEADER_GAP);
             let mut search = theme::shortcuts(&[("/", "Search")]);
             if search.width() > usize::from(available) {
@@ -109,9 +115,23 @@ impl FormLayout {
             }
         }
 
-        if heading.width >= title_width {
+        // In very narrow panes the applied query takes priority over the app title.
+        let reserved = if matches!(search, SearchControl::Applied) {
+            HEADER_GAP + super::view::MIN_DRAFT_COLUMNS
+        } else {
+            0
+        };
+        if heading.width >= title_width + reserved {
             let title = Line::styled(BROWSE_TITLE, theme::pane_title(true));
-            frame.render_widget(destination.heading(title, heading.width), heading);
+            let title = destination.heading(title, heading.width - reserved);
+            let occupied = (title.width() as u16 + HEADER_GAP).min(heading.width);
+            frame.render_widget(title, heading);
+            heading.x += occupied;
+            heading.width -= occupied;
+        }
+
+        if matches!(search, SearchControl::Applied) {
+            hits.papers.field = heading;
         }
     }
 }

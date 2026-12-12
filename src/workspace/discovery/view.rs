@@ -6,7 +6,7 @@ use ratatui::{
     layout::{Constraint, Layout, Margin, Rect, Size},
     style::{Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, List, ListItem, ListState, Padding, Paragraph, Wrap},
+    widgets::{Block, Borders, List, ListItem, ListState, Paragraph, Wrap},
 };
 
 use crate::{
@@ -21,14 +21,14 @@ use crate::{
         library::row::publication_line,
         pdf_loading::{PdfLoading, Surface},
         terminal_icons::ghostty_icons_available,
-        text::{truncate, wrapped_excerpt},
+        text::wrapped_excerpt,
         view::{PaneFooter, StatusCommand, below_header, draw_empty_state},
     },
 };
 
 use super::{
     Discovery, Input, Pane, Results,
-    form::{FormLayout, SUBJECT_SCROLLBAR_COLUMNS, draw_rule},
+    form::{FormLayout, SUBJECT_SCROLLBAR_COLUMNS, SearchControl, draw_rule},
     mouse::{ChoiceHit, HitAreas, Panel},
     preview::{ResultList, Status},
     tree::CategoryList,
@@ -95,12 +95,8 @@ pub(super) const MIN_INLINE_PREVIEW_COLUMNS: u16 =
 const MAX_DETAILS_TITLE_ROWS: usize = 3;
 const ABSTRACT_MEASURE: u16 = 76;
 const ABSTRACT_TITLE_ROWS: u16 = 3;
-const MIN_DRAFT_COLUMNS: u16 = 6;
+pub(super) const MIN_DRAFT_COLUMNS: u16 = 6;
 const PROMPT_GAP: &str = "  ";
-const MIN_BORDERED_FIELD_PANEL_ROWS: u16 = 8;
-const FIELD_PADDING_COLUMNS: u16 = 1;
-// Leave a row each for the heading, query, wrapped scope, and results.
-const MIN_WRAPPED_SEARCH_SCOPE_PANEL_ROWS: u16 = 4;
 const MAX_BROWSE_SCOPE_ROWS: u16 = 2;
 const MIN_SCOPE_NAME_COLUMNS: u16 = 12;
 const SCOPE_COUNT_GAP: u16 = 2;
@@ -136,7 +132,26 @@ pub(in crate::workspace) fn draw(
 
     let mut hits = discovery.hits.borrow_mut();
     hits.reset(frame.area());
-    layout.draw_heading(frame, workspace.destination, toggle, browsing, &mut hits);
+
+    let search = if discovery.abstract_scroll.get().is_some()
+        || matches!(discovery.input, Some(Input::Search(_)))
+    {
+        SearchControl::Hidden
+    } else if !papers.is_empty() && !discovery.text.is_empty() {
+        SearchControl::Applied
+    } else if browsing {
+        SearchControl::Shortcut
+    } else {
+        SearchControl::Hidden
+    };
+
+    layout.draw_heading(frame, workspace.destination, toggle, search, &mut hits);
+    if !hits.papers.field.is_empty() {
+        if browsing {
+            draw_clear_query(frame, &mut hits);
+        }
+        draw_input(frame, hits.papers.field, "Query", &discovery.text, false);
+    }
 
     if let Some(scroll) = discovery.abstract_scroll.get()
         && let Some(paper) = discovery.selected_paper()
@@ -252,38 +267,47 @@ fn draw_tree(
     }
 
     let tree = &discovery.tree;
-    let editing = matches!(&discovery.input, Some(Input::Filter(_)));
+    let editing = matches!(&discovery.input, Some(Input::Filter { .. }));
     let filter = match &discovery.input {
-        Some(Input::Filter(draft)) => draft,
+        Some(Input::Filter { draft, .. }) => draft,
         _ => &tree.filter,
     };
     let active = focused && discovery.pane == Pane::Categories && discovery.input.is_none();
     let error = tree.favorites_error();
-    let mut body = if let Some(rows) = column_rows.filter(|_| error.is_none()) {
-        draw_aligned_tree_header(frame, area, rows, tree.list, filter, hits)
+    let (heading, mut body) = if let Some(rows) = column_rows.filter(|_| error.is_none()) {
+        let mut tabs = area;
+        draw_category_tabs(frame, &mut tabs, tree.list, hits);
+        let heading = Rect::new(area.x, rows.heading, area.width, 1);
+        (heading, below_header(area, rows.list_top - area.y))
     } else {
-        let heading = Some(subjects_heading(area.width));
-        let [mut body, field] = draw_heading(
-            frame,
-            area,
-            heading,
-            "Filter",
-            filter,
-            editing,
-            MIN_CATEGORY_BODY_ROWS,
-        );
-        hits.categories.field = field;
-
+        let (heading, mut body) = split_heading(area, MIN_CATEGORY_BODY_ROWS);
         let before_tabs = body;
         draw_category_tabs(frame, &mut body, tree.list, hits);
-        let has_controls = !field.is_empty() || body != before_tabs;
         let reserved_rows = MIN_CATEGORY_ROWS_AFTER_GAP + u16::from(error.is_some());
-        if has_controls && body.height > reserved_rows {
+        if body != before_tabs && body.height > reserved_rows {
             body = below_header(body, 1);
         }
 
-        body
+        (heading, body)
     };
+
+    let title = subjects_heading(heading.width);
+    let offset = title.width() as u16 + FEED_CONTROL_GAP;
+    let show_filter = editing || !filter.is_empty();
+    let beside_title = heading.width >= offset + MIN_DRAFT_COLUMNS;
+    if !show_filter || beside_title {
+        frame.render_widget(title, heading);
+    }
+
+    if show_filter {
+        let mut field = heading;
+        if beside_title {
+            field.x += offset;
+            field.width -= offset;
+        }
+        hits.categories.field = field;
+        draw_input(frame, field, "Filter", filter, editing && focused);
+    }
 
     if let Some(error) = error {
         let [message, remaining] =
@@ -349,32 +373,6 @@ fn draw_tree(
             hits.stars.push((star, index));
         }
     }
-}
-
-fn draw_aligned_tree_header(
-    frame: &mut Frame,
-    area: Rect,
-    rows: BrowseColumnRows,
-    list: CategoryList,
-    filter: &str,
-    hits: &mut HitAreas,
-) -> Rect {
-    let tabs_row = rows
-        .heading
-        .saturating_sub(MIN_CATEGORY_TAB_ROWS)
-        .max(area.y);
-    if !filter.is_empty() && tabs_row > area.y {
-        let field = Rect::new(area.x, tabs_row - 1, area.width, 1);
-        draw_input(frame, field, "Filter", filter, false);
-        hits.categories.field = field;
-    }
-
-    let mut tabs = Rect::new(area.x, tabs_row, area.width, rows.heading - tabs_row);
-    draw_category_tabs(frame, &mut tabs, list, hits);
-    let heading = Rect::new(area.x, rows.heading, area.width, 1);
-    frame.render_widget(subjects_heading(heading.width), heading);
-
-    below_header(area, rows.list_top - area.y)
 }
 
 fn draw_category_tabs(
@@ -562,35 +560,29 @@ fn draw_results(
     );
     let ResultsHeader {
         body,
-        editing,
-        wrapped_scope,
+        controls_fit,
         has_findings_room,
         top_toolbar,
         fallback_position,
     } = draw_results_header(frame, column, discovery, announcements, focused, hits);
 
-    let show_scope =
-        discovery.active_query.is_some() && !editing && body.height > 3 && has_findings_room;
+    let show_scope = discovery.active_query.is_some() && body.height > 3 && has_findings_room;
     let show_announcement_scope = announcements && body.height > 1;
-    let (scope, max_scope_rows) = if let Some(scope) = wrapped_scope {
-        let text = if announcements {
-            Cow::Owned(format!("{scope} / {ANNOUNCEMENTS_SOURCE}"))
-        } else {
-            scope
-        };
+    let scope =
+        (show_scope || show_announcement_scope).then(|| scope_line(discovery, announcements));
 
-        (Some(Line::raw(text)), body.height)
-    } else {
-        let scope =
-            (show_scope || show_announcement_scope).then(|| scope_line(discovery, announcements));
-        (scope, MAX_BROWSE_SCOPE_ROWS)
-    };
     // Use the same heading width as papers load and their position appears.
     let count_width = paper_position(MAX_RESULTS, MAX_RESULTS).width() as u16;
     let position_columns = count_width + SCOPE_COUNT_GAP;
+    // A disambiguating group name is more important than a position count.
+    let name = scope_label(discovery);
+    let name_rows = |width| scope_text_paragraph(Line::raw(name.clone())).line_count(width);
     let heading_width_at = |width: u16| {
-        if !editing && width >= MIN_SCOPE_NAME_COLUMNS + position_columns {
-            width - position_columns
+        let available = width.saturating_sub(position_columns);
+        if available >= MIN_SCOPE_NAME_COLUMNS
+            && name_rows(available) <= usize::from(MAX_BROWSE_SCOPE_ROWS)
+        {
+            available
         } else {
             width
         }
@@ -599,17 +591,14 @@ fn draw_results(
         scope.as_ref().map_or(0, |scope| {
             scope_text_paragraph(scope.clone())
                 .line_count(heading_width_at(width))
-                .min(usize::from(max_scope_rows))
+                .min(usize::from(MAX_BROWSE_SCOPE_ROWS))
                 .min(usize::from(body.height.saturating_sub(1))) as u16
         })
     };
     let detail_scope_width = body.width.saturating_sub(DETAILS_WIDTH + DETAILS_GUTTER);
     let can_show_details = discovery.findings.is_none() && body.width >= MIN_DETAILS_COLUMNS;
     let min_aligned_body_rows = MIN_DETAILS_ROWS + ALIGNED_HEADING_ROWS;
-    let aligned_columns = column.split
-        && discovery.input.is_none()
-        && can_show_details
-        && body.height >= min_aligned_body_rows;
+    let aligned_columns = column.split && can_show_details && body.height >= min_aligned_body_rows;
     let has_papers =
         matches!(&discovery.results, Results::Loaded { papers, .. } if !papers.is_empty());
     let details_scope_rows = scope_rows_at(detail_scope_width);
@@ -629,6 +618,15 @@ fn draw_results(
         body.width
     };
     let scope_rows = scope_rows_at(scope_width);
+
+    if let Some(Input::Search(draft)) = &discovery.input {
+        let field = hits.papers.field;
+        let full_scope =
+            scope_rows > 0 && name_rows(heading_width_at(scope_width)) <= usize::from(scope_rows);
+        let prompt = search_prompt(discovery, full_scope, field.width);
+        draw_input(frame, field, &prompt, draft, focused);
+    }
+
     let aligned_heading_rows = if aligned_columns {
         ALIGNED_HEADING_ROWS
     } else {
@@ -637,7 +635,7 @@ fn draw_results(
 
     // Reserve scope and results space before adding a gap below the controls.
     let content = below_header(body, scope_rows.max(aligned_heading_rows));
-    let has_scope_heading = !editing && scope_rows > 0;
+    let has_scope_heading = scope_rows > 0;
     let preview = if details_fit {
         PaperPreviewLayout::Details { heading_row: None }
     } else {
@@ -665,10 +663,9 @@ fn draw_results(
         Results::Failed(_) => 2,
         _ => 1,
     };
-    let has_controls = !hits.papers.field.is_empty() || !hits.papers.feed.is_empty();
     // In aligned columns, the Subjects tabs need the toolbar row and its spacer.
     let room_below_controls = aligned_columns || content.height > reserved_rows;
-    let controls_gap = if has_controls && room_below_controls {
+    let controls_gap = if controls_fit && room_below_controls {
         CONTROL_GAP_ROWS
     } else {
         0
@@ -712,8 +709,7 @@ fn draw_results(
         }
     }
 
-    if !editing
-        && !position_area.is_empty()
+    if !position_area.is_empty()
         && let Results::Loaded { papers, .. } = &discovery.results
         && !papers.is_empty()
     {
@@ -755,7 +751,7 @@ fn draw_results(
 
     match &discovery.results {
         Results::Idle => {
-            if !editing {
+            if !matches!(discovery.input, Some(Input::Search(_))) {
                 draw_empty_state(frame, body, "Choose a subject or search papers");
             }
         }
@@ -791,8 +787,7 @@ fn draw_results(
 
 struct ResultsHeader {
     body: Rect,
-    editing: bool,
-    wrapped_scope: Option<Cow<'static, str>>,
+    controls_fit: bool,
     has_findings_room: bool,
     top_toolbar: bool,
     fallback_position: Rect,
@@ -808,16 +803,6 @@ fn draw_results_header(
 ) -> ResultsHeader {
     let area = column.area;
     let editing = matches!(&discovery.input, Some(Input::Search(_)));
-    let query = match &discovery.input {
-        Some(Input::Search(draft)) => draft,
-        _ => &discovery.text,
-    };
-    let (prompt, wrapped_scope) = if editing {
-        search_prompt(discovery, area)
-    } else {
-        (Cow::Borrowed("Query"), None)
-    };
-
     let heading = if announcements && area.height == 2 {
         Line::styled(ANNOUNCEMENTS_SOURCE, theme::muted())
     } else {
@@ -832,60 +817,52 @@ fn draw_results_header(
     } else {
         theme::keycap("s").width()
     };
-    let top_toolbar = discovery.input.is_none()
-        && discovery.findings.is_none()
+    let top_toolbar = discovery.findings.is_none()
         && area.height > MIN_ROWS_WITH_FEED_CONTROLS
         && controls_width + hidden_sort_key <= usize::from(area.width);
 
-    // Leave room above the Subjects tabs for a persistent filter in the aligned layout.
-    let reserve_filter_row = top_toolbar
-        && column.split
-        && area.width >= MIN_DETAILS_COLUMNS
-        && query.is_empty()
-        && !discovery.tree.filter.is_empty();
-    let area = below_header(area, u16::from(reserve_filter_row));
-    let fallback_position = if !top_toolbar {
-        let offset = heading.width() as u16 + SCOPE_COUNT_GAP;
-        Rect::new(
-            area.x + offset.min(area.width),
-            area.y,
-            area.width.saturating_sub(offset),
-            1,
-        )
+    let (heading_area, body) = if top_toolbar {
+        (Rect::default(), area)
     } else {
-        Rect::default()
+        split_heading(area, MIN_ROWS_WITH_FEED_CONTROLS)
     };
-    let [body, field] = draw_heading(
-        frame,
-        area,
-        (!top_toolbar).then_some(heading),
-        &prompt,
-        query,
-        editing,
-        MIN_ROWS_WITH_FEED_CONTROLS,
-    );
-    hits.papers.field = field;
-    if discovery.input.is_none() {
-        draw_clear_query(frame, field, discovery, hits);
-    }
 
     let has_findings_room = discovery.findings.is_none()
         || body.width >= MIN_FINDINGS_COLUMNS
         || body.height >= MIN_COMPACT_FINDINGS_ROWS_WITH_FILTERS;
-    let controls_fit = discovery.input.is_none()
-        && body.height >= MIN_ROWS_WITH_FEED_CONTROLS
+    let controls_fit = body.height >= MIN_ROWS_WITH_FEED_CONTROLS
         && has_findings_room
         && controls_width <= usize::from(body.width);
-    let body = if controls_fit {
-        draw_feed_controls(frame, body, feed, date, &mut hits.papers)
+    let (toolbar, body) = if controls_fit {
+        (
+            Rect::new(body.x, body.y, body.width, 1),
+            below_header(body, 1),
+        )
     } else {
-        body
+        (heading_area, body)
     };
+
+    let mut fallback_position = Rect::default();
+    if !heading_area.is_empty() && (!editing || controls_fit) {
+        let offset = (heading.width() as u16 + SCOPE_COUNT_GAP).min(heading_area.width);
+        fallback_position = Rect::new(
+            heading_area.x + offset,
+            heading_area.y,
+            heading_area.width - offset,
+            1,
+        );
+        frame.render_widget(heading, heading_area);
+    }
+
+    if editing {
+        hits.papers.field = toolbar;
+    } else if controls_fit {
+        draw_feed_controls(frame, toolbar, feed, date, &mut hits.papers);
+    }
 
     ResultsHeader {
         body,
-        editing,
-        wrapped_scope,
+        controls_fit,
         has_findings_room,
         top_toolbar,
         fallback_position,
@@ -905,16 +882,15 @@ fn draw_loading_papers(frame: &mut Frame, area: Rect, loading: &PdfLoading) {
     frame.render_widget(Paragraph::new(line).wrap(Wrap { trim: true }), area);
 }
 
-fn draw_clear_query(frame: &mut Frame, field: Rect, discovery: &Discovery, hits: &mut HitAreas) {
-    if discovery.text.is_empty() || field.is_empty() {
-        return;
-    }
-
+fn draw_clear_query(frame: &mut Frame, hits: &mut HitAreas) {
+    let field = &mut hits.papers.field;
     let clear = theme::shortcuts(&[("x", "Clear")]);
     let width = clear.width() as u16;
-    if field.width >= width + MIN_DRAFT_COLUMNS {
+    let required = width + MIN_DRAFT_COLUMNS + "Query ".len() as u16;
+
+    if field.width >= required {
         hits.clear_query = Rect::new(field.right() - width, field.y, width, 1);
-        hits.papers.field.width -= width;
+        field.width -= width;
         frame.render_widget(clear, hits.clear_query);
     }
 }
@@ -958,98 +934,62 @@ fn paper_position(position: usize, total: usize) -> Line<'static> {
     Line::styled(format!("({position}/{total})"), theme::muted())
 }
 
-fn draw_heading(
-    frame: &mut Frame,
-    area: Rect,
-    title: Option<Line<'_>>,
-    prompt: &str,
-    value: &str,
-    editing: bool,
-    min_body_rows: u16,
-) -> [Rect; 2] {
-    let heading_rows = u16::from(title.is_some());
-    let input_rows = if editing && area.height >= MIN_BORDERED_FIELD_PANEL_ROWS {
-        3
-    } else {
-        u16::from(editing || (!value.is_empty() && area.height >= 6))
-    };
-    let gap = u16::from(title.is_some() && area.height > heading_rows + input_rows + min_body_rows);
-    let [heading, _, input, body] = Layout::vertical([
-        Constraint::Length(heading_rows),
+fn split_heading(area: Rect, min_body_rows: u16) -> (Rect, Rect) {
+    let gap = u16::from(area.height > 1 + min_body_rows);
+    let [heading, _, body] = Layout::vertical([
+        Constraint::Length(1),
         Constraint::Length(gap),
-        Constraint::Length(input_rows),
         Constraint::Fill(1),
     ])
     .areas(area);
 
-    if let Some(title) = title {
-        frame.render_widget(title, heading);
-    }
-    if !input.is_empty() {
-        draw_input(frame, input, prompt, value, editing);
-    }
-
-    [body, input]
+    (heading, body)
 }
 
-fn search_prompt(
-    discovery: &Discovery,
-    area: Rect,
-) -> (Cow<'static, str>, Option<Cow<'static, str>>) {
-    let scope = scope_label(discovery);
-    let prompt = format!("Query [{scope}]");
-    let field_width = if area.height >= MIN_BORDERED_FIELD_PANEL_ROWS {
-        area.width.saturating_sub(2 * (1 + FIELD_PADDING_COLUMNS))
-    } else {
-        area.width
-    };
-    let available = usize::from(field_width.saturating_sub(MIN_DRAFT_COLUMNS));
-    let fits = |label: &str| Span::raw(label).width() + PROMPT_GAP.len() <= available;
-
-    if fits(&prompt) {
-        (Cow::Owned(prompt), None)
-    } else if fits(&scope) || area.height < MIN_WRAPPED_SEARCH_SCOPE_PANEL_ROWS {
-        (scope, None)
-    } else {
-        (Cow::Borrowed("Query"), Some(scope))
+fn search_prompt(discovery: &Discovery, full_scope: bool, width: u16) -> Cow<'static, str> {
+    if full_scope {
+        return Cow::Borrowed("Search");
     }
+
+    let scope = scope_label(discovery);
+    let prompt = format!("Search [{scope}]");
+    let available = usize::from(width.saturating_sub(MIN_DRAFT_COLUMNS));
+    if Line::raw(&prompt).width() + PROMPT_GAP.len() <= available {
+        return Cow::Owned(prompt);
+    }
+
+    discovery.subject_code().map_or(scope, Cow::Borrowed)
 }
 
 fn draw_input(frame: &mut Frame, area: Rect, prompt: &str, value: &str, editing: bool) {
-    if area.height >= 3 {
-        // Match the bordered Texo form field while retaining Discover's inline scope.
-        let field = Block::bordered()
-            .style(theme::dialog().bg(theme::SELECTION))
-            .border_style(theme::dialog_title())
-            .padding(Padding::horizontal(FIELD_PADDING_COLUMNS));
-        let content = field.inner(area);
-        frame.render_widget(field, area);
-        draw_input_line(frame, content, prompt, value, editing);
-    } else {
-        draw_input_line(frame, area, prompt, value, editing);
-    }
-}
-
-// Discover has an append-only draft. Match the Texo field styles without a second input model.
-fn draw_input_line(frame: &mut Frame, area: Rect, prompt: &str, value: &str, editing: bool) {
     if area.is_empty() {
         return;
     }
 
-    let prompt_width = usize::from(area.width.saturating_sub(MIN_DRAFT_COLUMNS));
-    let label = truncate(&format!("{prompt}{PROMPT_GAP}"), prompt_width);
-    let label = Span::styled(label, theme::muted());
+    // Keep the scope visible in tiny editors, even if only the caret fits after it.
+    let reserved = if editing { 1 } else { MIN_DRAFT_COLUMNS };
+    let prompt_width = usize::from(area.width.saturating_sub(reserved));
+    let label_width = Span::raw(prompt).width();
+    let label = if label_width + PROMPT_GAP.len() <= prompt_width {
+        format!("{prompt}{PROMPT_GAP}")
+    } else if label_width < prompt_width {
+        format!("{prompt} ")
+    } else {
+        String::new()
+    };
+
+    let label = Span::styled(label, theme::pane_title(editing));
     let [label_area, draft] = Layout::horizontal([
         Constraint::Length(label.width() as u16),
         Constraint::Fill(1),
     ])
     .areas(area);
+
     let style = if editing {
-        theme::dialog().bg(theme::SELECTION)
+        theme::text()
     } else {
         theme::muted()
     };
-    frame.render_widget(Block::default().style(style), area);
     frame.render_widget(label, label_area);
 
     let line = Line::styled(value, style);
@@ -1064,10 +1004,7 @@ fn draw_input_line(frame: &mut Frame, area: Rect, prompt: &str, value: &str, edi
     frame.render_widget(Paragraph::new(line).scroll((0, offset)), draft);
     if editing && !draft.is_empty() {
         let caret = Rect::new(draft.x + length.min(last_column), draft.y, 1, 1);
-        frame.render_widget(
-            Block::default().style(Style::new().bg(theme::ACCENT)),
-            caret,
-        );
+        frame.render_widget(Span::styled("▏", theme::pane_title(true)), caret);
     }
 }
 
@@ -1088,13 +1025,11 @@ fn feed_controls(discovery: &Discovery, sort_key_available: bool) -> [Line<'stat
 
 fn draw_feed_controls(
     frame: &mut Frame,
-    area: Rect,
+    toolbar: Rect,
     feed: Line<'_>,
     date: Line<'_>,
     panel: &mut Panel,
-) -> Rect {
-    let [toolbar, body] =
-        Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(area);
+) {
     panel.feed = Rect::new(toolbar.x, toolbar.y, feed.width() as u16, 1);
     panel.date = Rect::new(
         panel.feed.right() + FEED_CONTROL_GAP,
@@ -1104,8 +1039,6 @@ fn draw_feed_controls(
     );
     frame.render_widget(feed, panel.feed);
     frame.render_widget(date, panel.date);
-
-    body
 }
 
 fn feed_control(key: Option<&str>, label: &str, active: bool) -> Line<'static> {
