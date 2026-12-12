@@ -3,14 +3,14 @@ use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crossterm::{
     SynchronizedUpdate,
     cursor::SetCursorStyle,
     event::{
         self, DisableBracketedPaste, DisableFocusChange, DisableMouseCapture, EnableBracketedPaste,
-        EnableFocusChange, EnableMouseCapture, Event, MouseEventKind,
+        EnableFocusChange, EnableMouseCapture, Event, MouseEvent, MouseEventKind,
     },
     execute,
 };
@@ -18,13 +18,17 @@ use dactyl::{
     arxiv::{Client, Completion, CoverageCompletion, CoverageResult},
     workspace::Workspace,
 };
-use ratatui::DefaultTerminal;
+use ratatui::{DefaultTerminal, layout::Rect};
 use zeroize::Zeroize;
 
 const EVENT_POLL_INTERVAL: Duration = Duration::from_millis(50);
 const GRAPHICS_POLL_INTERVAL: Duration = Duration::from_millis(8);
 const ASSISTANT_REPLY_POLL_INTERVAL: Duration = Duration::from_millis(16);
 const MAX_MOUSE_MOVE_BATCH: usize = 32;
+const MAX_WHEEL_BATCH: usize = 64;
+const WHEEL_BATCH_BUDGET: Duration = Duration::from_millis(4);
+const RAPID_TICK_INTERVAL: Duration = Duration::from_millis(30);
+const RAPID_TICKS_PER_EXTRA_STEP: usize = 4;
 
 fn main() -> io::Result<()> {
     let shutdown_requested = Arc::new(AtomicBool::new(false));
@@ -81,6 +85,7 @@ fn run_events(
     let mut provider_paste_active = false;
     let mut discard_buffered_paste = false;
     let mut pending_event = None;
+    let mut wheel = WheelSpeed::default();
 
     loop {
         if shutdown_requested.swap(false, Ordering::Relaxed) {
@@ -144,7 +149,17 @@ fn run_events(
             }
         }
 
-        match read_input(&mut pending_event)? {
+        let input = read_input(&mut pending_event)?;
+        if let Event::Mouse(mouse) = input
+            && plain_wheel(mouse)
+        {
+            let screen = terminal.get_frame().area();
+            redraw |= wheel.scroll_batch(workspace, screen, mouse, &mut pending_event)?;
+            continue;
+        }
+
+        wheel = WheelSpeed::default();
+        match input {
             Event::Key(key) => {
                 if workspace.handle_key(key).is_break() {
                     break;
@@ -200,6 +215,82 @@ fn read_input(pending: &mut Option<Event>) -> io::Result<Event> {
     }
 
     Ok(Event::Mouse(mouse))
+}
+
+fn plain_wheel(mouse: MouseEvent) -> bool {
+    mouse.modifiers.is_empty()
+        && matches!(
+            mouse.kind,
+            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
+        )
+}
+
+#[derive(Default)]
+struct WheelSpeed {
+    previous: Option<(MouseEvent, Instant)>,
+    rapid_ticks: usize,
+}
+
+impl WheelSpeed {
+    fn extra_step(&mut self, mouse: MouseEvent, now: Instant) -> bool {
+        // A matching cell and direction keep speed from carrying across panes or reversals.
+        let sustained = self.previous.is_some_and(|(previous, time)| {
+            previous == mouse && now.duration_since(time) <= RAPID_TICK_INTERVAL
+        });
+        self.previous = Some((mouse, now));
+
+        if !sustained {
+            self.rapid_ticks = 0;
+            return false;
+        }
+
+        self.rapid_ticks += 1;
+        if self.rapid_ticks == RAPID_TICKS_PER_EXTRA_STEP {
+            self.rapid_ticks = 0;
+            return true;
+        }
+
+        false
+    }
+
+    fn scroll_batch(
+        &mut self,
+        workspace: &mut Workspace,
+        screen: Rect,
+        mut mouse: MouseEvent,
+        pending: &mut Option<Event>,
+    ) -> io::Result<bool> {
+        let start = Instant::now();
+        let mut redraw = false;
+
+        // Apply ticks in order so a reversal at either edge immediately moves away from it.
+        // Only the redraw is shared. Never wait for another tick or defer motion to a timer.
+        for count in 1..=MAX_WHEEL_BATCH {
+            let extra = self.extra_step(mouse, Instant::now());
+            redraw |= workspace.handle_mouse(mouse, screen);
+            if extra {
+                redraw |= workspace.handle_mouse(mouse, screen);
+            }
+
+            if count == MAX_WHEEL_BATCH || start.elapsed() >= WHEEL_BATCH_BUDGET {
+                break;
+            }
+            if !event::poll(Duration::ZERO)? {
+                break;
+            }
+
+            match event::read()? {
+                Event::Mouse(next) if plain_wheel(next) => mouse = next,
+                next => {
+                    // Refresh hit targets before processing a click, drag or other input.
+                    *pending = Some(next);
+                    break;
+                }
+            }
+        }
+
+        Ok(redraw)
+    }
 }
 
 fn update_bracketed_paste(
@@ -299,4 +390,70 @@ fn disable_workspace_input(writer: &mut impl io::Write) -> io::Result<()> {
         DisableFocusChange,
         DisableBracketedPaste
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crossterm::event::KeyModifiers;
+
+    fn wheel_down() -> MouseEvent {
+        MouseEvent {
+            kind: MouseEventKind::ScrollDown,
+            column: 20,
+            row: 8,
+            modifiers: KeyModifiers::NONE,
+        }
+    }
+
+    #[test]
+    fn rapid_wheel_adds_one_step_per_four_intervals_without_ramping_further() {
+        let mut speed = WheelSpeed::default();
+        let mut now = Instant::now();
+        let mouse = wheel_down();
+
+        assert!(!speed.extra_step(mouse, now));
+        for tick in 1..=40 {
+            now += Duration::from_millis(10);
+            assert_eq!(speed.extra_step(mouse, now), tick % 4 == 0);
+        }
+    }
+
+    #[test]
+    fn a_pause_reversal_or_new_cell_starts_at_normal_speed() {
+        let mouse = wheel_down();
+        let reverse = MouseEvent {
+            kind: MouseEventKind::ScrollUp,
+            ..mouse
+        };
+        let other_pane = MouseEvent {
+            column: 80,
+            ..mouse
+        };
+
+        for next in [mouse, reverse, other_pane] {
+            let mut speed = WheelSpeed::default();
+            let now = Instant::now();
+            for _ in 0..RAPID_TICKS_PER_EXTRA_STEP {
+                assert!(!speed.extra_step(mouse, now));
+            }
+
+            let pause = if next == mouse {
+                Duration::from_millis(100)
+            } else {
+                Duration::ZERO
+            };
+            assert!(!speed.extra_step(next, now + pause));
+        }
+    }
+
+    #[test]
+    fn control_wheel_zoom_is_never_batched() {
+        let zoom = MouseEvent {
+            modifiers: KeyModifiers::CONTROL,
+            ..wheel_down()
+        };
+
+        assert!(!plain_wheel(zoom));
+    }
 }
