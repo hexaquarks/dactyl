@@ -10,7 +10,7 @@ use crate::{
 
 use super::{
     Assistant, AssistantError,
-    panel::{findings_rows, thinking_frame},
+    panel::findings_rows,
     prompt::{FindingsPrompt, build_findings_prompt},
     session::AnswerJob,
 };
@@ -117,7 +117,7 @@ impl Findings {
         }
 
         let preview_changed = reply.poll_preview().is_some();
-        reply.advance_thinking(now) || preview_changed || source_changed
+        reply.advance_progress(now) || preview_changed || source_changed
     }
 
     pub(crate) fn cancel(&mut self) -> bool {
@@ -140,12 +140,9 @@ impl Findings {
         }
     }
 
-    pub(crate) fn feedback(&self) -> Option<String> {
+    pub(crate) fn feedback(&self, width: usize) -> Option<String> {
         match &self.state {
-            State::Pending { reply, .. } => Some(match reply.thinking_step() {
-                Some(step) => format!("{} Thinking", thinking_frame(step)),
-                None => "Streaming".to_owned(),
-            }),
+            State::Pending { reply, .. } => Some(reply.progress_label(width)),
             State::Failed(error) => Some(error_feedback(*error)),
             State::ChatBusy => Some("Finish or cancel the paper chat, then retry.".to_owned()),
             State::Cancelled => Some("Request cancelled.".to_owned()),

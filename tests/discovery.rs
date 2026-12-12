@@ -48,6 +48,11 @@ fn findings_are_explicit_and_preserve_the_selected_paper() {
     press(&mut workspace, KeyCode::Char('i'));
     let request = requests.recv_timeout(PDF_FIXTURE_TIMEOUT).unwrap();
 
+    for width in [120, 55] {
+        let pending = render(&workspace, width, 24);
+        assert!(pending.contains("Thinking (0s)"), "{pending}");
+    }
+
     assert_eq!(request.input["paper_version"], paper_id.to_string());
     assert!(request.input["abstract"].is_string());
     assert!(request.input.get("earlier_dialogue").is_none());

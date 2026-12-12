@@ -21,7 +21,7 @@ use self::composer::DraftRows;
 use super::Assistant;
 use super::prompt::{ExplanationLevel, Turn};
 use super::provider::has_inline_pdf_citation;
-use super::session::{Conversation, Notice};
+use super::session::{AnswerJob, Conversation, Notice};
 
 const CONTINUATION: &str = "   ";
 const MIN_COMPOSER_ROWS: u16 = 1;
@@ -67,7 +67,7 @@ impl Assistant {
             return;
         };
 
-        let feedback = self.feedback();
+        let feedback = self.feedback(inner.width, focused);
         let layout = ChatLayout::new(inner, &feedback, conversation, self.is_question_pending());
 
         draw_transcript(
@@ -100,12 +100,13 @@ impl Assistant {
             return;
         }
 
-        let feedback = self.feedback();
+        let inner = theme::paper_side_content(area);
+        let feedback = self.feedback(inner.width, false);
+
         let Some(conversation) = self.conversation_mut() else {
             return;
         };
 
-        let inner = theme::paper_side_content(area);
         let layout = ChatLayout::new(inner, &feedback, conversation, false);
         if let Some(byte) = layout.draft.byte_at(layout.input, layout.padding, point) {
             conversation.caret = byte;
@@ -114,27 +115,30 @@ impl Assistant {
 
     pub(crate) fn feedback_fits(&self, area: Rect) -> bool {
         let inner = theme::paper_side_content(area);
-        line_count(&self.feedback(), inner.width) <= feedback_capacity(inner)
+        line_count(&self.feedback(inner.width, false), inner.width) <= feedback_capacity(inner)
     }
 
     pub(crate) fn heading_fits(&self, inner: Rect) -> bool {
-        heading_fits(inner, line_count(&self.feedback(), inner.width))
+        heading_fits(
+            inner,
+            line_count(&self.feedback(inner.width, false), inner.width),
+        )
     }
 
-    fn feedback(&self) -> Paragraph<'static> {
-        if self.is_pending() {
-            let mut label = if let Some(step) = self.thinking_step() {
-                Line::from(vec![
-                    Span::raw(" "),
-                    Span::styled(thinking_frame(step), theme::muted()),
-                    Span::styled(" Thinking  ", theme::muted()),
-                ])
-            } else {
-                Line::styled("   Streaming  ", theme::muted())
-            };
+    fn feedback(&self, width: u16, focused: bool) -> Paragraph<'static> {
+        if let Some(reply) = self.pending_reply() {
+            let width = usize::from(width);
+            let mut label = Line::styled(reply.progress_label(width), theme::muted());
 
-            label.extend(theme::shortcuts(&[("Esc", "cancel")]).spans);
-            return wrapped(label);
+            if focused {
+                let cancel = theme::shortcuts(&[("Esc", "cancel")]);
+                if label.width() + 2 + cancel.width() <= width {
+                    label.push_span("  ");
+                    label.extend(cancel.spans);
+                }
+            }
+
+            return Paragraph::new(label);
         }
 
         let Some(notice) = self.notice() else {
@@ -332,7 +336,23 @@ enum Reply<'a> {
     Partial(&'a str),
 }
 
-pub(super) fn thinking_frame(step: u128) -> &'static str {
+impl AnswerJob {
+    pub(super) fn progress_label(&self, width: usize) -> String {
+        let seconds = self.elapsed_seconds();
+        let label = match self.thinking_step() {
+            Some(step) => format!("{} Thinking ({seconds}s)", thinking_frame(step)),
+            None => format!("Streaming ({seconds}s)"),
+        };
+
+        if Line::from(label.as_str()).width() <= width {
+            return label;
+        }
+
+        format!("{seconds}s")
+    }
+}
+
+fn thinking_frame(step: u128) -> &'static str {
     let frame = (step % THINKING_FRAMES.len() as u128) as usize;
 
     THINKING_FRAMES[frame]

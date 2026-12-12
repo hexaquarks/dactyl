@@ -515,9 +515,15 @@ fn draw_right_pane(frame: &mut Frame, layout: &WorkspaceLayout, workspace: &Work
             workspace.editor_input_mode(),
         );
     } else {
-        workspace
-            .assistant
-            .draw(frame, inner, current_page, accepts_input, ACCENT, MUTED);
+        let prefix_handles_escape = workspace.prefix.armed && workspace.assistant.is_pending();
+        workspace.assistant.draw(
+            frame,
+            inner,
+            current_page,
+            accepts_input && !prefix_handles_escape,
+            ACCENT,
+            MUTED,
+        );
     }
 
     if let Some(page) = current_page {

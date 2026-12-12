@@ -361,14 +361,14 @@ impl Assistant {
         self.pending.as_ref()?.reply.preview()
     }
 
-    pub(super) fn thinking_step(&self) -> Option<u128> {
-        self.pending.as_ref()?.reply.thinking_step()
+    pub(super) fn pending_reply(&self) -> Option<&AnswerJob> {
+        Some(&self.pending.as_ref()?.reply)
     }
 
-    pub(crate) fn advance_thinking(&mut self, now: Instant) -> bool {
+    pub(crate) fn advance_progress(&mut self, now: Instant) -> bool {
         self.pending
             .as_mut()
-            .is_some_and(|pending| pending.reply.advance_thinking(now))
+            .is_some_and(|pending| pending.reply.advance_progress(now))
     }
 
     pub(super) fn is_question_pending(&self) -> bool {
@@ -634,7 +634,9 @@ impl Assistant {
         prepare: impl Future<Output = Result<AssistantPrompt, AssistantError>> + Send + 'static,
         findings_cache: Option<FindingsCache>,
     ) -> Result<AnswerJob, AssistantError> {
+        let started_at = Instant::now();
         self.ensure_runtime()?;
+
         let runtime = self
             .runtime
             .as_ref()
@@ -681,10 +683,9 @@ impl Assistant {
             result,
             streaming: Some(streaming),
             markdown: String::new(),
-            thinking: Some(Thinking {
-                started_at: Instant::now(),
-                step: 0,
-            }),
+            started_at,
+            elapsed: Duration::ZERO,
+            thinking: true,
         })
     }
 
@@ -848,12 +849,9 @@ pub(super) struct AnswerJob {
     result: Receiver<Result<CompletedAnswer, AssistantError>>,
     streaming: Option<watch::Receiver<String>>,
     markdown: String,
-    thinking: Option<Thinking>,
-}
-
-struct Thinking {
     started_at: Instant,
-    step: u128,
+    elapsed: Duration,
+    thinking: bool,
 }
 
 impl AnswerJob {
@@ -862,20 +860,21 @@ impl AnswerJob {
     }
 
     pub(super) fn thinking_step(&self) -> Option<u128> {
-        Some(self.thinking.as_ref()?.step)
+        self.thinking
+            .then(|| self.elapsed.as_millis() / THINKING_FRAME_INTERVAL.as_millis())
     }
 
-    pub(super) fn advance_thinking(&mut self, now: Instant) -> bool {
-        let Some(thinking) = &mut self.thinking else {
-            return false;
-        };
+    pub(super) fn elapsed_seconds(&self) -> u64 {
+        self.elapsed.as_secs()
+    }
 
-        let elapsed = now.saturating_duration_since(thinking.started_at);
-        let step = elapsed.as_millis() / THINKING_FRAME_INTERVAL.as_millis();
-        let changed = step != thinking.step;
-        thinking.step = step;
+    pub(super) fn advance_progress(&mut self, now: Instant) -> bool {
+        let previous_step = self.thinking_step();
+        let previous_seconds = self.elapsed_seconds();
 
-        changed
+        self.elapsed = now.saturating_duration_since(self.started_at);
+
+        previous_step != self.thinking_step() || previous_seconds != self.elapsed_seconds()
     }
 
     pub(super) fn poll_result(&mut self) -> Option<Result<RenderedAnswer, AssistantError>> {
@@ -912,8 +911,8 @@ impl AnswerJob {
         }
 
         // A provider can replace its preview. Once readable text appeared, keep streaming.
-        if self.thinking.is_some() && partial_reply_has_body(&markdown) {
-            self.thinking = None;
+        if self.thinking && partial_reply_has_body(&markdown) {
+            self.thinking = false;
         }
         self.markdown = markdown;
         Some(&self.markdown)
