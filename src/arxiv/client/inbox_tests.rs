@@ -487,3 +487,52 @@ fn an_unreachable_metadata_endpoint_reports_offline_coverage() {
     assert!(matches!(completion.result, CoverageResult::Offline(_)));
     assert_eq!(inbox.checkpoint("cs.AI"), None);
 }
+
+#[test]
+fn prefetch_shares_the_queue_with_inbox_and_yields_to_new_searches() {
+    use super::super::{Work, WorkQueue};
+    use crate::arxiv::Query;
+
+    let mut inbox = InboxState::default();
+    inbox.follow("cs.AI", timestamp("2026-10-01T08:00:30Z"));
+    let through = timestamp("2026-10-02T18:00:42Z");
+    let check = inbox.refresh_request("cs.AI", through).unwrap();
+
+    let (_, incoming) = mpsc::channel();
+    let mut queue = WorkQueue::new(incoming);
+    queue.push(Work::Coverage(check));
+
+    let subject = Query::new(Some("cs.AI"), "").unwrap();
+    queue.push(Work::Discover(Request {
+        generation: 1,
+        query: Some(subject.page(25)),
+    }));
+    assert!(queue.next_discovery().is_none());
+
+    queue.coverage_turn = false;
+    assert_eq!(queue.next_discovery().unwrap().generation, 1);
+
+    queue.push(Work::Discover(Request {
+        generation: 2,
+        query: Some(subject.page(50)),
+    }));
+    assert!(queue.next_discovery().is_none());
+
+    queue.push(Work::Discover(Request {
+        generation: 3,
+        query: Query::new(None, "stars"),
+    }));
+    assert_eq!(queue.next_discovery().unwrap().generation, 3);
+    assert!(queue.discovery.is_none());
+    assert_eq!(queue.coverage.len(), 1);
+}
+
+#[test]
+fn full_final_page_stops_and_wrong_offsets_are_rejected() {
+    let feed = inbox_page(25, 50, 125..150);
+    let (papers, last) = crate::arxiv::atom::browse_page(&feed, 25).unwrap();
+
+    assert_eq!(papers.len(), 25);
+    assert!(last);
+    assert!(crate::arxiv::atom::browse_page(&feed, 50).is_err());
+}

@@ -40,6 +40,8 @@ pub struct Completion {
 #[derive(Debug)]
 pub enum FeedResults {
     Papers(Vec<Paper>),
+    // A full page can still be the last when the total is an exact multiple of the limit.
+    LastPage(Vec<Paper>),
     Announcements(Vec<Paper>),
     ScoresUnavailable,
     NoRankedMatches,
@@ -141,6 +143,7 @@ struct WorkQueue {
     incoming: mpsc::Receiver<Work>,
     discovery: Option<Request>,
     coverage: VecDeque<CoverageJob>,
+    coverage_turn: bool,
 }
 
 impl WorkQueue {
@@ -149,6 +152,7 @@ impl WorkQueue {
             incoming,
             discovery: None,
             coverage: VecDeque::new(),
+            coverage_turn: true,
         }
     }
 
@@ -183,6 +187,17 @@ impl WorkQueue {
                     .retain(|job| !job.request.same_check(&request));
             }
         }
+    }
+
+    fn next_discovery(&mut self) -> Option<Request> {
+        // Foreground searches always win. Alternate speculative pages with Inbox catch-up.
+        let query = self.discovery.as_ref()?.query.as_ref()?;
+        if query.start > 0 && self.coverage_turn && !self.coverage.is_empty() {
+            return None;
+        }
+
+        self.coverage_turn = true;
+        self.discovery.take()
     }
 
     fn read_updates(&mut self, wait: Duration, interrupt_discovery: bool) -> bool {
@@ -222,7 +237,7 @@ fn run(
             return;
         }
 
-        if let Some(request) = queue.discovery.take() {
+        if let Some(request) = queue.next_discovery() {
             let completion = check_discovery(
                 request,
                 &http,
@@ -290,6 +305,7 @@ fn check_coverage(
     last_start: &mut Option<Instant>,
 ) -> Option<CoverageCompletion> {
     let job = queue.coverage.front_mut()?;
+    queue.coverage_turn = false;
     let request = job.request.clone();
     let result = match http {
         Ok(http) => fetch_coverage_page(http, job, endpoint, announcements, last_start),
@@ -437,8 +453,12 @@ fn discover_recent(
     superseded: &mut impl FnMut(Duration) -> bool,
 ) -> Result<Option<FeedResults>, String> {
     let url = query.url(endpoint);
-    let search_error = match legacy_request(http, url, last_start, parse_feed) {
-        Ok(papers) => return Ok(Some(FeedResults::Papers(papers))),
+    let parse = |xml: &str| super::atom::browse_page(xml, query.start);
+    let search_error = match legacy_request(http, url, last_start, parse) {
+        Ok((papers, true)) if papers.len() == MAX_RESULTS => {
+            return Ok(Some(FeedResults::LastPage(papers)));
+        }
+        Ok((papers, _)) => return Ok(Some(FeedResults::Papers(papers))),
         Err(error) => error,
     };
 

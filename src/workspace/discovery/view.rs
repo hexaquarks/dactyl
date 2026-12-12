@@ -571,7 +571,11 @@ fn draw_results(
         (show_scope || show_announcement_scope).then(|| scope_line(discovery, announcements));
 
     // Use the same heading width as papers load and their position appears.
-    let count_width = paper_position(MAX_RESULTS, MAX_RESULTS).width() as u16;
+    let capacity = match &discovery.results {
+        Results::Loaded { papers, .. } => papers.len().max(MAX_RESULTS),
+        _ => MAX_RESULTS,
+    };
+    let count_width = paper_position(capacity, capacity).width() as u16;
     let position_columns = count_width + SCOPE_COUNT_GAP;
     // A disambiguating group name is more important than a position count.
     let name = scope_label(discovery);

@@ -1,14 +1,16 @@
+mod cache;
 pub(super) mod favorites;
 mod findings_view;
 mod form;
 mod mouse;
+mod paging;
 pub(super) mod preview;
 mod tree;
 pub(super) mod view;
 
 use std::{
     cell::{Cell, RefCell},
-    collections::HashMap,
+    collections::VecDeque,
     path::Path,
     sync::Arc,
     time::Instant,
@@ -28,6 +30,7 @@ use crate::{
 
 use self::{
     mouse::Target,
+    paging::Fetch,
     tree::{CategoryList, SubjectTree},
 };
 
@@ -39,7 +42,7 @@ const DEFAULT_BROWSE_SUBJECT: &str = "cs.AI";
 #[derive(Default)]
 pub(super) struct Discovery {
     scope: Option<&'static str>,
-    hidden_scopes: HashMap<Option<&'static str>, Origin>,
+    hidden_scopes: VecDeque<Origin>,
     tree: SubjectTree,
     pane: Pane,
     subject: Option<usize>,
@@ -51,7 +54,10 @@ pub(super) struct Discovery {
     active_query: Option<Query>,
     generation: u64,
     update: Option<Request>,
+    pending: Option<Fetch>,
+    cache: cache::Cache,
     results: Results,
+    paging: paging::Paging,
     result_cursor: usize,
     abstract_scroll: Cell<Option<u16>>,
     findings: Option<Findings>,
@@ -77,6 +83,7 @@ pub(super) struct Origin {
     publication_window: PublicationWindow,
     query: Option<Query>,
     results: Results,
+    paging: paging::Paging,
     selected: Option<PaperId>,
     categories_top: ListPosition,
     papers_top: ListPosition,
@@ -144,6 +151,7 @@ impl Discovery {
             publication_window: self.publication_window,
             query: self.active_query.clone(),
             results: self.results.clone(),
+            paging: self.paging.clone(),
             selected: self.selected_paper().map(|paper| paper.id.clone()),
             categories_top: hits.categories.scroll.position(),
             papers_top: hits.papers.scroll.position(),
@@ -152,13 +160,17 @@ impl Discovery {
 
     pub(super) fn restore(&mut self, origin: Origin) {
         if self.scope != origin.scope {
-            self.hidden_scopes.insert(self.scope, self.origin());
-            self.hidden_scopes.remove(&origin.scope);
+            self.swap_scope(origin.scope);
         }
         self.restore_scope(origin);
     }
 
     fn restore_scope(&mut self, origin: Origin) {
+        // A PDF visit can finish an outstanding page while Browse is hidden.
+        let keep_pages = self.scope == origin.scope
+            && self.active_query == origin.query
+            && matches!(self.results, Results::Loaded { .. });
+
         self.scope = origin.scope;
         self.tree.restore(origin.tree);
         self.pane = origin.pane;
@@ -172,32 +184,49 @@ impl Discovery {
         self.abstract_scroll.set(None);
         self.clear_findings();
 
-        // Ignore any response from a query sent during the detour.
-        self.generation += 1;
-        self.update = None;
-        self.result_cursor = match (&origin.results, origin.selected) {
+        let mut papers_top = origin.papers_top;
+        if keep_pages {
+            if let (Results::Loaded { papers: old, .. }, Results::Loaded { papers, .. }) =
+                (&origin.results, &self.results)
+                && let Some(anchor) = old.get(papers_top.record)
+                && let Some(index) = papers.iter().position(|paper| paper.id == anchor.id)
+            {
+                papers_top.record = index;
+            }
+        } else {
+            if self.pending.is_some() {
+                self.request(None);
+            }
+
+            self.paging = origin.paging;
+            self.results = origin.results;
+        }
+
+        self.result_cursor = match (&self.results, origin.selected) {
             (Results::Loaded { papers, .. }, Some(selected)) => papers
                 .iter()
                 .position(|paper| paper.id == selected)
                 .unwrap_or_default(),
             _ => 0,
         };
-        self.results = origin.results;
 
         let mut hits = mouse::HitAreas::default();
         hits.categories.scroll = ListScroll::at(origin.categories_top);
-        hits.papers.scroll = ListScroll::at(origin.papers_top);
+        hits.papers.scroll = ListScroll::at(papers_top);
         *self.hits.get_mut() = hits;
 
         if matches!(self.results, Results::Loading) {
             // The shared arXiv client only serves the newest request.
             self.queue_query(true);
+        } else {
+            self.resume_query();
         }
     }
 
     pub(super) fn with_profile(library: &Path) -> Self {
         Self {
             tree: SubjectTree::with_profile(library),
+            cache: cache::Cache::with_profile(library),
             ..Self::default()
         }
     }
@@ -207,7 +236,11 @@ impl Discovery {
     }
 
     pub(super) fn take_follow_change(&mut self) -> Option<String> {
-        self.tree.take_follow_change()
+        let code = self.tree.take_follow_change()?;
+        if !self.tree.favorite_codes().any(|favorite| favorite == code) {
+            self.cache.forget_favorite(&code);
+        }
+        Some(code)
     }
 
     pub(super) fn show_inbox_subjects(&mut self, followed: bool) {
@@ -232,11 +265,14 @@ impl Discovery {
         self.select_scope(scope);
         if let Some(code) = scope {
             self.open_recent_subject(code);
+        } else {
+            self.resume_query();
         }
     }
 
     pub(super) fn open_general(&mut self, use_default_subject: bool) {
         self.select_scope(None);
+        self.resume_query();
 
         // Keep explicit searches, drafts, and other subjects the user chose to browse.
         if self.input.is_some()
@@ -282,13 +318,32 @@ impl Discovery {
         self.manually_chosen_unfollowed_subject = false;
     }
 
+    fn swap_scope(&mut self, scope: Option<&'static str>) -> Option<Origin> {
+        let index = self
+            .hidden_scopes
+            .iter()
+            .position(|entry| entry.scope == scope);
+        let previous = index.and_then(|index| self.hidden_scopes.remove(index));
+
+        self.remember_query();
+        let mut origin = self.origin();
+        if let Results::Loaded { papers, .. } = &origin.results
+            && papers.len() > cache::MAX_CACHED_PAPERS
+        {
+            origin.results = Results::Loading;
+            origin.paging = paging::Paging::default();
+        }
+        self.hidden_scopes.push_front(origin);
+        self.hidden_scopes.truncate(cache::MAX_QUERIES);
+        previous
+    }
+
     fn select_scope(&mut self, scope: Option<&'static str>) {
         if self.scope == scope {
             return;
         }
 
-        self.hidden_scopes.insert(self.scope, self.origin());
-        if let Some(origin) = self.hidden_scopes.remove(&scope) {
+        if let Some(origin) = self.swap_scope(scope) {
             self.restore_scope(origin);
             return;
         }
@@ -410,7 +465,13 @@ impl Discovery {
         if self.hits.get_mut().scroll_preview_abstract(mouse, screen) {
             return (true, None);
         }
-        if self.hits.get_mut().wheel(mouse, screen) {
+        if let Some(pane) = self.hits.get_mut().wheel(mouse, screen) {
+            if pane == Pane::Papers {
+                let panel = &self.hits.get_mut().papers;
+                let end = panel.scroll.visible_end(panel.items.len());
+                self.approach_end(end);
+            }
+
             return (true, None);
         }
 
@@ -429,7 +490,8 @@ impl Discovery {
                         self.tree.cursor = items.get(index).copied();
                     }
                     Pane::Papers => {
-                        self.result_cursor = clamp_selection(self.result_cursor, &window)
+                        self.result_cursor = clamp_selection(self.result_cursor, &window);
+                        self.approach_end(window.end);
                     }
                 }
             }
@@ -671,6 +733,14 @@ impl Discovery {
             _ => {}
         }
 
+        if matches!(
+            key,
+            KeyCode::Down | KeyCode::Up | KeyCode::Char('j' | 'k') | KeyCode::Home | KeyCode::End
+        ) || (matches!(key, KeyCode::PageUp | KeyCode::PageDown) && self.findings.is_none())
+        {
+            self.approach_end(self.result_cursor + 1);
+        }
+
         None
     }
 
@@ -687,11 +757,17 @@ impl Discovery {
             OffsetDateTime::now_utc().date(),
         );
         if !retry && self.active_query == query {
+            self.resume_query();
             return;
         }
 
+        self.remember_query();
         self.clear_findings();
-        self.generation += 1;
+        if self.pending.is_some() {
+            self.request(None);
+        }
+
+        self.paging = paging::Paging::default();
         self.active_query = query.clone();
         self.results = if query.is_some() {
             Results::Loading
@@ -700,10 +776,15 @@ impl Discovery {
         };
         self.result_cursor = 0;
         self.hits.get_mut().papers.scroll = ListScroll::default();
-        self.update = Some(Request {
-            generation: self.generation,
-            query,
-        });
+
+        if !retry
+            && let Some(query) = &query
+            && self.restore_query(query)
+        {
+            return;
+        }
+
+        self.request(query.map(|query| (Fetch::Initial, query)));
     }
 
     pub(super) fn take_update(&mut self) -> Option<Request> {
@@ -711,15 +792,36 @@ impl Discovery {
     }
 
     pub(super) fn finish(&mut self, completion: Completion) -> bool {
-        if completion.generation != self.generation || !matches!(self.results, Results::Loading) {
+        if completion.generation != self.generation {
             return false;
         }
 
+        match self.pending.take() {
+            None => return false,
+            Some(Fetch::Next) => return self.finish_page(completion.result),
+            Some(Fetch::Refresh) => {
+                match completion.result {
+                    Ok(FeedResults::Papers(page)) => self.refresh_page(page, false),
+                    Ok(FeedResults::LastPage(page)) => self.refresh_page(page, true),
+                    _ => {
+                        self.prefetch();
+                        return false;
+                    }
+                }
+                return true;
+            }
+            Some(Fetch::Initial) => {}
+        }
+
         self.results = match completion.result {
-            Ok(FeedResults::Papers(papers)) => Results::Loaded {
-                papers: papers.into(),
-                announcements: false,
-            },
+            Ok(FeedResults::Papers(papers)) => {
+                self.load_first_page(papers, false);
+                return true;
+            }
+            Ok(FeedResults::LastPage(papers)) => {
+                self.load_first_page(papers, true);
+                return true;
+            }
             Ok(FeedResults::Announcements(papers)) => Results::Loaded {
                 papers: papers.into(),
                 announcements: true,
@@ -794,7 +896,11 @@ impl Discovery {
     }
 
     pub(super) fn poll_favorites(&mut self) -> bool {
-        self.tree.poll_favorites()
+        let changed = self.tree.poll_favorites();
+        if changed {
+            self.save_favorite();
+        }
+        changed
     }
 
     fn can_retry(&self) -> bool {
