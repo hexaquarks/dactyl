@@ -1,4 +1,5 @@
 mod hybrid;
+mod vim;
 
 use std::cell::RefCell;
 use std::fs::{self, OpenOptions, TryLockError};
@@ -79,7 +80,7 @@ struct Editor {
     widget: RefCell<TextArea<'static>>,
     saved_text: Option<String>,
     hybrid: RefCell<Hybrid>,
-    inserting: bool,
+    vim: vim::Vim,
 }
 
 enum SaveState {
@@ -109,14 +110,26 @@ impl Notes {
         self.draft = None;
     }
 
-    pub(super) fn inserting(&self) -> bool {
+    pub(super) fn vim_escape_label(&self) -> Option<&'static str> {
         self.draft
+            .as_ref()?
+            .editor
             .as_ref()
-            .and_then(|draft| draft.editor.as_ref().ok())
-            .is_some_and(|editor| editor.inserting)
+            .ok()?
+            .vim
+            .escape_label()
     }
 
-    pub(super) fn end_insert(&mut self) -> bool {
+    pub(super) fn reset_input_mode(&mut self) {
+        if let Some(draft) = &mut self.draft
+            && let Ok(editor) = &mut draft.editor
+            && editor.vim.reset(editor.widget.get_mut())
+        {
+            draft.mark_changed();
+        }
+    }
+
+    fn escape_vim(&mut self) -> bool {
         let Some(draft) = &mut self.draft else {
             return false;
         };
@@ -124,7 +137,14 @@ impl Notes {
             return false;
         };
 
-        std::mem::take(&mut editor.inserting)
+        let Some(changed) = editor.vim.escape(editor.widget.get_mut()) else {
+            return false;
+        };
+        if changed {
+            draft.mark_changed();
+        }
+
+        true
     }
 
     pub(super) fn handle_paste(&mut self, text: &str, mode: EditorInputMode) -> bool {
@@ -136,8 +156,23 @@ impl Notes {
         };
 
         let markdown = clipboard_markdown(text);
-        if !markdown.is_empty() && editor.widget.get_mut().insert_str(markdown) {
-            editor.inserting = mode == EditorInputMode::Vim;
+        if markdown.is_empty() {
+            return false;
+        }
+
+        let widget = editor.widget.get_mut();
+        let changed = match mode {
+            EditorInputMode::Standard => widget.insert_str(markdown),
+            EditorInputMode::Vim => {
+                if editor.vim.paste_query(&markdown) {
+                    return true;
+                }
+
+                editor.vim.paste(widget, markdown)
+            }
+        };
+
+        if changed {
             draft.mark_changed();
             return true;
         }
@@ -153,13 +188,17 @@ impl Notes {
         else {
             return String::new();
         };
-        let editor = editor.widget.borrow();
-        if editor.selection_range().is_none() {
+        let widget = editor.widget.borrow();
+        if let Some(text) = editor.vim.selection_text(&widget) {
+            return text;
+        }
+
+        if widget.selection_range().is_none() {
             return String::new();
         }
 
         // Take a snapshot so copying into a notebook does not move the Notes selection.
-        let mut selection = editor.clone();
+        let mut selection = widget.clone();
         selection.copy();
 
         selection.yank_text()
@@ -170,7 +209,7 @@ impl Notes {
             return false;
         }
         if (key.code, key.modifiers) == (KeyCode::Esc, KeyModifiers::NONE) {
-            return mode == EditorInputMode::Vim && self.end_insert();
+            return mode == EditorInputMode::Vim && self.escape_vim();
         }
         let recover = (key.code, key.modifiers)
             == (KeyCode::Char(EDITOR_RECOVERY_KEY), KeyModifiers::CONTROL);
@@ -197,11 +236,17 @@ impl Notes {
         true
     }
 
-    pub(super) fn scroll(&mut self, mouse: MouseEvent) -> bool {
+    pub(super) fn scroll(&mut self, mouse: MouseEvent, mode: EditorInputMode) -> bool {
         if let Some(draft) = &mut self.draft
             && let Ok(editor) = &mut draft.editor
         {
-            let movement = if mouse.kind == MouseEventKind::ScrollDown {
+            let down = mouse.kind == MouseEventKind::ScrollDown;
+            if mode == EditorInputMode::Vim {
+                editor.vim.scroll(editor.widget.get_mut(), down);
+                return true;
+            }
+
+            let movement = if down {
                 CursorMove::Down
             } else {
                 CursorMove::Up
@@ -334,7 +379,7 @@ impl Notes {
 
         if mode == EditorInputMode::Vim
             && body.height > 1
-            && let Some(label) = vim_mode_label(editor.inserting, body.width)
+            && let Some(label) = vim_mode_label(&editor.vim, body.width)
         {
             let status = Rect::new(body.x, body.bottom() - 1, body.width, 1);
             frame.render_widget(label, status);
@@ -348,8 +393,12 @@ impl Notes {
     }
 }
 
-fn vim_mode_label(inserting: bool, width: u16) -> Option<Line<'static>> {
-    let mode = if inserting { "INSERT" } else { "NORMAL" };
+fn vim_mode_label(vim: &vim::Vim, width: u16) -> Option<Line<'static>> {
+    if let Some(status) = vim.status() {
+        return Some(Line::styled(status, theme::text()));
+    }
+
+    let mode = vim.label();
     let mut label = Line::from(vec![
         Span::styled("VIM", theme::text().fg(theme::GREEN)),
         Span::raw(" "),
@@ -494,28 +543,19 @@ fn preview_rows(
 impl Editor {
     fn handle_key(&mut self, key: KeyEvent, mode: EditorInputMode) -> bool {
         let widget = self.widget.get_mut();
+        let hybrid = self.hybrid.get_mut();
+        if mode == EditorInputMode::Vim {
+            return self.vim.key(widget, key, hybrid.page_rows());
+        }
+
         if key.modifiers == KeyModifiers::NONE
             && matches!(key.code, KeyCode::PageUp | KeyCode::PageDown)
         {
-            self.hybrid
-                .get_mut()
-                .page(widget, key.code == KeyCode::PageDown);
+            hybrid.page(widget, key.code == KeyCode::PageDown);
             return false;
         }
 
-        let undo_or_redo =
-            key.modifiers == KeyModifiers::CONTROL && matches!(key.code, KeyCode::Char('u' | 'r'));
-        if mode == EditorInputMode::Standard || self.inserting || undo_or_redo {
-            return widget.input(key);
-        }
-
-        if (key.code, key.modifiers) == (KeyCode::Char('i'), KeyModifiers::NONE) {
-            self.inserting = true;
-        } else {
-            hybrid::navigate(widget, key);
-        }
-
-        false
+        widget.input(key)
     }
 
     fn source(&self) -> String {
@@ -625,13 +665,14 @@ pub(super) fn clipboard_markdown(text: &str) -> String {
 fn read_editor(path: &Path) -> io::Result<Editor> {
     let saved_text = read_sidecar(path)?;
     let text = saved_text.as_deref().unwrap_or_default();
-    let widget = editor_widget(text);
+    let mut widget = editor_widget(text);
+    widget.set_max_histories(vim::HISTORY_EDITS);
 
     Ok(Editor {
         widget: RefCell::new(widget),
         saved_text,
         hybrid: RefCell::default(),
-        inserting: false,
+        vim: vim::Vim::default(),
     })
 }
 

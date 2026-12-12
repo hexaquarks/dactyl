@@ -1,4 +1,3 @@
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::{Frame, buffer::Buffer, layout::Rect, text::Line, widgets::Widget};
 use ratatui_textarea::{CursorMove, DataCursor, TextArea};
 
@@ -14,25 +13,6 @@ pub(super) struct Hybrid {
     height: u16,
     top_line: usize,
     top_wrap: usize,
-}
-
-pub(super) fn navigate(widget: &mut TextArea<'_>, key: KeyEvent) {
-    if key.modifiers != KeyModifiers::NONE {
-        return;
-    }
-
-    let movement = match key.code {
-        KeyCode::Char('h') | KeyCode::Left => CursorMove::Back,
-        KeyCode::Char('j') | KeyCode::Down => CursorMove::Down,
-        KeyCode::Char('k') | KeyCode::Up => CursorMove::Up,
-        KeyCode::Char('l') | KeyCode::Right => CursorMove::Forward,
-        KeyCode::Char('w') => CursorMove::WordForward,
-        KeyCode::Char('b') => CursorMove::WordBack,
-        KeyCode::Home => CursorMove::Head,
-        KeyCode::End => CursorMove::End,
-        _ => return,
-    };
-    widget.move_cursor(movement);
 }
 
 impl Hybrid {

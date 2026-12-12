@@ -361,7 +361,7 @@ impl Workspace {
         }
 
         self.editor_settings = settings;
-        self.notes.end_insert();
+        self.notes.reset_input_mode();
 
         Ok(())
     }

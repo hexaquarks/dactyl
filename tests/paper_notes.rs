@@ -883,6 +883,57 @@ fn hybrid_notes_refresh_after_scrolling_pasting_and_undoing_outside_the_first_wi
 }
 
 #[test]
+fn vim_routes_search_changes_and_undo_through_the_paper_draft() {
+    let profile = Profile::new();
+    let path = profile.notes_path(1);
+    let original = "survey one\nsurvey two\nend";
+    fs::write(&path, original).unwrap();
+
+    let mut workspace = profile.workspace();
+    open(&mut workspace, profile.paper(1));
+    toggle_notes(&mut workspace);
+    change_notes_mode(&mut workspace, KeyCode::Right);
+
+    type_text(&mut workspace, "/");
+    assert!(workspace.handle_paste("two".into()));
+    assert!(screen(&workspace).contains("/two"));
+    press(&mut workspace, KeyCode::Enter);
+    type_text(&mut workspace, "ciwβ");
+    press(&mut workspace, KeyCode::Esc);
+    type_text(&mut workspace, "k.");
+    press_control(&mut workspace, 's');
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        "survey β\nsurvey β\nend"
+    );
+
+    type_text(&mut workspace, "2u");
+    press_control(&mut workspace, 's');
+    assert_eq!(fs::read_to_string(&path).unwrap(), original);
+
+    press_control(&mut workspace, 'r');
+    press_control(&mut workspace, 'd');
+    assert!(screen(&workspace).contains("VIM NORMAL"));
+    press_control(&mut workspace, 's');
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        "survey one\nsurvey β\nend"
+    );
+
+    type_text(&mut workspace, "ggd");
+    press(&mut workspace, KeyCode::Esc);
+    type_text(&mut workspace, "Vj");
+    assert!(screen(&workspace).contains("VIM V-LINE"));
+    change_notes_mode(&mut workspace, KeyCode::Left);
+    type_text(&mut workspace, "dd");
+    press_control(&mut workspace, 's');
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        "survey one\nddsurvey β\nend"
+    );
+}
+
+#[test]
 fn standard_notes_type_directly_and_preserve_source_bytes_through_undo() {
     let profile = Profile::new();
     let path = profile.notes_path(1);
