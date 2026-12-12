@@ -62,6 +62,7 @@ pub(super) struct Preview {
     rows: Vec<PreviewRow>,
     rows_with_scrollbar: Option<Vec<PreviewRow>>,
     offset: usize,
+    scroll_limit: usize,
     height: u16,
     scroll: ListScroll,
     follow_link: Option<fn(&str) -> bool>,
@@ -475,7 +476,9 @@ impl Preview {
 
     pub(super) fn mouse(&mut self, mouse: MouseEvent) {
         match mouse.kind {
-            MouseEventKind::ScrollDown => self.handle_key(KeyCode::Down.into()),
+            MouseEventKind::ScrollDown => {
+                self.offset = self.offset.saturating_add(1).min(self.scroll_limit);
+            }
             MouseEventKind::ScrollUp => self.handle_key(KeyCode::Up.into()),
             _ => {}
         }
@@ -512,7 +515,8 @@ impl Preview {
             &self.rows
         };
 
-        self.offset = self.offset.min(lines.len().saturating_sub(height));
+        self.scroll_limit = lines.len().saturating_sub(height);
+        self.offset = self.offset.min(self.scroll_limit);
         let rows = ListRows::single_lines(lines.len(), area.height);
         let body = rows.body(area);
         for (visible_row, (line, links)) in lines.iter().skip(self.offset).take(height).enumerate()

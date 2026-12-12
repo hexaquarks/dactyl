@@ -31,6 +31,7 @@ pub(super) struct HitAreas {
     pub(super) pane_toggle: Rect,
     pub(super) clear_query: Rect,
     pub(super) abstract_body: Rect,
+    pub(super) abstract_scroll_limit: u16,
     pub(super) findings: Viewport,
     preview_paper: Option<PaperId>,
     preview_abstract: ListScroll,

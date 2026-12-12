@@ -1570,6 +1570,26 @@ fn compact_abstract_scrolls_and_returns_to_the_same_result() {
     let tail = render(&workspace, 55, 15);
     assert!(tail.contains(ending), "{tail}");
     assert!(!tail.contains(opening), "{tail}");
+
+    let screen = Rect::new(0, 0, 55, 15);
+    let body = Position::new(5, title as u16 + 2);
+    for _ in 0..3 {
+        assert!(send_mouse(
+            &mut workspace,
+            screen,
+            body,
+            MouseEventKind::ScrollDown
+        ));
+    }
+    assert!(send_mouse(
+        &mut workspace,
+        screen,
+        body,
+        MouseEventKind::ScrollUp
+    ));
+
+    let reversed = render(&workspace, screen.width, screen.height);
+    assert!(!reversed.contains(ending), "{reversed}");
     assert_eq!(workspace.selected_paper().unwrap().id, selected);
 
     press(&mut workspace, KeyCode::Esc);

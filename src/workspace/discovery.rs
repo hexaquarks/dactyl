@@ -535,14 +535,15 @@ impl Discovery {
             return false;
         };
 
-        let page_rows = self.hits.get_mut().abstract_body.height;
+        let hits = self.hits.get_mut();
+        let page_rows = hits.abstract_body.height;
         match (key.code, key.modifiers) {
             (KeyCode::Esc, KeyModifiers::NONE) => *scroll = None,
             (KeyCode::Up | KeyCode::Char('k'), KeyModifiers::NONE) => {
                 *offset = offset.saturating_sub(1)
             }
             (KeyCode::Down | KeyCode::Char('j'), KeyModifiers::NONE) => {
-                *offset = offset.saturating_add(1)
+                *offset = offset.saturating_add(1).min(hits.abstract_scroll_limit)
             }
             (KeyCode::PageUp, KeyModifiers::NONE) => *offset = offset.saturating_sub(page_rows),
             (KeyCode::PageDown, KeyModifiers::NONE) => *offset = offset.saturating_add(page_rows),
