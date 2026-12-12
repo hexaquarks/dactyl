@@ -20,8 +20,10 @@ use crate::{
 
 use super::{
     Focus, Workspace,
+    actions::Source,
     input::{is_list_navigation, move_list_selection},
     keybindings::REMOVE_PAPER_KEY,
+    navigation::ReaderOrigin,
     queue_worker::{QueueDetails, QueueJob, QueueReply},
     research::{MoveDirection, QueueOutcome, QueueUndo, ReadingQueue},
     sidebar::Destination,
@@ -31,7 +33,6 @@ use super::{
 mod rows;
 
 pub(super) const TITLE: &str = "Reading queue";
-pub(super) const IN_READING_QUEUE: &str = "In reading queue";
 
 const HEADING_ROWS: u16 = 2;
 
@@ -48,7 +49,6 @@ pub(super) struct QueueView {
     retry: Option<QueueJob>,
     open_retries: HashMap<PaperId, OffsetDateTime>,
     notice: Option<String>,
-    add_notice: Option<(PaperId, &'static str)>,
     add_retries: HashMap<PaperId, (&'static str, QueueJob)>,
     adding: HashSet<PaperId>,
     working: bool,
@@ -167,13 +167,19 @@ impl QueueView {
         let add = reply.job.add_target();
         if let Some(id) = add {
             self.adding.remove(id);
-            let feedback = add_feedback(&reply);
-            if reply.result.is_err() {
+            if let Err(error) = &reply.result {
+                let message = if reply.saved.is_some() {
+                    "Bookmarked. Couldn’t add to queue. Retry."
+                } else if error.kind() == std::io::ErrorKind::NotFound {
+                    "Paper removed from Library. Retry."
+                } else {
+                    "Could not bookmark paper. Retry."
+                };
+
                 self.add_retries
-                    .insert(id.clone(), (feedback, reply.job.clone()));
+                    .insert(id.clone(), (message, reply.job.clone()));
             } else {
                 self.add_retries.remove(id);
-                self.add_notice = Some((id.clone(), feedback));
             }
         }
         let is_add = add.is_some();
@@ -263,19 +269,7 @@ impl QueueView {
             return Some("Adding to reading queue…");
         }
 
-        if let Some(&(feedback, _)) = self.add_retries.get(id) {
-            return Some(feedback);
-        }
-
-        if !self.contains(id) {
-            return None;
-        }
-
-        self.add_notice
-            .as_ref()
-            .filter(|(target, _)| target == id)
-            .map(|(_, notice)| *notice)
-            .or(Some(IN_READING_QUEUE))
+        self.add_retries.get(id).map(|(feedback, _)| *feedback)
     }
 
     pub(super) fn retry_opened(&self, id: &PaperId) -> Option<QueueJob> {
@@ -459,18 +453,6 @@ impl QueueView {
     }
 }
 
-fn add_feedback(reply: &QueueReply) -> &'static str {
-    match &reply.result {
-        Ok(snapshot) if matches!(snapshot.outcome, QueueOutcome::Unchanged) => IN_READING_QUEUE,
-        Ok(_) => "Added to reading queue",
-        Err(_) if reply.saved.is_some() => "Bookmarked. Couldn’t add to queue. Retry.",
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            "Paper removed from Library. Retry."
-        }
-        Err(_) => "Could not bookmark paper. Retry.",
-    }
-}
-
 impl Geometry {
     fn clear(&mut self) {
         self.hits.clear();
@@ -525,6 +507,53 @@ impl Workspace {
 
     pub(super) fn queue_has_focus(&self) -> bool {
         self.on_reading_queue() && self.focus.get() == Focus::Content
+    }
+
+    pub(super) fn queue_shortcut_target(&self) -> Option<&PaperId> {
+        if self.focus.get() != Focus::Content {
+            return None;
+        }
+
+        // The abstract still belongs to the selected paper, even though its
+        // other actions are hidden while reading the abstract.
+        let paper = if self.browse.is_some() {
+            if !self.discovery.paper_has_focus() {
+                return None;
+            }
+            self.discovery.selected_paper()?
+        } else {
+            let (paper, source) = self.action_target()?;
+            match source {
+                Source::ReadingQueue => return None,
+                Source::ProjectPapers if self.destination == Destination::ManageProjects => {
+                    return None;
+                }
+                Source::ReaderPdf
+                    if self.evidence_target().is_some()
+                        || matches!(self.reader_origin, Some(ReaderOrigin::ReadingQueue(_))) =>
+                {
+                    return None;
+                }
+                _ => paper,
+            }
+        };
+
+        self.dashboard
+            .queue
+            .contains(&paper.id)
+            .then_some(&paper.id)
+    }
+
+    pub(super) fn open_selected_queue_entry(&mut self) {
+        if let Some(id) = self.queue_shortcut_target().cloned() {
+            self.open_queue_entry(id);
+        }
+    }
+
+    pub(super) fn open_queue_entry(&mut self, id: PaperId) {
+        if self.show_reading_queue() {
+            self.dashboard.queue.select(id);
+        }
     }
 
     pub(super) fn show_reading_queue(&mut self) -> bool {

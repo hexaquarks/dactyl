@@ -14,8 +14,8 @@ use crate::workspace::{
     actions::{Command, Source},
     keybindings::{
         ABSTRACT_HINT, ABSTRACT_KEY, ACTIONS_HINT, ADD_PAPERS_HINT, ADD_PAPERS_KEY,
-        ATTACH_EVIDENCE_HINT, EDITOR_ACTIONS_HINT, KEYBINDINGS_KEY, OPEN_NOTEBOOK_HINT, Prefix,
-        REMOVE_PAPER_HINT, REMOVE_PAPER_KEY, SETTINGS_KEY,
+        ATTACH_EVIDENCE_HINT, EDITOR_ACTIONS_HINT, KEYBINDINGS_KEY, OPEN_NOTEBOOK_HINT,
+        OPEN_QUEUE_HINT, Prefix, REMOVE_PAPER_HINT, REMOVE_PAPER_KEY, SETTINGS_KEY,
     },
     navigation::ReaderOrigin,
     sidebar::Destination,
@@ -246,6 +246,7 @@ impl PaneFooter {
         &mut self,
         dismiss: Option<&'static str>,
         actions: bool,
+        queued: bool,
     ) {
         let findings = match dismiss {
             Some(label) => (StatusCommand::Key(KeyCode::Esc), "Esc", label),
@@ -261,7 +262,24 @@ impl PaneFooter {
             controls.push((StatusCommand::Actions, ACTIONS_HINT, "Actions"));
         }
 
-        let open = theme::keycap_action("Enter", "Open", theme::primary_action());
+        self.paper_controls("Open", controls, queued);
+    }
+
+    fn paper_controls(
+        &mut self,
+        label: &str,
+        mut controls: Vec<(StatusCommand, &str, &'static str)>,
+        queued: bool,
+    ) {
+        if queued {
+            controls.push((
+                StatusCommand::OpenQueue,
+                OPEN_QUEUE_HINT,
+                Command::OpenQueue.label(),
+            ));
+        }
+
+        let open = theme::keycap_action("Enter", label, theme::primary_action());
         let full_width = open.width()
             + controls
                 .iter()
@@ -271,45 +289,71 @@ impl PaneFooter {
             self.gap = 1;
         }
 
-        let labels_width = controls
-            .iter()
-            .map(|(_, _, label)| label.len() + self.gap)
-            .sum::<usize>();
-        let open_label = theme::action_label("Open", theme::primary_action());
-        let show_labels = open_label.width() + labels_width <= self.width;
-        if open.width() + labels_width <= self.width {
-            self.open_shortcut("Open");
-        } else {
-            self.push(
-                Line::from(open_label),
-                Some(StatusCommand::Key(KeyCode::Enter)),
-            );
-        }
-
-        // Prefer complete labels. On the smallest screens keep a hit target for every key.
-        let minimum_width = |key: &str, label: &str| {
-            if show_labels {
+        // Keep the queue key and label together, then budget for every other
+        // mouse target before expanding keycaps to full shortcuts.
+        let queue_width =
+            theme::shortcuts(&[(OPEN_QUEUE_HINT, Command::OpenQueue.label())]).width();
+        let minimum = |command: StatusCommand, key: &str, label: &str, labels: bool| {
+            if matches!(command, StatusCommand::OpenQueue) {
+                queue_width
+            } else if labels || (queued && matches!(command, StatusCommand::Actions)) {
                 label.len()
             } else {
                 theme::keycap(key).width()
             }
         };
-        let mut reserved = controls
-            .iter()
-            .map(|(_, key, label)| minimum_width(key, label) + self.gap)
-            .sum::<usize>();
+        let controls_width = |labels| {
+            controls
+                .iter()
+                .map(|&(command, key, label)| minimum(command, key, label, labels) + self.gap)
+                .sum::<usize>()
+        };
+
+        let open_label = theme::action_label(label, theme::primary_action());
+        let room_for_labels = open_label.width() + controls_width(true) <= self.width;
+        let resume = label != "Open";
+        let keep_enter = open.width() + controls_width(true) <= self.width
+            || (resume && open.width() + controls_width(false) <= self.width);
+        let show_labels = room_for_labels && !resume;
+        let mut reserved = controls_width(show_labels);
+
+        if keep_enter {
+            self.open_shortcut(label);
+        } else {
+            let action = if open_label.width() + reserved > self.width && resume {
+                theme::action_label("Open", theme::primary_action())
+            } else {
+                open_label
+            };
+            self.push(Line::from(action), Some(StatusCommand::Key(KeyCode::Enter)));
+        }
+
         for (command, key, label) in controls {
-            reserved -= minimum_width(key, label) + self.gap;
+            reserved -= minimum(command, key, label, show_labels) + self.gap;
             let shortcut = theme::shortcuts(&[(key, label)]);
             let control = if self.fits_width(shortcut.width() + reserved) {
                 shortcut
-            } else if self.fits_width(label.len() + reserved) {
+            } else if self.fits_width(label.len() + reserved)
+                && !matches!(command, StatusCommand::OpenQueue)
+            {
                 Line::styled(label, theme::muted())
             } else {
                 Line::from(theme::keycap(key))
             };
 
             self.push(control, Some(command));
+        }
+    }
+
+    pub(in crate::workspace) fn queue_shortcut(&mut self) {
+        let shortcut = theme::shortcuts(&[(OPEN_QUEUE_HINT, Command::OpenQueue.label())]);
+        if self.fits(&shortcut) {
+            self.push(shortcut, Some(StatusCommand::OpenQueue));
+        } else if self.fits_width(theme::keycap(OPEN_QUEUE_HINT).width()) {
+            self.push(
+                Line::from(theme::keycap(OPEN_QUEUE_HINT)),
+                Some(StatusCommand::OpenQueue),
+            );
         }
     }
 
@@ -556,31 +600,37 @@ fn saved_controls(workspace: &Workspace, footer: &mut PaneFooter, content: Rect)
     if workspace.focus.get() == Focus::Content && !dashboard.editing_filter() {
         if let Some(paper) = dashboard.openable_paper() {
             let open_label = dashboard.open_label(&paper.id);
-            footer.open_shortcut(&open_label);
-
             let queue = &dashboard.queue;
-            let queue_notice = queue
-                .add_notice(&paper.id)
-                .filter(|notice| *notice != super::super::queue::IN_READING_QUEUE);
+            let queue_notice = queue.add_notice(&paper.id);
             let warning_needs_room = compact && retry && warning.is_some();
-            if !warning_needs_room {
-                let show_remove =
-                    !compact || (queue_notice.is_none() && project_feedback.is_none());
+            let show_remove = !compact || (queue_notice.is_none() && project_feedback.is_none());
+            if workspace.queue_shortcut_target().is_some() && !warning_needs_room {
+                let mut controls = Vec::new();
                 if show_remove {
-                    footer.shortcut(
+                    controls.push((
                         StatusCommand::Key(KeyCode::Char(REMOVE_PAPER_KEY)),
                         REMOVE_PAPER_HINT,
                         "Remove",
-                    );
+                    ));
                 }
-                add_actions(workspace, footer);
+                controls.push((StatusCommand::Actions, ACTIONS_HINT, "Actions"));
+                footer.paper_controls(&open_label, controls, true);
+            } else {
+                footer.open_shortcut(&open_label);
+                if !warning_needs_room {
+                    if show_remove {
+                        footer.shortcut(
+                            StatusCommand::Key(KeyCode::Char(REMOVE_PAPER_KEY)),
+                            REMOVE_PAPER_HINT,
+                            "Remove",
+                        );
+                    }
+                    add_actions(workspace, footer);
+                }
             }
 
             if compact && queue_notice.is_some() {
                 footer.new_row();
-            }
-            if queue.contains(&paper.id) {
-                footer.link(StatusCommand::OpenQueue, Command::OpenQueue.label());
             }
             if queue.retry_opened(&paper.id).is_some() {
                 footer.notice("Could not record successful open", true);
@@ -690,6 +740,20 @@ fn project_paper_controls(workspace: &Workspace, footer: &mut PaneFooter) {
     let add_papers = StatusCommand::Key(KeyCode::Char(ADD_PAPERS_KEY));
     if let Some(paper) = workspace.selected_project_paper() {
         let open_label = workspace.dashboard.open_label(&paper.id);
+        if workspace.queue_shortcut_target().is_some() {
+            let controls = vec![
+                (add_papers, ADD_PAPERS_HINT, "Add papers"),
+                (
+                    StatusCommand::Key(KeyCode::Char(REMOVE_PAPER_KEY)),
+                    REMOVE_PAPER_HINT,
+                    "Remove",
+                ),
+                (StatusCommand::Actions, ACTIONS_HINT, "Actions"),
+            ];
+            footer.paper_controls(&open_label, controls, true);
+            return;
+        }
+
         footer.shortcut(StatusCommand::Key(KeyCode::Enter), "Enter", &open_label);
         footer.shortcut(add_papers, ADD_PAPERS_HINT, "Add papers");
         footer.shortcut(
@@ -739,6 +803,7 @@ fn route_controls(workspace: &Workspace, layout: &WorkspaceLayout, footer: &mut 
         footer.shortcut(StatusCommand::Key(KeyCode::Char('r')), "r", "Retry");
     }
 
+    let queued = workspace.queue_shortcut_target().is_some();
     if let Some(reader) = &workspace.reader {
         let escape_label = if workspace.focus.get() == Focus::Assistant
             && workspace.notes.visible
@@ -748,7 +813,27 @@ fn route_controls(workspace: &Workspace, layout: &WorkspaceLayout, footer: &mut 
         } else {
             "Back"
         };
-        footer.shortcut(StatusCommand::Key(KeyCode::Esc), "Esc", escape_label);
+        let escape = StatusCommand::Key(KeyCode::Esc);
+        if queued {
+            let controls = theme::shortcuts(&[
+                ("Esc", escape_label),
+                (ACTIONS_HINT, "Actions"),
+                (OPEN_QUEUE_HINT, Command::OpenQueue.label()),
+            ]);
+            if controls.width() > footer.width {
+                footer.gap = 1;
+            }
+        }
+
+        let compact_keys = theme::shortcuts(&[("Esc", escape_label), (ACTIONS_HINT, "Actions")])
+            .width()
+            + theme::keycap(OPEN_QUEUE_HINT).width();
+        if queued && compact_keys > footer.width {
+            footer.push(Line::from(theme::keycap("Esc")), Some(escape));
+        } else {
+            footer.shortcut(escape, "Esc", escape_label);
+        }
+
         if layout.paper.is_empty() {
             footer.link(StatusCommand::FocusPdf, "PDF");
             if workspace.notes.visible
@@ -790,6 +875,9 @@ fn route_controls(workspace: &Workspace, layout: &WorkspaceLayout, footer: &mut 
     };
     if actions_before_feedback {
         add_actions(workspace, footer);
+        if queued {
+            footer.queue_shortcut();
+        }
     }
 
     if !workspace.on_reading_queue()
@@ -798,8 +886,14 @@ fn route_controls(workspace: &Workspace, layout: &WorkspaceLayout, footer: &mut 
         paper_feedback(workspace, footer, &paper.id, source);
     }
 
-    if !actions_before_feedback && !workspace.inbox_screen() {
+    if !actions_before_feedback
+        && !workspace.inbox_screen()
+        && !(queued && workspace.project_screen())
+    {
         add_actions(workspace, footer);
+        if queued {
+            footer.queue_shortcut();
+        }
     }
 }
 
@@ -828,10 +922,7 @@ fn evidence_controls(workspace: &Workspace, footer: &mut PaneFooter) {
 
 fn has_reader_queue_feedback(workspace: &Workspace, id: &crate::paper::PaperId) -> bool {
     let queue = &workspace.dashboard.queue;
-    queue.retry_opened(id).is_some()
-        || queue
-            .add_notice(id)
-            .is_some_and(|notice| notice != super::super::queue::IN_READING_QUEUE)
+    queue.retry_opened(id).is_some() || queue.add_notice(id).is_some()
 }
 
 fn paper_feedback(
@@ -848,25 +939,9 @@ fn paper_feedback(
     if let Some(error) = dashboard.membership_error(id) {
         footer.notice(error, true);
     } else if let Some(feedback) = queue.add_notice(id) {
-        let in_reader = matches!(
-            source,
-            Source::ReaderPdf | Source::ReaderNotes | Source::ReaderChat
-        );
-        let routine_membership = (in_reader || matches!(source, Source::ProjectPapers))
-            && feedback == super::super::queue::IN_READING_QUEUE;
-        let back_returns_to_queue =
-            in_reader && matches!(workspace.reader_origin, Some(ReaderOrigin::ReadingQueue(_)));
-        let already_queued = queue.contains(id);
-        let repeated_confirmation =
-            back_returns_to_queue && already_queued && queue.retry_add(id).is_none();
-        if !routine_membership && !repeated_confirmation {
-            footer.notice(feedback, false);
-        }
-
-        if already_queued && !back_returns_to_queue {
-            footer.link(StatusCommand::OpenQueue, Command::OpenQueue.label());
-        }
-    } else if matches!(source, Source::Browse | Source::Inbox)
+        footer.notice(feedback, false);
+    } else if !queue.contains(id)
+        && matches!(source, Source::Browse | Source::Inbox)
         && let Some(status) = dashboard.browse_save_status(id)
     {
         footer.notice(status, false);

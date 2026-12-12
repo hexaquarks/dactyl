@@ -738,8 +738,12 @@ impl Discovery {
         }
     }
 
+    pub(super) fn paper_has_focus(&self) -> bool {
+        self.pane == Pane::Papers && self.input.is_none()
+    }
+
     pub(super) fn actions_available(&self) -> bool {
-        self.pane == Pane::Papers && self.input.is_none() && self.abstract_scroll.get().is_none()
+        self.paper_has_focus() && self.abstract_scroll.get().is_none()
     }
 
     fn request_findings(&self) -> Option<Action> {

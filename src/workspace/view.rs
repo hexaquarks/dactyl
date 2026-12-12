@@ -445,6 +445,7 @@ fn draw_paper(frame: &mut Frame, layout: &WorkspaceLayout, workspace: &Workspace
                 icon: workspace.sidebar.inbox_icon(),
                 focused,
                 actions_available,
+                queued: workspace.queue_shortcut_target().is_some(),
                 loading: &workspace.pdf_loading,
                 preview: &workspace.discovery.preview,
                 visible: allow_hover,

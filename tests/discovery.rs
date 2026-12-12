@@ -3124,24 +3124,42 @@ fn queued_browse_paper_keeps_the_preview_and_a_single_rule_above_the_keys() {
 
     for (width, height) in [(55, 20), (136, 31)] {
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
-        let feedback = find_label_after_draw(&workspace, &mut terminal, "In reading queue");
+        let queue = find_label_after_draw(&workspace, &mut terminal, "o  Open queue");
         let buffer = terminal.backend().buffer();
         let keys = find_label(buffer, "Findings");
+        let start = find_label(buffer, " Open ").x;
 
-        assert_eq!(find_label(buffer, "Open queue").y, feedback.y);
-        assert_eq!(keys.y, feedback.y + 2);
+        assert_eq!(queue.y, keys.y);
         assert_eq!(keys.y, height - 3);
-        assert_eq!(buffer[(feedback.x, keys.y)].bg, theme::KEYCAP);
+        assert_eq!(buffer[queue].bg, theme::KEYCAP);
+        assert!(!terminal.backend().to_string().contains("In reading queue"));
 
+        let left = (0..start)
+            .rev()
+            .find(|&x| buffer[(x, keys.y)].symbol() == "│")
+            .unwrap()
+            + 1
+            + theme::PANEL_PADDING;
         let end = width - 1 - theme::PANEL_PADDING;
         let rule = keys.y - 1;
-        assert_eq!(buffer[(feedback.x - 1, rule)].symbol(), " ");
+        assert_eq!(buffer[(left - 1, rule)].symbol(), " ");
         assert_eq!(buffer[(end, rule)].symbol(), " ");
-        for x in feedback.x..end {
+        for x in left..end {
             assert_eq!(buffer[(x, rule)].symbol(), "─");
             assert_eq!(buffer[(x, rule)].fg, theme::DIVIDER);
         }
     }
+
+    press(&mut workspace, KeyCode::Char('b'));
+    let preview = render(&workspace, 55, 20);
+    assert!(
+        preview
+            .lines()
+            .any(|row| row.contains("Esc  Papers") && row.contains("o  Open queue")),
+        "{preview}"
+    );
+    press(&mut workspace, KeyCode::Char('o'));
+    wait_for_discovery_text(&mut workspace, "Up next");
 }
 
 #[test]

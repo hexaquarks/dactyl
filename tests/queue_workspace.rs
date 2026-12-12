@@ -192,7 +192,12 @@ fn compact_pdf_opened_from_saved_keeps_actions_for_a_queued_paper() {
     key(&mut workspace, KeyCode::Enter);
 
     let reader = wait_at(&mut workspace, "Page 1 /", 43, 13);
-    assert!(reader.contains("a  Actions"), "{reader}");
+    assert!(
+        reader
+            .lines()
+            .any(|row| row.contains("a  Actions") && row.contains("o  Open queue")),
+        "{reader}"
+    );
     assert!(!reader.contains("In reading queue"), "{reader}");
 
     key(&mut workspace, KeyCode::Char('a'));
@@ -244,6 +249,58 @@ fn assert_numbered_row(screen: &str, number: &str, title: &str) {
 }
 
 #[test]
+fn open_queue_follows_the_selected_edition_and_leaves_search_text_alone() {
+    let profile = Profile::new();
+    let paper = profile.save_and_queue("2611.34934", "Orion", 1, true);
+    let mut workspace = profile.workspace();
+    wait(&mut workspace, &paper.title);
+    prefix(&mut workspace, 'p');
+    wait(&mut workspace, "o  Open queue");
+
+    key(&mut workspace, KeyCode::Char('/'));
+    for ch in "orio".chars() {
+        key(&mut workspace, KeyCode::Char(ch));
+    }
+    let search = wait(&mut workspace, "orio");
+    assert!(!search.contains("Open queue"), "{search}");
+    key(&mut workspace, KeyCode::Esc);
+
+    key(&mut workspace, KeyCode::Enter);
+    wait(&mut workspace, "Page 1 /");
+    key(&mut workspace, KeyCode::Char('o'));
+    let queue = wait(&mut workspace, "Continue reading");
+    assert!(queue.contains(&paper.title), "{queue}");
+    assert!(!queue.contains("Open queue"), "{queue}");
+}
+
+#[test]
+fn concurrent_queue_add_shows_only_the_shortcut() {
+    let profile = Profile::new();
+    let paper = profile.save("2611.34934", "Concurrent addition", 1, false);
+    let mut workspace = profile.workspace();
+    wait(&mut workspace, &paper.title);
+    prefix(&mut workspace, 'p');
+    key(&mut workspace, KeyCode::Char('a'));
+    wait(&mut workspace, "Add to queue");
+
+    ResearchStore::new(profile.library())
+        .apply_queue(QueueCommand::Add {
+            id: paper.id,
+            queued_at: OffsetDateTime::UNIX_EPOCH,
+            opened_at: None,
+        })
+        .unwrap();
+    key(&mut workspace, KeyCode::Enter);
+
+    let saved = wait(&mut workspace, "o  Open queue");
+    assert!(!saved.contains("Added to reading queue"), "{saved}");
+    assert!(!saved.contains("In reading queue"), "{saved}");
+    assert_eq!(saved.matches("Open queue").count(), 1);
+    key(&mut workspace, KeyCode::Char('o'));
+    wait(&mut workspace, "Up next  1");
+}
+
+#[test]
 fn compact_saved_queue_result_preserves_actions_and_the_queue_link() {
     let profile = Profile::new();
     profile.save("2611.34934", "Compact reading", 9, true);
@@ -255,7 +312,7 @@ fn compact_saved_queue_result_preserves_actions_and_the_queue_link() {
     let menu = wait_at(&mut workspace, "Add to queue", 55, 13);
     click(&mut workspace, &menu, "Add to queue", 55, 13);
 
-    let saved = wait_at(&mut workspace, "Added to reading queue", 55, 13);
+    let saved = wait_at(&mut workspace, "o  Open queue", 55, 13);
     assert!(saved.contains("Enter  Resume p. 9"), "{saved}");
     assert!(saved.contains("Open queue"), "{saved}");
     let status = saved.lines().last().unwrap();
@@ -269,7 +326,7 @@ fn compact_saved_queue_result_preserves_actions_and_the_queue_link() {
     assert!(menu.contains("Open queue"), "{menu}");
     key(&mut workspace, KeyCode::Esc);
 
-    let tiny = wait_at(&mut workspace, "Added to reading queue", 36, 7);
+    let tiny = wait_at(&mut workspace, "o  Open queue", 36, 7);
     assert!(tiny.contains("▌   2611.34934v1"), "{tiny}");
     assert!(tiny.contains("Actions"), "{tiny}");
     assert!(tiny.contains("Ctrl-x s"), "{tiny}");
@@ -283,7 +340,7 @@ fn compact_saved_queue_result_preserves_actions_and_the_queue_link() {
     key(&mut workspace, KeyCode::Enter);
     let reader = wait_at(&mut workspace, "Page 9 /", 55, 13);
     assert!(reader.contains("a  Actions"), "{reader}");
-    assert!(!reader.contains("Added to reading queue"), "{reader}");
+    assert!(!reader.contains("o  Open queue"), "{reader}");
 }
 
 #[test]

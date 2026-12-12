@@ -13,10 +13,12 @@ use crate::{
     scrollbar::{ListPosition, ListScroll},
     theme,
     workspace::{
+        actions::Command,
         discovery::{
             preview::Preview,
             view::{draw_paper_details, draw_preview_thumbnail},
         },
+        keybindings::{OPEN_QUEUE_HINT, OPEN_QUEUE_KEY},
         pdf_loading::{PdfLoading, Surface},
     },
 };
@@ -103,6 +105,7 @@ pub(super) struct Dialog {
     paper: Paper,
     details: RefCell<Details>,
     close: Cell<Rect>,
+    queue: Cell<Rect>,
 }
 
 impl Dialog {
@@ -111,6 +114,7 @@ impl Dialog {
             paper,
             details: RefCell::default(),
             close: Cell::default(),
+            queue: Cell::default(),
         }
     }
 
@@ -118,7 +122,9 @@ impl Dialog {
         &self.paper.id
     }
 
-    pub fn draw(&self, frame: &mut Frame, panel: Panel<'_>) {
+    pub fn draw(&self, frame: &mut Frame, panel: Panel<'_>, queued: bool) {
+        self.close.set(Rect::default());
+        self.queue.set(Rect::default());
         let area = frame.area().centered(
             Constraint::Length(DIALOG_WIDTH),
             Constraint::Length(DIALOG_HEIGHT),
@@ -140,22 +146,62 @@ impl Dialog {
             return;
         }
 
-        self.close.set(Rect::default());
         if body.height > 3 {
             let [details, rule, footer] = shortcut_rows(body, 1, 1);
             body = details;
             draw_footer_rule(frame, rule);
 
-            let line = theme::shortcuts(&[("Esc", "Close preview")]);
+            let queue = theme::shortcuts(&[(OPEN_QUEUE_HINT, Command::OpenQueue.label())]);
+            let mut line = theme::shortcuts(&[("Esc", "Close preview")]);
+            let gap = 2;
+            if queued && line.width() + gap + queue.width() > usize::from(footer.width) {
+                line = theme::shortcuts(&[("Esc", "Close")]);
+            }
             let width = body.width.min(line.width() as u16);
             let close = Rect { width, ..footer };
             frame.render_widget(line, close);
             self.close.set(close);
+
+            if queued {
+                let x = close.right() + gap as u16;
+                let available = footer.right().saturating_sub(x);
+                let line = if queue.width() <= usize::from(available) {
+                    queue
+                } else {
+                    ratatui::text::Line::from(theme::keycap(OPEN_QUEUE_HINT))
+                };
+                if line.width() <= usize::from(available) {
+                    let bounds = Rect::new(x, footer.y, line.width() as u16, 1);
+                    frame.render_widget(line, bounds);
+                    self.queue.set(bounds);
+                }
+            }
         }
 
         self.details
             .borrow_mut()
             .draw(frame, body, &self.paper, panel, true);
+    }
+
+    pub fn hover_actions(&self, frame: &mut Frame, hover: &theme::Hover) {
+        hover.paint(frame, self.close.get());
+        hover.paint(frame, self.queue.get());
+    }
+
+    pub fn opens_queue(&self, event: &Event) -> bool {
+        match event {
+            Event::Key(key) => {
+                key.code == KeyCode::Char(OPEN_QUEUE_KEY) && key.modifiers == KeyModifiers::NONE
+            }
+            Event::Mouse(mouse) => {
+                mouse.kind == MouseEventKind::Down(MouseButton::Left)
+                    && self
+                        .queue
+                        .get()
+                        .contains(Position::new(mouse.column, mouse.row))
+            }
+            _ => false,
+        }
     }
 
     pub fn dismiss(&mut self, event: Event) -> bool {

@@ -474,11 +474,7 @@ impl Workspace {
             (Command::SaveAndQueue | Command::AddToQueue, _) => {
                 self.save_and_queue(target.paper, None);
             }
-            (Command::OpenQueue, _) => {
-                if self.show_reading_queue() {
-                    self.dashboard.queue.select(target.paper.id);
-                }
-            }
+            (Command::OpenQueue, _) => self.open_queue_entry(target.paper.id),
             (Command::RetryOpened, _) => {
                 if let Some(job) = self.dashboard.queue.retry_opened(&target.paper.id) {
                     self.dashboard.queue_job(job);
@@ -500,16 +496,6 @@ impl Workspace {
                 self.dashboard.queue_job(QueueJob::Remove(target.paper.id));
             }
             _ => {}
-        }
-    }
-
-    pub(super) fn execute_current_action(&mut self, command: Command) {
-        if let Some((paper, source)) = self.action_target() {
-            let target = Target {
-                paper: paper.clone(),
-                source,
-            };
-            self.execute_action(command, target);
         }
     }
 

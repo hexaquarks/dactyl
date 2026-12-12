@@ -23,6 +23,53 @@ const EXPANDED_TREE_AREA: Rect = Rect::new(0, 0, 120, 32);
 const NOTEBOOK_PROJECT: &str = "Agent audit";
 
 #[test]
+fn queue_shortcut_does_not_capture_text_in_chat_notes_or_notebook() {
+    use dactyl::workspace::research::QueueCommand;
+
+    let profile = Profile::new();
+    let project = profile.create_notebook_project();
+    let paper = profile.paper(1);
+    Library::new(profile.library_dir())
+        .save(paper.clone(), ReadingPosition::default())
+        .unwrap();
+    ResearchStore::new(profile.library_dir())
+        .apply_queue(QueueCommand::Add {
+            id: paper.id.clone(),
+            queued_at: OffsetDateTime::UNIX_EPOCH,
+            opened_at: None,
+        })
+        .unwrap();
+
+    let mut workspace = profile.workspace();
+    open(&mut workspace, paper);
+    wait_for(&mut workspace, |workspace| {
+        screen(workspace).contains("o  Open queue")
+    });
+    press(&mut workspace, KeyCode::Tab);
+    type_text(&mut workspace, "look");
+    assert!(screen(&workspace).contains("look"));
+
+    toggle_notes(&mut workspace);
+    type_text(&mut workspace, "notes");
+    assert!(screen(&workspace).contains("notes"));
+    assert!(!screen(&workspace).contains("o  Open queue"));
+
+    let mut notebook = profile.workspace();
+    open_notebook(&mut notebook);
+    wait_for(&mut notebook, |workspace| {
+        screen(workspace).contains("Write first note")
+    });
+    press(&mut notebook, KeyCode::Char('e'));
+    type_text(&mut notebook, "notebook");
+    press(&mut notebook, KeyCode::Esc);
+    wait_for(&mut notebook, |_| {
+        fs::read_to_string(profile.notebook_path(project))
+            .as_deref()
+            .is_ok_and(|text| text == "notebook")
+    });
+}
+
+#[test]
 fn project_notebook_reopens_saved_markdown_and_keeps_paper_notes_separate() {
     let profile = Profile::new();
     let project = profile.create_notebook_project();
@@ -600,7 +647,7 @@ fn saving_and_queueing_from_browse_resolves_failed_first_note_membership() {
         press(&mut workspace, KeyCode::Enter);
         wait_for(&mut workspace, |workspace| {
             let view = screen(workspace);
-            view.contains("Added to reading queue") && !view.contains("Note saved locally")
+            view.contains("o  Open queue") && !view.contains("Note saved locally")
         });
 
         let saved = library.load().unwrap();

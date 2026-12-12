@@ -161,11 +161,13 @@ fn project_papers_show_reading_status_and_resume_from_the_card_list() {
     let screen = app.screen();
     assert!(screen.contains("Agent evaluations | Papers"), "{screen}");
     assert!(screen.contains("▌"), "{screen}");
+    assert!(!screen.contains("In reading queue"), "{screen}");
     assert!(
-        screen.contains("In reading queue  |  Last read p. 9"),
+        screen
+            .lines()
+            .any(|row| row.contains("o  Open queue") && row.contains("Actions")),
         "{screen}"
     );
-    assert_eq!(screen.matches("In reading queue").count(), 1, "{screen}");
     assert!(
         screen.contains("+  Add papers") && screen.contains("Remove"),
         "{screen}"

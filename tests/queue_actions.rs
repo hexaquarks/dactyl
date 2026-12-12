@@ -32,7 +32,7 @@ fn saved_actions_add_the_exact_edition_and_offer_open_queue_without_resetting_pr
     wait(&mut workspace, "Add to queue");
     key(&mut workspace, KeyCode::Enter);
 
-    wait(&mut workspace, "Added to reading queue");
+    wait(&mut workspace, "o  Open queue");
     assert_eq!(library.load().unwrap().position(&paper.id), Some(position));
     key(&mut workspace, KeyCode::Char('a'));
     wait(&mut workspace, "Open queue");
@@ -71,7 +71,7 @@ fn queueing_an_unsaved_ready_reader_checkpoints_the_displayed_page_on_first_save
     key(&mut workspace, KeyCode::Char('a'));
     let menu = wait(&mut workspace, "Add to queue");
     click(&mut workspace, &menu, "Add to queue");
-    let reader = wait(&mut workspace, "Added to reading queue");
+    let reader = wait(&mut workspace, "o  Open queue");
     assert!(reader.contains("a  Actions"), "{reader}");
     drop(workspace);
 
@@ -124,14 +124,14 @@ fn save_and_queue_from_browse_starts_the_exact_live_reader_at_its_displayed_page
     key(&mut workspace, KeyCode::Char('a'));
     let menu = wait(&mut workspace, "Bookmark & queue");
     click(&mut workspace, &menu, "Bookmark & queue");
-    wait(&mut workspace, "Added to reading queue");
+    wait(&mut workspace, "o  Open queue");
 
     let results = wait(&mut workspace, &paper.title);
     click(&mut workspace, &results, &paper.title);
     key(&mut workspace, KeyCode::Char('a'));
     let menu = wait(&mut workspace, "Bookmark & queue");
     click(&mut workspace, &menu, "Bookmark & queue");
-    wait(&mut workspace, "Added to reading queue");
+    wait(&mut workspace, "o  Open queue");
     assert_eq!(workspace.selected_paper().unwrap().id, paper.id);
     key(&mut workspace, KeyCode::Esc);
     wait(&mut workspace, "Page 9 / 9");
@@ -206,7 +206,7 @@ fn retry_uses_a_reader_that_became_ready_after_the_add_failed() {
     key(&mut workspace, KeyCode::Char('a'));
     let menu = wait(&mut workspace, "Retry adding to queue");
     click(&mut workspace, &menu, "Retry adding to queue");
-    let result = wait(&mut workspace, "Added to reading queue");
+    let result = wait(&mut workspace, "o  Open queue");
     assert!(result.contains("a  Actions"), "{result}");
     assert!(!result.contains("Could not record successful open"));
 
@@ -366,7 +366,7 @@ fn save_and_queue_failure_keeps_the_metadata_and_offers_retry_from_browse() {
     key(&mut workspace, KeyCode::Char('a'));
     let menu = wait(&mut workspace, "Retry adding to queue");
     click(&mut workspace, &menu, "Retry adding to queue");
-    wait(&mut workspace, "Added to reading queue");
+    wait(&mut workspace, "o  Open queue");
     assert_eq!(
         ResearchStore::new(library_path)
             .load_queue()
@@ -416,7 +416,7 @@ fn adding_two_editions_while_the_worker_is_blocked_keeps_both() {
     key(&mut workspace, KeyCode::Enter);
     drop(lock);
 
-    wait(&mut workspace, "Added to reading queue");
+    wait(&mut workspace, "o  Open queue");
     let queue = ResearchStore::new(library_path).load_queue().unwrap();
     let ids: Vec<_> = queue.up_next().iter().map(|entry| &entry.id).collect();
     assert_eq!(ids, [&first.id, &second.id]);
