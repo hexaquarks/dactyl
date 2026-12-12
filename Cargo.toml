@@ -47,3 +47,11 @@ signal-hook = { version = "0.3", default-features = false }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 security-framework = "3.7"
+
+[lints.rust]
+# Platform operations go through the safe APIs provided by the dependencies.
+unsafe_code = "forbid"
+
+[lints.clippy]
+# Debug prints can corrupt the terminal display while the app is running.
+dbg_macro = "deny"

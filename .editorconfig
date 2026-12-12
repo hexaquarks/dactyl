@@ -1,0 +1,9 @@
+root = true
+
+[*.rs]
+indent_style = space
+indent_size = 4
+
+[tests/fixtures/**]
+trim_trailing_whitespace = false
+insert_final_newline = false

@@ -1,0 +1,2 @@
+# Match Cargo's Rust 2024 style when an editor formats a file directly.
+style_edition = "2024"
