@@ -279,6 +279,154 @@ fn preview_shortcut_tracks_the_layout_and_leaves_the_paper_unread() {
 }
 
 #[test]
+fn inbox_opens_both_recent_days_and_previews_the_first_paper() {
+    let profile = tempfile::tempdir().unwrap();
+    let library = profile.path().join("library");
+    let pdf = profile.path().join("pdf");
+    let now = OffsetDateTime::now_utc();
+    write_followed_subjects(&library);
+    save_inbox_batch(&library, now - Span::days(2), "Older", 3, 1);
+    save_inbox_batch(&library, now - Span::days(1), "Yesterday", 2, 6);
+    save_inbox_batch(&library, now, "Today", 1, 6);
+
+    fs::create_dir(&pdf).unwrap();
+    fs::write(
+        pdf.join("2501.00011v1.pdf"),
+        include_bytes!("fixtures/graphics-pages.pdf"),
+    )
+    .unwrap();
+
+    let mut workspace = Workspace::with_profile(library.clone(), pdf).unwrap();
+    open_inbox(&mut workspace);
+    let (width, height) = (150, 45);
+    wait(&mut workspace, |workspace| {
+        render(workspace, width, height).contains(['▀', '▄'])
+    });
+
+    let initial = render(&workspace, width, height);
+    assert!(initial.contains("▌ • Today paper 1"), "{initial}");
+    for day in ["Today", "Yesterday"] {
+        for index in 1..=5 {
+            assert!(
+                initial.contains(&format!("{day} paper {index}")),
+                "{initial}"
+            );
+        }
+        assert!(!initial.contains(&format!("{day} paper 6")), "{initial}");
+    }
+    assert_eq!(initial.matches("Show 1 more").count(), 2, "{initial}");
+    assert!(!initial.contains("Older paper"), "{initial}");
+    assert!(!initial.contains("PDF page"), "{initial}");
+    assert!(
+        InboxStore::new(&library)
+            .load()
+            .unwrap()
+            .events()
+            .values()
+            .all(|event| !event.is_read())
+    );
+
+    // Scroll with the keyboard through the first day's action to the next paper.
+    let (width, height) = (46, 19);
+    render(&workspace, width, height);
+    for _ in 0..7 {
+        press(&mut workspace, KeyCode::Down, KeyModifiers::NONE);
+        render(&workspace, width, height);
+    }
+    let compact = render(&workspace, width, height);
+    assert!(compact.contains("▌ • Yesterday paper 1"), "{compact}");
+    assert!(!compact.contains("Today paper 1"), "{compact}");
+}
+
+#[test]
+fn empty_inbox_selects_first_arrival_when_background_results_land() {
+    let profile = tempfile::tempdir().unwrap();
+    let library = profile.path().join("library");
+    let pdf = profile.path().join("pdf");
+    write_followed_subjects(&library);
+    let now = OffsetDateTime::now_utc();
+    save_inbox_batch(&library, now - Span::days(1), "Yesterday", 2, 0);
+
+    let paper = sample_paper();
+    let mut workspace = Workspace::with_profile(library, pdf.clone()).unwrap();
+    open_inbox(&mut workspace);
+    let (width, height) = (150, 40);
+    wait(&mut workspace, |workspace| {
+        render(workspace, width, height).contains("No papers yet")
+    });
+    let empty = render(&workspace, width, height);
+    assert!(empty.contains("No paper selected"), "{empty}");
+
+    fs::create_dir(&pdf).unwrap();
+    fs::write(
+        pdf.join("2501.01234v3.pdf"),
+        include_bytes!("fixtures/graphics-pages.pdf"),
+    )
+    .unwrap();
+    let request = next_request(&mut workspace);
+    assert!(workspace.finish_inbox_coverage(CoverageCompletion {
+        request,
+        result: CoverageResult::Complete(vec![paper]),
+    }));
+    wait(&mut workspace, |workspace| {
+        let screen = render(workspace, width, height);
+        screen.contains("▌ • Galaxies") && screen.contains(['▀', '▄'])
+    });
+}
+
+#[test]
+fn yesterday_selection_and_collapse_survive_a_later_today_arrival() {
+    let profile = tempfile::tempdir().unwrap();
+    let library = profile.path().join("library");
+    let now = OffsetDateTime::now_utc();
+    write_followed_subjects(&library);
+    save_inbox_batch(&library, now - Span::days(1), "Yesterday", 2, 2);
+
+    let store = InboxStore::new(&library);
+    let mut workspace = Workspace::with_profile(library, profile.path().join("pdf")).unwrap();
+    open_inbox(&mut workspace);
+    let (width, height) = (150, 40);
+    wait(&mut workspace, |workspace| {
+        render(workspace, width, height).contains("▌ • Yesterday paper 1")
+    });
+    let initial = render(&workspace, width, height);
+    assert!(initial.contains("Yesterday paper 2"), "{initial}");
+    assert!(!initial.contains("Show 1 more"), "{initial}");
+
+    press(&mut workspace, KeyCode::Down, KeyModifiers::NONE);
+    let selected = render(&workspace, width, height);
+    assert!(selected.contains("▌ • Yesterday paper 2"), "{selected}");
+
+    let request = next_request(&mut workspace);
+    assert!(workspace.finish_inbox_coverage(CoverageCompletion {
+        request,
+        result: CoverageResult::Complete(vec![sample_paper()]),
+    }));
+    wait(&mut workspace, |workspace| {
+        render(workspace, width, height).contains("Galaxies")
+    });
+    let refreshed = render(&workspace, width, height);
+    assert!(refreshed.contains("▌ • Yesterday paper 2"), "{refreshed}");
+
+    let earlier_checkpoint = store.load().unwrap().checkpoint("astro-ph.GA");
+    press(&mut workspace, KeyCode::Left, KeyModifiers::NONE);
+    press(&mut workspace, KeyCode::Char('r'), KeyModifiers::NONE);
+    let request = next_request(&mut workspace);
+    assert!(workspace.finish_inbox_coverage(CoverageCompletion {
+        request,
+        result: CoverageResult::Complete(Vec::new()),
+    }));
+    wait(&mut workspace, |workspace| {
+        store.load().unwrap().checkpoint("astro-ph.GA") > earlier_checkpoint
+            && !render(workspace, width, height).contains("Checking")
+    });
+    let collapsed = render(&workspace, width, height);
+    assert!(collapsed.contains("▌▶"), "{collapsed}");
+    assert!(!collapsed.contains("Yesterday paper"), "{collapsed}");
+    assert!(collapsed.contains("Galaxies"), "{collapsed}");
+}
+
+#[test]
 fn inbox_reveals_five_papers_then_loads_the_next_ten_in_place() {
     let profile = tempfile::tempdir().unwrap();
     let library = profile.path().join("library");
@@ -1663,6 +1811,39 @@ fn seed_long_inbox(library: &Path) -> OffsetDateTime {
         .unwrap();
 
     publication_day
+}
+
+fn save_inbox_batch(
+    library: &Path,
+    observed_at: OffsetDateTime,
+    label: &str,
+    batch: usize,
+    count: usize,
+) {
+    let subject = "astro-ph.GA";
+    let papers = (1..=count)
+        .map(|index| {
+            let mut paper = sample_paper();
+            paper.id = PaperId::new(format!("2501.{batch:04}{index}"), 1.try_into().unwrap());
+            paper.title = format!("{label} paper {index}");
+            paper.published_at = Some(observed_at - Span::minutes(index as i64));
+            paper
+        })
+        .collect();
+
+    InboxStore::new(library)
+        .update(|state| {
+            state.follow(subject, observed_at - Span::days(1));
+            let request = state.refresh_request(subject, observed_at).unwrap();
+            state.apply(
+                CoverageCompletion {
+                    request,
+                    result: CoverageResult::Complete(papers),
+                },
+                observed_at,
+            )
+        })
+        .unwrap();
 }
 
 fn seed(library: &Path) {
