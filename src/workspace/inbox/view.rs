@@ -28,6 +28,7 @@ use super::{EventId, InboxState, feed, picker::Picker, preview};
 
 pub(in crate::workspace) const TITLE: &str = "What's new";
 pub(super) const BROWSE_CURRENT: &str = "Browse current papers";
+const DEFAULT_EXPANDED_DAYS: usize = 2;
 const MIN_ROWS_FOR_FILTERS: u16 = 5;
 const MIN_ROWS_FOR_TITLE_GAP: u16 = 14;
 const MIN_ROWS_FOR_HEADER_RULE: u16 = 16;
@@ -128,6 +129,7 @@ pub(in crate::workspace) struct InboxView {
     expanded: BTreeMap<Date, usize>,
     collapsed: BTreeMap<Date, usize>,
     remembered: BTreeMap<Date, EventId>,
+    has_opened: bool,
     select_first_paper: bool,
     selected: usize,
     unread_only: bool,
@@ -157,6 +159,7 @@ impl Default for InboxView {
             expanded: BTreeMap::new(),
             collapsed: BTreeMap::new(),
             remembered: BTreeMap::new(),
+            has_opened: false,
             select_first_paper: true,
             selected: 0,
             unread_only: false,
@@ -197,7 +200,17 @@ impl InboxView {
         self.subject.as_deref()
     }
 
+    pub(super) fn open(&mut self, state: &InboxState) {
+        self.has_opened = true;
+        self.update(state);
+    }
+
     pub(in crate::workspace) fn update(&mut self, state: &InboxState) {
+        // Background checks can populate the store before the user opens the feed.
+        if !self.has_opened {
+            return;
+        }
+
         let days = feed::days(state, self.unread_only, self.subject());
         self.expand_default_days(&days);
 
@@ -287,30 +300,15 @@ impl InboxView {
     }
 
     fn expand_default_days(&mut self, days: &[feed::Day]) {
-        let today = OffsetDateTime::now_utc().date();
-        let yesterday = today.previous_day();
-        let mut has_recent_arrivals = false;
-
-        for day in days {
-            if day.date == today || Some(day.date) == yesterday {
-                self.expand_by_default(day.date);
-                has_recent_arrivals = true;
+        // Take the newest groups before checking manual collapses so a collapse
+        // doesn't automatically open an older group in its place.
+        for day in days.iter().take(DEFAULT_EXPANDED_DAYS) {
+            if self.collapsed.contains_key(&day.date) {
+                continue;
             }
-        }
 
-        // A feed with no recent arrivals still starts with its newest available day.
-        if !has_recent_arrivals
-            && self.select_first_paper
-            && let Some(day) = days.first()
-        {
-            self.expand_by_default(day.date);
-        }
-    }
-
-    fn expand_by_default(&mut self, date: Date) {
-        if !self.collapsed.contains_key(&date) {
             self.expanded
-                .entry(date)
+                .entry(day.date)
                 .or_insert(feed::INITIAL_PAPERS_PER_DAY);
         }
     }

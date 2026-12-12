@@ -144,13 +144,16 @@ fn arrival_days_are_collapsible_and_publication_stays_on_the_paper_row() {
     assert!(initial.contains("2025-01-10"), "{initial}");
     assert!(initial.contains("Fixture Author"), "{initial}");
     assert!(initial.contains("cs.AI"), "{initial}");
-    assert!(!initial.contains("Cross-listed arrival"), "{initial}");
+    assert!(initial.contains("Cross-listed arrival"), "{initial}");
 
     press(&mut workspace, KeyCode::Home, KeyModifiers::NONE);
     press(&mut workspace, KeyCode::Enter, KeyModifiers::NONE);
     assert!(!render(&workspace, width, height).contains("Recent arrival"));
 
     press(&mut workspace, KeyCode::Down, KeyModifiers::NONE);
+    press(&mut workspace, KeyCode::Enter, KeyModifiers::NONE);
+    assert!(!render(&workspace, width, height).contains("Cross-listed arrival"));
+
     press(&mut workspace, KeyCode::Enter, KeyModifiers::NONE);
     let opened = render(&workspace, width, height);
     assert_eq!(
@@ -279,15 +282,15 @@ fn preview_shortcut_tracks_the_layout_and_leaves_the_paper_unread() {
 }
 
 #[test]
-fn inbox_opens_both_recent_days_and_previews_the_first_paper() {
+fn inbox_opens_the_two_newest_populated_days_and_previews_the_first_paper() {
     let profile = tempfile::tempdir().unwrap();
     let library = profile.path().join("library");
     let pdf = profile.path().join("pdf");
-    let now = OffsetDateTime::now_utc();
+    let newest = edition_fixture_date();
     write_followed_subjects(&library);
-    save_inbox_batch(&library, now - Span::days(2), "Older", 3, 1);
-    save_inbox_batch(&library, now - Span::days(1), "Yesterday", 2, 6);
-    save_inbox_batch(&library, now, "Today", 1, 6);
+    save_inbox_batch(&library, newest - Span::days(4), "Older", 3, 1);
+    save_inbox_batch(&library, newest - Span::days(2), "Previous", 2, 6);
+    save_inbox_batch(&library, newest, "Newest", 1, 6);
 
     fs::create_dir(&pdf).unwrap();
     fs::write(
@@ -304,8 +307,8 @@ fn inbox_opens_both_recent_days_and_previews_the_first_paper() {
     });
 
     let initial = render(&workspace, width, height);
-    assert!(initial.contains("▌ • Today paper 1"), "{initial}");
-    for day in ["Today", "Yesterday"] {
+    assert!(initial.contains("▌ • Newest paper 1"), "{initial}");
+    for day in ["Newest", "Previous"] {
         for index in 1..=5 {
             assert!(
                 initial.contains(&format!("{day} paper {index}")),
@@ -334,8 +337,52 @@ fn inbox_opens_both_recent_days_and_previews_the_first_paper() {
         render(&workspace, width, height);
     }
     let compact = render(&workspace, width, height);
-    assert!(compact.contains("▌ • Yesterday paper 1"), "{compact}");
-    assert!(!compact.contains("Today paper 1"), "{compact}");
+    assert!(compact.contains("▌ • Previous paper 1"), "{compact}");
+    assert!(!compact.contains("Newest paper 1"), "{compact}");
+
+    press(&mut workspace, KeyCode::Left, KeyModifiers::NONE);
+    let collapsed = render(&workspace, 150, 45);
+    assert!(collapsed.contains("Newest paper 1"), "{collapsed}");
+    assert!(!collapsed.contains("Previous paper"), "{collapsed}");
+    assert!(!collapsed.contains("Older paper"), "{collapsed}");
+}
+
+#[test]
+fn first_visit_uses_papers_that_arrived_while_the_inbox_was_closed() {
+    let profile = tempfile::tempdir().unwrap();
+    let library = profile.path().join("library");
+    let newest = edition_fixture_date();
+    save_inbox_batch(&library, newest - Span::days(2), "Oldest", 3, 1);
+    save_inbox_batch(&library, newest, "Previous", 2, 1);
+    fs::write(
+        library.join("workspace/discover-favorites.json"),
+        r#"["astro-ph.GA","cs.AI"]"#,
+    )
+    .unwrap();
+    InboxStore::new(&library)
+        .update(|state| state.follow("cs.AI", newest))
+        .unwrap();
+
+    let mut workspace = Workspace::with_profile(library, profile.path().join("pdf")).unwrap();
+    let request = next_request(&mut workspace);
+    assert_eq!(request.subject(), "cs.AI");
+    let mut paper = sample_paper();
+    paper.title = "Latest background arrival".into();
+    paper.categories = vec!["cs.AI".into()];
+    paper.published_at = Some(OffsetDateTime::now_utc() - Span::hours(1));
+    assert!(workspace.finish_inbox_coverage(CoverageCompletion {
+        request,
+        result: CoverageResult::Complete(vec![paper]),
+    }));
+    wait(&mut workspace, |workspace| {
+        render(workspace, 125, 32).contains("3 new editions")
+    });
+
+    open_inbox(&mut workspace);
+    let opened = render(&workspace, 125, 32);
+    assert!(opened.contains("▌ • Latest background arrival"), "{opened}");
+    assert!(opened.contains("Previous paper 1"), "{opened}");
+    assert!(!opened.contains("Oldest paper 1"), "{opened}");
 }
 
 #[test]
