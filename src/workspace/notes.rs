@@ -16,7 +16,7 @@ use ratatui::{
     text::{Line, Span},
     widgets::{Paragraph, Wrap},
 };
-use ratatui_textarea::{CursorMove, TextArea, WrapMode};
+use ratatui_textarea::{CursorMove, DataCursor, TextArea, WrapMode};
 use tempfile::{Builder, NamedTempFile};
 
 use crate::markdown::{Markdown, RowLink};
@@ -246,8 +246,18 @@ impl Notes {
 
     pub(super) fn handle_key(&mut self, key: KeyEvent, mode: EditorInputMode) -> bool {
         if matches!(key.code, KeyCode::Tab | KeyCode::BackTab) {
-            return false;
+            let indentation_key = Indentation::for_key(key).is_some();
+            let editor_loaded = self
+                .draft
+                .as_ref()
+                .is_some_and(|draft| draft.editor.is_ok());
+            let writing = mode == EditorInputMode::Standard || self.vim_inserting();
+
+            if !(indentation_key && editor_loaded && writing) {
+                return false;
+            }
         }
+
         if (key.code, key.modifiers) == (KeyCode::Esc, KeyModifiers::NONE) {
             return mode == EditorInputMode::Vim && self.escape_vim();
         }
@@ -624,7 +634,7 @@ impl Editor {
             return false;
         }
 
-        widget.input(key)
+        markdown_editor_key(widget, key)
     }
 
     fn source(&self) -> String {
@@ -757,6 +767,77 @@ pub(super) fn editor_widget(text: &str) -> TextArea<'static> {
     widget.set_wrap_mode(WrapMode::WordOrGlyph);
 
     widget
+}
+
+enum Indentation {
+    Increase,
+    Decrease,
+}
+
+impl Indentation {
+    fn for_key(key: KeyEvent) -> Option<Self> {
+        match (key.code, key.modifiers) {
+            (KeyCode::Tab, KeyModifiers::NONE) => Some(Self::Increase),
+            (KeyCode::Tab, KeyModifiers::SHIFT)
+            | (KeyCode::BackTab, KeyModifiers::NONE | KeyModifiers::SHIFT) => Some(Self::Decrease),
+            _ => None,
+        }
+    }
+}
+
+pub(super) fn markdown_editor_key(widget: &mut TextArea<'_>, key: KeyEvent) -> bool {
+    let Some(indentation) = Indentation::for_key(key) else {
+        return widget.input(key);
+    };
+    let DataCursor(row, column) = widget.cursor();
+    let width = match indentation {
+        Indentation::Increase => widget.indent().len(),
+        Indentation::Decrease => outdent_width(&widget.lines()[row], widget.indent().len()),
+    };
+    if width == 0 {
+        return false;
+    }
+
+    let adjusted_column = match indentation {
+        Indentation::Increase => column + width,
+        Indentation::Decrease => column.saturating_sub(width),
+    };
+
+    // TextArea uses u16 coordinates for jumps. Check before modifying the line.
+    let (Ok(row), Ok(adjusted_column)) = (u16::try_from(row), u16::try_from(adjusted_column))
+    else {
+        return false;
+    };
+
+    widget.cancel_selection();
+    widget.move_cursor(CursorMove::Head);
+    let changed = match indentation {
+        Indentation::Increase => widget.insert_str(widget.indent()),
+        Indentation::Decrease => {
+            // Deleting text through TextArea also changes its clipboard.
+            let clipboard = widget.yank_text();
+            let changed = widget.delete_str(width);
+            widget.set_yank_text(clipboard);
+            changed
+        }
+    };
+    widget.move_cursor(CursorMove::Jump(row, adjusted_column));
+
+    changed
+}
+
+fn outdent_width(line: &str, indent_width: usize) -> usize {
+    let mut width = 0;
+    for byte in line.bytes().take(indent_width) {
+        match byte {
+            b' ' => width += 1,
+            // A leading tab advances to the end of this indentation level.
+            b'\t' => return width + 1,
+            _ => break,
+        }
+    }
+
+    width
 }
 
 pub(super) fn draw_editor(frame: &mut Frame, area: Rect, widget: &mut TextArea<'_>, focused: bool) {

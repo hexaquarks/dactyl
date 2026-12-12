@@ -25,13 +25,15 @@ use crate::workspace::view::{draw_footer_rule, shortcut_rows};
 use super::{
     input::{is_list_navigation, move_list_selection},
     keybindings::{
-        EDITOR_PREVIEW_HINT, EDITOR_PREVIEW_KEY, EDITOR_RECOVERY_HINT, EDITOR_RECOVERY_KEY,
+        EDITOR_ACTIONS_KEY, EDITOR_PREVIEW_HINT, EDITOR_PREVIEW_KEY, EDITOR_RECOVERY_HINT,
+        EDITOR_RECOVERY_KEY,
     },
     notebook_capture::{Capture, Target},
     notebook_sources::{self, SourceLink},
     notebook_store as store,
     notes::{
         AUTOSAVE_DELAY, Preview, clipboard_markdown, draw_editor, editor_widget, feedback_rows,
+        markdown_editor_key,
     },
     research::ResearchStore,
     sidebar::project_heading,
@@ -318,7 +320,12 @@ impl Notebook {
         }
 
         if let Some(editor) = &mut doc.edit {
-            if matches!(key.code, KeyCode::Tab | KeyCode::BackTab) {
+            let focus_controls = (key.code, key.modifiers)
+                == (KeyCode::Char(EDITOR_ACTIONS_KEY), KeyModifiers::CONTROL);
+            let navigate_with_tab = (!doc.typing || doc.edit_preview)
+                && matches!(key.code, KeyCode::Tab | KeyCode::BackTab);
+
+            if focus_controls || navigate_with_tab {
                 doc.typing = !doc.typing;
                 doc.selected_control = 0;
             } else if !doc.typing && key.modifiers == KeyModifiers::NONE {
@@ -340,7 +347,7 @@ impl Notebook {
                 }
             } else if doc.edit_preview {
                 doc.preview.get_mut().handle_key(key);
-            } else if doc.typing && editor.get_mut().input(key) {
+            } else if doc.typing && markdown_editor_key(editor.get_mut(), key) {
                 doc.record_edit();
             }
 

@@ -209,7 +209,17 @@ const BINDINGS: &[(&str, &str, &str)] = &[
     ),
     ("Notebook", "Ctrl+s", "Save now or retry"),
     ("Notebook", EDITOR_RECOVERY_HINT, "Keep a recovery copy"),
+    (
+        "Notebook (editing)",
+        EDITOR_ACTIONS_HINT,
+        "Focus the editor or its footer",
+    ),
     ("Notebook", "Esc", "Save edits and return to the notebook"),
+    (
+        "Markdown editor",
+        "Tab / Shift+Tab",
+        "Indent / outdent the current line",
+    ),
 ];
 
 #[derive(Default)]

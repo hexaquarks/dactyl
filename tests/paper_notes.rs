@@ -1174,6 +1174,31 @@ fn standard_notes_type_directly_and_preserve_source_bytes_through_undo() {
 }
 
 #[test]
+fn notes_tab_preserves_selected_text_and_accepts_shift_tab_as_a_modifier() {
+    let profile = Profile::new();
+    let path = profile.notes_path(1);
+    let markdown = "- Parent\n- 子λ";
+    fs::write(&path, markdown).unwrap();
+
+    let mut workspace = profile.workspace();
+    open(&mut workspace, profile.paper(1));
+    toggle_notes(&mut workspace);
+    press(&mut workspace, KeyCode::Down);
+    press(&mut workspace, KeyCode::End);
+
+    let select_left = KeyEvent::new(KeyCode::Left, KeyModifiers::SHIFT);
+    assert_eq!(workspace.handle_key(select_left), ControlFlow::Continue(()));
+    press(&mut workspace, KeyCode::Tab);
+    press_control(&mut workspace, 's');
+    assert_eq!(fs::read_to_string(&path).unwrap(), "- Parent\n    - 子λ");
+
+    let shift_tab = KeyEvent::new(KeyCode::Tab, KeyModifiers::SHIFT);
+    assert_eq!(workspace.handle_key(shift_tab), ControlFlow::Continue(()));
+    press_control(&mut workspace, 's');
+    assert_eq!(fs::read_to_string(&path).unwrap(), markdown);
+}
+
+#[test]
 fn conflict_keeps_the_draft_and_prevents_switching_papers() {
     let profile = Profile::new();
     let path = profile.notes_path(1);
