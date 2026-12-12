@@ -236,10 +236,13 @@ fn create_add_unlink_archive_and_restore_keep_saved_paper_and_other_project() {
     app.wait("Agent evaluations | Papers");
 
     app.press(KeyCode::Delete);
+    assert!(!app.screen().contains("Remove from project?"));
+
+    app.click("x  Remove", 25);
     app.wait("Remove from project?");
     app.press(KeyCode::Enter);
     assert!(app.screen().contains("2611.34934v1"));
-    app.press(KeyCode::Delete);
+    app.press(KeyCode::Char('x'));
     app.press(KeyCode::Tab);
     app.press(KeyCode::Enter);
     app.wait("No papers in this project");
@@ -588,7 +591,7 @@ fn saved_confirmation_counts_active_archived_and_queue_refs_and_clears_them_toge
 
     app.wait("Agent evaluations");
     app.click("Budget Study", 25);
-    app.press(KeyCode::Delete);
+    app.press(KeyCode::Char('x'));
     app.wait("1 active, 1 archived, 1 queue");
     app.press(KeyCode::Tab);
     app.press(KeyCode::Enter);
@@ -614,7 +617,7 @@ fn saved_removal_rechecks_membership_counts_before_deleting() {
     let mut app = Fixture::new();
     app.wait("Budget Study");
     app.click("Budget Study", 25);
-    app.press(KeyCode::Delete);
+    app.press(KeyCode::Char('x'));
     app.wait("0 active, 0 archived, 0 queue");
 
     app.store
@@ -629,7 +632,7 @@ fn saved_removal_rechecks_membership_counts_before_deleting() {
     assert!(app.library.load().unwrap().position(&app.paper).is_some());
 
     app.wait("Agent evaluations");
-    app.press(KeyCode::Delete);
+    app.press(KeyCode::Char('x'));
     app.wait("1 active, 0 archived, 0 queue");
 }
 
@@ -663,7 +666,7 @@ fn tiny_saved_removal_shows_edition_and_all_counts_before_confirmation() {
     app.terminal.backend_mut().resize(area.width, area.height);
     app.terminal.resize(area).unwrap();
     app.screen();
-    app.press(KeyCode::Delete);
+    app.press(KeyCode::Char('x'));
 
     let screen = app.screen();
     for visible in ["2611.34934v1", "1 active, 0 archived, 0 queue", "Cancel"] {

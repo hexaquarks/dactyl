@@ -13,6 +13,7 @@ use crate::{library::UNCATEGORIZED, taxonomy::Taxonomy, theme};
 
 use super::{Dashboard, Field, Filters, TITLE, browser::CardPresentation, filter::ALL};
 use crate::workspace::{
+    keybindings::{CLEAR_SAVED_FILTERS_HINT, CLEAR_SAVED_FILTERS_KEY},
     sidebar::Destination,
     text::{truncate, wrapped_excerpt},
     view::{below_header, draw_empty_state},
@@ -184,13 +185,17 @@ impl Dashboard {
             None if self.can_filter() => {
                 let search = (KeyCode::Char('/'), "/", "Search");
                 let subject = (KeyCode::Char('f'), "f", "");
-                let clear = (KeyCode::Char('x'), "x", "Clear");
+                let clear = (
+                    KeyCode::Char(CLEAR_SAVED_FILTERS_KEY),
+                    CLEAR_SAVED_FILTERS_HINT,
+                    "Clear",
+                );
                 let clear_in_heading = self.browser.counts().0 > 0 || self.load_warning().is_some();
 
                 // Leave at least one column for the subject label before adding other controls.
                 let search_width = theme::shortcuts(&[("/", "Search"), ("f", "…")]).width();
                 let clear_width =
-                    search_width + CONTROL_GAP + theme::shortcuts(&[("x", "Clear")]).width();
+                    search_width + CONTROL_GAP + theme::shortcuts(&[(clear.1, clear.2)]).width();
                 let width = usize::from(width);
 
                 let mut keys = if width >= search_width {
@@ -305,10 +310,11 @@ impl Dashboard {
                 Some((KeyCode::Enter, "Enter", "Browse arXiv")),
             )
         } else {
-            let clear = self
-                .field
-                .is_none()
-                .then_some((KeyCode::Char('x'), "x", "Clear filters"));
+            let clear = self.field.is_none().then_some((
+                KeyCode::Char(CLEAR_SAVED_FILTERS_KEY),
+                CLEAR_SAVED_FILTERS_HINT,
+                "Clear filters",
+            ));
             (NO_MATCHING_PAPERS, clear)
         };
 

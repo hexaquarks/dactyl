@@ -12,7 +12,8 @@ use super::{
     Destination, Focus, Workspace,
     confirmation::{Confirmation, ConfirmedAction, DialogAction},
     keybindings::{
-        ACTIONS_KEY, ATTACH_EVIDENCE_KEY, EDITOR_ACTIONS_KEY, OPEN_NOTEBOOK_KEY, PrefixInput,
+        ACTIONS_KEY, ATTACH_EVIDENCE_KEY, CLEAR_SAVED_FILTERS_KEY, EDITOR_ACTIONS_KEY,
+        OPEN_NOTEBOOK_KEY, PrefixInput, REMOVE_PAPER_KEY,
     },
     paper_side,
     research::SavedMemberships,
@@ -36,11 +37,17 @@ impl Workspace {
             return true;
         }
 
-        // Bracket pastes on Discover lists too, so clipboard text cannot trigger picker shortcuts.
+        // Bracket pastes on lists too, so clipboard text cannot trigger local shortcuts.
         self.actions.is_some()
             || self.inbox_overlay_open()
             || self.accepts_provider_paste()
             || self.discovery_has_focus()
+            || self.confirmation.is_some()
+            || self.selected_library_paper().is_some()
+            || self.queue_has_focus()
+            || (self.focus.get() == Focus::Content
+                && self.project_screen()
+                && matches!(self.destination, Destination::ProjectPapers(_)))
             || self.library_field_has_focus()
             || self.paper_side_has_focus()
     }
@@ -249,13 +256,10 @@ impl Workspace {
                 self.dashboard.retry_load();
             }
             _ if self.focus.get() == Focus::Assistant && self.handle_right_pane_key(key) => {}
-            (KeyCode::Delete, KeyModifiers::NONE)
-                if self.focus.get() == Focus::Content && self.project_screen() =>
+            (KeyCode::Char(REMOVE_PAPER_KEY), KeyModifiers::NONE)
+                if self.selected_library_paper().is_some() =>
             {
-                self.handle_project_key(key);
-            }
-            (KeyCode::Delete, KeyModifiers::NONE) if !self.queue_has_focus() => {
-                self.confirm_library_removal()
+                self.confirm_library_removal();
             }
             (KeyCode::Char('F'), KeyModifiers::NONE | KeyModifiers::SHIFT)
                 if self.queue_has_focus() =>
@@ -385,7 +389,7 @@ impl Workspace {
                     self.dashboard.handle_key(KeyEvent::from(code));
                 }
             }
-            KeyCode::Char('x')
+            KeyCode::Char(CLEAR_SAVED_FILTERS_KEY)
                 if self.sidebar.saved_selected()
                     && self.reader.is_none()
                     && !self.dashboard.editing_filter() =>

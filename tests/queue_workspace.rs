@@ -130,7 +130,8 @@ fn queue_highlights_the_current_paper_and_keeps_actions_in_one_footer() {
     assert!(short.contains("Page 9"), "{short}");
 
     key(&mut workspace, KeyCode::Down);
-    key(&mut workspace, KeyCode::Delete);
+    let queue = wait(&mut workspace, "x  Remove");
+    click(&mut workspace, &queue, "x  Remove", WIDTH, HEIGHT);
     wait(&mut workspace, "Undo");
     key(&mut workspace, KeyCode::Up);
     let recovering = wait_at(&mut workspace, "Enter  Resume p. 9", 36, 7);
@@ -419,6 +420,12 @@ fn moving_up_next_keeps_the_selected_edition_and_undo_is_clickable_after_resize(
     wait_for_order(&mut workspace, "Second reading", "First reading");
 
     key(&mut workspace, KeyCode::Delete);
+    assert!(workspace.accepts_paste());
+    assert!(!workspace.handle_paste("x".into()));
+    let queue = wait(&mut workspace, "First reading");
+    assert!(!queue.contains("Undo"), "{queue}");
+
+    key(&mut workspace, KeyCode::Char('x'));
     let queue = wait_at(&mut workspace, "Undo", 55, 13);
     assert!(queue.contains("Second reading"));
     assert!(!queue.contains("First reading"));

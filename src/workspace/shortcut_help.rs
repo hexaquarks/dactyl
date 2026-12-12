@@ -14,8 +14,9 @@ use crate::{
 };
 
 use super::keybindings::{
-    ABSTRACT_HINT, ACTIONS_HINT, ADD_PAPERS_HINT, ATTACH_EVIDENCE_HINT, EDITOR_ACTIONS_HINT,
-    EDITOR_PREVIEW_HINT, EDITOR_RECOVERY_HINT, OPEN_NOTEBOOK_HINT, Prefix,
+    ABSTRACT_HINT, ACTIONS_HINT, ADD_PAPERS_HINT, ATTACH_EVIDENCE_HINT, CLEAR_SAVED_FILTERS_HINT,
+    EDITOR_ACTIONS_HINT, EDITOR_PREVIEW_HINT, EDITOR_RECOVERY_HINT, OPEN_NOTEBOOK_HINT, Prefix,
+    REMOVE_PAPER_HINT,
 };
 
 const HELP_WIDTH: u16 = 90;
@@ -49,7 +50,11 @@ const BINDINGS: &[(&str, &str, &str)] = &[
     ("Library", "Enter", "Open selection or toggle Following"),
     ("Saved papers", "/", "Search title, authors or paper ID"),
     ("Saved papers", "f", "Choose saved subjects"),
-    ("Saved papers", "x", "Clear search and subjects"),
+    (
+        "Saved papers",
+        CLEAR_SAVED_FILTERS_HINT,
+        "Clear search and subjects",
+    ),
     ("Filter saved papers", "Space", "Toggle the focused subject"),
     (
         "Saved papers",
@@ -76,13 +81,17 @@ const BINDINGS: &[(&str, &str, &str)] = &[
     ),
     (
         "Project papers",
-        "Delete",
+        REMOVE_PAPER_HINT,
         "Remove the selected edition from this project",
     ),
     ("Add papers", "Tab", "Focus search or paper rows"),
     ("Add papers", "Space", "Toggle the selected edition"),
     ("Add papers", "Enter", "Add selected papers"),
-    ("Library", "Delete", "Remove selected saved paper"),
+    (
+        "Saved papers",
+        REMOVE_PAPER_HINT,
+        "Remove selected saved paper",
+    ),
     ("Browse arXiv", "Tab", "Switch between Subjects and Papers"),
     ("Browse arXiv", "←/→ or h/l", "Navigate subject branches"),
     ("Browse arXiv", "/", "Search papers"),
@@ -117,7 +126,12 @@ const BINDINGS: &[(&str, &str, &str)] = &[
         "Activate selection / return to inbox",
     ),
     ("Reading queue", "Enter", "Open selected edition"),
-    ("Reading queue", "F / Delete", "Finish / remove from queue"),
+    ("Reading queue", "F", "Finish selected paper"),
+    (
+        "Reading queue",
+        REMOVE_PAPER_HINT,
+        "Remove selected paper from queue",
+    ),
     ("Reading queue", "u", "Undo finish or removal"),
     (
         "Reading queue",
