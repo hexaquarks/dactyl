@@ -1061,6 +1061,45 @@ fn narrow_reader_preserves_zoom_and_the_bookmark_target_before_padding() {
 }
 
 #[test]
+fn local_shortcuts_align_with_one_inset_rule_in_the_reader_and_help() {
+    let profile = tempfile::tempdir().unwrap();
+    let mut workspace = offline_workspace(profile.path());
+
+    for (width, height) in [(COLUMNS, ROWS), (COMPACT_COLUMNS, 18)] {
+        let reader = draw(&workspace, width, height);
+        assert_shortcut_rule(&reader, "Esc  Back");
+
+        prefix(&mut workspace, '?');
+        let help = draw(&workspace, width, height);
+        assert_shortcut_rule(&help, "/  Search");
+
+        press(&mut workspace, KeyCode::Esc);
+    }
+}
+
+fn assert_shortcut_rule(screen: &Buffer, label: &str) {
+    let (key, row) = label_location(screen, label);
+    let left = key - 1;
+    let border = left - theme::PANEL_PADDING - 1;
+    assert_eq!(screen[(border, row)].symbol(), "│");
+
+    let right = (key..screen.area.right())
+        .find(|&column| screen[(column, row)].symbol() == "│")
+        .expect("right border of shortcut row");
+    let end = right - theme::PANEL_PADDING;
+
+    assert_eq!(screen[(left - 1, row - 1)].symbol(), " ");
+    assert_eq!(screen[(end, row - 1)].symbol(), " ");
+    for column in left..end {
+        let cell = &screen[(column, row - 1)];
+        assert_eq!(cell.symbol(), "─");
+        assert_eq!(cell.fg, theme::DIVIDER);
+    }
+
+    assert_ne!(screen[(left, row - 2)].symbol(), "─");
+}
+
+#[test]
 fn roomy_reader_separates_the_title_controls_and_raster() {
     let profile = tempfile::tempdir().unwrap();
     let title = "Coastal survey";

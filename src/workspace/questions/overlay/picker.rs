@@ -10,6 +10,7 @@ use uuid::Uuid;
 
 use super::super::{QuestionProject, QuestionTarget, find_project, source_label};
 use super::{DialogHits, Overlay, OverlayResult, line, take_row};
+use crate::workspace::view::{draw_footer_rule, shortcut_rows};
 use crate::{
     paper::Paper,
     paper_source::PaperSource,
@@ -67,7 +68,7 @@ impl<K: Copy + Eq> Picker<K> {
     }
 
     pub(super) fn preferred_height(&self) -> u16 {
-        const CHROME_ROWS: u16 = 5;
+        const CHROME_ROWS: u16 = 6;
         let entries = u16::try_from(self.entries.len().max(1)).unwrap_or(u16::MAX);
 
         entries.saturating_add(CHROME_ROWS)
@@ -246,11 +247,22 @@ impl<K: Copy + Eq> Picker<K> {
             line(frame, take_row(&mut body), self.context(), theme::muted());
             take_row(&mut body);
         }
+
         let mut cancel = Rect::default();
         if body.height > 1 {
-            body.height -= 1;
-            cancel = Rect::new(body.x, body.bottom(), body.width.min(12), 1);
-            frame.render_widget(theme::shortcuts(&[("Esc", "Cancel")]), cancel);
+            // Keep two editions visible together when the reader needs to compare them.
+            const COMPARISON_ROWS: usize = 2;
+            let visible_choices = self.entries.len().clamp(1, COMPARISON_ROWS) as u16;
+            let [list, rule, footer] = shortcut_rows(body, 1, visible_choices);
+            body = list;
+            draw_footer_rule(frame, rule);
+
+            let shortcut = theme::shortcuts(&[("Esc", "Cancel")]);
+            cancel = Rect {
+                width: footer.width.min(shortcut.width() as u16),
+                ..footer
+            };
+            frame.render_widget(shortcut, cancel);
         }
 
         let rows = ListRows::single_lines(self.entries.len(), body.height);

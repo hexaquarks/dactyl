@@ -19,6 +19,7 @@ use uuid::Uuid;
 use crate::paper::PaperId;
 use crate::scrollbar::{ListRows, ListScroll, Scroll};
 use crate::theme;
+use crate::workspace::view::{draw_footer_rule, shortcut_rows};
 
 use super::{
     input::{is_list_navigation, move_list_selection},
@@ -678,8 +679,10 @@ impl Notebook {
         }
 
         let buttons = doc.buttons(self.editor_blocked());
-        let footer = Rect::new(body.x, body.bottom() - 1, body.width, 1);
-        body.height -= 1;
+        let min_body = 1 + u16::from(doc.loaded && doc.feedback.is_some());
+        let [mut body, rule, footer] = shortcut_rows(body, 1, min_body);
+        draw_footer_rule(frame, rule);
+
         let selected = (focused && doc.edit.is_some() && !doc.typing && !self.editor_blocked())
             .then_some(doc.selected_control);
         draw_controls(frame, footer, &buttons, &mut controls, selected);
@@ -1051,11 +1054,9 @@ impl Sources {
         );
         let gap = u16::from(area.height > 4);
         let list = below_header(area, 1 + gap);
-        let body = Rect {
-            height: list.height.saturating_sub(1),
-            ..list
-        };
-        let footer = Rect::new(list.x, list.bottom() - 1, list.width, 1);
+        let [body, rule, footer] = shortcut_rows(list, 1, 1);
+        draw_footer_rule(frame, rule);
+
         let mut state = self.state.borrow_mut();
         let mut controls = Vec::new();
         draw_controls(

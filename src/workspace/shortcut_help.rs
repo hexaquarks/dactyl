@@ -8,6 +8,7 @@ use ratatui::{
     widgets::{Block, Clear, Paragraph},
 };
 
+use crate::workspace::view::{dialog_content, draw_footer_rule, shortcut_rows};
 use crate::{
     scrollbar::{ListRows, ListScroll, Scroll},
     theme,
@@ -271,19 +272,21 @@ impl ShortcutHelp {
     }
 
     fn shortcut_layout(area: Rect) -> [Rect; 7] {
-        let inner = area.inner(Margin::new(2, 1));
+        let inner = dialog_content(area);
         let header_height = u16::from(inner.height > HEADER_AND_FOOTER_ROWS);
         let spacing = u16::from(area.height >= SPACIOUS_HEIGHT);
-        Layout::vertical([
+
+        let [body, rule, footer] = shortcut_rows(inner, header_height, HEADER_AND_FOOTER_ROWS);
+        let [title, prefix, search, gap, content] = Layout::vertical([
             Constraint::Length(header_height),
             Constraint::Length(header_height),
             Constraint::Length(header_height),
             Constraint::Length(spacing),
             Constraint::Min(0),
-            Constraint::Length(spacing),
-            Constraint::Length(header_height),
         ])
-        .areas(inner)
+        .areas(body);
+
+        [title, prefix, search, gap, content, rule, footer]
     }
 
     fn shortcut_scroll_limit(&self, content: Rect) -> usize {
@@ -367,7 +370,7 @@ impl ShortcutHelp {
         let block = Block::bordered()
             .border_style(theme::focus_rail(true))
             .style(theme::dialog());
-        let [title, prefix, search, _, content, _, footer] = Self::shortcut_layout(area);
+        let [title, prefix, search, _, content, rule, footer] = Self::shortcut_layout(area);
 
         frame.render_widget(Clear, area);
         frame.render_widget(block, area);
@@ -419,6 +422,7 @@ impl ShortcutHelp {
             hint = Line::styled(compact, theme::muted());
         }
 
+        draw_footer_rule(frame, rule);
         frame.render_widget(hint, footer);
     }
 }

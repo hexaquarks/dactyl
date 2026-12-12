@@ -10,6 +10,7 @@ use ratatui::{
 };
 use uuid::Uuid;
 
+use crate::workspace::view::{draw_footer_rule, shortcut_rows};
 use crate::{
     paper_source::PaperSource,
     project_questions::{ProjectQuestion, QuestionState},
@@ -417,7 +418,7 @@ impl<K: Copy + Eq> Panel<K> {
                 Style::new().fg(theme::DIVIDER)
             });
         let inner = block.inner(area);
-        let mut content = inner.inner(theme::pane_inset(inner));
+        let mut content = crate::workspace::view::pane_with_shortcuts(inner);
         frame.render_widget(block, area);
         if content.is_empty() {
             return;
@@ -442,7 +443,12 @@ impl<K: Copy + Eq> Panel<K> {
         if content.height >= 4 {
             take_row(&mut content);
         }
-        let footer = reserve_footer(&mut content);
+
+        // Leave room for the filter and first question before drawing the rule.
+        const FILTER_AND_QUESTION_ROWS: u16 = 2;
+        let [content, rule, footer] = shortcut_rows(content, 1, FILTER_AND_QUESTION_ROWS);
+        draw_footer_rule(frame, rule);
+
         let selected = self.selected_question(projects);
 
         if wide {
@@ -825,13 +831,4 @@ fn take_row(area: &mut Rect) -> Rect {
     area.y = area.y.saturating_add(row.height);
     area.height -= row.height;
     row
-}
-
-fn reserve_footer(area: &mut Rect) -> Rect {
-    if area.is_empty() {
-        return Rect::default();
-    }
-
-    area.height -= 1;
-    Rect::new(area.x, area.bottom(), area.width, 1)
 }

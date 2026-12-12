@@ -1003,6 +1003,17 @@ fn inbox_actions_save_or_queue_exact_editions_without_reading_or_fetching_them()
     wait(&mut workspace, |workspace| {
         render(workspace, 100, 24).contains("Added to reading queue")
     });
+
+    let feedback = render(&workspace, 100, 24);
+    let lines: Vec<_> = feedback.lines().collect();
+    let notice = lines
+        .iter()
+        .position(|line| line.contains("Added to reading queue"))
+        .unwrap();
+
+    assert!(lines[notice - 1].contains("Actions"), "{feedback}");
+    assert!(lines[notice - 2].contains("────"), "{feedback}");
+
     assert_no_pdf_requests(&mut workspace, &pdf_requests);
     assert!(!pdf.exists());
 

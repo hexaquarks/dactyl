@@ -9,6 +9,7 @@ use ratatui::{
 };
 use time::{Date, OffsetDateTime};
 
+use crate::workspace::view::{draw_footer_rule, shortcut_rows};
 use crate::{
     scrollbar::{ListPosition, ListRows, ListScroll, Scroll, clamp_selection},
     theme,
@@ -36,7 +37,6 @@ const CONTROL_GAP: u16 = 2;
 const NEXT_STATUS_KEY: char = 'c';
 const MIN_COLUMNS_FOR_FILTER: u16 = 16;
 const MIN_COLUMNS_FOR_STATUS_TEXT: u16 = 14;
-const MIN_ROWS_FOR_FOOTER_RULE: u16 = 12;
 const MIN_ERROR_COLUMNS_DURING_RETRY: usize = 18;
 const SPINNER_COLUMNS: usize = 2; // One glyph and one separating space.
 
@@ -537,15 +537,13 @@ impl InboxView {
             return;
         }
 
-        let mut body = self.draw_header(frame, area, status, &controls, &mut hits);
-        let footer_height = u16::from(body.height >= 2);
-        let footer = line_at(body, body.height.saturating_sub(footer_height));
-        body.height -= footer_height;
+        let content = self.draw_header(frame, area, status, &controls, &mut hits);
 
-        if area.height >= MIN_ROWS_FOR_FOOTER_RULE && footer_height > 0 {
-            body.height -= 1;
-            frame.render_widget(divider(body.width), line_at(body, body.height));
-        }
+        // Keep a paper and its neighboring row visible while scrolling tiny feeds.
+        const MIN_FEED_ROWS: u16 = 2;
+        let keys = u16::from(content.height > 1);
+        let [body, rule, footer] = shortcut_rows(content, keys, MIN_FEED_ROWS);
+        draw_footer_rule(frame, rule);
 
         if let Some(message) = self.empty_label(state).filter(|_| !body.is_empty()) {
             frame.render_widget(Line::styled(message, theme::muted()), line_at(body, 0));
@@ -561,7 +559,7 @@ impl InboxView {
         } else {
             self.draw_rows(frame, body, state, controls.focused, &mut hits);
         }
-        if footer_height > 0 {
+        if !footer.is_empty() {
             self.draw_footer(
                 frame,
                 footer,

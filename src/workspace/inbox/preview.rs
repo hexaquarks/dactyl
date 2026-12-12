@@ -3,10 +3,11 @@ use std::cell::{Cell, RefCell};
 use crossterm::event::{Event, KeyCode, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::{
     Frame,
-    layout::{Constraint, Margin, Position, Rect},
+    layout::{Constraint, Position, Rect},
     widgets::{Block, Clear},
 };
 
+use crate::workspace::view::{dialog_content, draw_footer_rule, shortcut_rows};
 use crate::{
     paper::{Paper, PaperId},
     scrollbar::{ListPosition, ListScroll},
@@ -134,17 +135,20 @@ impl Dialog {
             area,
         );
 
-        let mut body = area.inner(Margin::new(2, 1));
+        let mut body = dialog_content(area);
         if body.is_empty() {
             return;
         }
 
         self.close.set(Rect::default());
         if body.height > 3 {
-            body.height -= 1;
+            let [details, rule, footer] = shortcut_rows(body, 1, 1);
+            body = details;
+            draw_footer_rule(frame, rule);
+
             let line = theme::shortcuts(&[("Esc", "Close preview")]);
             let width = body.width.min(line.width() as u16);
-            let close = Rect::new(body.x, body.bottom(), width, 1);
+            let close = Rect { width, ..footer };
             frame.render_widget(line, close);
             self.close.set(close);
         }
