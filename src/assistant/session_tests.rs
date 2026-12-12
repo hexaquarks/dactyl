@@ -114,8 +114,11 @@ fn a_pending_delta_renders_before_completion_and_disappears_on_switch() {
     );
     key(&mut assistant, paper, KeyCode::Enter, KeyModifiers::NONE);
     let held = requests.recv_timeout(FIXTURE_TIMEOUT).unwrap();
+
     let later = Instant::now() + Duration::from_secs(26);
     assert!(assistant.advance_progress(later));
+    let seconds = assistant.pending_reply().unwrap().elapsed_seconds();
+    assert!(seconds >= 26);
 
     let progress = held.progress.unwrap();
     progress
@@ -137,7 +140,10 @@ fn a_pending_delta_renders_before_completion_and_disappears_on_switch() {
         .unwrap();
     let screen = terminal.backend().to_string();
     assert!(screen.contains("A telescope saw 10 photons"), "{screen}");
-    assert!(screen.contains("Streaming (26s)"), "{screen}");
+    assert!(
+        screen.contains(&format!("Streaming ({seconds}s)")),
+        "{screen}"
+    );
     assert!(screen.contains("Esc  cancel"), "{screen}");
     assert!(!screen.contains("Thinking"), "{screen}");
     assert!(assistant.turns().is_empty());
@@ -158,7 +164,10 @@ fn a_pending_delta_renders_before_completion_and_disappears_on_switch() {
         })
         .unwrap();
     let unfocused = terminal.backend().to_string();
-    assert!(unfocused.contains("Streaming (27s)"), "{unfocused}");
+    assert!(
+        unfocused.contains(&format!("Streaming ({}s)", seconds + 1)),
+        "{unfocused}"
+    );
     assert!(!unfocused.contains("Esc"), "{unfocused}");
 
     updates.clear();

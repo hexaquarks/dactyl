@@ -245,6 +245,7 @@ impl PaneFooter {
     pub(in crate::workspace) fn browse_paper_controls(
         &mut self,
         dismiss: Option<&'static str>,
+        escape_available: bool,
         actions: bool,
         queued: bool,
     ) {
@@ -262,7 +263,7 @@ impl PaneFooter {
             controls.push((StatusCommand::Actions, ACTIONS_HINT, "Actions"));
         }
 
-        self.paper_controls("Open", controls, queued);
+        self.paper_controls("Open", controls, queued, escape_available);
     }
 
     fn paper_controls(
@@ -270,6 +271,7 @@ impl PaneFooter {
         label: &str,
         mut controls: Vec<(StatusCommand, &str, &'static str)>,
         queued: bool,
+        escape_available: bool,
     ) {
         if queued {
             controls.push((
@@ -330,6 +332,13 @@ impl PaneFooter {
 
         for (command, key, label) in controls {
             reserved -= minimum(command, key, label, show_labels) + self.gap;
+
+            // The prefix consumes Escape, but clicking the label still dismisses Findings.
+            if !escape_available && matches!(command, StatusCommand::Key(KeyCode::Esc)) {
+                self.link(command, label);
+                continue;
+            }
+
             let shortcut = theme::shortcuts(&[(key, label)]);
             let control = if self.fits_width(shortcut.width() + reserved) {
                 shortcut
@@ -357,7 +366,7 @@ impl PaneFooter {
         }
     }
 
-    fn link(&mut self, command: StatusCommand, label: &str) {
+    pub(in crate::workspace) fn link(&mut self, command: StatusCommand, label: &str) {
         self.push(
             Line::styled(label.to_owned(), theme::pane_title(true)),
             Some(command),
@@ -614,7 +623,7 @@ fn saved_controls(workspace: &Workspace, footer: &mut PaneFooter, content: Rect)
                     ));
                 }
                 controls.push((StatusCommand::Actions, ACTIONS_HINT, "Actions"));
-                footer.paper_controls(&open_label, controls, true);
+                footer.paper_controls(&open_label, controls, true, true);
             } else {
                 footer.open_shortcut(&open_label);
                 if !warning_needs_room {
@@ -750,7 +759,7 @@ fn project_paper_controls(workspace: &Workspace, footer: &mut PaneFooter) {
                 ),
                 (StatusCommand::Actions, ACTIONS_HINT, "Actions"),
             ];
-            footer.paper_controls(&open_label, controls, true);
+            footer.paper_controls(&open_label, controls, true, true);
             return;
         }
 

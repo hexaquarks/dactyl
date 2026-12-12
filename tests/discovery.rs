@@ -78,6 +78,25 @@ fn findings_are_explicit_and_preserve_the_selected_paper() {
 }
 
 #[test]
+fn findings_hide_the_stop_key_while_the_prefix_consumes_escape() {
+    let (mut workspace, requests) = findings_workspace(Workspace::default());
+    press(&mut workspace, KeyCode::Char('i'));
+    let _request = requests.recv_timeout(PDF_FIXTURE_TIMEOUT).unwrap();
+
+    let prefix = KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL);
+    assert_eq!(workspace.handle_key(prefix), ControlFlow::Continue(()));
+
+    let armed = render(&workspace, 120, 24);
+    assert!(armed.contains("Stop"), "{armed}");
+    assert!(!armed.contains("Esc  Stop"), "{armed}");
+
+    press(&mut workspace, KeyCode::Esc);
+    let pending = render(&workspace, 120, 24);
+    assert!(pending.contains("Esc  Stop"), "{pending}");
+    assert!(pending.contains("Thinking (0s)"), "{pending}");
+}
+
+#[test]
 fn findings_quote_the_abstract_while_waiting_and_clear_it_on_selection_change() {
     let (sender, requests) = std::sync::mpsc::channel();
     let mut workspace = Workspace::default().with_assistant_transport(FindingsFixture(sender));
