@@ -19,6 +19,8 @@ use crate::{
     projects::{Project, ProjectCommand, ProjectId, Projects},
 };
 
+use super::keybindings::ACTIONS_KEY;
+
 use dialog::{Dialog, DialogAction};
 use list::Cursor;
 
@@ -180,7 +182,7 @@ impl ProjectUi {
                 let id = *self.manager_cursor().selected(&rows)?;
                 return Some(ProjectAction::Open(id));
             }
-            KeyCode::Char('a') if !self.options().is_empty() => {
+            KeyCode::Char(ACTIONS_KEY) if !self.options().is_empty() => {
                 return Some(ProjectAction::Options);
             }
             other => {

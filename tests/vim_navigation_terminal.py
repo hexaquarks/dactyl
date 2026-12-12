@@ -80,7 +80,7 @@ def exercise_workspace(screen, save):
     screen.expect("Page 1 / 2", "▀")
 
     screen.press("C-x", "m")
-    screen.expect("Ctrl-x v", "Preview")
+    screen.expect("Ctrl+L", "Preview")
     screen.press("C-x", "m")
 
 

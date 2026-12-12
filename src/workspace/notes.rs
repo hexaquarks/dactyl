@@ -19,7 +19,12 @@ use crate::markdown::{Markdown, RowLink};
 use crate::scrollbar::{ListRows, ListScroll, Scroll};
 use crate::theme;
 
-use super::view::{below_header, draw_empty_state};
+use super::{
+    keybindings::{
+        EDITOR_PREVIEW_HINT, EDITOR_PREVIEW_KEY, EDITOR_RECOVERY_HINT, EDITOR_RECOVERY_KEY,
+    },
+    view::{below_header, draw_empty_state},
+};
 
 pub(super) const AUTOSAVE_DELAY: Duration = Duration::from_millis(350);
 const SIDECAR_EXTENSION: &str = "notes.md";
@@ -167,6 +172,20 @@ impl Notes {
         }
         if (key.code, key.modifiers) == (KeyCode::Esc, KeyModifiers::NONE) {
             return self.preview.take().is_some();
+        }
+
+        if key.modifiers == KeyModifiers::CONTROL {
+            match key.code {
+                KeyCode::Char(EDITOR_PREVIEW_KEY) => {
+                    self.toggle_preview();
+                    return true;
+                }
+                KeyCode::Char(EDITOR_RECOVERY_KEY) => {
+                    self.recover_failed_draft();
+                    return true;
+                }
+                _ => {}
+            }
         }
 
         let Some(draft) = &mut self.draft else {
@@ -403,10 +422,7 @@ impl Notes {
         } else {
             "Preview"
         };
-        let mut line = theme::shortcuts(&[("Ctrl-x v", label)]);
-        if line.width() > usize::from(area.width) {
-            line = theme::shortcuts(&[("^X v", label)]);
-        }
+        let mut line = theme::shortcuts(&[(EDITOR_PREVIEW_HINT, label)]);
         if line.width() > usize::from(area.width) {
             line = Line::raw(label);
         }
@@ -722,9 +738,9 @@ fn replace_sidecar_if_unchanged(
         return Ok(());
     }
     if current_text.as_deref() != saved_text {
-        return Err(io::Error::other(
-            "notes changed on disk. Ctrl-x S keeps a copy",
-        ));
+        return Err(io::Error::other(format!(
+            "notes changed on disk. {EDITOR_RECOVERY_HINT} keeps a copy"
+        )));
     }
 
     let directory = path.parent().expect("the PDF cache path has a parent");

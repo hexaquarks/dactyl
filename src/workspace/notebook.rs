@@ -22,6 +22,9 @@ use crate::theme;
 
 use super::{
     input::{is_list_navigation, move_list_selection},
+    keybindings::{
+        EDITOR_PREVIEW_HINT, EDITOR_PREVIEW_KEY, EDITOR_RECOVERY_HINT, EDITOR_RECOVERY_KEY,
+    },
     notebook_capture::{Capture, Target},
     notebook_sources::{self, SourceLink},
     notebook_store as store,
@@ -234,6 +237,20 @@ impl Notebook {
     pub(super) fn keyboard(&mut self, key: KeyEvent) -> Navigation {
         if self.editor_blocked() && self.document.as_ref().is_some_and(|doc| doc.edit.is_some()) {
             return Navigation::Stay;
+        }
+
+        if key.modifiers == KeyModifiers::CONTROL && self.is_editing() {
+            match key.code {
+                KeyCode::Char(EDITOR_PREVIEW_KEY) => {
+                    self.toggle_preview();
+                    return Navigation::Stay;
+                }
+                KeyCode::Char(EDITOR_RECOVERY_KEY) => {
+                    self.recover();
+                    return Navigation::Stay;
+                }
+                _ => {}
+            }
         }
 
         let Some(doc) = &mut self.document else {
@@ -929,14 +946,14 @@ impl Document {
             if self.failed {
                 return vec![
                     ("", "Retry", Control::Save),
-                    ("", "Keep recovery copy", Control::Recover),
+                    (EDITOR_RECOVERY_HINT, "Keep recovery copy", Control::Recover),
                 ];
             }
 
             let preview = if self.edit_preview { "Edit" } else { "Preview" };
             return vec![
                 ("Esc", "Back", Control::Key(KeyCode::Esc)),
-                ("^X v", preview, Control::Preview),
+                (EDITOR_PREVIEW_HINT, preview, Control::Preview),
                 ("^S", "Save", Control::Save),
             ];
         }

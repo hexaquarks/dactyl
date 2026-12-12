@@ -132,6 +132,9 @@ impl Assistant {
 
         match (key.code, key.modifiers) {
             (KeyCode::Esc, KeyModifiers::NONE) if self.is_pending() => self.cancel(),
+            (arrow @ (KeyCode::Left | KeyCode::Right), KeyModifiers::SHIFT) => {
+                self.edit(|conversation| conversation.cycle_level(arrow == KeyCode::Right));
+            }
             (KeyCode::Char('e'), KeyModifiers::CONTROL) => {
                 if key.kind == KeyEventKind::Press {
                     self.request(paper, RequestKind::Explain);
@@ -169,10 +172,6 @@ impl Assistant {
         }
 
         true
-    }
-
-    pub(crate) fn change_level(&mut self, forward: bool) {
-        self.edit(|conversation| conversation.cycle_level(forward));
     }
 
     pub(crate) fn paste_into_draft(&mut self, text: &str) {

@@ -2,6 +2,23 @@ use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
+pub(super) const ACTIONS_KEY: char = 'a';
+pub(super) const ACTIONS_HINT: &str = "a";
+pub(super) const EDITOR_ACTIONS_KEY: char = 'g';
+pub(super) const EDITOR_ACTIONS_HINT: &str = "Ctrl+G";
+pub(super) const ABSTRACT_KEY: char = 'b';
+pub(super) const ABSTRACT_HINT: &str = "b";
+pub(super) const ADD_PAPERS_KEY: char = '+';
+pub(super) const ADD_PAPERS_HINT: &str = "+";
+pub(super) const ATTACH_EVIDENCE_KEY: char = 'e';
+pub(super) const ATTACH_EVIDENCE_HINT: &str = "e";
+pub(super) const EDITOR_PREVIEW_KEY: char = 'l';
+pub(super) const EDITOR_PREVIEW_HINT: &str = "Ctrl+L";
+pub(super) const EDITOR_RECOVERY_KEY: char = 'z';
+pub(super) const EDITOR_RECOVERY_HINT: &str = "Ctrl+Z";
+pub(super) const OPEN_NOTEBOOK_KEY: char = 'o';
+pub(super) const OPEN_NOTEBOOK_HINT: &str = "Ctrl+O";
+
 // Match Texo's tmux-style repeat window for uppercase resize commands.
 const RESIZE_REPEAT_WINDOW: Duration = Duration::from_millis(500);
 

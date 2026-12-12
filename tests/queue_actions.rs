@@ -28,13 +28,13 @@ fn saved_actions_add_the_exact_edition_and_offer_open_queue_without_resetting_pr
     let mut workspace = Workspace::with_profile(library_path.clone(), cache).unwrap();
     wait(&mut workspace, "Inference budgets");
     prefix(&mut workspace, 'p');
-    prefix(&mut workspace, 'a');
+    key(&mut workspace, KeyCode::Char('a'));
     wait(&mut workspace, "Add to queue");
     key(&mut workspace, KeyCode::Enter);
 
     wait(&mut workspace, "Added to reading queue");
     assert_eq!(library.load().unwrap().position(&paper.id), Some(position));
-    prefix(&mut workspace, 'a');
+    key(&mut workspace, KeyCode::Char('a'));
     wait(&mut workspace, "Open queue");
     key(&mut workspace, KeyCode::Enter);
 
@@ -68,7 +68,7 @@ fn queueing_an_unsaved_ready_reader_checkpoints_the_displayed_page_on_first_save
         wait(&mut workspace, &format!("Page {page} / 9"));
     }
 
-    prefix(&mut workspace, 'a');
+    key(&mut workspace, KeyCode::Char('a'));
     let menu = wait(&mut workspace, "Add to queue");
     click(&mut workspace, &menu, "Add to queue");
     wait(&mut workspace, "Added to reading queue");
@@ -120,14 +120,14 @@ fn save_and_queue_from_browse_starts_the_exact_live_reader_at_its_displayed_page
 
     let results = wait(&mut workspace, &other_edition.title);
     click(&mut workspace, &results, &other_edition.title);
-    prefix(&mut workspace, 'a');
+    key(&mut workspace, KeyCode::Char('a'));
     let menu = wait(&mut workspace, "Save & queue");
     click(&mut workspace, &menu, "Save & queue");
     wait(&mut workspace, "Added to reading queue");
 
     let results = wait(&mut workspace, &paper.title);
     click(&mut workspace, &results, &paper.title);
-    prefix(&mut workspace, 'a');
+    key(&mut workspace, KeyCode::Char('a'));
     let menu = wait(&mut workspace, "Save & queue");
     click(&mut workspace, &menu, "Save & queue");
     wait(&mut workspace, "Added to reading queue");
@@ -185,7 +185,7 @@ fn retry_uses_a_reader_that_became_ready_after_the_add_failed() {
     let mut workspace = Workspace::with_profile(library_path.clone(), cache).unwrap();
     wait(&mut workspace, &paper.title);
     prefix(&mut workspace, 'p');
-    prefix(&mut workspace, 'a');
+    key(&mut workspace, KeyCode::Char('a'));
     let menu = wait(&mut workspace, "Add to queue");
     click(&mut workspace, &menu, "Add to queue");
     wait(&mut workspace, "Couldn’t add to queue");
@@ -202,7 +202,7 @@ fn retry_uses_a_reader_that_became_ready_after_the_add_failed() {
         .save(paper.clone(), competing_position)
         .unwrap();
 
-    prefix(&mut workspace, 'a');
+    key(&mut workspace, KeyCode::Char('a'));
     let menu = wait(&mut workspace, "Retry adding to queue");
     click(&mut workspace, &menu, "Retry adding to queue");
     let result = wait(&mut workspace, "Added to reading queue");
@@ -351,7 +351,7 @@ fn save_and_queue_failure_keeps_the_metadata_and_offers_retry_from_browse() {
     });
 
     wait(&mut workspace, "Inference budgets");
-    prefix(&mut workspace, 'a');
+    key(&mut workspace, KeyCode::Char('a'));
     let menu = wait(&mut workspace, "Save & queue");
     click(&mut workspace, &menu, "Save & queue");
 
@@ -361,7 +361,7 @@ fn save_and_queue_failure_keeps_the_metadata_and_offers_retry_from_browse() {
     assert!(!cache.join(format!("{}.pdf", paper.id)).exists());
 
     fs::remove_file(research_file).unwrap();
-    prefix(&mut workspace, 'a');
+    key(&mut workspace, KeyCode::Char('a'));
     let menu = wait(&mut workspace, "Retry adding to queue");
     click(&mut workspace, &menu, "Retry adding to queue");
     wait(&mut workspace, "Added to reading queue");
@@ -402,13 +402,13 @@ fn adding_two_editions_while_the_worker_is_blocked_keeps_both() {
         .open(library_path.join(".lock"))
         .unwrap();
     lock.lock().unwrap();
-    prefix(&mut workspace, 'a');
+    key(&mut workspace, KeyCode::Char('a'));
     let menu = wait(&mut workspace, "Add to queue");
     assert!(menu.contains("First pending addition"));
     key(&mut workspace, KeyCode::Enter);
 
     key(&mut workspace, KeyCode::Down);
-    prefix(&mut workspace, 'a');
+    key(&mut workspace, KeyCode::Char('a'));
     let menu = wait(&mut workspace, "Add to queue");
     assert!(menu.contains("Second pending addition"));
     key(&mut workspace, KeyCode::Enter);

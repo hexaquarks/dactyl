@@ -11,7 +11,9 @@ use crate::{paper::Paper, scrollbar::is_wheel};
 use super::{
     Destination, Focus, Workspace,
     confirmation::{Confirmation, ConfirmedAction, DialogAction},
-    keybindings::PrefixInput,
+    keybindings::{
+        ACTIONS_KEY, ATTACH_EVIDENCE_KEY, EDITOR_ACTIONS_KEY, OPEN_NOTEBOOK_KEY, PrefixInput,
+    },
     paper_side,
     research::SavedMemberships,
     shortcut_help::ShortcutHelp,
@@ -172,12 +174,6 @@ impl Workspace {
                 self.handle_prefix_action(command, self.screen.get());
                 return ControlFlow::Continue(());
             }
-            PrefixInput::Action(arrow @ (KeyCode::Left | KeyCode::Right)) => {
-                if self.paper_side_has_focus() && !self.notes.visible {
-                    self.assistant.change_level(arrow == KeyCode::Right);
-                }
-                return ControlFlow::Continue(());
-            }
             PrefixInput::Action(_) => return ControlFlow::Continue(()),
             PrefixInput::Pass => {}
         }
@@ -187,6 +183,11 @@ impl Workspace {
                 || (!self.notebook.is_editing() && !self.notebook.sources_open()))
         {
             self.show_discovery();
+        } else if (key.code, key.modifiers)
+            == (KeyCode::Char(OPEN_NOTEBOOK_KEY), KeyModifiers::CONTROL)
+            && self.notebook.appended.is_some()
+        {
+            self.open_appended_notebook();
         } else if self.browse.is_some() {
             self.handle_browse_key(key);
         } else if self.library_field_has_focus() {
@@ -203,6 +204,9 @@ impl Workspace {
             (KeyCode::Esc, KeyModifiers::NONE) => self.handle_discovery_key(key),
             (code, KeyModifiers::NONE) if self.focus.get() == Focus::Navigation => {
                 self.handle_tree_key(code);
+            }
+            (KeyCode::Char(ACTIONS_KEY), KeyModifiers::NONE) if self.action_target().is_some() => {
+                self.open_actions();
             }
             _ if self.focus.get() == Focus::Content => self.handle_discovery_key(key),
             _ => {}
@@ -221,15 +225,22 @@ impl Workspace {
             return;
         }
 
-        if self.focus.get() == Focus::Content
-            && key.code == KeyCode::Char('a')
-            && key.modifiers == KeyModifiers::NONE
-            && self.begin_evidence_attachment()
-        {
-            return;
-        }
-
         match (key.code, key.modifiers) {
+            (KeyCode::Char(ACTIONS_KEY), KeyModifiers::NONE)
+                if self.focus.get() == Focus::Content =>
+            {
+                self.open_actions();
+            }
+            (KeyCode::Char(EDITOR_ACTIONS_KEY), KeyModifiers::CONTROL)
+                if self.paper_side_has_focus() =>
+            {
+                self.open_actions();
+            }
+            (KeyCode::Char(ATTACH_EVIDENCE_KEY), KeyModifiers::NONE)
+                if self.focus.get() == Focus::Content && self.evidence_target().is_some() =>
+            {
+                self.begin_evidence_attachment();
+            }
             (KeyCode::Char('t'), KeyModifiers::CONTROL) => self.toggle_treeview(self.screen.get()),
             (KeyCode::Char('j'), KeyModifiers::CONTROL) if self.focus.get() != Focus::Assistant => {
                 self.focus_pane(Focus::Assistant);
@@ -340,16 +351,8 @@ impl Workspace {
             '=' => self.reset_pane_sizes(),
             'c' => self.cycle_pane(false),
             'm' => self.select_paper_side(self.paper_side_mode().opposite()),
-            'v' if self.paper_side_has_focus() && self.notes.visible => self.notes.toggle_preview(),
-            'S' if self.paper_side_has_focus() && self.notes.visible => {
-                self.notes.recover_failed_draft();
-            }
             'p' => self.focus_pane(Focus::Content),
             'n' => self.show_discovery(),
-            'a' => self.open_actions(),
-            'o' if self.notebook.appended.is_some() => self.open_appended_notebook(),
-            'v' if self.notebook_screen() => self.notebook.toggle_preview(),
-            'S' if self.notebook_screen() => self.notebook.recover(),
             't' => self.toggle_treeview(screen),
             'r' => self.show_tree(),
             // The wide workspace has one row of work panes, so both commands use the same zoom.
@@ -717,11 +720,16 @@ impl Workspace {
             }
             Some(view::StatusCommand::RetryNoteMembership) => self.retry_browse_note_membership(),
             Some(view::StatusCommand::Prefix(command)) => {
-                if command == 'a' && self.on_reading_queue() {
+                self.handle_prefix_action(command, screen)
+            }
+            Some(view::StatusCommand::Actions) => {
+                if self.on_reading_queue() {
                     self.focus_pane(Focus::Content);
                 }
-                self.handle_prefix_action(command, screen);
+                self.open_actions();
             }
+            Some(view::StatusCommand::FocusPdf) => self.focus_pane(Focus::Content),
+            Some(view::StatusCommand::OpenNotebook) => self.open_appended_notebook(),
             Some(view::StatusCommand::AttachEvidence) => {
                 self.begin_evidence_attachment();
             }

@@ -431,7 +431,7 @@ def test_question_capture_keeps_the_presented_page_during_a_pending_turn(binary,
             terminal.send(RIGHT)
             wait_for_file(pending)
 
-            terminal.send(b"\x18a")
+            terminal.send(b"a")
             terminal.wait(b"Capture project question")
             terminal.send(DOWN + DOWN + b"\r")
             terminal.wait(b"Choose project")

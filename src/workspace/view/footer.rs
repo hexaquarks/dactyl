@@ -12,7 +12,10 @@ use super::{WorkspaceLayout, pane_content};
 use crate::workspace::{
     Focus, Workspace,
     actions::{Command, Source},
-    keybindings::Prefix,
+    keybindings::{
+        ACTIONS_HINT, ADD_PAPERS_HINT, ADD_PAPERS_KEY, ATTACH_EVIDENCE_HINT, EDITOR_ACTIONS_HINT,
+        OPEN_NOTEBOOK_HINT, Prefix,
+    },
     navigation::ReaderOrigin,
     sidebar::Destination,
     text::{trailing_excerpt, wrapped_excerpt},
@@ -28,6 +31,9 @@ const PAPER_LIST_FOOTER_ROWS: usize = 2;
 #[derive(Clone, Copy)]
 pub(in crate::workspace) enum StatusCommand {
     Prefix(char),
+    Actions,
+    FocusPdf,
+    OpenNotebook,
     AttachEvidence,
     CancelEvidence,
     Key(KeyCode),
@@ -269,8 +275,7 @@ pub(super) fn place(workspace: &Workspace, layout: &mut WorkspaceLayout) {
                     || dashboard.queue.add_notice(&paper.id).is_some()
                     || dashboard.browse_save_status(&paper.id).is_some()
             });
-        let area =
-            super::discovery::view::help_area(content, &workspace.discovery, framed, show_feedback);
+        let area = super::discovery::view::help_area(content, workspace, framed, show_feedback);
         if !area.is_empty() && layout.browse_note_status.is_empty() {
             let mut footer = PaneFooter::new(area.width, 1);
             route_controls(workspace, layout, &mut footer);
@@ -491,7 +496,7 @@ fn queue_controls(workspace: &Workspace, footer: &mut PaneFooter) {
 
     let finish = (StatusCommand::Key(KeyCode::Char('F')), "F", "Finish");
     let remove = (StatusCommand::Key(KeyCode::Delete), "Del", "Remove");
-    let actions = (StatusCommand::Prefix('a'), "Ctrl-x a", "Actions");
+    let actions = (StatusCommand::Actions, ACTIONS_HINT, "Actions");
     let bindings: Vec<_> = [finish, remove, actions]
         .into_iter()
         .chain(recovery.iter().copied())
@@ -518,7 +523,7 @@ fn queue_controls(workspace: &Workspace, footer: &mut PaneFooter) {
     for (command, key, _) in [finish, remove] {
         queue_footer_keycap(footer, command, key, menu_width);
     }
-    footer.link(actions.0, actions.2);
+    footer.shortcut(actions.0, actions.1, actions.2);
 }
 
 fn queue_footer_keycap(
@@ -534,11 +539,11 @@ fn queue_footer_keycap(
 }
 
 fn project_paper_controls(workspace: &Workspace, footer: &mut PaneFooter) {
-    let add_papers = StatusCommand::Key(KeyCode::Char('a'));
+    let add_papers = StatusCommand::Key(KeyCode::Char(ADD_PAPERS_KEY));
     if let Some(paper) = workspace.selected_project_paper() {
         let open_label = workspace.dashboard.open_label(&paper.id);
         footer.shortcut(StatusCommand::Key(KeyCode::Enter), "Enter", &open_label);
-        footer.shortcut(add_papers, "a", "Add papers");
+        footer.shortcut(add_papers, ADD_PAPERS_HINT, "Add papers");
         footer.shortcut(StatusCommand::Key(KeyCode::Delete), "Del", "Remove");
     } else if let Destination::ProjectPapers(id) = workspace.destination
         && workspace
@@ -547,7 +552,7 @@ fn project_paper_controls(workspace: &Workspace, footer: &mut PaneFooter) {
             .get(id)
             .is_some_and(|project| !project.is_archived())
     {
-        footer.shortcut(add_papers, "a", "Browse saved papers");
+        footer.shortcut(add_papers, ADD_PAPERS_HINT, "Browse saved papers");
     }
 }
 
@@ -556,13 +561,18 @@ fn route_controls(workspace: &Workspace, layout: &WorkspaceLayout, footer: &mut 
         footer.notice("Could not save pane sizes", true);
     }
     if workspace.notebook.appended.is_some() {
-        footer.shortcut(StatusCommand::Prefix('o'), "Ctrl-x o", "Open notebook");
+        footer.shortcut(
+            StatusCommand::OpenNotebook,
+            OPEN_NOTEBOOK_HINT,
+            "Open notebook",
+        );
     }
     if workspace.notebook_screen() {
         return;
     }
     if workspace.evidence_target().is_some() {
         evidence_controls(workspace, footer);
+        add_actions(workspace, footer);
         return;
     }
 
@@ -576,7 +586,7 @@ fn route_controls(workspace: &Workspace, layout: &WorkspaceLayout, footer: &mut 
     if let Some(reader) = &workspace.reader {
         footer.shortcut(StatusCommand::Key(KeyCode::Esc), "Esc", "Back");
         if layout.paper.is_empty() {
-            footer.shortcut(StatusCommand::Prefix('p'), "Ctrl-x p", "PDF");
+            footer.link(StatusCommand::FocusPdf, "PDF");
             if workspace.notes.visible
                 && let Some(status) = workspace.dashboard.save_status(&reader.paper.id)
             {
@@ -607,11 +617,11 @@ fn route_controls(workspace: &Workspace, layout: &WorkspaceLayout, footer: &mut 
         paper_feedback(workspace, footer, &paper.id, source);
     }
 
-    if workspace.browse.is_some() && workspace.browse_can_go_back() {
-        footer.shortcut(StatusCommand::Key(KeyCode::Esc), "Esc", "Back");
-    }
     if !workspace.inbox_screen() {
         add_actions(workspace, footer);
+    }
+    if workspace.browse.is_some() && workspace.browse_can_go_back() {
+        footer.shortcut(StatusCommand::Key(KeyCode::Esc), "Esc", "Back");
     }
 }
 
@@ -621,7 +631,7 @@ fn evidence_controls(workspace: &Workspace, footer: &mut PaneFooter) {
     let ready = workspace.active_document().is_some();
     let returning_to_browse = matches!(workspace.reader_origin, Some(ReaderOrigin::Browse(_)));
 
-    let full = theme::shortcuts(&[("a", ATTACH), ("Esc", CANCEL)]);
+    let full = theme::shortcuts(&[(ATTACH_EVIDENCE_HINT, ATTACH), ("Esc", CANCEL)]);
     if ready && full.width() > footer.width {
         footer.link(StatusCommand::AttachEvidence, ATTACH);
         footer.link(StatusCommand::CancelEvidence, CANCEL);
@@ -629,7 +639,7 @@ fn evidence_controls(workspace: &Workspace, footer: &mut PaneFooter) {
     }
 
     if ready {
-        footer.shortcut(StatusCommand::AttachEvidence, "a", ATTACH);
+        footer.shortcut(StatusCommand::AttachEvidence, ATTACH_EVIDENCE_HINT, ATTACH);
     }
     if returning_to_browse {
         footer.link(StatusCommand::CancelEvidence, CANCEL);
@@ -671,7 +681,12 @@ fn add_actions(workspace: &Workspace, footer: &mut PaneFooter) {
     if let Some((paper, source)) = workspace.action_target()
         && !workspace.available_actions(paper, source).is_empty()
     {
-        footer.shortcut(StatusCommand::Prefix('a'), "Ctrl-x a", "Actions");
+        let key = if workspace.focus.get() == Focus::Assistant {
+            EDITOR_ACTIONS_HINT
+        } else {
+            ACTIONS_HINT
+        };
+        footer.shortcut(StatusCommand::Actions, key, "Actions");
     }
 }
 

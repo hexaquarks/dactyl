@@ -15,7 +15,7 @@ use crate::{
     project_questions::{ProjectQuestion, QuestionState},
     scrollbar::{ListRows, ListScroll, Scroll, clamp_selection},
     theme,
-    workspace::{sidebar::project_heading, text},
+    workspace::{keybindings::ACTIONS_HINT, sidebar::project_heading, text},
 };
 
 use super::{
@@ -630,7 +630,7 @@ impl<K: Copy + Eq> Panel<K> {
             ));
         }
         controls.push((
-            None,
+            Some(ACTIONS_HINT),
             "Actions",
             Click::Actions(selected.map(ProjectQuestion::id)),
         ));

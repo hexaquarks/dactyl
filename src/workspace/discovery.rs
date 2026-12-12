@@ -31,6 +31,8 @@ use self::{
     tree::{CategoryList, SubjectTree},
 };
 
+use super::keybindings::ABSTRACT_KEY;
+
 // Artificial Intelligence is the first subject in the bundled taxonomy.
 const DEFAULT_BROWSE_SUBJECT: &str = "cs.AI";
 
@@ -457,7 +459,7 @@ impl Discovery {
                 None
             }
             Target::Findings => self.request_findings(),
-            Target::ShowAbstract => self.handle_results_key(KeyCode::Char('a')),
+            Target::ShowAbstract => self.handle_results_key(KeyCode::Char(ABSTRACT_KEY)),
             Target::Feed => {
                 self.cycle_feed();
                 None
@@ -651,7 +653,7 @@ impl Discovery {
             }
             KeyCode::Home => self.result_cursor = 0,
             KeyCode::End => self.result_cursor = papers.len().saturating_sub(1),
-            KeyCode::Char('a') if self.selected_paper().is_some() => {
+            KeyCode::Char(ABSTRACT_KEY) if self.selected_paper().is_some() => {
                 self.clear_findings();
                 self.abstract_scroll.set(Some(0));
             }
@@ -737,7 +739,7 @@ impl Discovery {
     }
 
     pub(super) fn actions_available(&self) -> bool {
-        self.pane == Pane::Papers && self.input.is_none()
+        self.pane == Pane::Papers && self.input.is_none() && self.abstract_scroll.get().is_none()
     }
 
     fn request_findings(&self) -> Option<Action> {

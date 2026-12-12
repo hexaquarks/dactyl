@@ -13,7 +13,10 @@ use crate::{
     theme,
 };
 
-use super::{keybindings::Prefix, paper_side::SWITCH_KEY};
+use super::keybindings::{
+    ABSTRACT_HINT, ACTIONS_HINT, ADD_PAPERS_HINT, ATTACH_EVIDENCE_HINT, EDITOR_ACTIONS_HINT,
+    EDITOR_PREVIEW_HINT, EDITOR_RECOVERY_HINT, OPEN_NOTEBOOK_HINT, Prefix,
+};
 
 const HELP_WIDTH: u16 = 90;
 const HELP_HEIGHT: u16 = 34;
@@ -30,6 +33,7 @@ const BINDINGS: &[(&str, &str, &str)] = &[
         "prefix+q / Ctrl+Q",
         "Quit (q or Ctrl+C in tree/PDF)",
     ),
+    ("General", "prefix+n / Ctrl+D", "Open Browse arXiv"),
     ("Panes", "prefix+h/j/k/l", "Select pane"),
     ("Panes", "prefix+H/J/K/L", "Resize pane"),
     ("Panes", "prefix+=", "Reset pane sizes to defaults"),
@@ -39,7 +43,7 @@ const BINDINGS: &[(&str, &str, &str)] = &[
     ("Panes", "prefix+r", "Focus library tree"),
     ("Panes", "prefix+p", "Focus PDF preview"),
     ("Panes", "Ctrl+J", "Focus chat or notes"),
-    ("Panes", SWITCH_KEY, "Switch between AI Chat and Notes"),
+    ("Panes", "prefix+m", "Switch between AI Chat and Notes"),
     ("Library", "↑/↓ or j/k", "Move tree selection"),
     ("Library", "←/→ or h/l", "Collapse or expand Following"),
     ("Library", "Enter", "Open selection or toggle Following"),
@@ -53,14 +57,23 @@ const BINDINGS: &[(&str, &str, &str)] = &[
         "Open a paper or apply / cancel an edit",
     ),
     ("Saved papers", "r", "Retry loading the library"),
+    (
+        "Saved papers",
+        ACTIONS_HINT,
+        "Actions for the selected paper",
+    ),
     ("Projects", "n", "New project in Manage projects"),
     ("Projects", "f", "Show active or archived projects"),
     (
         "Projects",
-        "Ctrl+x a",
+        ACTIONS_HINT,
         "Actions for the project or selected paper",
     ),
-    ("Project papers", "a", "Browse saved papers to add"),
+    (
+        "Project papers",
+        ADD_PAPERS_HINT,
+        "Browse saved papers to add",
+    ),
     (
         "Project papers",
         "Delete",
@@ -70,12 +83,6 @@ const BINDINGS: &[(&str, &str, &str)] = &[
     ("Add papers", "Space", "Toggle the selected edition"),
     ("Add papers", "Enter", "Add selected papers"),
     ("Library", "Delete", "Remove selected saved paper"),
-    (
-        "Workspace",
-        "Ctrl-x a",
-        "Open Actions for the selected paper",
-    ),
-    ("Library", "prefix+n / Ctrl+D", "Open Browse arXiv"),
     ("Browse arXiv", "Tab", "Switch between Subjects and Papers"),
     ("Browse arXiv", "←/→ or h/l", "Navigate subject branches"),
     ("Browse arXiv", "/", "Search papers"),
@@ -86,7 +93,14 @@ const BINDINGS: &[(&str, &str, &str)] = &[
         "Follow or unfollow a subject, or change the paper feed",
     ),
     ("Browse arXiv", "d", "Change the publication date filter"),
-    ("Browse arXiv", "a / i", "Open Abstract or Findings"),
+    ("Browse arXiv", ABSTRACT_HINT, "Open Abstract"),
+    ("Browse arXiv", "i", "Open Findings"),
+    (
+        "Browse arXiv",
+        ACTIONS_HINT,
+        "Actions for the selected paper",
+    ),
+    ("What's new", ACTIONS_HINT, "Actions for the selected paper"),
     ("What's new", "f", "Filter all or unread papers"),
     ("What's new", "m", "Mark read or unread"),
     ("What's new", "r", "Refresh followed subjects"),
@@ -105,24 +119,34 @@ const BINDINGS: &[(&str, &str, &str)] = &[
     ("Reading queue", "Enter", "Open selected edition"),
     ("Reading queue", "F / Delete", "Finish / remove from queue"),
     ("Reading queue", "u", "Undo finish or removal"),
+    (
+        "Reading queue",
+        ACTIONS_HINT,
+        "Actions for the selected edition",
+    ),
     ("Paper", "←/→, PgUp/PgDn or h/l", "Turn page"),
     ("Paper", "↑/↓ or j/k", "Scroll page"),
     ("Paper", "+ or = / -", "PDF zoom in / out"),
     ("Paper", "0", "Fit whole PDF page"),
     ("Paper", "[ / ]", "Pan PDF left / right"),
-    ("Paper", "s", "Save paper"),
-    ("Paper", "prefix+a", "Actions for the displayed PDF page"),
+    ("Paper", "s", "Bookmark (add to Saved papers)"),
+    ("Paper", ACTIONS_HINT, "Actions for the displayed PDF page"),
     ("Questions", "n", "New project question"),
     ("Questions", "f", "Show Open or Resolved"),
     ("Questions", "Enter / Esc", "Open details or source / Back"),
     ("Questions", "r", "Resolve or reopen the selected question"),
-    ("Questions", "prefix+a", "Question Actions"),
-    ("Questions", "a", "Attach the displayed evidence page"),
+    ("Questions", ACTIONS_HINT, "Question Actions"),
+    (
+        "Questions",
+        ATTACH_EVIDENCE_HINT,
+        "Attach the displayed evidence page",
+    ),
     ("Paper", "r / Esc", "Retry / return to results or library"),
     ("Chat", "←/→", "Change level with empty draft"),
-    ("Chat", "prefix+←/→", "Change level while typing"),
+    ("Chat", "Shift+←/→", "Change level while typing"),
     ("Chat", "↑/↓", "Scroll transcript"),
     ("Chat", "Enter", "Send question"),
+    ("Chat", EDITOR_ACTIONS_HINT, "Actions for the reading pane"),
     ("Chat", "Ctrl+E", "Explain current PDF page"),
     (
         "Pickers and slash suggestions",
@@ -136,22 +160,31 @@ const BINDINGS: &[(&str, &str, &str)] = &[
     ),
     (
         "Notes",
-        "Ctrl-x v",
+        EDITOR_PREVIEW_HINT,
         "Switch between Markdown preview and editing",
     ),
     ("Notes", "Ctrl+s", "Save now or retry a note"),
-    ("Notes", "Ctrl-x Shift+S", "Keep a copy after a save error"),
+    (
+        "Notes",
+        EDITOR_RECOVERY_HINT,
+        "Keep a copy after a save error",
+    ),
+    ("Notes", EDITOR_ACTIONS_HINT, "Actions for the reading pane"),
     ("Notes", "Ctrl+u / Ctrl+r", "Undo / redo"),
     ("Notes", "Esc", "Return from preview to editing"),
-    ("Notebook", "Ctrl-x a", "Actions for the reading pane"),
-    ("Notebook", "Ctrl-x o", "Open the notebook after appending"),
+    (
+        "Notebook",
+        OPEN_NOTEBOOK_HINT,
+        "Open the notebook after appending",
+    ),
     ("Notebook", "e / g", "Edit notebook / show Sources"),
     (
         "Notebook",
-        "Ctrl-x v / Ctrl+s",
-        "Switch preview / save or retry",
+        EDITOR_PREVIEW_HINT,
+        "Switch between Markdown preview and editing",
     ),
-    ("Notebook", "Ctrl-x Shift+S", "Keep a recovery copy"),
+    ("Notebook", "Ctrl+s", "Save now or retry"),
+    ("Notebook", EDITOR_RECOVERY_HINT, "Keep a recovery copy"),
     ("Notebook", "Esc", "Save edits and return to the notebook"),
 ];
 
@@ -189,7 +222,7 @@ impl ShortcutHelp {
                 previous_group = group;
             }
 
-            let key = theme::keycap(shortcut);
+            let key = theme::keycap(&keys);
             let gap = key_width.saturating_sub(key.width()) + 2;
             lines.push(Line::from(vec![
                 key,

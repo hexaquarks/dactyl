@@ -13,7 +13,6 @@ const COMPACT_HEADER_GAP: &str = " ";
 const CHAT_WIDTH: u16 = segment_width(PaperSideMode::Chat);
 const NOTES_OFFSET: u16 = CHAT_WIDTH + SEPARATOR.len() as u16;
 pub(super) const SEGMENTS_WIDTH: u16 = NOTES_OFFSET + segment_width(PaperSideMode::Notes);
-pub(super) const SWITCH_KEY: &str = "Ctrl-x m";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum PaperSideMode {
@@ -85,16 +84,7 @@ pub(super) fn draw_heading(frame: &mut Frame, area: Rect, active: PaperSideMode,
         Span::styled(SEPARATOR, theme::muted()),
         PaperSideMode::Notes.segment(active),
     ]);
-    let keycap = theme::keycap(SWITCH_KEY);
-    // Reserve the longer destination in both modes so the PDF context stays in place.
-    let switch_width = keycap.width() + 1 + PaperSideMode::Chat.label().len();
-    let has_shortcut = heading.width() + HEADER_GAP.len() + switch_width <= usize::from(area.width);
-    let context_width = if has_shortcut {
-        usize::from(area.width) - switch_width - COMPACT_HEADER_GAP.len()
-    } else {
-        usize::from(area.width)
-    };
-
+    let context_width = usize::from(area.width);
     let context = Span::styled(format!("PDF {page}"), theme::muted());
     let context_gap = if heading.width() + HEADER_GAP.len() + context.width() <= context_width {
         HEADER_GAP
@@ -106,13 +96,6 @@ pub(super) fn draw_heading(frame: &mut Frame, area: Rect, active: PaperSideMode,
         heading.push_span(context);
     }
     frame.render_widget(heading, area);
-
-    if has_shortcut {
-        let destination = format!(" {}", active.opposite().label());
-        let switch =
-            Line::from(vec![keycap, Span::styled(destination, theme::muted())]).right_aligned();
-        frame.render_widget(switch, area);
-    }
 }
 
 impl super::Workspace {

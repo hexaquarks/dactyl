@@ -166,16 +166,8 @@ fn reopening_the_paper_preserves_its_notes_chat_draft_and_split() {
             (chat_title_column, chat_title_row),
             (notes_title_column, notes_title_row)
         );
-        if width >= COMPACT_COLUMNS {
-            assert_shaded_switch(&chat, "Notes");
-            assert_shaded_switch(&notes, "AI Chat");
-            let (chat_key_column, _) = header_location(&chat, "Notes");
-            let (notes_key_column, _) = header_location(&notes, "AI Chat");
-            assert_eq!(
-                chat_key_column + "Notes".len() as u16,
-                notes_key_column + "AI Chat".len() as u16
-            );
-        }
+        assert!(!text(&chat).contains("Ctrl-x m"));
+        assert!(!text(&notes).contains("Ctrl-x m"));
 
         let edited = draw(&workspace, width, height);
         let (_, action_row) = label_location(&edited, "Preview");
@@ -198,7 +190,8 @@ fn reopening_the_paper_preserves_its_notes_chat_draft_and_split() {
         assert_mode_header(&reopened, "Notes");
 
         assert!(text(&reopened).contains("# Observation"));
-        prefix(&mut workspace, 'v');
+        let preview = KeyEvent::new(KeyCode::Char('l'), KeyModifiers::CONTROL);
+        let _ = workspace.handle_key(preview);
         let preview = text(&draw(&workspace, width, height));
         assert!(preview.contains("Observation"));
         assert!(!preview.contains("# Observation"));
@@ -277,10 +270,6 @@ fn paper_modes_share_the_header_and_preserve_drafts_and_preview_scroll() {
         assert_eq!(assert_mode_header(&notes, "Notes"), header);
         assert!(!text(&notes).contains("Draft questio!n"));
 
-        if width >= COMPACT_COLUMNS {
-            assert_shaded_switch(&chat, "Notes");
-            assert_shaded_switch(&notes, "AI Chat");
-        }
         assert_eq!(
             text(&chat).contains("PDF 2"),
             width >= 36,
@@ -307,7 +296,8 @@ fn paper_modes_share_the_header_and_preserve_drafts_and_preview_scroll() {
         press(&mut workspace, KeyCode::Char('!'));
         assert!(text(&draw(&workspace, width, height)).contains("!Last observation"));
 
-        prefix(&mut workspace, 'v');
+        let preview = KeyEvent::new(KeyCode::Char('l'), KeyModifiers::CONTROL);
+        let _ = workspace.handle_key(preview);
         press(&mut workspace, KeyCode::End);
         let preview = draw(&workspace, width, height);
         assert!(text(&preview).contains("!Last observation"));
@@ -409,7 +399,7 @@ fn dashboard_zoom_does_not_hide_chat_when_opening_a_saved_paper() {
         workspace.active_document().is_some()
     });
 
-    assert_shaded_switch(&draw(&workspace, COLUMNS, ROWS), "Notes");
+    assert_mode_header(&draw(&workspace, COLUMNS, ROWS), "AI Chat");
 }
 
 #[test]
@@ -427,11 +417,6 @@ fn dashboard_sidebar_resize_shows_its_saved_width_at_the_limit() {
     assert_eq!(widened[(COLUMNS - 8, 0)].symbol(), "┌");
 }
 
-fn header_location(screen: &Buffer, destination: &str) -> (u16, u16) {
-    let shortcut = format!("Ctrl-x m  {destination}");
-    label_location(screen, &shortcut)
-}
-
 fn label_location(screen: &Buffer, label: &str) -> (u16, u16) {
     let screenshot = text(screen);
     screenshot
@@ -442,14 +427,6 @@ fn label_location(screen: &Buffer, label: &str) -> (u16, u16) {
             Some((line[..byte].chars().count() as u16, row as u16))
         })
         .unwrap_or_else(|| panic!("Missing {label:?}\n{screenshot}"))
-}
-
-fn assert_shaded_switch(screen: &Buffer, destination: &str) {
-    let (column, row) = header_location(screen, destination);
-    for key_column in column - 1..=column + "Ctrl-x m".len() as u16 {
-        assert_eq!(screen[(key_column, row)].bg, dactyl::theme::KEYCAP);
-        assert_eq!(screen[(key_column, row)].fg, dactyl::theme::TEXT);
-    }
 }
 
 #[test]
@@ -848,7 +825,7 @@ fn keybindings_show_chat_level_and_transcript_controls() {
         ("Ctrl+J", "Focus chat or notes"),
         ("Ctrl-x m", "Switch between AI Chat and Notes"),
         ("←/→", "Change level with empty draft"),
-        ("prefix+←/→", "Change level while typing"),
+        ("Shift+←/→", "Change level while typing"),
         ("↑/↓", "Scroll transcript"),
         ("Enter", "Send question"),
         ("Ctrl+E", "Explain current PDF page"),

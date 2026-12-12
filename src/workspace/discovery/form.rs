@@ -5,7 +5,10 @@ use ratatui::{
     widgets::Paragraph,
 };
 
-use crate::{theme, workspace::sidebar::Destination};
+use crate::{
+    theme,
+    workspace::{keybindings::ABSTRACT_HINT, sidebar::Destination},
+};
 
 use super::{
     Pane,
@@ -182,7 +185,10 @@ impl FormLayout {
         action: Option<&str>,
         findings_label: Option<&str>,
     ) {
-        draw_shortcut_button(frame, abstract_button, "Abstract [a]");
+        if !abstract_button.is_empty() {
+            let label = format!("Abstract [{ABSTRACT_HINT}]");
+            draw_shortcut_button(frame, abstract_button, &label);
+        }
         if let Some(label) = back_label {
             draw_button(frame, back, label, false);
         }

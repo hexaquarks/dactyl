@@ -250,7 +250,7 @@ fn preview_shortcut_tracks_the_layout_and_leaves_the_paper_unread() {
     });
     let wide = render(&workspace, 150, 40);
     assert!(!wide.contains("p  Preview"), "{wide}");
-    assert!(wide.contains("Ctrl-x a  Actions"), "{wide}");
+    assert!(wide.contains("a  Actions"), "{wide}");
     press(&mut workspace, KeyCode::Char('p'), KeyModifiers::NONE);
     let after_key = render(&workspace, 150, 40);
     assert!(after_key.contains("PDF page 1"), "{after_key}");
@@ -362,7 +362,7 @@ fn inbox_expands_the_focused_show_more_row_with_enter() {
         .collect::<Vec<_>>();
     assert_eq!(actions.len(), 1, "{expanded}");
     assert!(
-        actions[0].contains("Open") && actions[0].contains("Ctrl-x a  Actions"),
+        actions[0].contains("Open") && actions[0].contains("a  Actions"),
         "{expanded}"
     );
     assert!(expanded.contains("p  Preview"), "{expanded}");
@@ -978,7 +978,7 @@ fn inbox_actions_save_or_queue_exact_editions_without_reading_or_fetching_them()
     });
 
     click_label(&mut workspace, 100, 24, "Galaxies & their neighbors");
-    click_label(&mut workspace, 100, 24, "Ctrl-x a  Actions");
+    click_label(&mut workspace, 100, 24, "a  Actions");
     click_label(&mut workspace, 100, 24, "Save to library");
     wait(&mut workspace, |workspace| {
         Library::new(library.clone())
@@ -990,7 +990,6 @@ fn inbox_actions_save_or_queue_exact_editions_without_reading_or_fetching_them()
     });
 
     click_label(&mut workspace, 100, 24, &queued.title);
-    press(&mut workspace, KeyCode::Char('x'), KeyModifiers::CONTROL);
     press(&mut workspace, KeyCode::Char('a'), KeyModifiers::NONE);
     click_label(&mut workspace, 100, 24, "Save & queue");
     wait(&mut workspace, |workspace| {

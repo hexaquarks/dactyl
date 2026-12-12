@@ -96,8 +96,7 @@ fn notebook_copies_the_chosen_answer_and_opens_its_exact_physical_pages() {
     assert_eq!(markdown.matches("<!-- dactyl-transfer:").count(), 2);
     assert!(markdown.contains("](dactyl://arxiv/2610.90002/v1)"));
 
-    press(&mut workspace, KeyCode::Char('x'), KeyModifiers::CONTROL);
-    press(&mut workspace, KeyCode::Char('o'), KeyModifiers::NONE);
+    press(&mut workspace, KeyCode::Char('o'), KeyModifiers::CONTROL);
     wait_for_screen(&mut workspace, "Agent evaluations / Notebook");
     wait_for_screen(&mut workspace, "same token ceiling");
     press(&mut workspace, KeyCode::Char('g'), KeyModifiers::NONE);
@@ -127,8 +126,7 @@ fn notebook_copies_the_chosen_answer_and_opens_its_exact_physical_pages() {
 }
 
 fn start_notebook_capture(workspace: &mut Workspace) {
-    press(workspace, KeyCode::Char('x'), KeyModifiers::CONTROL);
-    press(workspace, KeyCode::Char('a'), KeyModifiers::NONE);
+    press(workspace, KeyCode::Char('g'), KeyModifiers::CONTROL);
     let label = "Send answer to notebook";
     wait_for_screen(workspace, label);
     let screen = render(workspace);
