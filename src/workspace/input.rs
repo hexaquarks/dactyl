@@ -27,6 +27,10 @@ impl Workspace {
         self.assistant.saving_model()
     }
 
+    pub fn vim_insert_cursor(&self) -> bool {
+        self.notes.visible && self.notes.vim_inserting() && self.paper_side_has_focus()
+    }
+
     pub fn accepts_paste(&self) -> bool {
         if self.notebook_screen() || self.notebook.capture.is_some() {
             return true;

@@ -22,7 +22,7 @@ use tempfile::{Builder, NamedTempFile};
 use crate::markdown::{Markdown, RowLink};
 use crate::scrollbar::{ListRows, ListScroll, Scroll};
 use crate::theme;
-use hybrid::Hybrid;
+use hybrid::{Cursor, Hybrid};
 
 use super::{
     EditorInputMode,
@@ -109,6 +109,13 @@ impl Notes {
 
     pub(super) fn detach(&mut self) {
         self.draft = None;
+    }
+
+    pub(super) fn vim_inserting(&self) -> bool {
+        self.draft
+            .as_ref()
+            .and_then(|draft| draft.editor.as_ref().ok())
+            .is_some_and(|editor| editor.vim.inserting())
     }
 
     pub(super) fn vim_escape_label(&self) -> Option<&'static str> {
@@ -389,14 +396,19 @@ impl Notes {
 
         let widget = editor.widget.borrow();
         let selection = editor.vim.selection(&widget);
-        editor.hybrid.borrow_mut().draw(
-            frame,
-            body,
-            &widget,
-            focused,
-            mode == EditorInputMode::Vim,
-            selection.as_ref(),
-        );
+        let vim = mode == EditorInputMode::Vim;
+        let cursor = if !focused {
+            Cursor::Hidden
+        } else if vim && editor.vim.inserting() {
+            Cursor::Insert
+        } else {
+            Cursor::Block
+        };
+
+        editor
+            .hybrid
+            .borrow_mut()
+            .draw(frame, body, &widget, cursor, vim, selection.as_ref());
     }
 }
 
@@ -406,14 +418,19 @@ fn vim_mode_label(vim: &vim::Vim, width: u16) -> Option<Line<'static>> {
     }
 
     let mode = vim.label();
+    let mode_style = if vim.inserting() {
+        theme::text().fg(theme::GREEN).bold()
+    } else {
+        theme::muted()
+    };
     let mut label = Line::from(vec![
         Span::styled("VIM", theme::text().fg(theme::GREEN)),
         Span::raw(" "),
-        Span::styled(mode, theme::muted()),
+        Span::styled(mode, mode_style),
     ]);
 
     if label.width() > usize::from(width) {
-        label = Line::styled(mode, theme::muted());
+        label = Line::styled(mode, mode_style);
     }
 
     (label.width() <= usize::from(width)).then_some(label)

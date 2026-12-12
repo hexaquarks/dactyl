@@ -253,8 +253,12 @@ pub(super) struct Vim {
 }
 
 impl Vim {
+    pub(super) fn inserting(&self) -> bool {
+        self.insert.is_some()
+    }
+
     pub(super) fn label(&self) -> &'static str {
-        if self.insert.is_some() {
+        if self.inserting() {
             return "INSERT";
         }
 

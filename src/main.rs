@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use crossterm::{
     SynchronizedUpdate,
+    cursor::SetCursorStyle,
     event::{
         self, DisableBracketedPaste, DisableFocusChange, DisableMouseCapture, EnableBracketedPaste,
         EnableFocusChange, EnableMouseCapture, Event, MouseEventKind,
@@ -48,13 +49,20 @@ fn run(
     workspace: &mut Workspace,
     shutdown_requested: &AtomicBool,
 ) -> io::Result<()> {
-    let input_mode = InputMode;
+    let mut input_mode = InputMode::default();
     let session = execute!(
         terminal.backend_mut(),
         EnableMouseCapture,
         EnableFocusChange
     )
-    .and_then(|_| run_events(&mut terminal, workspace, shutdown_requested));
+    .and_then(|_| {
+        run_events(
+            &mut terminal,
+            workspace,
+            shutdown_requested,
+            &mut input_mode,
+        )
+    });
     drop(input_mode);
     let cleanup = workspace.stop_pdf_graphics(terminal.backend_mut());
 
@@ -65,6 +73,7 @@ fn run_events(
     terminal: &mut DefaultTerminal,
     workspace: &mut Workspace,
     shutdown_requested: &AtomicBool,
+    input_mode: &mut InputMode,
 ) -> io::Result<()> {
     let arxiv = Client::start()?;
     let mut redraw = true;
@@ -101,7 +110,8 @@ fn run_events(
             update_bracketed_paste(terminal, workspace.accepts_paste(), &mut bracketed_paste)?;
 
             if redraw {
-                io::stdout().sync_update(|_| -> io::Result<()> {
+                io::stdout().sync_update(|writer| -> io::Result<()> {
+                    input_mode.update_cursor(writer, workspace.vim_insert_cursor())?;
                     terminal.draw(|frame| workspace.draw(frame))?;
                     workspace.flush_pdf_graphics(terminal.backend_mut())
                 })??;
@@ -252,11 +262,33 @@ fn update_inbox(workspace: &mut Workspace, arxiv: &Client) -> bool {
 }
 
 // Match Texo's terminal guard so signal shutdown, errors and unwinding restore input.
-struct InputMode;
+#[derive(Default)]
+struct InputMode {
+    insert_cursor: bool,
+}
+
+impl InputMode {
+    fn update_cursor(&mut self, writer: &mut impl io::Write, insert: bool) -> io::Result<()> {
+        if insert == self.insert_cursor {
+            return Ok(());
+        }
+
+        let shape = if insert {
+            SetCursorStyle::SteadyBar
+        } else {
+            SetCursorStyle::DefaultUserShape
+        };
+        execute!(writer, shape)?;
+        self.insert_cursor = insert;
+        Ok(())
+    }
+}
 
 impl Drop for InputMode {
     fn drop(&mut self) {
-        let _ = disable_workspace_input(&mut io::stdout());
+        let mut stdout = io::stdout();
+        let _ = self.update_cursor(&mut stdout, false);
+        let _ = disable_workspace_input(&mut stdout);
     }
 }
 

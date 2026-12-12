@@ -1,11 +1,40 @@
 use std::collections::HashMap;
 
-use ratatui::{Frame, buffer::Buffer, layout::Rect, text::Line, widgets::Widget};
+use ratatui::{Frame, buffer::Buffer, layout::Rect, style::Style, text::Line, widgets::Widget};
 use ratatui_textarea::{CursorMove, DataCursor, TextArea};
 
-use crate::markdown::Markdown;
+use crate::{markdown::Markdown, theme};
 
 use super::{draw_editor, editor_widget, gutter, vim::Selection};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Cursor {
+    Hidden,
+    Block,
+    Insert,
+}
+
+impl Cursor {
+    fn draw(self, frame: &mut Frame, area: Rect, raw: &mut TextArea<'_>) {
+        if self != Self::Insert {
+            draw_editor(frame, area, raw, self == Self::Block);
+            return;
+        }
+
+        // Keep the insertion point visible even when the terminal hides its caret.
+        raw.set_cursor_style(Style::new().fg(theme::GREEN).bold().underlined());
+        frame.render_widget(&*raw, area);
+
+        // Rendering updates the viewport when only the tail of a long line fits.
+        let caret = raw.screen_cursor();
+        let (top, left) = raw.scroll_offset();
+        let x = caret.col.saturating_sub(usize::from(left));
+        let y = caret.row.saturating_sub(usize::from(top));
+        if x < usize::from(area.width) && y < usize::from(area.height) {
+            frame.set_cursor_position((area.x + x as u16, area.y + y as u16));
+        }
+    }
+}
 
 #[derive(Default)]
 pub(super) struct Hybrid {
@@ -23,7 +52,7 @@ impl Hybrid {
         frame: &mut Frame,
         area: Rect,
         widget: &TextArea<'_>,
-        focused: bool,
+        cursor: Cursor,
         vim: bool,
         selection: Option<&Selection>,
     ) {
@@ -39,7 +68,16 @@ impl Hybrid {
         widget.render(scratch_area, &mut scratch);
 
         let DataCursor(source_line, column) = widget.cursor();
-        let mut raw = editor_widget(&widget.lines()[source_line]);
+        let source = &widget.lines()[source_line];
+
+        // An insertion point just past the right edge needs a cell on the next
+        // wrap. Pad only the displayed line, leaving the draft untouched.
+        let mut raw = if cursor == Cursor::Insert && column == source.chars().count() {
+            editor_widget(&format!("{source} "))
+        } else {
+            editor_widget(source)
+        };
+
         (&raw).render(scratch_area, &mut scratch);
         raw.move_cursor(CursorMove::End);
         let raw_height = raw.screen_cursor().row + 1;
@@ -61,7 +99,7 @@ impl Hybrid {
             gutter.draw(frame, line_area, source, skipped, index == active);
 
             if index == active {
-                draw_editor(frame, line_area, &mut raw, focused);
+                cursor.draw(frame, line_area, &mut raw);
                 if vim {
                     gutter::highlight(frame, line_area, &raw, true, selection, source);
                 }
@@ -234,7 +272,6 @@ mod tests {
     use ratatui::{Terminal, backend::TestBackend};
 
     use super::*;
-    use crate::theme;
 
     fn render(
         hybrid: &mut Hybrid,
@@ -245,10 +282,30 @@ mod tests {
     ) -> Buffer {
         let mut terminal = Terminal::new(TestBackend::new(size.0, size.1)).unwrap();
         terminal
-            .draw(|frame| hybrid.draw(frame, frame.area(), widget, true, vim, selection))
+            .draw(|frame| hybrid.draw(frame, frame.area(), widget, Cursor::Block, vim, selection))
             .unwrap();
 
         terminal.backend().buffer().clone()
+    }
+
+    #[test]
+    fn insert_caret_stays_visible_at_a_wrap_boundary() {
+        let mut widget = editor_widget("abcdefgh");
+        widget.move_cursor(CursorMove::End);
+        let mut hybrid = Hybrid::default();
+        let mut terminal = Terminal::new(TestBackend::new(10, 2)).unwrap();
+        terminal
+            .draw(|frame| {
+                hybrid.draw(frame, frame.area(), &widget, Cursor::Insert, true, None);
+            })
+            .unwrap();
+
+        let backend = terminal.backend();
+        assert!(backend.cursor_visible());
+        assert_eq!(widget.lines(), &["abcdefgh"]);
+        let cell = &backend.buffer()[backend.cursor_position()];
+        assert_eq!(cell.symbol(), " ");
+        assert_eq!(cell.fg, theme::GREEN);
     }
 
     #[test]
