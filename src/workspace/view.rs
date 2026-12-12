@@ -270,14 +270,12 @@ pub(super) fn draw(frame: &mut Frame, workspace: &Workspace) {
         workspace.dashboard.hide();
         let focused = workspace.focus.get() == Focus::Content;
         let framed = browse_has_frame(layout.paper);
-        let body = layout.footer.body_for(layout.paper);
         let inner = if framed {
-            draw_pane_border(frame, layout.paper, focused);
-            pane_content(body)
+            draw_pane_border(frame, layout.paper, focused)
         } else {
-            body
+            layout.paper
         };
-        discovery::view::draw(frame, inner, workspace, framed);
+        discovery::view::draw(frame, inner, workspace, framed, layout.footer.height());
         draw_browse_note_recovery(frame, &layout);
     } else {
         draw_paper(frame, &layout, workspace);

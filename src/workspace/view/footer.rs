@@ -62,11 +62,14 @@ pub(in crate::workspace) fn draw_footer_rule(frame: &mut Frame, area: Rect) {
         return;
     }
 
-    let rule = Line::styled(
-        "─".repeat(usize::from(area.width)),
+    frame.render_widget(footer_rule(area.width), area);
+}
+
+fn footer_rule(width: u16) -> Line<'static> {
+    Line::styled(
+        "─".repeat(usize::from(width)),
         theme::muted().fg(theme::DIVIDER),
-    );
-    frame.render_widget(rule, area);
+    )
 }
 
 #[derive(Clone, Copy)]
@@ -121,10 +124,14 @@ impl PaneFooter {
         self.pane = Some(pane);
     }
 
+    pub(super) fn height(&self) -> u16 {
+        self.area.height + self.rule.height
+    }
+
     pub(super) fn body_for(&self, pane: Rect) -> Rect {
         if self.pane == Some(pane) && !self.area.is_empty() {
             return Rect {
-                height: pane.height - self.area.height - self.rule.height,
+                height: pane.height - self.height(),
                 ..pane
             };
         }
@@ -363,12 +370,7 @@ pub(super) fn place(workspace: &Workspace, layout: &mut WorkspaceLayout) {
         } else {
             layout.paper
         };
-        let [divider, area] =
-            super::discovery::view::footer_areas(content, framed, &workspace.discovery);
-        if !area.is_empty() {
-            layout.footer = browse_footer(workspace, layout, divider, area);
-        }
-
+        layout.footer = browse_footer(workspace, layout, footer_content(content));
         return;
     }
 
@@ -449,13 +451,16 @@ pub(super) fn place(workspace: &Workspace, layout: &mut WorkspaceLayout) {
     layout.footer = footer;
 }
 
-fn browse_footer(
-    workspace: &Workspace,
-    layout: &WorkspaceLayout,
-    divider: Rect,
-    area: Rect,
-) -> PaneFooter {
-    let mut footer = PaneFooter::new(area.width, 1);
+fn browse_footer(workspace: &Workspace, layout: &WorkspaceLayout, content: Rect) -> PaneFooter {
+    const MIN_FOOTER_HEIGHT: u16 = 5;
+    const MIN_RESULTS_ROWS: u16 = 4;
+    const MIN_SUBJECT_ROWS: u16 = 5;
+
+    if content.height < MIN_FOOTER_HEIGHT || content.width == 0 {
+        return PaneFooter::default();
+    }
+
+    let mut footer = PaneFooter::new(content.width, 1);
     workspace_feedback(workspace, &mut footer);
     if let Some(feedback) = workspace.project_ui.feedback() {
         footer.project_feedback(feedback);
@@ -467,19 +472,25 @@ fn browse_footer(
         paper_feedback(workspace, &mut footer, &paper.id, source);
     }
 
-    // Feedback replaces the divider so the paper controls stay at the bottom.
-    if footer.lines.is_empty() {
-        footer.rule = divider;
-        footer.dock(area);
-    } else if !divider.is_empty() {
-        footer.dock(divider.union(area));
-        footer.max_rows = 2;
-        footer.new_row();
+    // A short subject tree needs both the expanded category and its first child.
+    let min_body = if workspace.discovery.actions_available() {
+        MIN_RESULTS_ROWS
     } else {
-        footer.dock(area);
-        return footer;
+        MIN_SUBJECT_ROWS
+    };
+    let rows = footer.lines.len() as u16 + 1;
+    let [body, rule, _] = shortcut_rows(content, rows, min_body);
+    let area = super::below_header(content, body.height);
+
+    // Count the divider as a line between feedback and keys so clicks and hover
+    // use the same row offsets as the rendered controls.
+    if !rule.is_empty() {
+        footer.lines.push(footer_rule(rule.width));
     }
 
+    footer.dock(area);
+    footer.max_rows = usize::from(area.height);
+    footer.new_row();
     super::discovery::view::footer_controls(workspace, &mut footer);
     footer
 }

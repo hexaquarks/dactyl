@@ -118,6 +118,7 @@ pub(in crate::workspace) fn draw(
     area: Rect,
     workspace: &Workspace,
     framed: bool,
+    footer_rows: u16,
 ) {
     let discovery = &workspace.discovery;
     let focused = workspace.discovery_has_focus();
@@ -125,7 +126,7 @@ pub(in crate::workspace) fn draw(
     let loading = &workspace.pdf_loading;
 
     let pane = discovery.visible_pane();
-    let layout = FormLayout::new(area, framed, discovery);
+    let layout = FormLayout::new(area, framed, footer_rows);
     let [categories, papers] = layout.content_areas(pane);
     let split = !categories.is_empty() && !papers.is_empty();
     let browsing = discovery.input.is_none() && discovery.abstract_scroll.get().is_none();
@@ -1648,15 +1649,6 @@ fn draw_abstract(frame: &mut Frame, mut area: Rect, paper: &Paper, scroll: u16) 
     frame.render_widget(abstract_text.scroll((scroll, 0)), body);
 
     (scroll, body)
-}
-
-pub(in crate::workspace) fn footer_areas(
-    area: Rect,
-    framed: bool,
-    discovery: &Discovery,
-) -> [Rect; 2] {
-    let layout = FormLayout::new(area, framed, discovery);
-    [layout.divider, layout.footer]
 }
 
 pub(in crate::workspace) fn footer_controls(workspace: &Workspace, footer: &mut PaneFooter) {

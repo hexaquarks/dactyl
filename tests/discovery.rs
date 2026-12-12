@@ -2959,6 +2959,55 @@ fn an_active_query_has_a_standout_subject_heading_with_room_to_breathe() {
 }
 
 #[test]
+fn queued_browse_paper_keeps_the_preview_and_a_single_rule_above_the_keys() {
+    use dactyl::workspace::research::{QueueCommand, ResearchStore};
+
+    let profile = tempfile::tempdir().unwrap();
+    let library = profile.path().join("library");
+    let cache = profile.path().join("pdf");
+    let paper = parse_feed(PAPERS).unwrap().remove(0);
+
+    std::fs::create_dir_all(&cache).unwrap();
+    std::fs::write(cache.join(format!("{}.pdf", paper.id)), PDF).unwrap();
+    Library::new(library.clone())
+        .save(paper.clone(), ReadingPosition::default())
+        .unwrap();
+    ResearchStore::new(library.clone())
+        .apply_queue(QueueCommand::Add {
+            id: paper.id,
+            queued_at: time::OffsetDateTime::UNIX_EPOCH,
+            opened_at: None,
+        })
+        .unwrap();
+
+    let mut workspace = Workspace::with_profile(library, cache).unwrap();
+    let request = browse_galaxies(&mut workspace);
+    complete(&mut workspace, request, PAPERS);
+    wait_for_thumbnail(&mut workspace, 55, 20);
+
+    for (width, height) in [(55, 20), (136, 31)] {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        let feedback = find_label_after_draw(&workspace, &mut terminal, "In reading queue");
+        let buffer = terminal.backend().buffer();
+        let keys = find_label(buffer, "Findings");
+
+        assert_eq!(find_label(buffer, "Open queue").y, feedback.y);
+        assert_eq!(keys.y, feedback.y + 2);
+        assert_eq!(keys.y, height - 3);
+        assert_eq!(buffer[(feedback.x, keys.y)].bg, theme::KEYCAP);
+
+        let end = width - 1 - theme::PANEL_PADDING;
+        let rule = keys.y - 1;
+        assert_eq!(buffer[(feedback.x - 1, rule)].symbol(), " ");
+        assert_eq!(buffer[(end, rule)].symbol(), " ");
+        for x in feedback.x..end {
+            assert_eq!(buffer[(x, rule)].symbol(), "─");
+            assert_eq!(buffer[(x, rule)].fg, theme::DIVIDER);
+        }
+    }
+}
+
+#[test]
 fn resizing_discover_keeps_the_cached_page_beside_the_selected_title_at_80_columns() {
     let profile = tempfile::tempdir().unwrap();
     let cache = profile.path().join("pdf");
@@ -3554,8 +3603,13 @@ fn actions_saves_metadata_and_the_pdf_downloads_when_the_reader_opens() {
     loop {
         workspace.poll();
         let screen = render(&workspace, 55, 13);
-        let feedback = screen.lines().rev().nth(2).unwrap();
+        let mut rows = screen.lines().rev().skip(1);
+        let controls = rows.next().unwrap();
+        let rule = rows.next().unwrap();
+        let feedback = rows.next().unwrap();
         if feedback.contains("Saved") && !feedback.contains("PDF downloads on open") {
+            assert!(rule.contains("────"), "{screen}");
+            assert!(controls.contains("Findings"), "{screen}");
             break;
         }
 
