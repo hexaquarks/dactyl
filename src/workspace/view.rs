@@ -500,9 +500,13 @@ fn draw_right_pane(frame: &mut Frame, layout: &WorkspaceLayout, workspace: &Work
     let accepts_input = focused && !workspace.overlay_open();
     if workspace.notes.visible {
         let notice = note_error_in_side_pane(layout, workspace);
-        workspace
-            .notes
-            .draw(frame, notes_content(area, notice), accepts_input, notice);
+        workspace.notes.draw(
+            frame,
+            notes_content(area, notice),
+            accepts_input,
+            notice,
+            workspace.editor_input_mode(),
+        );
     } else {
         workspace
             .assistant
@@ -518,12 +522,6 @@ fn draw_right_pane(frame: &mut Frame, layout: &WorkspaceLayout, workspace: &Work
                 frame,
                 paper_side::segments(heading).map(|(_, bounds)| bounds),
             );
-            if workspace.notes.visible {
-                let notice = note_error_in_side_pane(layout, workspace);
-                workspace
-                    .notes
-                    .hover_action(frame, notes_content(area, notice), notice, &hover);
-            }
         }
     }
 }

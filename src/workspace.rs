@@ -327,7 +327,6 @@ impl Workspace {
         self.dismiss_browse();
         self.shortcuts = None;
         self.notes.visible = true;
-        self.notes.edit();
         self.focus_pane(Focus::Assistant);
         false
     }

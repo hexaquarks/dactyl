@@ -170,17 +170,9 @@ fn reopening_the_paper_preserves_its_notes_chat_draft_and_split() {
         assert!(!text(&notes).contains("Ctrl-x m"));
 
         let edited = draw(&workspace, width, height);
-        let (_, action_row) = label_location(&edited, "Preview");
         let (_, document_row) = label_location(&edited, "Observation");
-        assert_eq!(action_row, notes_title_row + 2);
-        assert_eq!(document_row, action_row + 2);
-
-        press(&mut workspace, KeyCode::Esc);
-        assert!(
-            workspace.active_document().is_some(),
-            "Reader closed at {width}×{height}\n{}",
-            text(&draw(&workspace, width, height))
-        );
+        assert_eq!(document_row, notes_title_row + 2);
+        assert!(!text(&edited).contains("Ctrl+L"));
 
         press(&mut workspace, KeyCode::Esc);
         let dashboard = draw(&workspace, width, height);
@@ -196,11 +188,10 @@ fn reopening_the_paper_preserves_its_notes_chat_draft_and_split() {
         assert_mode_header(&reopened, "Notes");
 
         assert!(text(&reopened).contains("# Observation"));
-        let preview = KeyEvent::new(KeyCode::Char('l'), KeyModifiers::CONTROL);
-        let _ = workspace.handle_key(preview);
-        let preview = text(&draw(&workspace, width, height));
-        assert!(preview.contains("Observation"));
-        assert!(!preview.contains("# Observation"));
+        press(&mut workspace, KeyCode::Down);
+        let rendered = text(&draw(&workspace, width, height));
+        assert!(rendered.contains("Observation"));
+        assert!(!rendered.contains("# Observation"));
         assert_eq!(fs::read_to_string(&sidecar).unwrap(), "# Observation\n");
 
         prefix(&mut workspace, 'm');
@@ -254,7 +245,7 @@ fn the_segments_stay_clickable_at_the_minimum_pane_width() {
 }
 
 #[test]
-fn paper_modes_share_the_header_and_preserve_drafts_and_preview_scroll() {
+fn paper_modes_share_the_header_and_preserve_drafts_and_notes_scroll() {
     for (width, height) in [(132, 34), (58, 24), (36, 12), (24, 7)] {
         let profile = tempfile::tempdir().unwrap();
         let mut workspace = offline_workspace(profile.path());
@@ -289,7 +280,7 @@ fn paper_modes_share_the_header_and_preserve_drafts_and_preview_scroll() {
 
         let mut markdown = String::from("# Observations\n\n");
 
-        // Give the preview enough wrapped rows to scroll in the widest layout.
+        // Give Notes enough rows to scroll in the widest layout.
         for _ in 0..30 {
             markdown.push_str("One more line.\n\n");
         }
@@ -302,16 +293,11 @@ fn paper_modes_share_the_header_and_preserve_drafts_and_preview_scroll() {
         press(&mut workspace, KeyCode::Char('!'));
         assert!(text(&draw(&workspace, width, height)).contains("!Last observation"));
 
-        let preview = KeyEvent::new(KeyCode::Char('l'), KeyModifiers::CONTROL);
-        let _ = workspace.handle_key(preview);
-        press(&mut workspace, KeyCode::End);
-        let preview = draw(&workspace, width, height);
-        assert!(text(&preview).contains("!Last observation"));
-        click_label(&mut workspace, &preview, "Notes");
-        assert!(!workspace.handle_paste("Ignored in preview".into()));
-        assert_same_notes_viewport(&draw(&workspace, width, height), &preview, header);
+        let notes = draw(&workspace, width, height);
+        click_label(&mut workspace, &notes, "Notes");
+        assert_same_notes_viewport(&draw(&workspace, width, height), &notes, header);
 
-        click_label(&mut workspace, &preview, "AI Chat");
+        click_label(&mut workspace, &notes, "AI Chat");
         let restored_chat = draw(&workspace, width, height);
         assert_eq!(assert_mode_header(&restored_chat, "AI Chat"), header);
         assert!(text(&restored_chat).contains("Draft questio!n"));
@@ -319,7 +305,7 @@ fn paper_modes_share_the_header_and_preserve_drafts_and_preview_scroll() {
         prefix(&mut workspace, 'm');
         let restored = draw(&workspace, width, height);
         assert_eq!(assert_mode_header(&restored, "Notes"), header);
-        assert_same_notes_viewport(&restored, &preview, header);
+        assert_same_notes_viewport(&restored, &notes, header);
         assert_eq!(workspace.active_document().unwrap().2.page, 2);
     }
 }

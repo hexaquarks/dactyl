@@ -10,7 +10,7 @@ use crate::theme;
 
 use super::{WorkspaceLayout, pane_content};
 use crate::workspace::{
-    Focus, Workspace,
+    EditorInputMode, Focus, Workspace,
     actions::{Command, Source},
     keybindings::{
         ACTIONS_HINT, ADD_PAPERS_HINT, ADD_PAPERS_KEY, ATTACH_EVIDENCE_HINT, EDITOR_ACTIONS_HINT,
@@ -594,7 +594,12 @@ fn route_controls(workspace: &Workspace, layout: &WorkspaceLayout, footer: &mut 
     }
 
     if let Some(reader) = &workspace.reader {
-        footer.shortcut(StatusCommand::Key(KeyCode::Esc), "Esc", "Back");
+        let editing_vim_notes = workspace.focus.get() == Focus::Assistant
+            && workspace.notes.visible
+            && workspace.notes.inserting()
+            && workspace.editor_input_mode() == EditorInputMode::Vim;
+        let escape_label = if editing_vim_notes { "Normal" } else { "Back" };
+        footer.shortcut(StatusCommand::Key(KeyCode::Esc), "Esc", escape_label);
         if layout.paper.is_empty() {
             footer.link(StatusCommand::FocusPdf, "PDF");
             if workspace.notes.visible

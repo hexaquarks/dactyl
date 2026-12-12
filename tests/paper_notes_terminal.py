@@ -142,16 +142,15 @@ class Screen:
 
     def open_notes(self):
         self.keys("C-x", "m")
-        visible = self.expect("AI Chat  |  Notes", "Ctrl+L", "Preview")
+        visible = self.expect("AI Chat  |  Notes")
         header = next(row for row in visible.splitlines() if "AI Chat  |  Notes" in row)
         assert "Ctrl-x m" not in header, visible
 
-    def expect_document_gap(self, action, first_line):
-        visible = self.expect(action, first_line)
-        rows = visible.splitlines()
-        action_row = next(i for i, row in enumerate(rows) if "Ctrl+L" in row and action in row)
-        document_row = next(i for i, row in enumerate(rows) if first_line in row)
-        assert document_row == action_row + 2, visible
+    def enable_vim(self):
+        self.keys("C-x", "s")
+        self.expect("Input mode")
+        self.keys("Right", "Tab", "Tab", "Enter")
+        self.expect("VIM NORMAL")
 
     def click(self, label):
         x, y = self.locate(label)
@@ -194,7 +193,7 @@ def assert_bold(capture, phrase):
     assert bold, f"Expected bold text for {phrase!r}: {capture!r}"
 
 
-def test_edit_preview_and_offline_reopen(runner, directory):
+def test_vim_notes_and_offline_reopen(runner, directory):
     screen = Screen(runner, directory, rows=30)
     with screen:
         screen.open_paper()
@@ -203,35 +202,26 @@ def test_edit_preview_and_offline_reopen(runner, directory):
         screen.expect("AI Chat  |  Notes", CHAT_DRAFT)
 
         screen.open_notes()
+        screen.enable_vim()
         screen.paste(MARKDOWN)
         screen.keys("M-<")
-        hybrid = screen.expect("blue curve", "Page 2 / 2")
+        hybrid = screen.expect("VIM INSERT", "# Figure notes", "blue curve", "Page 2 / 2")
         assert "**blue curve**" not in hybrid
-        screen.expect_document_gap("Preview", "# Figure notes")
+        assert "Ctrl+L" not in hybrid
         screen.expect_note(MARKDOWN)
         before = screen.note.stat()
 
-        screen.keys("C-l")
-        preview = screen.expect("Figure notes", "blue curve", "[PDF p. 2]", "slope =", "Page 2 / 2", "▀")
-        screen.expect_document_gap("Edit", "Figure notes")
-        assert "# Figure notes" not in preview and "**blue curve**" not in preview
-        assert "```" not in preview and "\\frac" not in preview
-        assert "│ Sample │  │ Result │" in preview and "▲" in preview
-        rows = preview.splitlines()
-        numerator = next((i, row.index(" a ")) for i, row in enumerate(rows) if "     a     " in row)
-        row, column = numerator
-        assert rows[row + 1][column : column + 3] == " ─ "
-        assert rows[row + 2][column : column + 3] == " b "
+        screen.keys("Escape")
+        screen.expect("VIM NORMAL")
+        screen.keys("j")
+        rendered = screen.expect("VIM NORMAL", "Figure notes", "blue curve", "[PDF p. 2]", "slope =")
+        assert "# Figure notes" not in rendered and "**blue curve**" not in rendered
         styled = screen.capture(styles=True)
         assert_bold(styled, "Figure notes")
         assert_bold(styled, "blue curve")
-
-        screen.paste("Ignored while previewing.")
-        screen.keys("Escape")
-        screen.expect("# Figure notes", "blue curve")
         assert before.st_mtime_ns == screen.note.stat().st_mtime_ns
-        screen.expect_note(MARKDOWN)
-        screen.keys("M->", "End")
+
+        screen.keys("i", "M->", "End")
         screen.keys("!")
         screen.expect_note(MARKDOWN + "!")
         screen.keys("C-u")
@@ -239,8 +229,6 @@ def test_edit_preview_and_offline_reopen(runner, directory):
         restored = screen.note.stat()
         assert before.st_mtime_ns != restored.st_mtime_ns
 
-        screen.click("Preview")
-        screen.expect("Ctrl+L", "Edit", "Figure notes")
         screen.keys("C-x", "m")
         screen.expect(CHAT_DRAFT, "Page 2 / 2", "▀")
         assert restored.st_mtime_ns == screen.note.stat().st_mtime_ns
@@ -249,8 +237,7 @@ def test_edit_preview_and_offline_reopen(runner, directory):
     with screen:
         screen.open_paper()
         screen.open_notes()
-        screen.keys("C-l")
-        screen.expect("blue curve", "[PDF p. 2]", "Page 2 / 2")
+        screen.expect("VIM NORMAL", "blue curve", "[PDF p. 2]", "Page 2 / 2")
         assert restored.st_mtime_ns == screen.note.stat().st_mtime_ns
         screen.expect_note(MARKDOWN)
         screen.exit_dactyl()
@@ -262,27 +249,20 @@ def test_compact_scroll_resize_and_paper_keys(runner, directory):
         screen.open_paper()
         screen.resize(58, 18)
         screen.open_notes()
-        screen.expect_document_gap("Preview", "# Figure notes")
-        screen.keys("C-l")
-        screen.expect_document_gap("Edit", "Figure notes")
-
-        screen.keys("End")
+        screen.expect("# Figure notes")
+        screen.keys("M->")
         screen.expect("Observation 24")
         screen.wheel_up("Observation 24")
-        deadline = time.monotonic() + TIMEOUT
-        while "Observation 24" in screen.capture() and time.monotonic() < deadline:
-            time.sleep(POLL_INTERVAL)
-
-        assert "Observation 24" not in screen.capture()
-        screen.keys("PageUp", "Home")
-        screen.expect("Figure notes")
+        screen.expect("## Observation 24")
+        screen.keys("M-<")
+        screen.expect("# Figure notes")
 
         screen.resize(130, 26)
         screen.expect("Figure notes", "Page 2 / 2", "▀")
-        screen.keys("C-x", "p", "C-l", "Left")
-        screen.expect("Page 1 / 2", "Figure notes", "Edit")
-        screen.keys("C-j", "Escape")
-        screen.expect("# Figure notes", "Preview")
+        screen.keys("C-x", "p", "Left")
+        screen.expect("Page 1 / 2")
+        screen.keys("C-j")
+        screen.expect("# Figure notes")
         screen.expect_note(LONG_NOTES)
         screen.exit_dactyl()
 
@@ -297,21 +277,17 @@ def test_mode_header_clicks_keep_drafts_in_short_layout(runner, directory):
         assert "Ctrl-x m" not in chat, chat
 
         screen.click("Notes")
-        screen.expect("Preview")
+        screen.expect("AI Chat  |  Notes")
         screen.paste("# Short draft")
-        screen.click("Notes")
         screen.expect("# Short draft")
-        screen.click("Preview")
-        screen.expect("Edit", "Short draft")
         screen.click("Notes")
-        preview = screen.expect("Edit", "Short draft")
-        assert "# Short draft" not in preview, preview
-        assert CHAT_DRAFT not in preview, preview
+        notes = screen.expect("# Short draft")
+        assert CHAT_DRAFT not in notes, notes
 
         screen.click("AI Chat  |  Notes")
         screen.expect(CHAT_DRAFT)
         screen.keys("C-x", "m")
-        screen.expect("Edit", "Short draft")
+        screen.expect("# Short draft")
         screen.expect_note("# Short draft")
         screen.exit_dactyl()
 
@@ -375,7 +351,7 @@ if __name__ == "__main__":
         directory = Path(temporary)
         runner = build_fixture_runner(directory)
         scenarios = [
-            test_edit_preview_and_offline_reopen,
+            test_vim_notes_and_offline_reopen,
             test_compact_scroll_resize_and_paper_keys,
             test_mode_header_clicks_keep_drafts_in_short_layout,
             test_busy_lock_keeps_the_draft_and_allows_retry,

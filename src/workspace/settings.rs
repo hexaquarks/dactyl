@@ -361,6 +361,8 @@ impl Workspace {
         }
 
         self.editor_settings = settings;
+        self.notes.end_insert();
+
         Ok(())
     }
 

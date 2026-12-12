@@ -11,7 +11,7 @@ use ratatui::{
     Frame,
     layout::{Position, Rect},
     style::Style,
-    text::Line,
+    text::{Line, Span},
     widgets::{Paragraph, Wrap},
 };
 use ratatui_textarea::{CursorMove, TextArea, WrapMode};
@@ -23,10 +23,9 @@ use crate::theme;
 use hybrid::Hybrid;
 
 use super::{
-    keybindings::{
-        EDITOR_PREVIEW_HINT, EDITOR_PREVIEW_KEY, EDITOR_RECOVERY_HINT, EDITOR_RECOVERY_KEY,
-    },
-    view::{below_header, draw_empty_state},
+    EditorInputMode,
+    keybindings::{EDITOR_RECOVERY_HINT, EDITOR_RECOVERY_KEY},
+    view::draw_empty_state,
 };
 
 pub(super) const AUTOSAVE_DELAY: Duration = Duration::from_millis(350);
@@ -52,7 +51,6 @@ pub(super) fn latest_excerpt(pdf_path: &Path) -> Option<String> {
 pub(super) struct Notes {
     pub(super) visible: bool,
     draft: Option<Draft>,
-    preview: Option<RefCell<Preview>>,
 }
 
 #[derive(Default)]
@@ -108,33 +106,28 @@ impl Notes {
     }
 
     pub(super) fn detach(&mut self) {
-        self.preview = None;
         self.draft = None;
     }
 
-    pub(super) fn edit(&mut self) {
-        self.preview = None;
-    }
-
-    pub(super) fn toggle_preview(&mut self) {
-        if self.preview.is_some() {
-            self.edit();
-        } else if let Some(editor) = self
-            .draft
+    pub(super) fn inserting(&self) -> bool {
+        self.draft
             .as_ref()
             .and_then(|draft| draft.editor.as_ref().ok())
-        {
-            self.preview = Some(RefCell::new(Preview {
-                source: editor.source(),
-                ..Preview::default()
-            }));
-        }
+            .is_some_and(|editor| editor.inserting)
     }
 
-    pub(super) fn handle_paste(&mut self, text: &str) -> bool {
-        if self.preview.is_some() {
+    pub(super) fn end_insert(&mut self) -> bool {
+        let Some(draft) = &mut self.draft else {
             return false;
-        }
+        };
+        let Ok(editor) = &mut draft.editor else {
+            return false;
+        };
+
+        std::mem::take(&mut editor.inserting)
+    }
+
+    pub(super) fn handle_paste(&mut self, text: &str, mode: EditorInputMode) -> bool {
         let Some(draft) = &mut self.draft else {
             return false;
         };
@@ -144,7 +137,7 @@ impl Notes {
 
         let markdown = clipboard_markdown(text);
         if !markdown.is_empty() && editor.widget.get_mut().insert_str(markdown) {
-            editor.inserting = true;
+            editor.inserting = mode == EditorInputMode::Vim;
             draft.save = SaveState::Pending(Instant::now() + AUTOSAVE_DELAY);
             return true;
         }
@@ -172,34 +165,18 @@ impl Notes {
         selection.yank_text()
     }
 
-    pub(super) fn handle_key(&mut self, key: KeyEvent) -> bool {
+    pub(super) fn handle_key(&mut self, key: KeyEvent, mode: EditorInputMode) -> bool {
         if matches!(key.code, KeyCode::Tab | KeyCode::BackTab) {
             return false;
         }
         if (key.code, key.modifiers) == (KeyCode::Esc, KeyModifiers::NONE) {
-            if self.preview.take().is_some() {
-                return true;
-            }
-
-            return self
-                .draft
-                .as_mut()
-                .and_then(|draft| draft.editor.as_mut().ok())
-                .is_some_and(|editor| std::mem::take(&mut editor.inserting));
+            return mode == EditorInputMode::Vim && self.end_insert();
         }
-
-        if key.modifiers == KeyModifiers::CONTROL {
-            match key.code {
-                KeyCode::Char(EDITOR_PREVIEW_KEY) => {
-                    self.toggle_preview();
-                    return true;
-                }
-                KeyCode::Char(EDITOR_RECOVERY_KEY) => {
-                    self.recover_failed_draft();
-                    return true;
-                }
-                _ => {}
-            }
+        let recover = (key.code, key.modifiers)
+            == (KeyCode::Char(EDITOR_RECOVERY_KEY), KeyModifiers::CONTROL);
+        if recover {
+            self.recover_failed_draft();
+            return true;
         }
 
         let Some(draft) = &mut self.draft else {
@@ -211,10 +188,8 @@ impl Notes {
             } else {
                 draft.save_now();
             }
-        } else if let Some(preview) = &mut self.preview {
-            preview.get_mut().handle_key(key);
         } else if let Ok(editor) = &mut draft.editor
-            && editor.handle_key(key)
+            && editor.handle_key(key, mode)
         {
             draft.save = SaveState::Pending(Instant::now() + AUTOSAVE_DELAY);
         }
@@ -223,15 +198,6 @@ impl Notes {
     }
 
     pub(super) fn scroll(&mut self, mouse: MouseEvent) -> bool {
-        if let Some(preview) = &mut self.preview {
-            let key = if mouse.kind == MouseEventKind::ScrollDown {
-                KeyCode::Down
-            } else {
-                KeyCode::Up
-            };
-            preview.get_mut().handle_key(key.into());
-            return true;
-        }
         if let Some(draft) = &mut self.draft
             && let Ok(editor) = &mut draft.editor
         {
@@ -245,20 +211,6 @@ impl Notes {
         }
 
         false
-    }
-
-    pub(super) fn scrollbar_mouse(&mut self, mouse: MouseEvent) -> bool {
-        let Some(preview) = &mut self.preview else {
-            return false;
-        };
-
-        preview.get_mut().scrollbar_mouse(mouse)
-    }
-
-    pub(super) fn cancel_scroll_drag(&mut self) {
-        if let Some(preview) = &mut self.preview {
-            preview.get_mut().scroll.cancel_drag();
-        }
     }
 
     pub(super) fn poll(&mut self, now: Instant) -> bool {
@@ -344,34 +296,13 @@ impl Notes {
         None
     }
 
-    pub(super) fn hover_action(
-        &self,
-        frame: &mut Frame,
-        area: Rect,
-        membership_error: Option<&str>,
-        hover: &theme::Hover,
-    ) {
-        if let Some((bounds, _)) = self.action(area, membership_error) {
-            hover.paint(frame, bounds);
-        }
-    }
-
-    pub(super) fn action_at(
-        &self,
-        area: Rect,
-        point: Position,
-        membership_error: Option<&str>,
-    ) -> bool {
-        self.action(area, membership_error)
-            .is_some_and(|(bounds, _)| bounds.contains(point))
-    }
-
     pub(super) fn draw(
         &self,
         frame: &mut Frame,
         area: Rect,
         focused: bool,
         membership_error: Option<&str>,
+        mode: EditorInputMode,
     ) {
         let Some(draft) = &self.draft else {
             draw_empty_state(frame, area, "Open a paper to edit notes");
@@ -380,17 +311,6 @@ impl Notes {
 
         let error = self.error().or_else(|| membership_error.map(str::to_owned));
         let mut body = area;
-        if let Some((bounds, action)) = self.action(area, membership_error) {
-            frame.render_widget(action, bounds);
-            self.draw_insert_mode(frame, area, bounds, focused);
-
-            let warning_rows = error
-                .as_deref()
-                .map_or(0, |message| feedback_rows(message, area.width));
-            let reserved = 1 + warning_rows;
-            let gap = u16::from(area.height > bounds.height + reserved);
-            body = below_header(area, bounds.height + gap);
-        }
         if let Some(error) = error {
             let reserved = u16::from(draft.editor.is_ok());
             let (message, rows) = error_message(error, body, reserved);
@@ -409,15 +329,16 @@ impl Notes {
             return;
         };
         if body.is_empty() {
-            if let Some(preview) = &self.preview {
-                preview.borrow_mut().scroll.clear_geometry();
-            }
             return;
         }
 
-        if let Some(preview) = &self.preview {
-            preview.borrow_mut().draw(frame, body, focused);
-            return;
+        if mode == EditorInputMode::Vim
+            && body.height > 1
+            && let Some(label) = vim_mode_label(editor.inserting, body.width)
+        {
+            let status = Rect::new(body.x, body.bottom() - 1, body.width, 1);
+            frame.render_widget(label, status);
+            body.height -= 1;
         }
 
         editor
@@ -425,59 +346,21 @@ impl Notes {
             .borrow_mut()
             .draw(frame, body, &editor.widget.borrow(), focused);
     }
+}
 
-    fn draw_insert_mode(&self, frame: &mut Frame, area: Rect, action: Rect, focused: bool) {
-        let inserting = self
-            .draft
-            .as_ref()
-            .and_then(|draft| draft.editor.as_ref().ok())
-            .is_some_and(|editor| editor.inserting);
-        if !focused || !inserting || self.preview.is_some() {
-            return;
-        }
+fn vim_mode_label(inserting: bool, width: u16) -> Option<Line<'static>> {
+    let mode = if inserting { "INSERT" } else { "NORMAL" };
+    let mut label = Line::from(vec![
+        Span::styled("VIM", theme::text().fg(theme::GREEN)),
+        Span::raw(" "),
+        Span::styled(mode, theme::muted()),
+    ]);
 
-        let label = Line::styled("Insert", theme::title(true));
-        let width = label.width() as u16;
-        if area.right() - action.right() > width {
-            let bounds = Rect::new(area.right() - width, area.y, width, 1);
-            frame.render_widget(label, bounds);
-        }
+    if label.width() > usize::from(width) {
+        label = Line::styled(mode, theme::muted());
     }
 
-    fn action(&self, area: Rect, membership_error: Option<&str>) -> Option<(Rect, Line<'static>)> {
-        let draft = self.draft.as_ref()?;
-        let has_feedback = matches!(draft.save, SaveState::Failed(_) | SaveState::Recovered(_));
-        let minimum_height = if let Some(message) = membership_error {
-            feedback_rows(message, area.width) + 2
-        } else if has_feedback {
-            MIN_FEEDBACK_ROWS
-        } else {
-            2
-        };
-        if draft.editor.is_err() || area.is_empty() || area.height < minimum_height {
-            return None;
-        }
-
-        let label = if self.preview.is_some() {
-            "Edit"
-        } else {
-            "Preview"
-        };
-        let mut line = theme::shortcuts(&[(EDITOR_PREVIEW_HINT, label)]);
-        if line.width() > usize::from(area.width) {
-            line = Line::raw(label);
-        }
-        if let Some(description) = line.spans.last_mut() {
-            description.style = theme::title(false);
-        }
-
-        let bounds = Rect {
-            width: area.width.min(line.width() as u16),
-            height: 1,
-            ..area
-        };
-        Some((bounds, line))
-    }
+    (label.width() <= usize::from(width)).then_some(label)
 }
 
 pub(super) fn feedback_rows(message: &str, width: u16) -> u16 {
@@ -609,7 +492,7 @@ fn preview_rows(
 }
 
 impl Editor {
-    fn handle_key(&mut self, key: KeyEvent) -> bool {
+    fn handle_key(&mut self, key: KeyEvent, mode: EditorInputMode) -> bool {
         let widget = self.widget.get_mut();
         if key.modifiers == KeyModifiers::NONE
             && matches!(key.code, KeyCode::PageUp | KeyCode::PageDown)
@@ -622,7 +505,7 @@ impl Editor {
 
         let undo_or_redo =
             key.modifiers == KeyModifiers::CONTROL && matches!(key.code, KeyCode::Char('u' | 'r'));
-        if self.inserting || undo_or_redo {
+        if mode == EditorInputMode::Standard || self.inserting || undo_or_redo {
             return widget.input(key);
         }
 
