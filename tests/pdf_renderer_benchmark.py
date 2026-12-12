@@ -34,7 +34,7 @@ SEAM_REPEATS = 3
 RESIZE_REPEATS = 2
 PAGE_GUTTER_ROWS = 1
 LEFT = b"\x1b[D"
-CURSOR_BEFORE_PLACEMENT = re.compile(rb"\x1b\[(\d+);\d+H$")
+CURSOR_BEFORE_PLACEMENT = re.compile(rb"\x1b\[(\d+);(\d+)H$")
 CLEAR_SCREEN = b"\x1b[2J"
 
 
@@ -156,11 +156,13 @@ class RetainedPlacements:
     def update(self, frame):
         # The app sends changes, so the other side of a seam can remain visible
         # without appearing again in this frame's Kitty commands.
-        if CLEAR_SCREEN in frame:
-            self.images.clear()
-
         uploads = 0
+        preceding_end = 0
         for command in KITTY_COMMAND.finditer(frame):
+            if frame.find(CLEAR_SCREEN, preceding_end, command.start()) >= 0:
+                self.images.clear()
+
+            preceding_end = command.end()
             header = command[1]
             if header.startswith(b"a=t,"):
                 uploads += 1
@@ -179,8 +181,11 @@ class RetainedPlacements:
             if cursor is None:
                 raise AssertionError("Herdr placement has no terminal cursor position")
 
-            fields[b"row"] = cursor[1]
+            fields[b"row"], fields[b"column"] = cursor.groups()
             self.images[image_id] = fields
+
+        if frame.find(CLEAR_SCREEN, preceding_end) >= 0:
+            self.images.clear()
 
         return sorted(self.images.values(), key=lambda fields: int(fields[b"row"])), uploads
 
@@ -210,7 +215,7 @@ class Reader:
 
             self.pending.extend(os.read(self.terminal.fd, 65536))
 
-    def move(self, label, action, accept, *, cached=False):
+    def move(self, label, action, accept, *, cached=False, expected_pager=None):
         raster_offset = self.rasters.stat().st_size
         started = time.monotonic()
         deadline = started + TIMEOUT
@@ -218,6 +223,7 @@ class Reader:
         frames = 0
         hidden = 0
         transmissions = 0
+        pager_seen = expected_pager is None
         while True:
             if time.monotonic() >= deadline:
                 raise TimeoutError(f"{label}: no matching placement")
@@ -234,11 +240,15 @@ class Reader:
             frames += 1
             if previously_visible and not placements:
                 hidden += 1
-            if placements and accept(placements):
+            if expected_pager is not None and expected_pager in frame:
+                pager_seen = True
+            if pager_seen and placements and accept(placements):
                 break
 
-        if cached and (hidden or transmissions):
-            raise AssertionError(f"{label}: cached movement hid or uploaded a page")
+        if hidden:
+            raise AssertionError(f"{label}: a frame lost every retained placement")
+        if cached and transmissions:
+            raise AssertionError(f"{label}: cached movement uploaded a page")
 
         with self.rasters.open() as log:
             log.seek(raster_offset)
@@ -304,7 +314,7 @@ def turn_and_reverse(reader):
 
     reader.key("cached_back", LEFT, lambda view: page_top(view) and page_id(view) == first_id, cached=True)
     reader.key("cached_forward", RIGHT, lambda view: page_top(view) and page_id(view) == second_id, cached=True)
-    return first_id, second_id, first_frame, second_frame
+    return first_id, second, first_frame, second_frame
 
 
 def cross_seam(reader, first_id, second_id, down, up, name):
@@ -349,23 +359,27 @@ def cross_seam(reader, first_id, second_id, down, up, name):
     reader.key("seam_setup", DOWN, next_page, cached=True)
 
 
-def resize_and_revisit(reader, second_id):
-    def wide_page_two(view):
-        return page_top(view) and page_id(view) == second_id
-
+def resize_and_revisit(reader, wide):
+    page_two = b"Page 2 /"
     compact, _ = reader.move(
         "resize_compact", lambda: reader.terminal.resize(*COMPACT),
-        lambda view: page_top(view) and page_id(view) != second_id,
+        lambda view: page_top(view) and int(view[0][b"c"]) > int(wide[0][b"c"]),
+        expected_pager=page_two,
     )
-    reader.move("resize_wide", lambda: reader.terminal.resize(*WIDE), wide_page_two)
+    reader.move(
+        "resize_wide", lambda: reader.terminal.resize(*WIDE),
+        lambda view: view == wide, expected_pager=page_two,
+    )
 
-    compact_id = page_id(compact)
     for _ in range(RESIZE_REPEATS):
         reader.move(
             "resize_compact_revisit", lambda: reader.terminal.resize(*COMPACT),
-            lambda view: page_top(view) and page_id(view) == compact_id,
+            lambda view: view == compact, expected_pager=page_two,
         )
-        reader.move("resize_wide_revisit", lambda: reader.terminal.resize(*WIDE), wide_page_two)
+        reader.move(
+            "resize_wide_revisit", lambda: reader.terminal.resize(*WIDE),
+            lambda view: view == wide, expected_pager=page_two,
+        )
 
 
 def measure_reader(binary, pdf, tools, shim, output, engine):
@@ -392,10 +406,11 @@ def measure_reader(binary, pdf, tools, shim, output, engine):
         terminal.wait(lambda data: b"Browse arXiv" in data and FRAME_END in data)
 
         reader = Reader(terminal, output)
-        first_id, second_id, first_frame, second_frame = turn_and_reverse(reader)
+        first_id, second, first_frame, second_frame = turn_and_reverse(reader)
+        second_id = page_id(second)
         cross_seam(reader, first_id, second_id, DOWN, UP, "key")
         cross_seam(reader, first_id, second_id, WHEEL_DOWN_PAPER, WHEEL_UP_PAPER, "wheel")
-        resize_and_revisit(reader, second_id)
+        resize_and_revisit(reader, second)
 
         terminal.send(b"s")
         terminal.wait(FRAME_END)
@@ -426,6 +441,7 @@ def presentation_geometry(records):
 
 
 def report(records):
+    print("CLI wall time" if "peak_mib" in records[0] else "Reader input to complete PTY frame")
     for phase in dict.fromkeys(record["phase"] for record in records if record["phase"] != "seam_setup"):
         for engine in ENGINES:
             values = [record for record in records if (record["phase"], record["engine"]) == (phase, engine)]
@@ -472,7 +488,8 @@ def main():
         "transport": "Dactyl release through a Kitty-protocol PTY using Herdr placements (14x24 px/cell)",
         "viewports_rows_columns": [WIDE, COMPACT],
         "cache": "PDF on disk and OS cache warm; fresh reader and raster cache per trial",
-        "first_forward": "Immediate turn with normal Dactyl prefetch; readiness varies",
+        "first_forward": "Ordinary prefetched reader turn; page-two preparation state was not controlled",
+        "raster_start_log": "Session total counts child starts; per-step observations are approximate",
         "extract": "Standalone CLI text export timings; output bytes are not a parity check",
         "repeats_per_paper_and_engine": args.repeats,
         "papers": [

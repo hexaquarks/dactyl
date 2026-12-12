@@ -25,6 +25,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PAPER_ID = "2501.01234v1"
 TIMEOUT = 10
 PTY_SHUTDOWN_GRACE_SECONDS = 1
+PTY_GROUP_RETRY_SECONDS = 0.02
 SCROLL_STEPS = 8
 PROBE = b"\x1b[5n"
 KITTY_REPLY = b"\x1b_Gi=31;OK\x1b\\\x1b_Gi=32;OK\x1b\\\x1b[6;24;14t\x1b[0n"
@@ -253,9 +254,6 @@ def run_in_pty(command, environment, rows, columns, *, own_process_group=False):
 
 
 def stop_pty_process_group(process):
-    if process.poll() == 0:
-        return
-
     if process.poll() is None:
         process.terminate()
         try:
@@ -265,9 +263,15 @@ def stop_pty_process_group(process):
 
     # An interrupted fixture may still own a raster child after the app exits.
     try:
-        os.killpg(process.pid, signal.SIGKILL)
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except PermissionError:
+            # On macOS a forked renderer can still be completing exec after its parent exits.
+            time.sleep(PTY_GROUP_RETRY_SECONDS)
+            os.killpg(process.pid, signal.SIGKILL)
     except ProcessLookupError:
         pass
+
     process.wait(timeout=TIMEOUT)
 
 
