@@ -499,6 +499,23 @@ def test_native_seam_contains_both_image_only_pages(binary, profile):
         terminal.quit()
 
 
+def test_queued_wheel_reports_do_not_gain_speed_while_draining(binary, profile):
+    record = create_profile(profile, source="continuous-pages.pdf")
+    with launch(binary, profile) as terminal:
+        terminal.image()
+
+        # One write simulates a backlog after a slow frame. Save must see the
+        # exact distance, even when the loop needs multiple frames to catch up.
+        down_ticks = 36
+        up_ticks = 16
+        terminal.send(WHEEL_DOWN_PAPER * down_ticks + WHEEL_UP_PAPER * up_ticks + b"s")
+        terminal.wait(FRAME_END)
+        terminal.quit()
+
+    position = json.loads(record.read_text())["position"]
+    assert position["pdf_scroll_row"] == down_ticks - up_ticks, position
+
+
 def test_wheel_burst_reverses_across_the_seam_before_the_next_key(binary, profile):
     start = FIRST_PAGE_ROWS - 2
     record = create_profile(profile, source="continuous-pages.pdf", scroll_row=start)
@@ -1086,6 +1103,7 @@ if __name__ == "__main__":
             test_question_capture_keeps_the_presented_page_during_a_pending_turn,
             test_native_seam_contains_both_image_only_pages,
             test_wheel_advances_and_reverses_the_original_page,
+            test_queued_wheel_reports_do_not_gain_speed_while_draining,
             test_wheel_burst_reverses_across_the_seam_before_the_next_key,
             test_help_does_not_retire_or_reupload_displayed_pages,
             test_herdr_uses_kitty_without_opt_in,

@@ -527,6 +527,14 @@ impl Workspace {
         if self.handle_inbox_overlay(Event::Mouse(mouse)) {
             return true;
         }
+
+        // Browse can route wheel reports from the last frame's hit areas. Rebuilding
+        // the pane layout and favorites for each tick delays queued reversals.
+        if self.browse.is_some() && is_wheel(mouse) && self.pane_drag.is_none() {
+            return self.screen.get() == screen
+                && (self.sidebar.wheel(mouse) || self.handle_discovery_mouse(mouse, screen));
+        }
+
         let filter_focused = self.library_field_has_focus();
         if self.notebook_screen() && self.notebook.scrollbar_mouse(mouse) {
             self.focus_pane(Focus::Content);
@@ -718,9 +726,13 @@ impl Workspace {
             }
         }
 
+        self.handle_discovery_mouse(mouse, screen) || focus_changed
+    }
+
+    fn handle_discovery_mouse(&mut self, mouse: MouseEvent, screen: Rect) -> bool {
         let (redraw, action) = self.discovery.handle_mouse(mouse, screen);
         self.apply_discovery_action(action);
-        redraw || focus_changed
+        redraw
     }
 
     fn handle_workspace_mouse(

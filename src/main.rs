@@ -25,7 +25,8 @@ const EVENT_POLL_INTERVAL: Duration = Duration::from_millis(50);
 const GRAPHICS_POLL_INTERVAL: Duration = Duration::from_millis(8);
 const ASSISTANT_REPLY_POLL_INTERVAL: Duration = Duration::from_millis(16);
 const MAX_MOUSE_MOVE_BATCH: usize = 32;
-const MAX_WHEEL_BATCH: usize = 64;
+// Allow a whole trackpad swipe and reversal in one frame when routing is cheap.
+const MAX_WHEEL_BATCH: usize = 512;
 const WHEEL_BATCH_BUDGET: Duration = Duration::from_millis(4);
 const RAPID_TICK_INTERVAL: Duration = Duration::from_millis(30);
 const RAPID_TICKS_PER_EXTRA_STEP: usize = 4;
@@ -257,35 +258,40 @@ impl WheelSpeed {
         &mut self,
         workspace: &mut Workspace,
         screen: Rect,
-        mut mouse: MouseEvent,
+        mouse: MouseEvent,
         pending: &mut Option<Event>,
     ) -> io::Result<bool> {
         let start = Instant::now();
-        let mut redraw = false;
+        let mut redraw = workspace.handle_mouse(mouse, screen);
 
-        // Apply ticks in order so a reversal at either edge immediately moves away from it.
-        // Only the redraw is shared. Never wait for another tick or defer motion to a timer.
-        for count in 1..=MAX_WHEEL_BATCH {
-            let extra = self.extra_step(mouse, Instant::now());
-            redraw |= workspace.handle_mouse(mouse, screen);
-            if extra {
+        // Crossterm has no arrival timestamps. Draining queued reports quickly says
+        // nothing about swipe speed, so only time individually delivered ticks.
+        if !event::poll(Duration::ZERO)? {
+            if self.extra_step(mouse, start) {
                 redraw |= workspace.handle_mouse(mouse, screen);
             }
+            return Ok(redraw);
+        }
 
-            if count == MAX_WHEEL_BATCH || start.elapsed() >= WHEEL_BATCH_BUDGET {
-                break;
-            }
-            if !event::poll(Duration::ZERO)? {
+        *self = Self::default();
+        for _ in 1..MAX_WHEEL_BATCH {
+            if start.elapsed() >= WHEEL_BATCH_BUDGET {
                 break;
             }
 
             match event::read()? {
-                Event::Mouse(next) if plain_wheel(next) => mouse = next,
+                Event::Mouse(next) if plain_wheel(next) => {
+                    redraw |= workspace.handle_mouse(next, screen);
+                }
                 next => {
                     // Refresh hit targets before processing a click, drag or other input.
                     *pending = Some(next);
                     break;
                 }
+            }
+
+            if !event::poll(Duration::ZERO)? {
+                break;
             }
         }
 

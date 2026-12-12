@@ -404,8 +404,12 @@ impl Sidebar {
         previous != point.and_then(entry_at)
     }
 
+    pub(super) fn wheel(&mut self, mouse: MouseEvent) -> bool {
+        self.scroll.get_mut().wheel(mouse)
+    }
+
     pub(super) fn scroll_mouse(&mut self, mouse: MouseEvent, favorites: &[&'static str]) -> bool {
-        if self.scroll.get_mut().wheel(mouse) {
+        if self.wheel(mouse) {
             return true;
         }
         match self.scroll.get_mut().mouse(mouse) {
