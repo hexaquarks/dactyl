@@ -32,6 +32,7 @@ const MIN_ROWS_FOR_NAVIGATION: u16 = 9;
 const MIN_ROWS_FOR_DAY_SPACING: u16 = 18;
 const MIN_COLUMNS_FOR_WIDE_TOOLS: u16 = 54;
 const CONTROL_GAP: u16 = 2;
+const NEXT_STATUS_KEY: char = 'c';
 const MIN_COLUMNS_FOR_FILTER: u16 = 15;
 const MIN_COLUMNS_FOR_STATUS_TEXT: u16 = 14;
 const MIN_ROWS_FOR_FOOTER_RULE: u16 = 12;
@@ -139,6 +140,7 @@ pub(in crate::workspace) struct InboxView {
 #[derive(Default)]
 struct HitTargets {
     area: Rect,
+    inline_preview: bool,
     rows: Vec<(usize, Rect)>,
     commands: Vec<(Command, Rect)>,
 }
@@ -418,11 +420,11 @@ impl InboxView {
             KeyCode::Char('f') => Command::Filter,
             KeyCode::Char('s') => Command::Subject,
             KeyCode::Char('g') => Command::Jump,
-            KeyCode::Char('p') => Command::Preview,
+            KeyCode::Char('p') if !self.hits.get_mut().inline_preview => Command::Preview,
             KeyCode::Char('m') => Command::ToggleRead,
             KeyCode::Char('r') => Command::Refresh,
             KeyCode::Char('b') => Command::Browse,
-            KeyCode::Char('c') => Command::NextProblem,
+            KeyCode::Char(NEXT_STATUS_KEY) => Command::NextProblem,
             KeyCode::Char('+') => Command::ShowMore(self.more_for_selection()?),
             KeyCode::Esc => {
                 self.inspected_problem = None;
@@ -548,14 +550,25 @@ impl InboxView {
             frame.render_widget(Line::styled(message, theme::muted()), line_at(body, 0));
         }
 
-        if let Some((feed_area, details)) = preview::split(body) {
+        // The current frame determines both the footer and keyboard availability.
+        let split = preview::split(body);
+        hits.inline_preview = split.is_some();
+
+        if let Some((feed_area, details)) = split {
             self.draw_rows(frame, feed_area, state, controls.focused, &mut hits);
             self.draw_details(frame, details, state, &controls);
         } else {
             self.draw_rows(frame, body, state, controls.focused, &mut hits);
         }
         if footer_height > 0 {
-            self.draw_footer(frame, footer, state, status.retry, &mut hits);
+            self.draw_footer(
+                frame,
+                footer,
+                state,
+                status.retry,
+                controls.actions_available,
+                &mut hits,
+            );
         }
     }
 
@@ -657,22 +670,12 @@ impl InboxView {
         } else {
             0
         };
-        let mut actions = line_at(area, controls_offset);
+        let mut tools_row = line_at(area, controls_offset);
         let reserved = if filters {
             MIN_COLUMNS_FOR_FILTER
         } else {
             title_width + 1
         };
-        if controls.actions_available && self.selected().is_some() {
-            draw_header_button(
-                frame,
-                &mut actions,
-                " Actions ",
-                Command::Actions,
-                reserved,
-                hits,
-            );
-        }
 
         let (message, error) = status.message(self.inspected_problem);
         let has_details = error
@@ -684,35 +687,33 @@ impl InboxView {
                     .first()
                     .is_some_and(|line| Some(line.as_str()) != message);
         let details_label = if self.inspected_problem.is_some() {
-            "   Next  "
+            "Next"
         } else {
-            " Details "
+            "Details"
         };
         let details_in_status = has_details
-            && !draw_header_button(
-                frame,
-                &mut actions,
-                details_label,
-                Command::NextProblem,
-                reserved,
-                hits,
-            );
+            && !draw_status_shortcut(frame, &mut tools_row, details_label, reserved, hits);
 
         let mut status_start = if filters {
-            self.draw_filters(frame, actions, hits)
+            self.draw_filters(frame, tools_row, hits)
         } else {
             area.x + title_width + CONTROL_GAP
         };
         let inline_tools =
-            filters && actions.right().saturating_sub(status_start) >= MIN_COLUMNS_FOR_WIDE_TOOLS;
+            filters && tools_row.right().saturating_sub(status_start) >= MIN_COLUMNS_FOR_WIDE_TOOLS;
         if inline_tools {
-            let tools = Rect::new(status_start, actions.y, actions.right() - status_start, 1);
+            let tools = Rect::new(
+                status_start,
+                tools_row.y,
+                tools_row.right() - status_start,
+                1,
+            );
             status_start = self.draw_navigation(frame, tools, status.retry, true, hits);
         }
         let mut used = controls_offset + 1;
         if let Some(message) = message {
-            let x = status_start.min(actions.right());
-            let inline = Rect::new(x, actions.y, actions.right() - x, 1);
+            let x = status_start.min(tools_row.right());
+            let inline = Rect::new(x, tools_row.y, tools_row.right() - x, 1);
             let message_width = Span::raw(message).width();
             let required_width = retry_progress(status, error).map_or(message_width, |progress| {
                 (message_width + 2).max(MIN_ERROR_COLUMNS_DURING_RETRY)
@@ -724,11 +725,10 @@ impl InboxView {
             } else if area.height.saturating_sub(used) >= 2 {
                 let mut status_row = line_at(area, used);
                 if details_in_status {
-                    draw_header_button(
+                    draw_status_shortcut(
                         frame,
                         &mut status_row,
                         details_label,
-                        Command::NextProblem,
                         MIN_COLUMNS_FOR_STATUS_TEXT,
                         hits,
                     );
@@ -963,6 +963,7 @@ impl InboxView {
         area: Rect,
         state: &InboxState,
         retry: bool,
+        actions_available: bool,
         hits: &mut HitTargets,
     ) {
         if area.is_empty() {
@@ -992,6 +993,10 @@ impl InboxView {
             }
         }
 
+        if actions_available && event.is_some() {
+            controls.push(("Ctrl-x a", "Actions", Command::Actions));
+        }
+
         let is_drawn = |command| {
             hits.commands
                 .iter()
@@ -1012,13 +1017,16 @@ impl InboxView {
             controls.push(("r", refresh, Command::Refresh));
         }
         if let Some(event) = event {
+            if !hits.inline_preview {
+                controls.push(("p", "Preview", Command::Preview));
+            }
+
             let mark = if event.is_read() {
                 "Mark unread"
             } else {
                 "Mark read"
             };
             controls.push(("m", mark, Command::ToggleRead));
-            controls.push(("p", "Preview", Command::Preview));
         } else if self.rows.is_empty() && state.follows.is_empty() {
             let browse = if compact { "Browse" } else { "Browse subjects" };
             controls.push(("b", browse, Command::Browse));
@@ -1034,9 +1042,19 @@ impl InboxView {
             controls.push(("g", "Date", Command::Jump));
         }
 
+        let controls: Vec<_> = controls
+            .into_iter()
+            .map(|(key, label, command)| (key, label, command, theme::shortcuts(&[(key, label)])))
+            .collect();
+        let spaced_width = controls
+            .iter()
+            .map(|(_, _, _, text)| text.width())
+            .sum::<usize>()
+            + controls.len().saturating_sub(1);
+        let gap = u16::from(!compact && spaced_width <= usize::from(area.width));
+
         let mut x = area.x;
-        for (key, label, command) in controls {
-            let mut text = theme::shortcuts(&[(key, label)]);
+        for (key, label, command, mut text) in controls {
             let remaining = usize::from(area.right().saturating_sub(x));
             if text.width() > remaining && matches!(command, Command::ToggleRead) {
                 text = theme::shortcuts(&[(key, label.trim_start_matches("Mark "))]);
@@ -1055,7 +1073,7 @@ impl InboxView {
             let bounds = Rect::new(x, area.y, width, 1);
             frame.render_widget(text, bounds);
             hits.commands.push((command, bounds));
-            x += width + u16::from(!compact);
+            x += width + gap;
         }
     }
 }
@@ -1112,26 +1130,23 @@ fn divider(width: u16) -> Line<'static> {
     )
 }
 
-fn draw_header_button(
+fn draw_status_shortcut(
     frame: &mut Frame,
     slot: &mut Rect,
     label: &str,
-    command: Command,
     reserved: u16,
     hits: &mut HitTargets,
 ) -> bool {
-    let width = label.len() as u16;
-    if slot.width < reserved + width + 1 {
+    let line = theme::shortcuts(&[(&NEXT_STATUS_KEY.to_string(), label)]);
+    let width = line.width() as u16;
+    if slot.width < reserved + width + CONTROL_GAP {
         return false;
     }
 
-    let button = Rect::new(slot.right() - width, slot.y, width, 1);
-    frame.render_widget(
-        Line::styled(label, theme::title(false).bg(theme::ELEVATED)),
-        button,
-    );
-    hits.commands.push((command, button));
-    slot.width -= width + 1;
+    let bounds = Rect::new(slot.right() - width, slot.y, width, 1);
+    frame.render_widget(line, bounds);
+    hits.commands.push((Command::NextProblem, bounds));
+    slot.width -= width + CONTROL_GAP;
     true
 }
 
