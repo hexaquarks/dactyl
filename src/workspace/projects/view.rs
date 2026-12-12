@@ -13,6 +13,7 @@ use crate::{
     workspace::{
         keybindings::{ACTIONS_HINT, ACTIONS_KEY},
         library::{paper_list_body, paper_list_heading, row},
+        question_routes::visible_open_question_count,
         sidebar::{Destination, paper_count},
         text::truncate,
         view::below_header,
@@ -250,7 +251,8 @@ fn project_metadata(project: &Project, width: usize) -> String {
     } else {
         ""
     };
-    let questions = project.open_question_count();
+
+    let questions = visible_open_question_count(project);
     if questions > 0 {
         let noun = if questions == 1 {
             "question"

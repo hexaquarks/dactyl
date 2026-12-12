@@ -3,6 +3,9 @@ name = "dactyl"
 version = "0.1.0"
 edition = "2024"
 
+[features]
+project-questions = []
+
 [dependencies]
 blake3 = "1"
 codex-mermaid = { git = "https://github.com/openai/codex.git", rev = "3d86e43b075adeba2193ec5c22ac92f55afd82e6" }

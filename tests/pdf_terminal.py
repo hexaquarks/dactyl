@@ -45,9 +45,14 @@ SEAM_ROW = 78
 FOCUS_PDF = b"\x18p"
 
 
-def build_fixture_runner(directory, discovery_feed=None, *, source_root=ROOT, target=None):
+def build_fixture_runner(directory, discovery_feed=None, *, source_root=ROOT, target=None, project_questions=False):
     # Run the production event loop with an isolated library and PDF cache.
     name = "dactyl-pdf-terminal-fixture"
+    features = []
+    if project_questions:
+        name = "dactyl-questions-terminal-fixture"
+        features.append("project-questions")
+
     source = (source_root / "src/main.rs").read_text()
     local = "let mut workspace = Workspace::local()?;"
     isolated = """let profile = std::path::PathBuf::from(std::env::args_os().nth(1).unwrap());
@@ -71,7 +76,7 @@ name = "{name}"
 path = "main.rs"
 
 [dependencies]
-dactyl = {{ path = {json.dumps(str(source_root))} }}
+dactyl = {{ path = {json.dumps(str(source_root))}, features = {json.dumps(features)} }}
 crossterm = "0.29"
 ratatui = {{ version = "0.30.2", default-features = false, features = ["crossterm_0_29"] }}
 signal-hook = {{ version = "0.3", default-features = false }}
@@ -1089,6 +1094,9 @@ if __name__ == "__main__":
                     continue
 
                 test(directory / "nested")
+            elif test is test_question_capture_keeps_the_presented_page_during_a_pending_turn:
+                questions_runner = build_fixture_runner(directory, project_questions=True)
+                test(questions_runner, directory / test.__name__)
             else:
                 if runner is None:
                     runner = build_fixture_runner(directory)

@@ -366,7 +366,8 @@ impl Workspace {
             commands.push(Command::AddToProject { saved });
         }
 
-        if self.project_ui.can_add_to_project()
+        if super::PROJECT_QUESTIONS_ENABLED
+            && self.project_ui.can_add_to_project()
             && matches!(
                 source,
                 Source::ReaderPdf | Source::ReaderNotes | Source::ReaderChat
