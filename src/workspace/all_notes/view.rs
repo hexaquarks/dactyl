@@ -4,10 +4,11 @@ use ratatui::{
     layout::{Position, Rect},
     style::Style,
     text::{Line, Span},
+    widgets::Block,
 };
 
 use crate::{
-    scrollbar::{ListRows, is_wheel},
+    scrollbar::{ListRows, Scroll, is_wheel},
     theme,
     workspace::{
         Focus, Workspace,
@@ -23,6 +24,9 @@ use super::{AllNotes, Entry, Mode, Source, TITLE};
 const ENTRY_ROWS: u16 = 4;
 const MIN_LIST_ROWS: u16 = 3;
 const DATE_GAP: usize = 2;
+const HEADER_GAP: u16 = 2;
+const MIN_TITLE_COLUMNS: u16 = 12;
+const MIN_SPLIT_COLUMNS: u16 = 25;
 
 impl Workspace {
     pub(in crate::workspace) fn note_controls(&self, footer: &mut PaneFooter) {
@@ -53,11 +57,11 @@ impl Workspace {
             _ => {}
         }
 
-        let list = matches!(notes.mode, Mode::List);
         if let Some(entry) = notes.selected().filter(|_| notes.pending.is_none()) {
-            if list {
+            if matches!(notes.mode, Mode::List) {
                 add(KeyCode::Enter, "Enter", "Preview");
             }
+
             match &entry.source {
                 Source::Paper(_) => {
                     add(KeyCode::Char('e'), "e", "Edit");
@@ -65,24 +69,16 @@ impl Workspace {
                 }
                 Source::Notebook(id) if self.notebook_target(*id).is_some() => {
                     add(KeyCode::Char('e'), "e", "Edit");
+                    add(KeyCode::Char('o'), "o", "Notebook");
                 }
                 _ => {}
             }
         }
 
-        if list {
-            add(KeyCode::Char('/'), "/", "Search");
-            if notes.behind.is_none() {
-                add(KeyCode::Char('t'), "t", "Type");
-                if !notes.catalog.projects.records().is_empty() {
-                    add(KeyCode::Char('f'), "f", "Project");
-                }
-            }
-            if notes.catalog.warning.is_some() {
-                add(KeyCode::Char('r'), "r", "Retry");
-            }
+        if notes.catalog.warning.is_some() && matches!(notes.mode, Mode::List) {
+            add(KeyCode::Char('r'), "r", "Retry");
         }
-        if !list || notes.behind.is_some() {
+        if matches!(notes.mode, Mode::Preview) || notes.behind.is_some() {
             add(KeyCode::Esc, "Esc", "Back");
         }
     }
@@ -90,128 +86,322 @@ impl Workspace {
     pub(in crate::workspace) fn draw_notes(&self, frame: &mut Frame, area: Rect, focused: bool) {
         let notes = &self.all_notes;
         notes.hits.borrow_mut().clear();
-        let header = paper_list_heading(area);
-        let title = match &notes.mode {
-            Mode::Edit { title, .. } => title,
-            Mode::Preview(_) => notes.selected().map_or(TITLE, |entry| &entry.title),
-            Mode::Search(_) => "Search notes",
-            Mode::List => TITLE,
-        };
-        let title = truncate(title, usize::from(header.width));
-        let heading = Line::styled(title, theme::page_title(focused));
-        if area.height > 1 {
-            let mut heading = Destination::AllNotes.heading(heading, header.width);
-            if matches!(notes.mode, Mode::List) && notes.pending.is_none() {
-                let count = notes.results.len();
-                let noun = if count == 1 { "note" } else { "notes" };
-                let total = format!("  {count} {noun}");
-                if heading.width() + total.len() <= usize::from(header.width) {
-                    heading.push_span(Span::styled(total, theme::muted()));
-                }
-            }
-            frame.render_widget(heading, header);
+        notes.header_hits.borrow_mut().clear();
+        notes.preview_area.set(Rect::ZERO);
+
+        let standalone_edit =
+            matches!(&notes.mode, Mode::Edit { origin, .. } if *origin != Destination::AllNotes);
+        if standalone_edit {
+            notes.scroll.borrow_mut().clear_geometry();
+            notes.preview.borrow_mut().hide();
+            notes.preview_area.set(area);
+            notes.draw_editor(frame, area, focused, self);
+            return;
         }
 
-        let body = paper_list_body(area, u16::from(area.height > 1));
-        match &notes.mode {
-            Mode::Edit { .. } => {
-                notes.editor.draw(
-                    frame,
-                    paper_list_heading(body),
-                    focused,
-                    None,
-                    self.editor_input_mode(),
-                );
+        let header = paper_list_heading(area);
+        let title_width = notes.draw_search(frame, header, focused);
+        notes.draw_title(
+            frame,
+            Rect {
+                width: title_width,
+                ..header
+            },
+            focused,
+        );
+
+        let controls = below_header(area, 1);
+        let filter_rows = if controls.height > 2 && notes.pending.is_none() {
+            notes.draw_filters(frame, paper_list_heading(controls));
+            1
+        } else {
+            0
+        };
+        let body = paper_list_body(area, 1 + filter_rows);
+        let preview_active = matches!(notes.mode, Mode::Preview | Mode::Edit { .. });
+        let preview_focused = focused && preview_active;
+
+        if let Some((list, divider, preview)) = split_notes(body) {
+            let border = if preview_focused {
+                theme::FOCUS
+            } else {
+                theme::DIVIDER
+            };
+            let rule = Line::styled("│", Style::new().fg(border));
+            for row in divider.rows() {
+                frame.render_widget(&rule, row);
             }
-            Mode::Preview(preview) => {
-                preview
-                    .borrow_mut()
-                    .draw(frame, paper_list_heading(body), focused);
-            }
-            _ => notes.draw_list(frame, body, focused, self),
+
+            notes.draw_list(frame, list, focused && !preview_focused, self);
+            notes.draw_preview(frame, preview, preview_focused, self);
+        } else if preview_active {
+            notes.scroll.borrow_mut().clear_geometry();
+            notes.draw_preview(frame, body, preview_focused, self);
+        } else {
+            notes.preview.borrow_mut().hide();
+            notes.draw_list(frame, body, focused, self);
         }
     }
 
     pub(in crate::workspace) fn notes_mouse(&mut self, mouse: MouseEvent, pane: Rect) -> bool {
+        if pane.is_empty() {
+            return false;
+        }
+
         let point = Position::new(mouse.column, mouse.row);
-        let mode = self.editor_input_mode();
         let notes = &mut self.all_notes;
-        if let Mode::Preview(preview) = &mut notes.mode {
-            if preview.get_mut().scrollbar_mouse(mouse) {
+        if notes.preview.get_mut().scrollbar_mouse(mouse) {
+            return true;
+        }
+        match notes.scroll.get_mut().mouse(mouse) {
+            Some(Scroll::To(_)) => {
+                notes.scroll.get_mut().keep_viewport();
                 return true;
             }
-        } else if matches!(notes.mode, Mode::List | Mode::Search(_))
-            && notes.scroll.get_mut().mouse(mouse).is_some()
-        {
-            return true;
+            Some(Scroll::Consumed) => return true,
+            None => {}
         }
 
         if !pane.contains(point) {
             return false;
         }
-        if is_wheel(mouse) {
-            return match &mut notes.mode {
-                Mode::Preview(preview) => {
-                    preview.get_mut().mouse(mouse);
-                    true
-                }
-                Mode::Edit { .. } => notes.editor.scroll(mouse, mode),
-                _ => notes.scroll.get_mut().wheel(mouse),
-            };
-        }
 
-        if mouse.kind == MouseEventKind::Down(MouseButton::Left) {
-            if matches!(notes.mode, Mode::List)
-                && let Some((_, index)) = notes
-                    .hits
-                    .get_mut()
-                    .iter()
-                    .find(|(area, _)| area.contains(point))
-            {
-                notes.selected = *index;
-                self.open_note(false);
+        let preview_hit = notes.preview_area.get().contains(point);
+        if is_wheel(mouse) {
+            if !preview_hit {
+                return notes.scroll.get_mut().wheel(mouse);
             }
-            self.focus_pane(Focus::Content);
+
+            if notes.editing() {
+                let mode = self.editor_input_mode();
+                return self.all_notes.editor.scroll(mouse, mode);
+            }
+
+            notes.preview.get_mut().mouse(mouse);
             return true;
         }
-        false
+
+        if mouse.kind != MouseEventKind::Down(MouseButton::Left) {
+            return false;
+        }
+        self.focus_pane(Focus::Content);
+
+        let notes = &mut self.all_notes;
+        if notes.typing() {
+            return true;
+        }
+        let action = notes
+            .header_hits
+            .get_mut()
+            .iter()
+            .find(|(area, _)| area.contains(point))
+            .map(|(_, key)| *key);
+        if let Some(key) = action {
+            notes.mode = Mode::List;
+            self.notes_key(key.into());
+            return true;
+        }
+
+        if let Some(&(_, index)) = notes
+            .hits
+            .get_mut()
+            .iter()
+            .find(|(area, _)| area.contains(point))
+        {
+            notes.mode = Mode::List;
+            notes.select(index);
+        } else if preview_hit && notes.selected().is_some() {
+            notes.mode = Mode::Preview;
+        }
+
+        true
     }
+}
+
+fn split_notes(area: Rect) -> Option<(Rect, Rect, Rect)> {
+    if area.width < MIN_SPLIT_COLUMNS || area.is_empty() {
+        return None;
+    }
+
+    let list_width = area.width / 2;
+    let list = Rect {
+        width: list_width,
+        ..area
+    };
+    let divider = Rect::new(list.right(), area.y, 1, area.height);
+    let preview = Rect::new(
+        divider.right(),
+        area.y,
+        area.right() - divider.right(),
+        area.height,
+    );
+
+    Some((list, divider, preview))
 }
 
 impl AllNotes {
     pub(in crate::workspace) fn cancel_drag(&mut self) {
         self.scroll.get_mut().cancel_drag();
-        if let Mode::Preview(preview) = &mut self.mode {
-            preview.get_mut().cancel_drag();
+        self.preview.get_mut().cancel_drag();
+    }
+
+    fn draw_title(&self, frame: &mut Frame, header: Rect, focused: bool) {
+        let mut title = Destination::AllNotes.heading(
+            Line::styled(TITLE, theme::page_title(focused)),
+            header.width,
+        );
+        if self.pending.is_none() {
+            let count = self.results.len();
+            let noun = if count == 1 { "note" } else { "notes" };
+            let total = format!("  {count} {noun}");
+            if title.width() + total.len() <= usize::from(header.width) {
+                title.push_span(Span::styled(total, theme::muted()));
+            }
+        }
+
+        frame.render_widget(
+            title,
+            Rect {
+                height: header.height.min(1),
+                ..header
+            },
+        );
+    }
+
+    fn draw_search(&self, frame: &mut Frame, header: Rect, focused: bool) -> u16 {
+        let space = header.width.saturating_sub(MIN_TITLE_COLUMNS + HEADER_GAP);
+        let row = Rect {
+            height: header.height.min(1),
+            ..header
+        };
+        if let Mode::Search(field) = &self.mode {
+            if space == 0 {
+                field.draw(frame, row, focused);
+                return 0;
+            }
+
+            let width = space.min(header.width / 2);
+            let bounds = Rect::new(row.right() - width, row.y, width, row.height);
+            frame.render_widget(
+                Block::new().style(theme::text().bg(theme::ELEVATED)),
+                bounds,
+            );
+            field.draw(frame, bounds, focused);
+            return header.width - width - HEADER_GAP;
+        }
+
+        let label = if self.query.is_empty() {
+            "Search".into()
+        } else {
+            format!("“{}”", self.query)
+        };
+        let key_width = theme::keycap("/").width();
+        if usize::from(space) < key_width {
+            return header.width;
+        }
+        let label_width = usize::from(space.min(header.width / 2)).saturating_sub(key_width + 1);
+        let control = if label_width == 0 {
+            Line::from(theme::keycap("/"))
+        } else {
+            theme::shortcuts(&[("/", &truncate(&label, label_width))])
+        };
+        let width = control.width() as u16;
+        let bounds = Rect::new(row.right() - width, row.y, width, row.height);
+        frame.render_widget(control, bounds);
+        self.header_hits
+            .borrow_mut()
+            .push((bounds, KeyCode::Char('/')));
+
+        header.width - width - HEADER_GAP
+    }
+
+    fn draw_filters(&self, frame: &mut Frame, area: Rect) {
+        let kind = self.kind.label();
+        let project = self
+            .project
+            .and_then(|id| self.catalog.projects.get(id))
+            .map_or("All projects", |project| project.name());
+        let row = Rect {
+            height: area.height.min(1),
+            ..area
+        };
+
+        if self.behind.is_some() {
+            let scope = format!("{kind}  |  {project}");
+            frame.render_widget(
+                Line::styled(truncate(&scope, usize::from(row.width)), theme::muted()),
+                row,
+            );
+            return;
+        }
+
+        let type_control = theme::shortcuts(&[("t", kind)]);
+        let type_width = row.width.min(type_control.width() as u16);
+        let type_area = Rect {
+            width: type_width,
+            ..row
+        };
+        frame.render_widget(type_control, type_area);
+        self.header_hits
+            .borrow_mut()
+            .push((type_area, KeyCode::Char('t')));
+
+        let project_offset = type_width + HEADER_GAP;
+        let project_width = row.width.saturating_sub(project_offset);
+        if project_width > 0 {
+            let project_area = Rect::new(row.x + project_offset, row.y, project_width, row.height);
+            if self.catalog.projects.records().is_empty() {
+                frame.render_widget(Line::styled(project, theme::muted()), project_area);
+                return;
+            }
+
+            let label_width =
+                usize::from(project_width).saturating_sub(theme::keycap("f").width() + 1);
+            let control = theme::shortcuts(&[("f", &truncate(project, label_width))]);
+            let hit = Rect {
+                width: project_width.min(control.width() as u16),
+                ..project_area
+            };
+            frame.render_widget(control, hit);
+            self.header_hits
+                .borrow_mut()
+                .push((hit, KeyCode::Char('f')));
+        }
+    }
+
+    fn draw_editor(&self, frame: &mut Frame, area: Rect, focused: bool, workspace: &Workspace) {
+        let Mode::Edit { title, .. } = &self.mode else {
+            return;
+        };
+
+        let body = preview_body(frame, area, title, focused);
+        self.editor
+            .draw(frame, body, focused, None, workspace.editor_input_mode());
+    }
+
+    fn draw_preview(&self, frame: &mut Frame, area: Rect, focused: bool, workspace: &Workspace) {
+        self.preview_area.set(area);
+        if self.editing() {
+            self.preview.borrow_mut().hide();
+            self.draw_editor(frame, area, focused, workspace);
+            return;
+        }
+
+        if let Some(entry) = self.selected().filter(|_| self.pending.is_none()) {
+            let body = preview_body(frame, area, &entry.title, focused);
+            self.preview.borrow_mut().draw(frame, body, focused);
+        } else {
+            self.preview.borrow_mut().hide();
         }
     }
 
     fn draw_list(&self, frame: &mut Frame, mut area: Rect, focused: bool, workspace: &Workspace) {
         if self.pending.is_some() {
+            self.scroll.borrow_mut().clear_geometry();
             draw_empty_state(frame, paper_list_heading(area), "Loading notes…");
             return;
         }
 
-        if area.height > 1 {
-            let scope = paper_list_heading(area);
-            if let Mode::Search(field) = &self.mode {
-                field.draw(frame, Rect { height: 1, ..scope }, focused);
-            } else {
-                let project = self
-                    .project
-                    .and_then(|id| self.catalog.projects.get(id))
-                    .map_or("All projects", |project| project.name());
-                let mut label = format!("{}  |  {project}", self.kind.label());
-                if !self.query.is_empty() {
-                    label = format!("“{}”  |  {label}", self.query);
-                }
-                frame.render_widget(
-                    Line::styled(truncate(&label, usize::from(scope.width)), theme::muted()),
-                    scope,
-                );
-            }
-            area = below_header(area, 1);
-        }
         if let Some(warning) = &self.catalog.warning {
             frame.render_widget(
                 Line::styled(warning.as_str(), theme::attention(true)),
@@ -221,6 +411,7 @@ impl AllNotes {
         }
 
         if self.results.is_empty() {
+            self.scroll.borrow_mut().clear_geometry();
             let message = if self.catalog.notes.is_empty() {
                 "No notes yet"
             } else {
@@ -230,10 +421,8 @@ impl AllNotes {
             return;
         }
 
-        if area.height > ENTRY_ROWS + MIN_LIST_ROWS {
-            area = below_header(area, 1);
-        }
         if area.is_empty() {
+            self.scroll.borrow_mut().clear_geometry();
             return;
         }
         // Omit inter-row gaps when they would displace the second result.
@@ -267,6 +456,24 @@ impl AllNotes {
     }
 }
 
+fn preview_body(frame: &mut Frame, area: Rect, title: &str, focused: bool) -> Rect {
+    if area.height <= 1 {
+        return paper_list_heading(area);
+    }
+
+    let title_area = paper_list_heading(area);
+    let title = truncate(title, usize::from(title_area.width));
+    frame.render_widget(
+        Line::styled(title, theme::page_title(focused)),
+        Rect {
+            height: 1,
+            ..title_area
+        },
+    );
+
+    paper_list_heading(paper_list_body(area, 1))
+}
+
 impl Entry {
     fn draw(&self, frame: &mut Frame, area: Rect, selection: row::Selection) {
         selection.draw(frame, area);
@@ -283,21 +490,24 @@ impl Entry {
         }
 
         if let Some(metadata) = lines.next() {
-            let label = match &self.source {
-                Source::Paper(paper) => format!("Paper  |  {}", paper.id),
-                Source::Notebook(_) => "Project notebook".to_owned(),
-            };
             let date = self.modified.date().to_string();
-            let mut line = Line::default();
-            if width >= date.len() + DATE_GAP + "Paper".len() {
-                let space = width - date.len();
-                let text = truncate(&label, space - DATE_GAP);
-                line.push_span(Span::styled(text, Style::new().fg(theme::ACCENT)));
-                line.push_span(" ".repeat(space - line.width()));
-                line.push_span(Span::styled(date, Style::new().fg(theme::METADATA)));
+            let (label, compact) = match &self.source {
+                Source::Paper(paper) => (format!("Paper  |  {}", paper.id), paper.id.to_string()),
+                Source::Notebook(_) => ("Project notebook".into(), "Notebook".into()),
+            };
+
+            let metadata_width = |label: &str| label.len() + DATE_GAP + date.len();
+            let label = if width >= metadata_width(&label) {
+                label
             } else {
-                line.push_span(Span::styled(truncate(&label, width), theme::muted()));
+                compact
+            };
+            let mut line = Line::styled(truncate(&label, width), Style::new().fg(theme::ACCENT));
+            if width >= metadata_width(&label) {
+                line.push_span(" ".repeat(width - date.len() - line.width()));
+                line.push_span(Span::styled(date, Style::new().fg(theme::METADATA)));
             }
+
             frame.render_widget(line, metadata);
         }
         if let Some(excerpt) = lines.next() {

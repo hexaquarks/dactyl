@@ -572,6 +572,17 @@ impl Workspace {
                 ));
             }
             self.attach_notes();
+
+            // Short terminals show only the focused reader pane. Open the note there.
+            if matches!(self.reader_origin, Some(ReaderOrigin::AllNotes))
+                && self.notes.visible
+                && self.browse.is_none()
+                && self.focus.get() == Focus::Content
+                && self.workspace_layout(self.screen.get()).chat.is_empty()
+            {
+                self.focus_pane(Focus::Assistant);
+            }
+
             return true;
         }
 

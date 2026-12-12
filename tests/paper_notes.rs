@@ -1585,7 +1585,7 @@ fn all_notes_searches_across_types_and_restores_nested_notebook_origins() {
 
     type_text(&mut workspace, "ftt");
     assert!(!screen(&workspace).contains("Shared paper findings"));
-    press(&mut workspace, KeyCode::Enter);
+    press(&mut workspace, KeyCode::Char('o'));
     wait_for(&mut workspace, |app| screen(app).contains("Sources"));
     press(&mut workspace, KeyCode::Char('p'));
     wait_for(&mut workspace, |app| {
@@ -1604,6 +1604,46 @@ fn all_notes_searches_across_types_and_restores_nested_notebook_origins() {
 }
 
 #[test]
+fn all_notes_previews_the_first_result_and_updates_the_split_on_selection() {
+    let profile = Profile::new();
+    let first = profile.notes_path(1);
+    let second = profile.notes_path(2);
+    fs::write(&first, "First summary\n\nFirst detail").unwrap();
+    fs::write(&second, "Second summary\n\nSecond detail").unwrap();
+    let older_note = fs::File::options().write(true).open(&second).unwrap();
+    older_note
+        .set_times(fs::FileTimes::new().set_modified(std::time::UNIX_EPOCH))
+        .unwrap();
+
+    let mut workspace = profile.workspace();
+    open_all_notes(&mut workspace);
+
+    let first_view = screen(&workspace);
+    assert!(
+        first_view
+            .lines()
+            .any(|line| line.contains("All notes") && line.contains("/  Search"))
+    );
+    assert!(first_view.contains("t  All types"));
+    assert!(first_view.contains("First detail"));
+    assert!(!first_view.contains("Second detail"));
+
+    press(&mut workspace, KeyCode::Down);
+    let second_view = screen_at(&workspace, 50, 15);
+    assert!(second_view.contains("Second detail"), "{second_view}");
+    assert!(second_view.contains("First summary"), "{second_view}");
+    assert!(!second_view.contains("First detail"), "{second_view}");
+
+    press(&mut workspace, KeyCode::Enter);
+    assert!(screen(&workspace).contains("Second detail"));
+
+    type_text(&mut workspace, "/First");
+    let filtered_view = screen(&workspace);
+    assert!(filtered_view.contains("First detail"));
+    assert!(!filtered_view.contains("Second summary"));
+}
+
+#[test]
 fn all_notes_opens_the_exact_cached_source_and_returns_to_search() {
     let profile = Profile::new();
     let paper = profile.paper(1);
@@ -1616,8 +1656,13 @@ fn all_notes_opens_the_exact_cached_source_and_returns_to_search() {
     open_all_notes(&mut workspace);
     type_text(&mut workspace, "/exact");
     press(&mut workspace, KeyCode::Enter);
+    let compact = |app: &Workspace| screen_at(app, 67, 18);
+    assert!(compact(&workspace).contains("“exact”"));
     press(&mut workspace, KeyCode::Char('p'));
     wait_for_document(&mut workspace, &paper.id);
+
+    let reader_notes = compact(&workspace);
+    assert!(reader_notes.contains("Exact source"), "{reader_notes}");
     press(&mut workspace, KeyCode::Esc);
     wait_for(&mut workspace, |app| screen(app).contains("Exact source"));
     assert!(screen(&workspace).contains("“exact”"));
@@ -1712,7 +1757,8 @@ fn all_notes_keeps_vim_escape_and_recovers_conflicting_edits() {
 
     fs::write(&path, "External").unwrap();
     press(&mut workspace, KeyCode::Esc);
-    assert!(screen(&workspace).contains("notes changed on disk"));
+    let conflict = screen_at(&workspace, 160, 28);
+    assert!(conflict.contains("notes changed on disk"), "{conflict}");
     press_control(&mut workspace, 'z');
     press(&mut workspace, KeyCode::Esc);
     wait_for(&mut workspace, |app| screen(app).contains("External"));

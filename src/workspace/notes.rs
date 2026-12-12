@@ -520,6 +520,11 @@ impl Preview {
         }
     }
 
+    pub(super) fn hide(&mut self) {
+        self.scroll.clear_geometry();
+        self.scroll.cancel_drag();
+    }
+
     pub(super) fn cancel_drag(&mut self) {
         self.scroll.cancel_drag();
     }
