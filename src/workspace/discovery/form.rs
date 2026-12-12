@@ -7,7 +7,7 @@ use ratatui::{
 use crate::{theme, workspace::sidebar::Destination};
 
 use super::{
-    Discovery, Pane,
+    Pane,
     mouse::HitAreas,
     view::{MIN_DETAILS_COLUMNS, MIN_FINDINGS_COLUMNS, MIN_INLINE_PREVIEW_COLUMNS},
 };
@@ -18,8 +18,7 @@ const SPLIT_GAP: u16 = 3;
 const MIN_SPLIT_WIDTH: u16 = 68;
 const MIN_SPLIT_HEIGHT: u16 = 8;
 const MIN_SPACED_HEADING_HEIGHT: u16 = 12;
-const MIN_FOOTER_HEIGHT: u16 = 5;
-const MIN_DIVIDER_HEIGHT: u16 = 9;
+const SHORTCUT_AND_RULE_ROWS: u16 = 2;
 const HEADER_GAP: u16 = 2;
 const BROWSE_TITLE: &str = "Browse arXiv";
 const MIN_PADDED_WIDTH: u16 = 24;
@@ -29,37 +28,32 @@ const MIN_INSET_BROWSE_HEIGHT: u16 = 27;
 pub(super) struct FormLayout {
     pub(super) body: Rect,
     heading: Rect,
-    pub(super) divider: Rect,
-    pub(super) footer: Rect,
 }
 
 impl FormLayout {
-    pub(super) fn new(area: Rect, framed: bool, discovery: &Discovery) -> Self {
+    pub(super) fn new(area: Rect, framed: bool, footer_rows: u16) -> Self {
         let inset = if framed {
             framed_inset(area)
         } else {
             Margin::new(u16::from(area.width >= MIN_PADDED_WIDTH), 0)
         };
-        let inner = area.inner(inset);
-        let show_footer = inner.height >= MIN_FOOTER_HEIGHT;
-        let paper_actions = discovery.actions_available() && discovery.selected_paper().is_some();
-        let show_divider = show_footer && (paper_actions || inner.height >= MIN_DIVIDER_HEIGHT);
 
-        let [heading, _, body, divider, footer] = Layout::vertical([
+        // Feedback uses the bottom inset in tall panes. In short panes, give it
+        // the title spacer so the paper list and thumbnail still fit.
+        let mut inner = area.inner(inset);
+        let feedback_uses_gap = footer_rows > SHORTCUT_AND_RULE_ROWS && inset.vertical == 0;
+        let heading_gap =
+            u16::from(inner.height >= MIN_SPACED_HEADING_HEIGHT && !feedback_uses_gap);
+        inner.height = area.height.saturating_sub(inset.vertical + footer_rows);
+
+        let [heading, _, body] = Layout::vertical([
             Constraint::Length(u16::from(inner.height > 2)),
-            Constraint::Length(u16::from(inner.height >= MIN_SPACED_HEADING_HEIGHT)),
+            Constraint::Length(heading_gap),
             Constraint::Min(0),
-            Constraint::Length(u16::from(show_divider)),
-            Constraint::Length(u16::from(show_footer)),
         ])
         .areas(inner);
 
-        Self {
-            body,
-            heading,
-            divider,
-            footer,
-        }
+        Self { body, heading }
     }
 
     pub(super) fn content_areas(&self, pane: Pane) -> [Rect; 2] {

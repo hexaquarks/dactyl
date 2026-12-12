@@ -24,11 +24,53 @@ use crate::workspace::{
 
 const CONTROL_GAP: usize = 2;
 const COMPACT_FOOTER_COLUMNS: usize = 36;
-const MIN_ROWS_WITH_RULE: u16 = 14;
 const MIN_PANE_ROWS: u16 = 2;
 const SAVED_SCOPE_ROWS: u16 = 3;
 const PAPER_LIST_FOOTER_ROWS: usize = 2;
 const READER_QUEUE_FEEDBACK_ROWS: usize = 2;
+
+pub(super) fn footer_content(area: Rect) -> Rect {
+    let padded =
+        usize::from(area.width) >= COMPACT_FOOTER_COLUMNS + 2 * usize::from(theme::PANEL_PADDING);
+    let inset = if padded { theme::PANEL_PADDING } else { 0 };
+
+    area.inner(Margin::new(inset, 0))
+}
+
+pub(in crate::workspace) fn dialog_content(area: Rect) -> Rect {
+    footer_content(Block::bordered().inner(area))
+}
+
+// Callers choose how many key rows fit. Only spend another row if the body can spare it.
+pub(in crate::workspace) fn shortcut_rows(area: Rect, rows: u16, min_body: u16) -> [Rect; 3] {
+    let height = rows.min(area.height);
+    let body_rows = area.height - height;
+    let rule_height = u16::from(height > 0 && body_rows > min_body);
+
+    let keys = Rect::new(area.x, area.bottom() - height, area.width, height);
+    let rule = Rect::new(area.x, keys.y - rule_height, area.width, rule_height);
+    let body = Rect {
+        height: rule.y - area.y,
+        ..area
+    };
+
+    [body, rule, keys]
+}
+
+pub(in crate::workspace) fn draw_footer_rule(frame: &mut Frame, area: Rect) {
+    if area.is_empty() {
+        return;
+    }
+
+    frame.render_widget(footer_rule(area.width), area);
+}
+
+fn footer_rule(width: u16) -> Line<'static> {
+    Line::styled(
+        "─".repeat(usize::from(width)),
+        theme::muted().fg(theme::DIVIDER),
+    )
+}
 
 #[derive(Clone, Copy)]
 pub(in crate::workspace) enum StatusCommand {
@@ -70,22 +112,26 @@ impl PaneFooter {
         self.area = area;
     }
 
-    fn place(&mut self, pane: Rect, content: Rect, draw_rule: bool) {
+    fn place(&mut self, pane: Rect, content: Rect, min_body: u16) {
         if self.lines.is_empty() {
             return;
         }
 
         let rows = self.lines.len() as u16;
-        let rule_rows = u16::from(draw_rule);
-        self.area = Rect::new(content.x, content.bottom() - rows, content.width, rows);
-        self.rule = Rect::new(content.x, self.area.y - rule_rows, content.width, rule_rows);
+        let [_, rule, keys] = shortcut_rows(content, rows, min_body);
+        self.area = keys;
+        self.rule = rule;
         self.pane = Some(pane);
+    }
+
+    pub(super) fn height(&self) -> u16 {
+        self.area.height + self.rule.height
     }
 
     pub(super) fn body_for(&self, pane: Rect) -> Rect {
         if self.pane == Some(pane) && !self.area.is_empty() {
             return Rect {
-                height: pane.height - self.area.height - self.rule.height,
+                height: pane.height - self.height(),
                 ..pane
             };
         }
@@ -94,13 +140,7 @@ impl PaneFooter {
     }
 
     pub(super) fn draw(&self, frame: &mut Frame) {
-        if !self.rule.is_empty() {
-            let rule = Line::styled(
-                "─".repeat(usize::from(self.rule.width)),
-                theme::muted().fg(theme::DIVIDER),
-            );
-            frame.render_widget(rule, self.rule);
-        }
+        draw_footer_rule(frame, self.rule);
 
         for (line, row) in self.lines.iter().zip(self.area.rows()) {
             frame.render_widget(line, row);
@@ -330,12 +370,7 @@ pub(super) fn place(workspace: &Workspace, layout: &mut WorkspaceLayout) {
         } else {
             layout.paper
         };
-        let [divider, area] =
-            super::discovery::view::footer_areas(content, framed, &workspace.discovery);
-        if !area.is_empty() {
-            layout.footer = browse_footer(workspace, layout, divider, area);
-        }
-
+        layout.footer = browse_footer(workspace, layout, footer_content(content));
         return;
     }
 
@@ -384,17 +419,7 @@ pub(super) fn place(workspace: &Workspace, layout: &mut WorkspaceLayout) {
     }
 
     let available = usize::from(content.height - min_body_rows);
-    let footer_inset = if workspace.on_reading_queue() {
-        let body = Rect {
-            height: content.height - 1,
-            ..content
-        };
-        theme::pane_inset(body).horizontal
-    } else {
-        let use_padding = content.width >= 2 * theme::PANEL_PADDING + 36;
-        u16::from(use_padding) * theme::PANEL_PADDING
-    };
-    let content = content.inner(Margin::new(footer_inset, 0));
+    let content = footer_content(content);
     let max_rows = if paper_list {
         available.min(PAPER_LIST_FOOTER_ROWS)
     } else if let Some((paper, Source::ReaderPdf)) = workspace.action_target()
@@ -416,18 +441,26 @@ pub(super) fn place(workspace: &Workspace, layout: &mut WorkspaceLayout) {
         route_controls(workspace, layout, &mut footer);
     }
 
-    let draw_rule = paper_list && content.height >= MIN_ROWS_WITH_RULE;
-    footer.place(pane, content, draw_rule);
+    footer.place(pane, content, min_body_rows);
+
+    // These views draw their own shortcuts immediately above any route feedback.
+    if workspace.inbox_screen() || workspace.notebook_screen() || workspace.question_screen() {
+        footer.rule = Rect::default();
+    }
+
     layout.footer = footer;
 }
 
-fn browse_footer(
-    workspace: &Workspace,
-    layout: &WorkspaceLayout,
-    divider: Rect,
-    area: Rect,
-) -> PaneFooter {
-    let mut footer = PaneFooter::new(area.width, 1);
+fn browse_footer(workspace: &Workspace, layout: &WorkspaceLayout, content: Rect) -> PaneFooter {
+    const MIN_FOOTER_HEIGHT: u16 = 5;
+    const MIN_RESULTS_ROWS: u16 = 4;
+    const MIN_SUBJECT_ROWS: u16 = 5;
+
+    if content.height < MIN_FOOTER_HEIGHT || content.width == 0 {
+        return PaneFooter::default();
+    }
+
+    let mut footer = PaneFooter::new(content.width, 1);
     workspace_feedback(workspace, &mut footer);
     if let Some(feedback) = workspace.project_ui.feedback() {
         footer.project_feedback(feedback);
@@ -439,19 +472,25 @@ fn browse_footer(
         paper_feedback(workspace, &mut footer, &paper.id, source);
     }
 
-    // Feedback replaces the divider so the paper controls stay at the bottom.
-    if footer.lines.is_empty() {
-        footer.rule = divider;
-        footer.dock(area);
-    } else if !divider.is_empty() {
-        footer.dock(divider.union(area));
-        footer.max_rows = 2;
-        footer.new_row();
+    // A short subject tree needs both the expanded category and its first child.
+    let min_body = if workspace.discovery.actions_available() {
+        MIN_RESULTS_ROWS
     } else {
-        footer.dock(area);
-        return footer;
+        MIN_SUBJECT_ROWS
+    };
+    let rows = footer.lines.len() as u16 + 1;
+    let [body, rule, _] = shortcut_rows(content, rows, min_body);
+    let area = super::below_header(content, body.height);
+
+    // Count the divider as a line between feedback and keys so clicks and hover
+    // use the same row offsets as the rendered controls.
+    if !rule.is_empty() {
+        footer.lines.push(footer_rule(rule.width));
     }
 
+    footer.dock(area);
+    footer.max_rows = usize::from(area.height);
+    footer.new_row();
     super::discovery::view::footer_controls(workspace, &mut footer);
     footer
 }
@@ -461,7 +500,7 @@ fn place_project_manager(workspace: &Workspace, layout: &mut WorkspaceLayout) {
 
     let pane = layout.paper;
     let content = pane_content(pane);
-    let content = content.inner(theme::pane_inset(content));
+    let content = footer_content(content);
     if content.width == 0 || content.height <= MIN_MANAGER_BODY_ROWS {
         return;
     }
@@ -494,8 +533,7 @@ fn place_project_manager(workspace: &Workspace, layout: &mut WorkspaceLayout) {
         footer.notice(feedback, false);
     }
 
-    let draw_rule = content.height >= MIN_ROWS_WITH_RULE;
-    footer.place(pane, content, draw_rule);
+    footer.place(pane, content, MIN_MANAGER_BODY_ROWS);
     layout.footer = footer;
 }
 
@@ -1035,6 +1073,24 @@ pub(super) fn draw_status_bar(frame: &mut Frame, layout: &WorkspaceLayout, works
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wrapped_controls_share_one_rule_and_give_it_up_before_the_body() {
+        let area = Rect::new(4, 5, 50, 5);
+        let [body, rule, keys] = shortcut_rows(area, 2, 2);
+
+        assert_eq!(body, Rect::new(4, 5, 50, 2));
+        assert_eq!(rule, Rect::new(4, 7, 50, 1));
+        assert_eq!(keys, Rect::new(4, 8, 50, 2));
+
+        let short = Rect { height: 4, ..area };
+        let [short_body, short_rule, short_keys] = shortcut_rows(short, 2, 2);
+
+        assert_eq!(short_body, body);
+        assert!(short_rule.is_empty());
+        assert_eq!(short_keys.height, keys.height);
+        assert_eq!(short_keys.bottom(), short.bottom());
+    }
 
     #[test]
     fn open_action_fits_exactly_and_keeps_its_padding_when_compacted() {

@@ -5,7 +5,7 @@ use crossterm::event::{
 };
 use ratatui::{
     Frame,
-    layout::{Constraint, Margin, Position, Rect},
+    layout::{Constraint, Position, Rect},
     style::Style,
     text::{Line, Span},
     widgets::{Block, Clear, Paragraph},
@@ -13,6 +13,7 @@ use ratatui::{
 use ratatui_textarea::TextArea;
 use time::Date;
 
+use crate::workspace::view::{dialog_content, draw_footer_rule, shortcut_rows};
 use crate::{
     scrollbar::{ListRows, ListScroll, Scroll, clamp_selection},
     taxonomy::Taxonomy,
@@ -328,7 +329,7 @@ impl Picker {
             area,
         );
 
-        let mut body = area.inner(Margin::new(2, 1));
+        let mut body = dialog_content(area);
         if body.is_empty() {
             self.clear_scroll_geometry();
             return;
@@ -349,12 +350,12 @@ impl Picker {
 
         // Short terminals give the footer row back to the overflowing list.
         if show_footer {
-            body.height -= 1;
+            let [list, rule, footer] = shortcut_rows(body, 1, 1);
+            body = list;
+            draw_footer_rule(frame, rule);
+
             let instructions = theme::shortcuts(&[("↵", "Select"), ("Esc", "Close")]);
-            frame.render_widget(
-                instructions,
-                Rect::new(body.x, body.bottom(), body.width, 1),
-            );
+            frame.render_widget(instructions, footer);
         }
 
         self.draw_matches(frame, body);

@@ -1,7 +1,9 @@
 mod footer;
 mod overlays;
 
-pub(super) use footer::{PaneFooter, StatusCommand};
+pub(super) use footer::{
+    PaneFooter, StatusCommand, dialog_content, draw_footer_rule, shortcut_rows,
+};
 
 use ratatui::{
     Frame,
@@ -268,14 +270,12 @@ pub(super) fn draw(frame: &mut Frame, workspace: &Workspace) {
         workspace.dashboard.hide();
         let focused = workspace.focus.get() == Focus::Content;
         let framed = browse_has_frame(layout.paper);
-        let body = layout.footer.body_for(layout.paper);
         let inner = if framed {
-            draw_pane_border(frame, layout.paper, focused);
-            pane_content(body)
+            draw_pane_border(frame, layout.paper, focused)
         } else {
-            body
+            layout.paper
         };
-        discovery::view::draw(frame, inner, workspace, framed);
+        discovery::view::draw(frame, inner, workspace, framed, layout.footer.height());
         draw_browse_note_recovery(frame, &layout);
     } else {
         draw_paper(frame, &layout, workspace);
@@ -342,7 +342,12 @@ pub(super) fn pane_content(area: Rect) -> Rect {
 }
 
 pub(super) fn inbox_content(area: Rect) -> Rect {
-    theme::paper_side_content(pane_content(area))
+    pane_with_shortcuts(pane_content(area))
+}
+
+pub(super) fn pane_with_shortcuts(inner: Rect) -> Rect {
+    let top = theme::pane_inset(inner).vertical;
+    below_header(footer::footer_content(inner), top)
 }
 
 pub(super) fn browse_has_frame(area: Rect) -> bool {
@@ -389,16 +394,17 @@ fn draw_paper(frame: &mut Frame, layout: &WorkspaceLayout, workspace: &Workspace
 
     draw_pane_border(frame, area, focused && !workspace.overlay_open());
     let inner = pane_content(layout.footer.body_for(area));
-    let inset = inner.inner(theme::pane_inset(inner));
     let allow_hover = !workspace.overlay_open();
     let hover = workspace.hover.borrow();
     if workspace.notebook_screen() {
         workspace.dashboard.hide();
-        workspace.notebook.draw(frame, inset, focused, |id| {
-            workspace
-                .notebook_paper(id)
-                .map(|paper| paper.title.clone())
-        });
+        workspace
+            .notebook
+            .draw(frame, pane_with_shortcuts(inner), focused, |id| {
+                workspace
+                    .notebook_paper(id)
+                    .map(|paper| paper.title.clone())
+            });
         if allow_hover {
             workspace.notebook.hover_actions(frame, &hover);
         }
@@ -424,7 +430,7 @@ fn draw_paper(frame: &mut Frame, layout: &WorkspaceLayout, workspace: &Workspace
         workspace
             .dashboard
             .queue
-            .draw(frame, inset, workspace, focused);
+            .draw(frame, pane_with_shortcuts(inner), workspace, focused);
     } else if workspace.inbox_screen() {
         workspace.dashboard.hide();
         let actions_available = workspace

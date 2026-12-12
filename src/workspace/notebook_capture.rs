@@ -8,7 +8,7 @@ use pulldown_cmark::{
 };
 use ratatui::{
     Frame,
-    layout::{Alignment, Constraint, Layout, Margin, Position, Rect},
+    layout::{Alignment, Constraint, Layout, Position, Rect},
     style::Style,
     text::{Line, Span},
     widgets::{Block, BorderType, Clear, Paragraph, Wrap},
@@ -22,14 +22,16 @@ use crate::paper::Paper;
 use crate::projects::ProjectId;
 use crate::scrollbar::{ListRows, ListScroll, Scroll, clamp_selection};
 use crate::theme;
+use crate::workspace::view::{dialog_content, draw_footer_rule, shortcut_rows};
 
 use super::notebook_sources::SourceLink;
 use super::notes::{clipboard_markdown, editor_widget};
 
 const DIALOG_WIDTH: u16 = 76;
-const COMPACT_DIALOG_WIDTH: u16 = 36;
 const COMPACT_DIALOG_HEIGHT: u16 = 7;
-const DIALOG_CHROME_ROWS: u16 = 5; // Border, section heading, space below it, and action row.
+// Heading, space below it, one content row and the action buttons.
+const MIN_CONTENT_ROWS: u16 = 4;
+const DIALOG_CHROME_ROWS: u16 = 6; // Borders, heading, gap, buttons and divider.
 const EXCERPT_ROWS: u16 = 7;
 const PREVIEW_ROWS: u16 = 16;
 const MAX_CHOICE_ROWS: u16 = 12;
@@ -129,6 +131,7 @@ struct DialogLayout {
     context: Rect,
     body: Rect,
     buttons: Rect,
+    rule: Rect,
     hint: Rect,
 }
 
@@ -577,6 +580,7 @@ impl Capture {
         } else {
             Paragraph::new(self.hint())
         };
+        draw_footer_rule(frame, layout.rule);
         frame.render_widget(hint, layout.hint);
     }
 
@@ -862,26 +866,25 @@ impl DialogLayout {
             width,
             height,
         );
-        let horizontal_margin = if width > COMPACT_DIALOG_WIDTH {
-            theme::PANEL_PADDING
-        } else {
-            1
-        };
-        let inner = area.inner(Margin::new(horizontal_margin, 1));
-        let [context, _, body, buttons, hint] = Layout::vertical([
+
+        let inner = dialog_content(area);
+        let hint_height = hint_height.min(inner.height.saturating_sub(MIN_CONTENT_ROWS));
+        let [content, rule, hint] = shortcut_rows(inner, hint_height, MIN_CONTENT_ROWS);
+
+        let [context, _, body, buttons] = Layout::vertical([
             Constraint::Length(1),
             Constraint::Length(1),
             Constraint::Min(1),
             Constraint::Length(1),
-            Constraint::Length(hint_height),
         ])
-        .areas(inner);
+        .areas(content);
 
         Self {
             area,
             context,
             body,
             buttons,
+            rule,
             hint,
         }
     }

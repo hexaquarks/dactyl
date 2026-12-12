@@ -27,6 +27,7 @@ const CONTINUATION: &str = "   ";
 const MIN_COMPOSER_ROWS: u16 = 1;
 const MAX_COMPOSER_ROWS: u16 = 6;
 const INPUT_VERTICAL_PADDING: u16 = 1;
+const MIN_DRAFT_ROWS_BEFORE_HEADER_GAP: u16 = 3;
 const MIN_PADDED_COMPOSER_WIDTH: u16 = 38;
 const MIN_HISTORY_ROWS: u16 = 6;
 const CHAT_TAB_SPACES: &str = "    ";
@@ -180,10 +181,12 @@ impl<'a> ChatLayout<'a> {
         } else {
             0
         };
-        let header_gap = u16::from(padded && spare_rows > MIN_HISTORY_ROWS + padding * 2);
 
-        let extra_rows = spare_rows.saturating_sub(MIN_HISTORY_ROWS + padding * 2 + header_gap);
-        let capacity = (MIN_COMPOSER_ROWS + extra_rows).min(MAX_COMPOSER_ROWS);
+        // Give wrapped questions room before adding a blank line under the chat tabs.
+        let extra_rows = spare_rows.saturating_sub(MIN_HISTORY_ROWS + padding * 2);
+        let draft_rows = MIN_COMPOSER_ROWS + extra_rows;
+        let header_gap = u16::from(padded && draft_rows > MIN_DRAFT_ROWS_BEFORE_HEADER_GAP);
+        let capacity = (draft_rows - header_gap).min(MAX_COMPOSER_ROWS);
 
         let width = composer::input_block(padding).inner(inner).width;
         let draft = DraftRows::new(&conversation.draft, conversation.caret, width);

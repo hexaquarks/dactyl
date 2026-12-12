@@ -486,7 +486,9 @@ impl<K: Copy + Eq> Overlay<K> {
         frame.render_widget(block, dock);
 
         let hits = match &self.content {
-            Content::Picker(picker) => picker.draw(frame, padded),
+            Content::Picker(picker) => {
+                picker.draw(frame, crate::workspace::view::dialog_content(dock))
+            }
             Content::Form(form) => form.draw(frame, padded, self.error.as_deref(), self.writing),
         };
         self.hits.set(hits);

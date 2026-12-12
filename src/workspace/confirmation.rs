@@ -4,7 +4,7 @@ use ratatui::{
     layout::{Alignment, Margin, Position, Rect},
     style::{Modifier, Style},
     text::Line,
-    widgets::{Block, BorderType, Borders, Clear, Paragraph, Wrap},
+    widgets::{Block, BorderType, Clear, Paragraph, Wrap},
 };
 
 use super::research::SavedMemberships;
@@ -13,7 +13,7 @@ use crate::paper::{Paper, PaperId};
 use crate::theme;
 
 const FORM_WIDTH: u16 = 76;
-const FORM_MARGIN: Margin = Margin::new(2, 1);
+const FORM_MARGIN: Margin = Margin::new(theme::PANEL_PADDING, 1);
 const FOOTER_HEIGHT: u16 = 4;
 const BUTTON_GAP: u16 = 2;
 const CANCEL_WIDTH: u16 = 12;
@@ -42,6 +42,7 @@ struct FormLayout {
     area: Rect,
     body: Rect,
     buttons: [Rect; 2],
+    rule: Rect,
     help: Rect,
     max_scroll: u16,
 }
@@ -83,16 +84,21 @@ impl FormLayout {
             Rect::new(submit_x, body.bottom(), action_width, button_height),
         ];
 
-        let help = if !compact_footer {
-            Rect::new(inner.x, inner.bottom() - 1, inner.width, 1)
-        } else {
-            Rect::default()
-        };
+        let help_rows = u16::from(!compact_footer);
+        let mut shortcuts = super::view::dialog_content(area);
+
+        // Compact confirmations need the full message width for all three bindings.
+        if usize::from(shortcuts.width) < confirmation_shortcuts("select").width() {
+            shortcuts = inner;
+        }
+
+        let [_, rule, help] = super::view::shortcut_rows(shortcuts, help_rows, 1);
 
         Self {
             area,
             body,
             buttons,
+            rule,
             help,
             max_scroll: rows.saturating_sub(body.height),
         }
@@ -215,24 +221,20 @@ impl Confirmation {
         draw_button(frame, cancel, CANCEL_LABEL, !self.submit_focused, false);
         draw_button(frame, submit, submit_label, self.submit_focused, true);
         if !layout.help.is_empty() {
-            let rule = Rect::new(layout.help.x, layout.help.y - 1, layout.help.width, 1);
-            frame.render_widget(
-                Block::default()
-                    .borders(Borders::TOP)
-                    .border_style(Style::new().fg(theme::DIVIDER)),
-                rule,
-            );
-            let shortcuts = |enter_label| {
-                theme::shortcuts(&[("←/→", "move"), ("Enter", enter_label), ("Esc", "cancel")])
-            };
-            let mut help = shortcuts("activate");
+            super::view::draw_footer_rule(frame, layout.rule);
+
+            let mut help = confirmation_shortcuts("activate");
             if help.width() > usize::from(layout.help.width) {
-                help = shortcuts("select");
+                help = confirmation_shortcuts("select");
             }
 
             frame.render_widget(Paragraph::new(help), layout.help);
         }
     }
+}
+
+fn confirmation_shortcuts(enter_label: &str) -> Line<'static> {
+    theme::shortcuts(&[("←/→", "move"), ("Enter", enter_label), ("Esc", "cancel")])
 }
 
 fn draw_button(frame: &mut Frame, area: Rect, label: &str, focused: bool, destructive: bool) {
