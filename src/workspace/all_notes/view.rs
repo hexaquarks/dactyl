@@ -110,14 +110,12 @@ impl Workspace {
             focused,
         );
 
-        let controls = below_header(area, 1);
-        let filter_rows = if controls.height > 2 && notes.pending.is_none() {
-            notes.draw_filters(frame, paper_list_heading(controls));
-            1
-        } else {
-            0
-        };
-        let body = paper_list_body(area, 1 + filter_rows);
+        let mut body = paper_list_body(area, 1);
+        if body.height > 2 && notes.pending.is_none() {
+            notes.draw_filters(frame, paper_list_heading(body));
+            body = paper_list_body(body, 1);
+        }
+
         let preview_active = matches!(notes.mode, Mode::Preview | Mode::Edit { .. });
         let preview_focused = focused && preview_active;
 

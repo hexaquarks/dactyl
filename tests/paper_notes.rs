@@ -1592,7 +1592,9 @@ fn all_notes_searches_across_types_and_restores_nested_notebook_origins() {
         screen(app).contains("Shared paper findings")
     });
     assert!(!screen(&workspace).contains("Other edition"));
-    assert!(screen_at(&workspace, 50, 15).contains("Esc  Back"));
+    let project_notes = screen_at(&workspace, 50, 15);
+    assert_notes_heading_gap(&project_notes, "Paper notes  |  Agent audit");
+    assert!(project_notes.contains("Esc  Back"));
     press(&mut workspace, KeyCode::Esc);
     wait_for(&mut workspace, |app| screen(app).contains("Sources"));
     press(&mut workspace, KeyCode::Esc);
@@ -1601,6 +1603,85 @@ fn all_notes_searches_across_types_and_restores_nested_notebook_origins() {
     });
     assert!(screen(&workspace).contains("SHARED"));
     assert!(!screen(&workspace).contains("Shared paper findings"));
+}
+
+#[test]
+fn all_notes_keeps_filters_and_scroll_targets_aligned_below_the_heading() {
+    let profile = Profile::new();
+    for version in 1..=10 {
+        let note = profile.notes_path(version);
+        fs::write(&note, format!("Survey {version:02}\n\nDetail {version:02}")).unwrap();
+
+        let file = fs::File::options().write(true).open(note).unwrap();
+        let modified = std::time::UNIX_EPOCH + Duration::from_secs(u64::from(version));
+        file.set_times(fs::FileTimes::new().set_modified(modified))
+            .unwrap();
+    }
+
+    let mut workspace = profile.workspace();
+    open_all_notes(&mut workspace);
+
+    let compact = Rect::new(0, 0, 67, 18);
+    let render = |workspace: &Workspace| screen_at(workspace, compact.width, compact.height);
+    let initial = render(&workspace);
+    assert_notes_heading_gap(&initial, "t  All types");
+    assert!(initial.contains("Survey 10"), "{initial}");
+    assert!(!initial.contains("Survey 01"), "{initial}");
+
+    click_label_at(&mut workspace, "All types", compact);
+    let filtered = render(&workspace);
+    assert_notes_heading_gap(&filtered, "t  Paper notes");
+
+    let (first_row, first_line) = filtered
+        .lines()
+        .enumerate()
+        .find(|(_, line)| line.contains("astro-ph/0601001v10"))
+        .unwrap();
+    assert!(first_line.contains('▐'), "{filtered}");
+
+    let mut wheel = MouseEvent {
+        kind: MouseEventKind::ScrollDown,
+        row: first_row as u16 - 1,
+        column: 2,
+        modifiers: KeyModifiers::NONE,
+    };
+    workspace.handle_mouse(wheel, compact);
+    assert_eq!(render(&workspace), filtered);
+
+    wheel.row += 1;
+    for _ in 0..10 {
+        workspace.handle_mouse(wheel, compact);
+        render(&workspace);
+    }
+
+    let scrolled = render(&workspace);
+    assert!(scrolled.contains("Survey 01"), "{scrolled}");
+    click_label_at(&mut workspace, "Survey 01", compact);
+    assert!(render(&workspace).contains("Detail 01"));
+
+    press(&mut workspace, KeyCode::Home);
+    let short = screen_at(&workspace, 50, 8);
+    assert!(
+        short
+            .lines()
+            .any(|row| row.contains('▌') && row.contains("astro-ph/0601001v10")),
+        "{short}"
+    );
+}
+
+fn assert_notes_heading_gap(screen: &str, filters: &str) {
+    let mut rows = screen.lines().skip_while(|row| !row.contains("All notes"));
+    assert!(rows.next().is_some(), "{screen}");
+
+    let gap = rows.next().unwrap();
+    assert!(
+        gap.trim_matches('"').trim_matches('│').trim().is_empty(),
+        "{screen}"
+    );
+    assert!(
+        rows.next().is_some_and(|row| row.contains(filters)),
+        "{screen}"
+    );
 }
 
 #[test]
