@@ -282,7 +282,7 @@ def wrap_mutool(shim, script):
     wrapper.write_text(
         "#!/bin/sh\n"
         f"mutool={shlex.quote(shutil.which('mutool'))}\n"
-        'if [ "$1" != draw ]; then\n'
+        'if [ "$1 $2 $3 $4" != "draw -q -F pnm" ]; then\n'
         '  exec "$mutool" "$@"\n'
         'fi\n'
         "for argument in \"$@\"; do\n"
@@ -293,12 +293,10 @@ def wrap_mutool(shim, script):
     wrapper.chmod(0o755)
 
 
-def test_missing_mutool_offers_retry_without_poppler_fallback(binary, profile):
+def test_missing_mutool_offers_retry(binary, profile):
     create_profile(profile, page=2)
     tools = profile / "tools"
     tools.mkdir()
-    for program in ("pdfinfo", "pdftotext", "pdftoppm"):
-        (tools / program).symlink_to(shutil.which(program))
 
     with patch.dict(os.environ, PATH=str(tools)):
         with launch(binary, profile) as terminal:
@@ -739,18 +737,34 @@ def test_herdr_resize_replays_placement_after_clear(binary, profile):
 
 
 def test_text_extraction_failure_keeps_the_raster_reader(binary, profile):
-    create_profile(profile)
+    record = create_profile(profile)
     shim = profile / "shim"
     shim.mkdir()
-    wrapper = shim / "pdftotext"
-    wrapper.write_text("#!/bin/sh\nexit 29\n")
+    attempted = shim / "text-attempted"
+    wrapper = shim / "mutool"
+    wrapper.write_text(
+        "#!/bin/sh\n"
+        'if [ "$1 $2 $3 $4" = "draw -q -F txt" ]; then\n'
+        f"  touch {shlex.quote(str(attempted))}\n"
+        "  exit 29\n"
+        "fi\n"
+        f"exec {shlex.quote(shutil.which('mutool'))} \"$@\"\n"
+    )
     wrapper.chmod(0o755)
 
-    with launch(binary, profile, shim=shim, reply=STATUS_REPLY) as terminal:
-        frame = terminal.wait("▀".encode())
-        assert b"Portrait page" not in frame
-        assert graphic(frame) is None
+    with launch(binary, profile, shim=shim) as terminal:
+        first_page = terminal.image()
+
+        terminal.send(b"\t\x05")  # Focus chat and explain the current page.
+        terminal.wait(b"Evidence limit")
+        assert attempted.exists()
+        assert not (profile / "pdf" / f"{PAPER_ID}.text.json").exists()
+
+        terminal.send(FOCUS_PDF + RIGHT)
+        assert terminal.image() != first_page
         terminal.quit()
+
+    assert json.loads(record.read_text())["position"]["page"] == 2
 
 
 def test_tmux_passthrough(binary, profile):
@@ -1154,7 +1168,7 @@ if __name__ == "__main__":
         )
         tests = (
             test_retry,
-            test_missing_mutool_offers_retry_without_poppler_fallback,
+            test_missing_mutool_offers_retry,
             test_resume,
             test_zoom_pan_and_resume_use_the_same_physical_page,
             test_resume_tracks_the_presented_page_during_a_pending_turn,

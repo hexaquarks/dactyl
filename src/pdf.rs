@@ -17,7 +17,6 @@ pub(crate) use preview::PreviewPdf;
 
 const PDF_USER_AGENT: &str = concat!("Dactyl/", env!("CARGO_PKG_VERSION"));
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(45);
-const PDF_PAGE_BREAK: char = '\x0c';
 
 #[derive(Clone, Debug)]
 pub struct PdfCache {
@@ -182,8 +181,7 @@ impl PdfDocument {
             return Ok(text.pages);
         }
 
-        let mut pages = extract_text(&self.path)?;
-        pages.resize(self.page_count(), String::new());
+        let pages = extract_text(&self.path, self.page_count())?;
         let text = ExtractedText { pdf_digest, pages };
 
         // A missing or damaged sidecar never affects the original PDF.
@@ -456,33 +454,27 @@ fn download_error(error: reqwest::Error) -> io::Error {
     io::Error::other(format!("Download failed: {error}"))
 }
 
-fn extract_text(path: &Path) -> io::Result<Vec<String>> {
-    // Default Poppler reading order includes a form feed after every physical page.
-    let output = Command::new("pdftotext")
-        .args(["-enc", "UTF-8"])
-        .arg(path)
-        .arg("-")
-        .output()
-        .map_err(|error| {
-            if error.kind() == io::ErrorKind::NotFound {
-                io::Error::other("Poppler pdftotext is unavailable. Install Poppler, then retry.")
-            } else {
-                io::Error::other(format!("Could not run pdftotext: {error}"))
-            }
-        })?;
+fn extract_text(pdf: &Path, page_count: usize) -> io::Result<Vec<String>> {
+    // One draw writes a numbered file even for blank pages. A missing file
+    // must fail extraction rather than shift later citations or cache partial text.
+    let output = tempfile::tempdir()?;
 
-    if !output.status.success() {
+    // Keep line-end hyphens. Automatic joining alters model names and citation URLs.
+    let result = Command::new("mutool")
+        .current_dir(output.path())
+        .args(["draw", "-q", "-F", "txt"])
+        .args(["-o", "page-%d.txt"])
+        .arg(path::absolute(pdf)?)
+        .output()?;
+
+    if !result.status.success() {
         return Err(io::Error::other("Could not extract PDF text"));
     }
 
-    let text = String::from_utf8(output.stdout).map_err(io::Error::other)?;
-    let pages: Vec<_> = text
-        .split_terminator(PDF_PAGE_BREAK)
-        .map(|page| page.trim().to_owned())
-        .collect();
-
-    if pages.is_empty() {
-        return Err(io::Error::other("PDF contains no readable pages"));
+    let mut pages = Vec::with_capacity(page_count);
+    for page in 1..=page_count {
+        let text = fs::read_to_string(output.path().join(format!("page-{page}.txt")))?;
+        pages.push(text.trim().to_owned());
     }
 
     Ok(pages)

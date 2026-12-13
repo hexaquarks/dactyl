@@ -1,4 +1,4 @@
-"""Exercise Discover and the visible PDF through a private Herdr inside tmux.
+"""Exercise Browse and the visible PDF through a private Herdr inside tmux.
 
 Set DACTYL_GHOSTTY_SURFACE to the local windowless Ghostty harness to check
 rendered PNG frames with FFmpeg. The default run checks tmux's composed cells.
@@ -216,12 +216,14 @@ def test_nested_herdr_retains_visible_pdf_pixels(directory):
             herdr("pane", "run", pane, shlex.join([str(binary), str(profile)]))
             expect("Saved papers", "Browse arXiv")
             assert outer_red_cells() < MIN_RED_CELLS
+
             herdr("pane", "send-keys", pane, "Ctrl+x", "n")
-            expect("Discover", "Categories")
-            herdr("pane", "send-keys", pane, "f", "Ctrl+u")
+            expect("Browse arXiv", "Subjects")
+
+            herdr("pane", "send-keys", pane, "/", "Ctrl+u")
             herdr("pane", "send-text", pane, "eess.AS")
-            herdr("pane", "send-keys", pane, "Enter", "Enter")
-            expect("eess.AS", "Recent", PAPER_TITLE)
+            herdr("pane", "send-keys", pane, "Enter")
+            expect("eess.AS", PAPER_TITLE)
 
             def visible_page(label):
                 expect("Page 1 / 2", PAPER_TITLE)
@@ -241,9 +243,10 @@ def test_nested_herdr_retains_visible_pdf_pixels(directory):
             visible_page("PDF pixels on first open")
 
             herdr("pane", "send-keys", pane, "Ctrl+x", "n")
-            expect("Recent", "Categories")
+            expect("Browse arXiv", "Subjects")
+
             herdr("pane", "send-keys", pane, "Escape")
-            visible_page("PDF pixels after returning from Discover")
+            visible_page("PDF pixels after returning from Browse")
 
             herdr("workspace", "create", "--cwd", str(directory), "--label", "Other workspace", "--focus")
             page_hidden("PDF pixels still showing in the other Herdr workspace")

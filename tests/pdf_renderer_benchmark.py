@@ -1,4 +1,4 @@
-"""Compare CLI renderers in Dactyl's release reader. Run on macOS with --help."""
+"""Measure MuPDF and Dactyl's release reader. Run on macOS with --help."""
 
 import argparse
 from collections import Counter
@@ -21,10 +21,9 @@ from pdf_terminal import (
     run_in_pty, terminal_environment,
 )
 
-ENGINES = ("poppler", "mupdf")
+PAGE_BOUNDS = ROOT / "src/pdf/page_bounds.js"
 PAGES = (1, 2, 3)
 READER_EDGE = 1600
-RASTER_ROUNDING_PIXELS = 1
 WIDE = (28, 120)
 COMPACT = (18, 88)
 KIB = 1024
@@ -40,15 +39,6 @@ CLEAR_SCREEN = b"\x1b[2J"
 
 def command_output(*command):
     return subprocess.check_output(command, stderr=subprocess.STDOUT, text=True).strip()
-
-
-def tools_on_path():
-    programs = {name: shutil.which(name) for name in ("pdfinfo", "pdftoppm", "pdftotext", "mutool")}
-    missing = [name for name, path in programs.items() if path is None]
-    if missing:
-        raise SystemExit(f"Missing tools: {', '.join(missing)}")
-
-    return programs
 
 
 def private_environment(output):
@@ -93,17 +83,11 @@ def timed_command(command, environment):
     return {"ms": elapsed, "peak_mib": int(peak[1]) / MIB, "stdout_bytes": len(stdout)}
 
 
-def raster_command(engine, tools, pdf, page, ppm):
+def raster_command(mutool, pdf, page, ppm):
     page_number = str(page)
     edge = str(READER_EDGE)
-    if engine == "poppler":
-        return [
-            tools["pdftoppm"], "-f", page_number, "-l", page_number, "-singlefile",
-            "-cropbox", "-scale-to", edge, pdf, ppm.with_suffix(""),
-        ]
-
     return [
-        tools["mutool"], "draw", "-q", "-F", "pnm", "-c", "rgb", "-b", "CropBox",
+        mutool, "draw", "-q", "-F", "pnm", "-c", "rgb", "-b", "CropBox",
         "-w", edge, "-h", edge, "-o", ppm, pdf, page_number,
     ]
 
@@ -120,31 +104,21 @@ def rgb_size(ppm):
     return width, height
 
 
-def measure_commands(pdf, tools, output, repeats):
+def measure_commands(pdf, mutool, output, repeats):
     environment = private_environment(output)
     records = []
     for trial in range(repeats):
-        order = ENGINES if trial % 2 == 0 else ENGINES[::-1]
         for page in PAGES:
-            geometry = {}
-            for engine in order:
-                ppm = output / f"{engine}-page-{page}.ppm"
-                result = timed_command(raster_command(engine, tools, pdf, page, ppm), environment)
-                geometry[engine] = rgb_size(ppm)
-                records.append(dict(result, engine=engine, phase="raster", trial=trial,
-                                    page=page, pixels=geometry[engine]))
+            ppm = output / f"page-{page}.ppm"
+            result = timed_command(raster_command(mutool, pdf, page, ppm), environment)
+            records.append(dict(result, phase="raster", trial=trial, page=page, pixels=rgb_size(ppm)))
 
-            for poppler, mupdf in zip(geometry["poppler"], geometry["mupdf"]):
-                if abs(poppler - mupdf) > RASTER_ROUNDING_PIXELS:
-                    raise ValueError(f"Rasters have different geometry on page {page}: {geometry}")
+        metadata = timed_command([mutool, "run", PAGE_BOUNDS, pdf], environment)
+        records.append(dict(metadata, phase="metadata", trial=trial))
 
-        text_commands = {
-            "poppler": [tools["pdftotext"], "-enc", "UTF-8", pdf, "-"],
-            "mupdf": [tools["mutool"], "draw", "-q", "-F", "txt", "-o", "-", pdf],
-        }
-        for engine in order:
-            result = timed_command(text_commands[engine], environment)
-            records.append(dict(result, engine=engine, phase="extract", trial=trial))
+        command = [mutool, "draw", "-q", "-F", "txt", "-o", "-", pdf]
+        text = timed_command(command, environment)
+        records.append(dict(text, phase="extract", trial=trial))
 
     return records
 
@@ -382,7 +356,7 @@ def resize_and_revisit(reader, wide):
         )
 
 
-def measure_reader(binary, pdf, tools, shim, output, engine):
+def measure_reader(binary, pdf, mutool, shim, output):
     output.mkdir()
     record = create_profile(output / "profile", source=pdf)
     paper = json.loads(record.read_text())
@@ -395,15 +369,15 @@ def measure_reader(binary, pdf, tools, shim, output, engine):
     environment.update(
         HERDR_PANE_ID="benchmark:p1", TERM_PROGRAM="herdr",
         PATH=f"{shim}{os.pathsep}{environment['PATH']}",
-        DACTYL_BENCH_ENGINE=engine, DACTYL_BENCH_RASTERS=str(rasters),
-        DACTYL_BENCH_POPPLER=tools["pdftoppm"], DACTYL_BENCH_MUTOOL=tools["mutool"],
+        DACTYL_BENCH_RASTERS=str(rasters),
+        DACTYL_BENCH_MUTOOL=mutool,
     )
 
     command = [binary, output / "profile"]
     with run_in_pty(command, environment, *WIDE, own_process_group=True) as (terminal, process):
         terminal.wait(PROBE)
         terminal.send(KITTY_REPLY)
-        terminal.wait(lambda data: b"Browse arXiv" in data and FRAME_END in data)
+        terminal.wait(lambda data: b"Saved papers" in data and FRAME_END in data)
 
         reader = Reader(terminal, output)
         first_id, second, first_frame, second_frame = turn_and_reverse(reader)
@@ -443,17 +417,17 @@ def presentation_geometry(records):
 def report(records):
     print("CLI wall time" if "peak_mib" in records[0] else "Reader input to complete PTY frame")
     for phase in dict.fromkeys(record["phase"] for record in records if record["phase"] != "seam_setup"):
-        for engine in ENGINES:
-            values = [record for record in records if (record["phase"], record["engine"]) == (phase, engine)]
-            elapsed = [record["ms"] for record in values]
-            if elapsed:
-                cli_measurement = "peak_mib" in values[0]
-                rss_key = "peak_mib" if cli_measurement else "rss_mib"
-                rss_label = "CLI peak RSS" if cli_measurement else "Dactyl max sampled RSS"
-                rss = max(value[rss_key] for value in values)
-                print(f"{phase:22} {engine:7} n={len(values):2} "
-                      f"{statistics.median(elapsed):7.2f} ms median "
-                      f"[{min(elapsed):.2f}, {max(elapsed):.2f}]  {rss_label} {rss:.1f} MiB", flush=True)
+        values = [record for record in records if record["phase"] == phase]
+        elapsed = [record["ms"] for record in values]
+        cli_measurement = "peak_mib" in values[0]
+        rss_key = "peak_mib" if cli_measurement else "rss_mib"
+        rss_label = "CLI peak RSS" if cli_measurement else "Dactyl max sampled RSS"
+        rss = max(value[rss_key] for value in values)
+        print(
+            f"{phase:22} n={len(values):2} {statistics.median(elapsed):7.2f} ms median "
+            f"[{min(elapsed):.2f}, {max(elapsed):.2f}]  {rss_label} {rss:.1f} MiB",
+            flush=True,
+        )
 
 
 def main():
@@ -461,14 +435,17 @@ def main():
     parser.add_argument("pdf", type=Path, nargs="+", help="Local research PDFs with at least three portrait pages")
     parser.add_argument("--output", type=Path, required=True, help="New directory for raw results and captures")
     parser.add_argument("--target", type=Path, help="Cargo target directory for the offline release build")
-    parser.add_argument("--repeats", type=int, default=3, help="Trials per paper and renderer (default: 3)")
+    parser.add_argument("--repeats", type=int, default=3, help="Trials per paper (default: 3)")
     args = parser.parse_args()
     if sys.platform != "darwin":
         parser.error("This benchmark uses macOS /usr/bin/time -l for renderer RSS")
     if args.repeats < 1:
         parser.error("--repeats must be positive")
 
-    tools = tools_on_path()
+    mutool = shutil.which("mutool")
+    if mutool is None:
+        parser.error("MuPDF tools (mutool) required")
+
     output = args.output.resolve()
     output.mkdir(mode=0o700)
     shim = output / "shim"
@@ -484,14 +461,14 @@ def main():
         "fixture_sha256": digest(binary),
         "platform": command_output("uname", "-srm"),
         "cpu": command_output("sysctl", "-n", "machdep.cpu.brand_string"),
-        "versions": {name: command_output(path, "-v").splitlines()[0] for name, path in tools.items()},
+        "versions": {"mutool": command_output(mutool, "-v").splitlines()[0]},
         "transport": "Dactyl release through a Kitty-protocol PTY using Herdr placements (14x24 px/cell)",
         "viewports_rows_columns": [WIDE, COMPACT],
         "cache": "PDF on disk and OS cache warm; fresh reader and raster cache per trial",
         "first_forward": "Ordinary prefetched reader turn; page-two preparation state was not controlled",
         "raster_start_log": "Session total counts child starts; per-step observations are approximate",
         "extract": "Standalone CLI text export timings; output bytes are not a parity check",
-        "repeats_per_paper_and_engine": args.repeats,
+        "repeats_per_paper": args.repeats,
         "papers": [
             {"path": str(pdf.resolve()), "bytes": pdf.stat().st_size, "sha256": digest(pdf)}
             for pdf in args.pdf
@@ -503,25 +480,25 @@ def main():
         pdf = source.resolve(strict=True)
         paper = output / f"{index}-{pdf.stem}"
         paper.mkdir()
-        (paper / "pdfinfo.txt").write_text(command_output(tools["pdfinfo"], pdf) + "\n")
+        (paper / "pages.json").write_text(command_output(mutool, "run", PAGE_BOUNDS, pdf) + "\n")
         print(f"\n{pdf.name} ({pdf.stat().st_size} bytes, SHA-256 {digest(pdf)})", flush=True)
-        commands = measure_commands(pdf, tools, paper, args.repeats)
+        commands = measure_commands(pdf, mutool, paper, args.repeats)
         (paper / "commands.json").write_text(json.dumps(commands, indent=2) + "\n")
         report(commands)
 
         reader_results = []
+        first_geometry = None
         for trial in range(args.repeats):
-            geometries = {}
-            order = ENGINES if trial % 2 == 0 else ENGINES[::-1]
-            for engine in order:
-                session = paper / f"{trial + 1}-{engine}"
-                records, requests = measure_reader(binary, pdf, tools, shim, session, engine)
-                reader_results.extend(dict(record, engine=engine, trial=trial) for record in records)
-                geometries[engine] = presentation_geometry(records)
-                results = {"frames": records, "rasters": requests}
-                (session / "results.json").write_text(json.dumps(results, indent=2) + "\n")
+            session = paper / f"trial-{trial + 1}"
+            records, requests = measure_reader(binary, pdf, mutool, shim, session)
+            reader_results.extend(dict(record, trial=trial) for record in records)
+            results = {"frames": records, "rasters": requests}
+            (session / "results.json").write_text(json.dumps(results, indent=2) + "\n")
 
-            if geometries["poppler"] != geometries["mupdf"]:
+            geometry = presentation_geometry(records)
+            if first_geometry is None:
+                first_geometry = geometry
+            elif geometry != first_geometry:
                 raise AssertionError(f"Reader placement geometry differs for {pdf.name}, trial {trial + 1}")
 
         report(reader_results)

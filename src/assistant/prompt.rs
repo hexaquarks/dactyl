@@ -206,7 +206,7 @@ fn result_sentence(text: &str) -> Option<String> {
         "we show ",
     ];
 
-    // Poppler inserts line breaks inside sentences. Unicode segmentation treats them as boundaries.
+    // PDF extraction can insert line breaks inside sentences. Unicode segmentation treats them as boundaries.
     let paragraph = text.split_whitespace().collect::<Vec<_>>().join(" ");
     for sentence in paragraph.unicode_sentences() {
         let sentence = sentence.trim();

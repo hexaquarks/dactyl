@@ -7,7 +7,7 @@ description: Measure Dactyl PDF open, page turn, scroll, and resize performance 
 
 Compare the baseline and candidate in release mode on the same image-capable terminal, PDF, viewport and input sequence. Use a local, representative multi-page PDF and explicitly isolate the library and PDF data in a temporary profile.
 
-Run focused regressions from the repository root with Python 3, Rust/Cargo, cached Cargo dependencies and both MuPDF (`mutool`) and Poppler (`pdfinfo` and `pdftotext`) on PATH.
+Run focused regressions from the repository root with Python 3, Rust/Cargo, cached Cargo dependencies and MuPDF (`mutool`) on PATH.
 
 ```sh
 python3 -B tests/pdf_terminal.py \
