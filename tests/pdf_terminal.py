@@ -727,11 +727,23 @@ def test_hidpi_reader_uploads_the_full_cell_grid_after_zoom(binary, profile):
     cell_width, cell_height = 18, 40
     reply = KITTY_REPLY.replace(b"6;24;14t", f"6;{cell_height};{cell_width}t".encode())
 
+    # A late Saved papers thumbnail can arrive after the reader opens.
+    min_reader_columns = 20
+    previous_edge_limit = 1600
+
+    def reader_upload(data):
+        for header, _ in graphics(data):
+            if int(header[b"c"]) >= min_reader_columns:
+                return header
+
+        return None
+
     def read_grid(terminal):
-        header, _ = next(graphics(terminal.wait(graphic)))
+        header = reader_upload(terminal.wait(reader_upload))
         columns = int(header[b"c"])
         rows = int(header[b"r"])
 
+        assert rows * cell_height > previous_edge_limit
         assert int(header[b"s"]) == columns * cell_width
         assert int(header[b"v"]) == rows * cell_height
 

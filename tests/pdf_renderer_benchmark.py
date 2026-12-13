@@ -23,7 +23,7 @@ from pdf_terminal import (
 
 PAGE_BOUNDS = ROOT / "src/pdf/page_bounds.js"
 PAGES = (1, 2, 3)
-READER_EDGE = 1600
+REFERENCE_EDGE_PIXELS = 1600
 WIDE = (28, 120)
 COMPACT = (18, 88)
 KIB = 1024
@@ -85,7 +85,7 @@ def timed_command(command, environment):
 
 def raster_command(mutool, pdf, page, ppm):
     page_number = str(page)
-    edge = str(READER_EDGE)
+    edge = str(REFERENCE_EDGE_PIXELS)
     return [
         mutool, "draw", "-q", "-F", "pnm", "-c", "rgb", "-b", "CropBox",
         "-w", edge, "-h", edge, "-o", ppm, pdf, page_number,
@@ -111,7 +111,13 @@ def measure_commands(pdf, mutool, output, repeats):
         for page in PAGES:
             ppm = output / f"page-{page}.ppm"
             result = timed_command(raster_command(mutool, pdf, page, ppm), environment)
-            records.append(dict(result, phase="raster", trial=trial, page=page, pixels=rgb_size(ppm)))
+            records.append({
+                **result,
+                "phase": "reference_raster",
+                "trial": trial,
+                "page": page,
+                "pixels": rgb_size(ppm),
+            })
 
         metadata = timed_command([mutool, "run", PAGE_BOUNDS, pdf], environment)
         records.append(dict(metadata, phase="metadata", trial=trial))
@@ -466,6 +472,7 @@ def main():
         "viewports_rows_columns": [WIDE, COMPACT],
         "cache": "PDF on disk and OS cache warm; fresh reader and raster cache per trial",
         "first_forward": "Ordinary prefetched reader turn; page-two preparation state was not controlled",
+        "reference_raster_edge_pixels": REFERENCE_EDGE_PIXELS,
         "raster_start_log": "Session total counts child starts; per-step observations are approximate",
         "extract": "Standalone CLI text export timings; output bytes are not a parity check",
         "repeats_per_paper": args.repeats,
