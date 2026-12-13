@@ -563,6 +563,26 @@ fn visible_pages_can_start_during_cancellation_without_queuing_every_turn() {
 }
 
 #[test]
+fn cached_page_turns_do_not_restart_the_same_prefetch() {
+    let pdf = load_pdf(RETENTION_FIXTURE);
+    let mut graphics = PageGraphics::for_test();
+    let mut terminal = new_terminal();
+    let first = ReadingPosition::default();
+    let second = ReadingPosition { page: 2, ..first };
+
+    settle_viewport(&mut terminal, &mut graphics, &pdf.document, VIEWPORT, first);
+
+    // Page three leaves the neighbor list on each trip back to page one.
+    for position in [second, first, second, first] {
+        schedule_without_polling(&mut graphics, &pdf.document, position);
+
+        assert_eq!(graphics.jobs.len(), 1);
+        assert_eq!(graphics.jobs[0].key.page, 3);
+        assert!(!graphics.jobs[0].is_cancelled());
+    }
+}
+
+#[test]
 fn preparing_another_width_does_not_block_a_missing_seam_page() {
     let pdf = load_pdf(RETENTION_FIXTURE);
     let mut graphics = PageGraphics::for_test();

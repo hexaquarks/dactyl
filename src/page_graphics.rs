@@ -560,8 +560,13 @@ impl PageGraphics {
 
     fn start_job(&mut self, document: &PdfDocument, desired: &Viewport, candidates: &[PageKey]) {
         let needs_page = |key: &PageKey| !self.prepared.contains(key) && !self.failed.contains(key);
-        let waiting_for_pixels = desired.slices.iter().any(|slice| needs_page(&slice.key));
+        let Some(&key) = candidates.iter().find(|key| needs_page(key)) else {
+            // A brief return to fully cached pages should not restart prefetch
+            // when the reader crosses the same seam again.
+            return;
+        };
 
+        let waiting_for_pixels = desired.slices.iter().any(|slice| needs_page(&slice.key));
         if let Some(job) = self.jobs.iter().find(|job| !job.is_cancelled()) {
             // Across widths, only wait for a source raster we still need.
             let missing_source = !self.rasters.contains_key(&job.key.page);
@@ -585,13 +590,11 @@ impl PageGraphics {
             return;
         }
 
-        if let Some(&key) = candidates.iter().find(|key| needs_page(key)) {
-            let raster = self.rasters.get(&key.page).cloned();
-            match RasterJob::start(document, key, self.backend.clone(), raster) {
-                Ok(job) => self.jobs.push(job),
-                Err(_) => {
-                    self.failed.insert(key);
-                }
+        let raster = self.rasters.get(&key.page).cloned();
+        match RasterJob::start(document, key, self.backend.clone(), raster) {
+            Ok(job) => self.jobs.push(job),
+            Err(_) => {
+                self.failed.insert(key);
             }
         }
     }
