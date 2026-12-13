@@ -58,20 +58,19 @@ impl Workspace {
         }
 
         if let Some(entry) = notes.selected().filter(|_| notes.pending.is_none()) {
-            if matches!(notes.mode, Mode::List) {
+            let edit_key = self.note_edit_key(entry);
+            if matches!(notes.mode, Mode::List) && edit_key != Some(KeyCode::Enter) {
                 add(KeyCode::Enter, "Enter", "Preview");
             }
 
-            match &entry.source {
-                Source::Paper(_) => {
-                    add(KeyCode::Char('e'), "e", "Edit");
-                    add(KeyCode::Char('p'), "p", "Paper");
+            if let Some(key) = edit_key {
+                let hint = if key == KeyCode::Enter { "Enter" } else { "e" };
+                add(key, hint, "Edit");
+
+                match entry.source {
+                    Source::Paper(_) => add(KeyCode::Char('p'), "p", "Paper"),
+                    Source::Notebook(_) => add(KeyCode::Char('o'), "o", "Notebook"),
                 }
-                Source::Notebook(id) if self.notebook_target(*id).is_some() => {
-                    add(KeyCode::Char('e'), "e", "Edit");
-                    add(KeyCode::Char('o'), "o", "Notebook");
-                }
-                _ => {}
             }
         }
 
@@ -382,11 +381,18 @@ impl AllNotes {
         self.preview_area.set(area);
         let mut preview = self.preview.borrow_mut();
 
-        if let Mode::Edit { title, .. } = &self.mode {
+        if let Mode::Edit { title, origin } = &self.mode {
             preview.hide();
             let body = layout.body(frame, area, title, focused);
-            self.editor
-                .draw(frame, body, focused, None, workspace.editor_input_mode());
+            let from_list = *origin == Destination::AllNotes && self.behind.is_none();
+            self.editor.draw(
+                frame,
+                body,
+                focused,
+                None,
+                workspace.editor_input_mode(),
+                from_list,
+            );
         } else if let Some(entry) = self.selected().filter(|_| self.pending.is_none()) {
             let body = layout.body(frame, area, &entry.title, focused);
             preview.draw(frame, body, focused);

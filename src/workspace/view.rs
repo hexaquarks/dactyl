@@ -408,9 +408,10 @@ fn draw_paper(frame: &mut Frame, layout: &WorkspaceLayout, workspace: &Workspace
         );
     } else if workspace.notebook_screen() {
         workspace.dashboard.hide();
+        let notebook_focused = focused && (allow_hover || !workspace.notebook.editing_from_list());
         workspace
             .notebook
-            .draw(frame, pane_with_shortcuts(inner), focused, |id| {
+            .draw(frame, pane_with_shortcuts(inner), notebook_focused, |id| {
                 workspace
                     .notebook_paper(id)
                     .map(|paper| paper.title.clone())
@@ -523,6 +524,7 @@ fn draw_right_pane(frame: &mut Frame, layout: &WorkspaceLayout, workspace: &Work
             accepts_input,
             notice,
             workspace.editor_input_mode(),
+            false,
         );
     } else {
         let prefix_handles_escape = workspace.prefix.armed && workspace.assistant.is_pending();

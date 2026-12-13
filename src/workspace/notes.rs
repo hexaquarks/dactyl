@@ -24,7 +24,7 @@ use crate::paper::Paper;
 use crate::paper_notes::{PaperNotes, read_markdown};
 use crate::scrollbar::{ListRows, ListScroll, Scroll};
 use crate::theme;
-use hybrid::{Cursor, Hybrid};
+use hybrid::{Cursor, Hybrid, LineNumbers};
 
 use super::{
     EditorInputMode,
@@ -403,6 +403,7 @@ impl Notes {
         focused: bool,
         membership_error: Option<&str>,
         mode: EditorInputMode,
+        from_all_notes: bool,
     ) {
         let Some(draft) = &self.draft else {
             draw_empty_state(frame, area, "Open a paper to edit notes");
@@ -452,10 +453,17 @@ impl Notes {
             Cursor::Block
         };
 
+        let numbers = match (from_all_notes, focused, vim) {
+            (true, false, _) => LineNumbers::Hidden,
+            (_, _, true) => LineNumbers::Vim,
+            (true, true, false) => LineNumbers::Muted,
+            _ => LineNumbers::Hidden,
+        };
+
         editor
             .hybrid
             .borrow_mut()
-            .draw(frame, body, &widget, cursor, vim, selection.as_ref());
+            .draw(frame, body, &widget, cursor, numbers, selection.as_ref());
     }
 }
 

@@ -63,7 +63,7 @@ pub(super) struct Document {
     edit_preview: bool,
     typing: bool,
     selected_control: usize,
-    edit_on_load: bool,
+    edit_from_list: bool,
     loaded: bool,
     feedback: Option<String>,
     failed: bool,
@@ -212,7 +212,7 @@ impl Notebook {
             edit_preview: false,
             typing: false,
             selected_control: 0,
-            edit_on_load: false,
+            edit_from_list: false,
             loaded: false,
             feedback: None,
             failed: false,
@@ -229,12 +229,22 @@ impl Notebook {
         true
     }
 
-    pub(super) fn edit_when_loaded(&mut self) {
-        if let Some(document) = &mut self.document {
-            if document.loaded {
-                document.begin_edit();
-            } else {
-                document.edit_on_load = true;
+    pub(super) fn edit_from_list(&mut self) {
+        let Some(doc) = &mut self.document else {
+            return;
+        };
+
+        doc.edit_from_list = true;
+        if doc.loaded {
+            doc.begin_edit();
+            return;
+        }
+
+        // Finish the local read before another key or paste can reach the preview.
+        if let Some(job) = self.job.take_if(|job| matches!(job.kind, JobKind::Load)) {
+            match job.receiver.recv() {
+                Ok(outcome) => self.apply(outcome),
+                Err(error) => self.report_worker_error(error.to_string()),
             }
         }
     }
@@ -401,6 +411,10 @@ impl Notebook {
         self.visible && self.document.as_ref().is_some_and(|doc| doc.edit.is_some())
     }
 
+    pub(super) fn editing_from_list(&self) -> bool {
+        self.document.as_ref().is_some_and(|doc| doc.edit_from_list)
+    }
+
     pub(super) fn sources_open(&self) -> bool {
         self.document
             .as_ref()
@@ -453,7 +467,7 @@ impl Notebook {
     pub(super) fn close(&mut self) {
         self.visible = false;
         if let Some(doc) = &mut self.document {
-            doc.edit_on_load = false;
+            doc.edit_from_list = false;
             if doc.edit.is_some() {
                 doc.finish_edit();
             }
@@ -787,7 +801,15 @@ impl Notebook {
         if let Some(editor) = &doc.edit
             && !doc.edit_preview
         {
-            draw_editor(frame, body, &mut editor.borrow_mut(), focused && doc.typing);
+            let mut editor = editor.borrow_mut();
+            let editing = focused && doc.typing;
+            if doc.edit_from_list && editing {
+                editor.set_line_number_style(theme::muted());
+            } else {
+                editor.remove_line_number();
+            }
+
+            draw_editor(frame, body, &mut editor, editing);
         } else {
             doc.preview.borrow_mut().draw(frame, body, focused);
         }
@@ -924,6 +946,7 @@ impl Document {
 
     fn finish_edit(&mut self) {
         self.edit = None;
+        self.edit_from_list = false;
         self.edit_preview = false;
         self.typing = false;
         self.autosave_at = None;
@@ -1061,7 +1084,7 @@ impl Document {
                 self.failed = false;
                 self.feedback = None;
                 self.sync_preview();
-                if std::mem::take(&mut self.edit_on_load) {
+                if self.edit_from_list {
                     self.begin_edit();
                 }
                 self.refresh_sources();
