@@ -1664,7 +1664,7 @@ fn all_notes_keeps_filters_and_scroll_targets_aligned_below_the_heading() {
     assert!(
         short
             .lines()
-            .any(|row| row.contains('▌') && row.contains("astro-ph/0601001v10")),
+            .any(|row| row.contains('▌') && row.contains("│  Survey 10")),
         "{short}"
     );
 }
@@ -1682,6 +1682,39 @@ fn assert_notes_heading_gap(screen: &str, filters: &str) {
         rows.next().is_some_and(|row| row.contains(filters)),
         "{screen}"
     );
+}
+
+#[test]
+fn all_notes_keeps_the_paper_title_only_when_the_list_is_hidden() {
+    let profile = Profile::new();
+    let title = "astro-ph/0601001v1";
+    fs::write(
+        profile.notes_path(1),
+        "# Findings\n\n[Sample](https://example.com)",
+    )
+    .unwrap();
+
+    let mut workspace = profile.workspace();
+    open_all_notes(&mut workspace);
+    press(&mut workspace, KeyCode::Enter);
+
+    let check_layout = |workspace: &Workspace, heading: &str| {
+        for width in [138, 67] {
+            let split = screen_at(workspace, width, 18);
+            let row = split.lines().find(|line| line.contains(title)).unwrap();
+            assert!(row.contains(&format!("│  {heading}")), "{split}");
+            assert!(split.contains("Sample"), "{split}");
+        }
+
+        let standalone = screen_at(workspace, 24, 18);
+        assert!(standalone.contains(title), "{standalone}");
+        assert!(standalone.contains(heading), "{standalone}");
+    };
+
+    check_layout(&workspace, "Findings");
+    press(&mut workspace, KeyCode::Char('e'));
+    wait_for(&mut workspace, |app| app.accepts_paste());
+    check_layout(&workspace, "# Findings");
 }
 
 #[test]
@@ -1805,7 +1838,10 @@ fn all_notes_opens_notebook_in_edit_mode_and_searches_its_updated_contents() {
     open_all_notes(&mut workspace);
     type_text(&mut workspace, "/audit");
     press(&mut workspace, KeyCode::Enter);
-    assert!(screen(&workspace).contains("Initial finding"));
+    let preview = screen_at(&workspace, 67, 18);
+    assert_eq!(preview.matches(NOTEBOOK_PROJECT).count(), 1, "{preview}");
+    assert!(preview.contains("│  Initial finding"), "{preview}");
+
     press(&mut workspace, KeyCode::Char('e'));
     wait_for(&mut workspace, |app| {
         app.accepts_paste() && screen(app).contains("Initial finding")

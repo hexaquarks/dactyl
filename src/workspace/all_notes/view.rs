@@ -93,9 +93,7 @@ impl Workspace {
             matches!(&notes.mode, Mode::Edit { origin, .. } if *origin != Destination::AllNotes);
         if standalone_edit {
             notes.scroll.borrow_mut().clear_geometry();
-            notes.preview.borrow_mut().hide();
-            notes.preview_area.set(area);
-            notes.draw_editor(frame, area, focused, self);
+            notes.draw_preview(frame, area, PreviewLayout::Standalone, focused, self);
             return;
         }
 
@@ -131,10 +129,16 @@ impl Workspace {
             }
 
             notes.draw_list(frame, list, focused && !preview_focused, self);
-            notes.draw_preview(frame, preview, preview_focused, self);
+            notes.draw_preview(frame, preview, PreviewLayout::Split, preview_focused, self);
         } else if preview_active {
             notes.scroll.borrow_mut().clear_geometry();
-            notes.draw_preview(frame, body, preview_focused, self);
+            notes.draw_preview(
+                frame,
+                body,
+                PreviewLayout::Standalone,
+                preview_focused,
+                self,
+            );
         } else {
             notes.preview.borrow_mut().hide();
             notes.draw_list(frame, body, focused, self);
@@ -367,29 +371,27 @@ impl AllNotes {
         }
     }
 
-    fn draw_editor(&self, frame: &mut Frame, area: Rect, focused: bool, workspace: &Workspace) {
-        let Mode::Edit { title, .. } = &self.mode else {
-            return;
-        };
-
-        let body = preview_body(frame, area, title, focused);
-        self.editor
-            .draw(frame, body, focused, None, workspace.editor_input_mode());
-    }
-
-    fn draw_preview(&self, frame: &mut Frame, area: Rect, focused: bool, workspace: &Workspace) {
+    fn draw_preview(
+        &self,
+        frame: &mut Frame,
+        area: Rect,
+        layout: PreviewLayout,
+        focused: bool,
+        workspace: &Workspace,
+    ) {
         self.preview_area.set(area);
-        if self.editing() {
-            self.preview.borrow_mut().hide();
-            self.draw_editor(frame, area, focused, workspace);
-            return;
-        }
+        let mut preview = self.preview.borrow_mut();
 
-        if let Some(entry) = self.selected().filter(|_| self.pending.is_none()) {
-            let body = preview_body(frame, area, &entry.title, focused);
-            self.preview.borrow_mut().draw(frame, body, focused);
+        if let Mode::Edit { title, .. } = &self.mode {
+            preview.hide();
+            let body = layout.body(frame, area, title, focused);
+            self.editor
+                .draw(frame, body, focused, None, workspace.editor_input_mode());
+        } else if let Some(entry) = self.selected().filter(|_| self.pending.is_none()) {
+            let body = layout.body(frame, area, &entry.title, focused);
+            preview.draw(frame, body, focused);
         } else {
-            self.preview.borrow_mut().hide();
+            preview.hide();
         }
     }
 
@@ -454,22 +456,29 @@ impl AllNotes {
     }
 }
 
-fn preview_body(frame: &mut Frame, area: Rect, title: &str, focused: bool) -> Rect {
-    if area.height <= 1 {
-        return paper_list_heading(area);
+enum PreviewLayout {
+    Split,
+    Standalone,
+}
+
+impl PreviewLayout {
+    fn body(self, frame: &mut Frame, area: Rect, title: &str, focused: bool) -> Rect {
+        if matches!(self, Self::Split) || area.height <= 1 {
+            return paper_list_heading(area);
+        }
+
+        let title_area = paper_list_heading(area);
+        let title = truncate(title, usize::from(title_area.width));
+        frame.render_widget(
+            Line::styled(title, theme::page_title(focused)),
+            Rect {
+                height: 1,
+                ..title_area
+            },
+        );
+
+        paper_list_heading(paper_list_body(area, 1))
     }
-
-    let title_area = paper_list_heading(area);
-    let title = truncate(title, usize::from(title_area.width));
-    frame.render_widget(
-        Line::styled(title, theme::page_title(focused)),
-        Rect {
-            height: 1,
-            ..title_area
-        },
-    );
-
-    paper_list_heading(paper_list_body(area, 1))
 }
 
 impl Entry {
