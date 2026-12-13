@@ -622,8 +622,11 @@ fn returning_to_the_last_frame_prefetches_in_the_reversed_direction() {
     };
 
     wait_for_frame(&mut terminal, &mut graphics, &pdf.document, home);
-    let far = ReadingPosition { page: 7, ..home };
-    schedule_without_polling(&mut graphics, &pdf.document, far);
+
+    // The skipped page is still a neighbor after reversing, but it must not
+    // delay preparation of the previous page when both neighbors are cold.
+    let next = ReadingPosition { page: 4, ..home };
+    schedule_without_polling(&mut graphics, &pdf.document, next);
     schedule_without_polling(&mut graphics, &pdf.document, home);
     assert!(graphics.jobs.iter().all(super::RasterJob::is_cancelled));
 

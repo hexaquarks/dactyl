@@ -575,9 +575,8 @@ impl PageGraphics {
                     || (missing_source && slice.key.page == job.key.page && needs_page(&slice.key))
             });
 
-            // Keep useful neighbor work through small changes of direction.
-            let useful_neighbor = !waiting_for_pixels && candidates.contains(&job.key);
-            if helps_viewport || useful_neighbor {
+            // When both neighbors are cold, a reversal changes which one comes first.
+            if helps_viewport || job.key == key {
                 return;
             }
 
