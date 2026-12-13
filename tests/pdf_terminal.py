@@ -608,6 +608,61 @@ def test_wheel_advances_and_reverses_the_original_page(binary, profile):
         terminal.quit()
 
 
+def test_rapid_reader_ticks_move_one_row_each_even_with_pointer_drift(binary, profile):
+    record = create_profile(profile, source="continuous-pages.pdf")
+    with launch(binary, profile) as terminal:
+        terminal.image()
+
+        def step(report, expected_row):
+            # Wait for each frame so the next tick arrives individually, outside a batch.
+            terminal.send(report)
+            frame = terminal.wait(viewport_frame)
+            first_pixel = frame.index(KITTY_PLACEHOLDER)
+            assert frame.startswith(kitty_row(expected_row), first_pixel), expected_row
+            assert graphic(frame) is None
+
+        for row in range(1, SCROLL_STEPS + 1):
+            step(WHEEL_DOWN_PAPER, row)
+
+        step(WHEEL_UP_PAPER, SCROLL_STEPS - 1)
+
+        pointer_move = b"\x1b[<35;51;10M"
+        shifted_down = b"\x1b[<65;51;10M"
+        step(pointer_move + shifted_down, SCROLL_STEPS)
+        step(UP, SCROLL_STEPS - 1)
+
+        terminal.send(b"s")
+        terminal.wait(FRAME_END)
+        terminal.quit()
+
+    position = json.loads(record.read_text())["position"]
+    assert position["pdf_scroll_row"] == SCROLL_STEPS - 1, position
+
+
+def test_reader_wheel_chain_clamps_at_the_top_before_reversing(binary, profile):
+    record = create_profile(profile, source="continuous-pages.pdf")
+    with launch(binary, profile) as terminal:
+        terminal.image()
+
+        # The extra upward steps stop at the top and must not cancel the next swipe.
+        move_right = b"\x1b[<35;51;10M"
+        shifted_up = b"\x1b[<64;51;10M"
+        move_left = b"\x1b[<35;50;10M"
+        swipe = (
+            WHEEL_DOWN_PAPER * SCROLL_STEPS
+            + move_right
+            + shifted_up * (SCROLL_STEPS + 2)
+            + move_left
+            + WHEEL_DOWN_PAPER
+        )
+        terminal.send(swipe + DOWN + b"s")
+        terminal.wait(lambda data: kitty_row(2) in data and viewport_frame(data))
+        terminal.quit()
+
+    position = json.loads(record.read_text())["position"]
+    assert position["pdf_scroll_row"] == 2, position
+
+
 def test_help_does_not_retire_or_reupload_displayed_pages(binary, profile):
     create_profile(profile, source="continuous-pages.pdf")
     with launch(binary, profile, rows=50, columns=160) as terminal:
@@ -1213,6 +1268,8 @@ if __name__ == "__main__":
             test_question_capture_keeps_the_presented_page_during_a_pending_turn,
             test_native_seam_contains_both_image_only_pages,
             test_wheel_advances_and_reverses_the_original_page,
+            test_rapid_reader_ticks_move_one_row_each_even_with_pointer_drift,
+            test_reader_wheel_chain_clamps_at_the_top_before_reversing,
             test_queued_wheel_reports_do_not_gain_speed_while_draining,
             test_wheel_burst_reverses_across_the_seam_before_the_next_key,
             test_help_does_not_retire_or_reupload_displayed_pages,
