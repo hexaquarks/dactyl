@@ -12,6 +12,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui_textarea::{CursorMove, DataCursor, TextArea};
 use unicode_segmentation::UnicodeSegmentation;
 
+use super::markdown_editor_key;
 use edit::{InsertAt, Operator, Register};
 use history::{History, UndoGroup};
 use motion::{Direction, Find, Motion, Object};
@@ -878,7 +879,7 @@ fn normalize(widget: &mut TextArea<'_>) {
 fn insert_action(widget: &mut TextArea<'_>, action: &InsertAction) -> bool {
     match action {
         InsertAction::Key(key) => {
-            let changed = widget.input(*key);
+            let changed = markdown_editor_key(widget, *key);
 
             // Shifted navigation must never leave a second, hidden selection behind.
             widget.cancel_selection();

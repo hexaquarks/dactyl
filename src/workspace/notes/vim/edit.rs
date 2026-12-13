@@ -2,6 +2,7 @@ use std::ops::Range;
 
 use ratatui_textarea::{DataCursor, TextArea};
 
+use super::super::outdent_width;
 use super::motion::{advance, byte_at, first_nonblank, jump, line_end, normal_column, retreat};
 use super::{Count, MAX_REPEAT_BYTES, Selection};
 
@@ -324,13 +325,8 @@ fn indent(widget: &mut TextArea<'_>, rows: Range<usize>, operator: Operator) -> 
         if operator == Operator::Indent && !line.is_empty() {
             replacement.push(format!("{indent}{line}"));
         } else if operator == Operator::Outdent {
-            let spaces = line
-                .bytes()
-                .take(indent.len())
-                .take_while(|&ch| ch == b' ')
-                .count();
-            let trimmed = line.strip_prefix('\t').unwrap_or(&line[spaces..]);
-            replacement.push(trimmed.to_owned());
+            let width = outdent_width(line, indent.len());
+            replacement.push(line[width..].to_owned());
         } else {
             replacement.push(line.clone());
         }
