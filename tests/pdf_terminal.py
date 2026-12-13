@@ -223,8 +223,8 @@ def launch(binary, profile, rows=17, columns=108, herdr=False, shim=None, reply=
         terminal.wait(PROBE)
         terminal.send(reply)
 
-        # A new profile can have no followed subjects and still render the sidebar.
-        start = terminal.wait(lambda data: b"Browse arXiv" in data and FRAME_END in data)
+        # Short sidebars can scroll Browse out of view. Saved papers starts selected.
+        start = terminal.wait(lambda data: b"Saved papers" in data and FRAME_END in data)
         assert PROBE not in start
 
         terminal.send(FOCUS_PDF + b"\r")
@@ -777,7 +777,7 @@ def test_tmux_passthrough(binary, profile):
                     terminal.wait(PROBE)
                     terminal.send(KITTY_REPLY)
 
-                start = terminal.wait(b"Following")
+                start = terminal.wait(b"Saved papers")
                 assert PROBE not in start
                 assert_tmux_passthrough(base, setting, inherited)
 
@@ -841,10 +841,10 @@ def test_ghostty_tmux_forwards_the_direct_page_raster(binary, profile):
         assert_tmux_passthrough(base, "off", inherited=True)
         terminal.send(b"\r")
 
-        startup = terminal.wait(lambda data: PROBE in data or b"Following" in data)
+        startup = terminal.wait(lambda data: PROBE in data or b"Saved papers" in data)
         assert PROBE in startup, "Default Ghostty/tmux startup skipped the graphics probe"
         terminal.send(KITTY_REPLY)
-        terminal.wait(b"Following")
+        terminal.wait(b"Saved papers")
         terminal.send(FOCUS_PDF + b"\r")
 
         frame = terminal.wait(lambda data: graphic(data, frame_end=KITTY_PLACEHOLDER))
@@ -1037,7 +1037,7 @@ def test_ghostty_tmux_interrupt_restores_pane_inheritance(binary, profile):
         terminal.send(b"\r")
         terminal.wait(PROBE)
         terminal.send(KITTY_REPLY)
-        terminal.wait(b"Following")
+        terminal.wait(b"Saved papers")
         assert_tmux_passthrough(base, "all", inherited=False)
 
         os.kill(int(pid_file.read_text()), signal.SIGINT)
@@ -1052,7 +1052,7 @@ def test_ghostty_tmux_failed_probe_restores_pane_inheritance(binary, profile):
         terminal.send(b"\r")
         terminal.wait(PROBE)
         terminal.send(STATUS_REPLY)
-        terminal.wait(b"Following")
+        terminal.wait(b"Saved papers")
 
         assert_tmux_passthrough(base, "off", inherited=True)
         assert_default_tmux_global_option(base)
@@ -1097,7 +1097,7 @@ def test_tmux_background_preserves_sibling_options(binary, profile):
         tmux("set-option", "-p", "-t", foreground, "allow-passthrough", "off")
         background = tmux("split-window", "-d", "-P", "-F", "#{pane_id}", "-t", foreground, command)
 
-        wait_for_pane(background, "Following")
+        wait_for_pane(background, "Saved papers")
         assert tmux("display-message", "-p", "-t", "graphics", "#{pane_id}") == foreground
         assert_tmux_passthrough(base, "off", inherited=False, pane=foreground)
         assert_tmux_passthrough(base, "all", inherited=True, pane=background)
