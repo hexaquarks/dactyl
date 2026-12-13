@@ -106,7 +106,14 @@ impl Dashboard {
                 0 => ALL.into(),
                 1 => filters.subjects().next().map_or_else(
                     || ALL.into(),
-                    |code| Taxonomy::bundled().subject_label(code),
+                    |code| {
+                        let name = Taxonomy::bundled().subject_label(code);
+                        if Span::raw(name.as_ref()).width() > available && code.len() <= available {
+                            code.into()
+                        } else {
+                            name
+                        }
+                    },
                 ),
                 count => format!("{count} subjects").into(),
             };
@@ -395,7 +402,7 @@ impl Dashboard {
                 && !label.is_empty()
                 && self.browser.filters().subject_count() == 1
                 && let Some(code) = self.browser.filters().subjects().next()
-                && subject_label_is_code(&Taxonomy::bundled().subject_label(code), code)
+                && subject_label_is_code(label, code)
                 && let Some(action) = line.spans.last_mut()
             {
                 action.style = Style::new().fg(theme::ACCENT);

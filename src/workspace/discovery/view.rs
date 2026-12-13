@@ -18,7 +18,7 @@ use crate::{
     theme,
     workspace::{
         Workspace,
-        library::row::publication_line_with_color,
+        library::row::publication_line,
         pdf_loading::{PdfLoading, Surface},
         terminal_icons::ghostty_icons_available,
         text::wrapped_excerpt,
@@ -1490,7 +1490,7 @@ fn paper_item(
         .collect();
 
     if metadata_rows > 0 {
-        let mut metadata = publication_line_with_color(paper, width, theme::LAVENDER);
+        let mut metadata = publication_line(paper, width);
         metadata.spans.insert(0, prefix);
         lines.push(metadata);
     }

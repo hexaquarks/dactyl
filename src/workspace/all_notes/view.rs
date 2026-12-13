@@ -523,7 +523,7 @@ impl Entry {
             } else {
                 compact
             };
-            let mut line = Line::styled(truncate(&label, width), Style::new().fg(theme::ACCENT));
+            let mut line = Line::styled(truncate(&label, width), theme::muted());
             if width >= metadata_width(&label) {
                 line.push_span(" ".repeat(width - date.len() - line.width()));
                 line.push_span(Span::styled(date, Style::new().fg(theme::METADATA)));

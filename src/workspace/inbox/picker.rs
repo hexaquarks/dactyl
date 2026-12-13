@@ -54,10 +54,11 @@ impl Entry {
     fn line(&self) -> Line<'_> {
         let mut spans = Vec::new();
         if !self.code.is_empty() {
-            spans.push(Span::styled(
-                &self.code,
-                theme::title(false).fg(theme::ACCENT),
-            ));
+            let color = match self.choice {
+                Choice::Subject(_) => theme::ACCENT,
+                Choice::Date(_) => theme::METADATA,
+            };
+            spans.push(Span::styled(&self.code, color));
             spans.push(Span::raw("  "));
         }
         spans.push(Span::raw(&self.label));

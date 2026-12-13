@@ -249,7 +249,7 @@ fn saved_subject_codes_share_the_accent_in_cards_and_filters() {
     };
 
     check(&workspace, unlisted_code, theme::ACCENT);
-    check(&workspace, "Artificial Intelligence", theme::METADATA);
+    check(&workspace, "cs.AI", theme::ACCENT);
 
     press(&mut workspace, KeyCode::Char('f'));
     check(&workspace, unlisted_code, theme::ACCENT);
@@ -261,7 +261,7 @@ fn saved_subject_codes_share_the_accent_in_cards_and_filters() {
 }
 
 #[test]
-fn compact_saved_scope_preserves_the_full_name_and_mouse_clear() {
+fn compact_saved_scope_shows_the_code_and_preserves_mouse_clear() {
     let profile = TestProfile::new();
     let mut workspace = saved_dashboard(&profile, &["Galaxy paper"]);
     let compact = Rect::new(0, 0, 48, 18);
@@ -284,7 +284,7 @@ fn compact_saved_scope_preserves_the_full_name_and_mouse_clear() {
     press(&mut workspace, KeyCode::Enter);
 
     let filtered = render_at(&workspace, compact.width, compact.height);
-    assert!(filtered.contains("Astrophysics of Galaxies"), "{filtered}");
+    assert!(filtered.contains("f  astro-ph.GA"), "{filtered}");
     let clear = dashboard_label(&workspace, compact, "Clear");
     click(&mut workspace, compact, clear);
     assert!(!render_at(&workspace, compact.width, compact.height).contains(" c  Clear"));
@@ -1140,8 +1140,8 @@ fn dashboard_reopens_the_saved_version_offline_with_page_and_scroll_position() {
     press(&mut workspace, KeyCode::Esc);
 
     let dashboard = render(&workspace);
-    assert!(dashboard.contains("Astrophysics of Galaxies"));
-    assert!(dashboard.contains("Cosmology and Nongalactic Astrophysics"));
+    assert!(dashboard.contains("astro-ph.GA"));
+    assert!(dashboard.contains("astro-ph.CO"));
     assert_eq!(dashboard.matches("Galaxy paper").count(), 1);
     drop(workspace);
 
@@ -1345,7 +1345,7 @@ fn compact_dashboard_distinguishes_versions_of_a_long_title() {
 
     let mut workspace = profile.workspace();
     press(&mut workspace, KeyCode::Tab);
-    wait_for_screen(&mut workspace, "Astrophysics of Galaxies");
+    wait_for_screen(&mut workspace, "astro-ph.GA");
 
     let first = render_at(&workspace, 40, 12);
     assert!(first.contains("2501.01234v1"), "{first}");
@@ -1828,7 +1828,10 @@ fn saved_cards_show_page_completion_and_first_note_line() {
     let finished = dashboard_label(&workspace, area, "Finished");
     let progress = dashboard_label(&workspace, area, "Last read p. 2");
     assert_eq!(buffer[finished].fg, theme::GREEN);
-    assert_eq!(buffer[progress].fg, theme::ACCENT);
+    assert_eq!(buffer[progress].fg, theme::METADATA);
+
+    let note = dashboard_label(&workspace, area, "Compare estimates");
+    assert_eq!(buffer[note].fg, theme::MUTED);
     assert!(!render(&workspace).contains("Second line"));
 }
 
@@ -1850,6 +1853,11 @@ fn dashboard_insets_card_text_and_draws_the_selection_rail_at_full_height() {
     let published = dashboard_label(&workspace, wide, "1970-01-01");
     assert_eq!(author, Position::new(first_title.x, first_title.y + 1));
     assert_eq!(published.y, author.y);
+
+    let edition = dashboard_label(&workspace, wide, "arXiv 2501.01234v1");
+    assert_eq!(edition.y, author.y);
+    assert!(author.x < edition.x && edition.x < published.x);
+    assert_eq!(buffer[edition].fg, theme::MUTED);
     assert_eq!(buffer[author].fg, dactyl::theme::LAVENDER);
     assert_eq!(buffer[published].fg, dactyl::theme::METADATA);
 
@@ -1862,7 +1870,7 @@ fn dashboard_insets_card_text_and_draws_the_selection_rail_at_full_height() {
     assert_eq!(buffer[Position::new(rail.x, second_title.y)].symbol(), " ");
     let rendered = render_at(&workspace, wide.width, wide.height);
     assert!(
-        rendered.contains("Astrophysics of Galaxies  |  Cosmology"),
+        rendered.contains("astro-ph.GA  |  astro-ph.CO"),
         "{rendered}"
     );
 }
@@ -2233,7 +2241,7 @@ fn remove_from_library_confirms_the_selected_version_and_preserves_the_other_ver
     drop(workspace);
     let mut workspace = profile.workspace();
     press(&mut workspace, KeyCode::Tab);
-    wait_for_screen(&mut workspace, "Astrophysics of Galaxies");
+    wait_for_screen(&mut workspace, "astro-ph.GA");
     let second = dashboard_label(&workspace, wide, "2501.01234v2");
     click(&mut workspace, wide, second);
 
@@ -2244,7 +2252,7 @@ fn remove_from_library_confirms_the_selected_version_and_preserves_the_other_ver
 
     let mut restarted = profile.workspace();
     press(&mut restarted, KeyCode::Tab);
-    wait_for_screen(&mut restarted, "Astrophysics of Galaxies");
+    wait_for_screen(&mut restarted, "astro-ph.GA");
     let list = render(&restarted);
     assert!(!list.contains("2501.01234v2"));
     assert_eq!(list.matches("2501.01234v1").count(), 1);
@@ -2333,7 +2341,7 @@ fn saved_dashboard(profile: &TestProfile, titles: &[&str]) -> Workspace {
 
     let mut workspace = profile.workspace();
     press(&mut workspace, KeyCode::Tab);
-    wait_for_screen(&mut workspace, "Astrophysics of Galaxies");
+    wait_for_screen(&mut workspace, "astro-ph.GA");
     workspace
 }
 
