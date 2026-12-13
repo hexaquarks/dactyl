@@ -2365,6 +2365,30 @@ fn subject_labels_keep_their_wrap_when_the_scrollbar_appears() {
 }
 
 #[test]
+fn long_subject_caps_the_name_and_keeps_the_full_code_clickable() {
+    let mut workspace = Workspace::default();
+    focus_galaxies(&mut workspace);
+    press(&mut workspace, KeyCode::Up);
+    press(&mut workspace, KeyCode::Up);
+
+    let mut terminal = Terminal::new(TestBackend::new(120, 28)).unwrap();
+    let code = find_label_after_draw(&workspace, &mut terminal, "astro-ph.CO");
+    let buffer = terminal.backend().buffer();
+    let next = find_label(buffer, "astro-ph.EP");
+    assert_eq!(next.y, code.y + 3);
+
+    let last = (code.x..buffer.area.right())
+        .map(|x| Position::new(x, next.y - 1))
+        .find(|point| buffer[*point].symbol() == "…")
+        .expect("the second line ends with an ellipsis");
+    assert_eq!(buffer[last].bg, theme::SELECTION);
+    assert!(send_mouse(&mut workspace, buffer.area, last, LEFT_CLICK));
+
+    let request = workspace.take_discovery_update().unwrap();
+    assert_eq!(parameter(&request, "search_query"), "cat:astro-ph.CO");
+}
+
+#[test]
 fn wrapped_subject_continuation_aligns_and_clicks_the_same_subject() {
     let mut workspace = Workspace::default();
     open_shortcut(&mut workspace);
@@ -2994,7 +3018,7 @@ fn paper_selection_accents_authors_and_separates_records_when_there_is_room() {
     let authors = find_label(buffer, "Ana Example");
     let author = &buffer[authors];
     assert_eq!(author.bg, theme::SELECTION);
-    assert_eq!(author.fg, theme::ACCENT);
+    assert_eq!(author.fg, theme::LAVENDER);
     assert!(!author.modifier.contains(Modifier::BOLD));
 
     let next = find_label(buffer, "Historical survey of galaxies");

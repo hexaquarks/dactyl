@@ -18,7 +18,7 @@ use crate::{
     theme,
     workspace::{
         Workspace,
-        library::row::publication_line,
+        library::row::publication_line_with_color,
         pdf_loading::{PdfLoading, Surface},
         terminal_icons::ghostty_icons_available,
         text::wrapped_excerpt,
@@ -39,6 +39,7 @@ const FAVORITE_ROW_INSET: usize = 1;
 const STAR_TARGET_COLUMNS: u16 = 2;
 const MIN_SUBJECT_CODE_COLUMNS: usize = 5;
 const SUBJECT_CODE_GAP: usize = 2;
+const MAX_SUBJECT_NAME_ROWS: usize = 2;
 const MIN_SUBJECT_NAME_COLUMNS: usize = 10;
 // Ghostty bundles the matching filled and outlined Material Design stars.
 const GHOSTTY_FAVORITE_STAR: &str = "󰓎";
@@ -513,6 +514,8 @@ fn tree_item(
             prefix = Line::styled(name_indent, style);
             max_rows -= 1;
         }
+
+        max_rows = max_rows.min(MAX_SUBJECT_NAME_ROWS);
     }
 
     let name_column = prefix.width();
@@ -1473,7 +1476,7 @@ fn paper_item(
         .collect();
 
     if metadata_rows > 0 {
-        let mut metadata = publication_line(paper, width);
+        let mut metadata = publication_line_with_color(paper, width, theme::LAVENDER);
         metadata.spans.insert(0, prefix);
         lines.push(metadata);
     }
