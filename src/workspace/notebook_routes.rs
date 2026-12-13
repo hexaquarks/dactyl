@@ -153,6 +153,7 @@ impl Workspace {
 
     fn apply_notebook_navigation(&mut self, outcome: Navigation) {
         match outcome {
+            Navigation::PaperNotes(project) => self.open_project_paper_notes(project),
             Navigation::Close => self.close_notebook_destination(),
             Navigation::OpenSource(source) => self.open_notebook_source(source),
             Navigation::Stay | Navigation::CloseSources => {}

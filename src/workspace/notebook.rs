@@ -17,6 +17,7 @@ use ratatui_textarea::{CursorMove, TextArea};
 use uuid::Uuid;
 
 use crate::paper::PaperId;
+use crate::projects::ProjectId;
 use crate::scrollbar::{ListRows, ListScroll, Scroll};
 use crate::theme;
 use crate::workspace::view::{draw_footer_rule, shortcut_rows};
@@ -37,6 +38,9 @@ use super::{
     text::truncate,
     view::below_header,
 };
+
+const CONTROL_GAP: u16 = 2;
+const COMPACT_CONTROL_GAP: u16 = 1;
 
 #[derive(Default)]
 pub(super) struct Notebook {
@@ -143,6 +147,7 @@ pub(super) enum Navigation {
     Stay,
     Close,
     OpenSource(SourceLink),
+    PaperNotes(ProjectId),
     CloseSources,
 }
 
@@ -348,6 +353,7 @@ impl Notebook {
         match key.code {
             KeyCode::Char('e') if doc.loaded => doc.begin_edit(),
             KeyCode::Enter if doc.loaded && doc.is_empty() => doc.begin_edit(),
+            KeyCode::Char('p') if doc.loaded => return Navigation::PaperNotes(doc.target.id),
             KeyCode::Char('g') if doc.loaded => doc.open_sources(),
             KeyCode::Char('r') if !doc.loaded && self.job.is_none() => {
                 self.load();
@@ -709,14 +715,42 @@ impl Notebook {
             return;
         }
 
-        let buttons = doc.buttons(self.editor_blocked());
+        let pending = self.editor_blocked();
+        let buttons = doc.buttons(pending);
         let min_body = 1 + u16::from(doc.loaded && doc.feedback.is_some());
-        let [mut body, rule, footer] = shortcut_rows(body, 1, min_body);
+        let reading = doc.loaded && doc.edit.is_none() && !pending;
+        let gap = if reading {
+            reading_control_gap(&buttons, body.width)
+        } else {
+            Some(CONTROL_GAP)
+        };
+
+        let wrapped_rows = 2;
+        let wrap = gap.is_none() && body.height >= min_body + wrapped_rows;
+
+        let footer_rows = if wrap { wrapped_rows } else { 1 };
+        let [mut body, rule, footer] = shortcut_rows(body, footer_rows, min_body);
         draw_footer_rule(frame, rule);
 
-        let selected = (focused && doc.edit.is_some() && !doc.typing && !self.editor_blocked())
+        let selected = (focused && doc.edit.is_some() && !doc.typing && !pending)
             .then_some(doc.selected_control);
-        draw_controls(frame, footer, &buttons, &mut controls, selected);
+
+        if wrap {
+            // Pair Back with the preceding action on the last row.
+            let pairs = buttons.rchunks(2).rev();
+            for (row, actions) in footer.rows().zip(pairs) {
+                draw_controls(frame, row, actions, &mut controls, None, CONTROL_GAP);
+            }
+        } else {
+            draw_controls(
+                frame,
+                footer,
+                &buttons,
+                &mut controls,
+                selected,
+                gap.unwrap_or(COMPACT_CONTROL_GAP),
+            );
+        }
 
         if let Some(message) = &doc.feedback
             && !body.is_empty()
@@ -986,18 +1020,20 @@ impl Document {
                 ("^S", "Save", Control::Save),
             ];
         }
-        if self.is_empty() {
-            return vec![
-                ("e", "Write first note", Control::Key(KeyCode::Char('e'))),
-                ("Esc", "Back", Control::Key(KeyCode::Esc)),
-            ];
+
+        let empty = self.is_empty();
+        let edit_label = if empty { "Write first note" } else { "Edit" };
+        let mut buttons = vec![
+            ("e", edit_label, Control::Key(KeyCode::Char('e'))),
+            ("p", "Paper notes", Control::Key(KeyCode::Char('p'))),
+        ];
+
+        if !empty {
+            buttons.push(("g", "Sources", Control::Key(KeyCode::Char('g'))));
         }
 
-        vec![
-            ("e", "Edit", Control::Key(KeyCode::Char('e'))),
-            ("g", "Sources", Control::Key(KeyCode::Char('g'))),
-            ("Esc", "Back", Control::Key(KeyCode::Esc)),
-        ]
+        buttons.push(("Esc", "Back", Control::Key(KeyCode::Esc)));
+        buttons
     }
 
     fn fail(&mut self, message: String) {
@@ -1097,6 +1133,7 @@ impl Sources {
             ],
             &mut controls,
             None,
+            CONTROL_GAP,
         );
         state.open = controls.first().map_or(Rect::default(), |(area, _)| *area);
         state.back = controls.get(1).map_or(Rect::default(), |(area, _)| *area);
@@ -1207,12 +1244,26 @@ fn notebook_source_line(
     Line::from(spans).style(style)
 }
 
+// Tighten the gaps before taking a row away from the notebook text.
+fn reading_control_gap(buttons: &[(&str, &str, Control)], width: u16) -> Option<u16> {
+    let controls_width: usize = buttons
+        .iter()
+        .map(|&(key, label, _)| theme::shortcuts(&[(key, label)]).width())
+        .sum();
+    let gaps = buttons.len().saturating_sub(1);
+
+    [CONTROL_GAP, COMPACT_CONTROL_GAP]
+        .into_iter()
+        .find(|&gap| controls_width + gaps * usize::from(gap) <= usize::from(width))
+}
+
 fn draw_controls(
     frame: &mut Frame,
     area: Rect,
     buttons: &[(&str, &str, Control)],
     hits: &mut Vec<(Rect, Control)>,
     selected: Option<usize>,
+    gap: u16,
 ) {
     let mut column = area.x;
     for (index, &(key, label, code)) in buttons.iter().enumerate() {
@@ -1240,7 +1291,7 @@ fn draw_controls(
         let bounds = Rect::new(column, area.y, width, area.height);
         frame.render_widget(line, bounds);
         hits.push((bounds, code));
-        column += width.saturating_add(2);
+        column += width.saturating_add(gap);
     }
 }
 
