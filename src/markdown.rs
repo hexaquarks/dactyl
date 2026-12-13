@@ -4,7 +4,9 @@ use std::{borrow::Cow, ops::Range};
 
 use crate::math::{self, MathMode};
 use crate::theme;
-use pulldown_cmark::{BlockQuoteKind, CodeBlockKind, CowStr, Event, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{
+    BlockQuoteKind, CodeBlockKind, CowStr, Event, HeadingLevel, Options, Parser, Tag, TagEnd,
+};
 use ratatui::buffer::CellWidth;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -428,10 +430,7 @@ impl<'a> Renderer<'a> {
 
     fn start(&mut self, tag: Tag<'a>, range: Range<usize>) {
         match tag {
-            Tag::Heading { .. } => {
-                let style = Style::new().fg(theme::ACCENT).add_modifier(Modifier::BOLD);
-                self.push_style(style);
-            }
+            Tag::Heading { level, .. } => self.push_style(heading_style(level)),
             Tag::BlockQuote(kind) => self.start_quote(kind),
             Tag::CodeBlock(kind) => self.start_code_block(kind, range),
             Tag::List(first) => {
@@ -830,6 +829,20 @@ impl<'a> Renderer<'a> {
     }
 }
 
+fn heading_style(level: HeadingLevel) -> Style {
+    let bold = Style::new().bold();
+
+    match level {
+        // Keep cyan links visible even when the entire title is underlined.
+        HeadingLevel::H1 => bold.fg(theme::TEXT).underlined(),
+        HeadingLevel::H2 => bold.fg(theme::ACCENT),
+        HeadingLevel::H3 => bold.fg(theme::TEXT),
+        HeadingLevel::H4 => bold.fg(theme::REFERENCE_TEXT),
+        HeadingLevel::H5 => bold.fg(theme::METADATA),
+        HeadingLevel::H6 => Style::new().fg(theme::METADATA),
+    }
+}
+
 fn code_style() -> Style {
     Style::new().fg(theme::TEAL).bg(theme::ELEVATED)
 }
@@ -969,6 +982,81 @@ fn styled_row(text: &str, styles: &[StyledText], start: usize, end: usize) -> Li
 #[cfg(test)]
 mod source_line_tests {
     use super::*;
+
+    #[test]
+    fn heading_levels_stay_distinct_across_wraps_and_rendering_modes() {
+        let width = 7;
+        let mut styles = Vec::new();
+
+        for level in 1..=6 {
+            let source = format!("{} Survey results", "#".repeat(level));
+            let preview = Markdown::parse(&source, width).rows(width);
+            let hybrid = Markdown::rows_by_source_line(&source, width, 0..1);
+
+            assert_eq!(hybrid[0], preview);
+            assert_eq!(preview.len(), 2);
+            assert_eq!(preview[0].to_string(), "Survey");
+            assert_eq!(preview[1].to_string(), "results");
+
+            let style = preview[0].spans[0].style;
+            assert_eq!(preview[1].spans[0].style, style);
+            assert!(!styles.contains(&style), "duplicate style at H{level}");
+            styles.push(style);
+        }
+
+        assert!(styles[0].add_modifier.contains(Modifier::UNDERLINED));
+        assert!(styles[0].add_modifier.contains(Modifier::BOLD));
+        assert!(!styles[3].add_modifier.contains(Modifier::UNDERLINED));
+    }
+
+    #[test]
+    fn a_link_in_an_underlined_title_keeps_its_color_and_hit_area() {
+        let width = 40;
+        let markdown = Markdown::parse_linked("# See [plot](paper)", width, |_| true);
+        let rows = markdown.linked_rows(width);
+        let (title, links) = &rows[0];
+
+        assert_eq!(title.to_string(), "See plot");
+        assert_ne!(title.spans[0].style.fg, title.spans[1].style.fg);
+        assert_eq!(title.spans[1].style.fg, Some(theme::ACCENT));
+        assert_eq!(links[0].columns, 4..8);
+    }
+
+    #[test]
+    fn emphasis_composes_with_strong_and_links_without_leaking_into_code() {
+        let source = "- *one* _two_ **three** ***four*** `*five*` [_six_](paper)";
+        let width = 60;
+        let markdown = Markdown::parse_linked(source, width, |_| true);
+        let rows = markdown.linked_rows(width);
+        let (line, links) = &rows[0];
+
+        assert_eq!(line.to_string(), "• one two three four *five* six");
+
+        let style = |word: &str| {
+            line.spans
+                .iter()
+                .find(|span| span.content == word)
+                .unwrap()
+                .style
+        };
+
+        assert_eq!(style("one").add_modifier, Modifier::ITALIC);
+        assert_eq!(style("two"), style("one"));
+        assert_eq!(style("three").add_modifier, Modifier::BOLD);
+        assert_eq!(
+            style("four").add_modifier,
+            Modifier::BOLD | Modifier::ITALIC
+        );
+        assert_eq!(style("*five*"), code_style());
+
+        assert_eq!(
+            style("six").add_modifier,
+            Modifier::UNDERLINED | Modifier::ITALIC
+        );
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0].destination, "paper");
+        assert_eq!(links[0].columns, 28..31);
+    }
 
     #[test]
     fn windows_match_full_rows_inside_blocks_and_across_reference_definitions() {
