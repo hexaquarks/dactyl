@@ -15,7 +15,7 @@ use crate::{
         library::{paper_list_body, paper_list_heading, row},
         sidebar::Destination,
         text::truncate,
-        view::{PaneFooter, StatusCommand, below_header, draw_empty_state},
+        view::{PaneFooter, StatusCommand, below_header, draw_empty_state, draw_footer_rule},
     },
 };
 
@@ -109,8 +109,16 @@ impl Workspace {
 
         let mut body = paper_list_body(area, 1);
         if body.height > 2 && notes.pending.is_none() {
-            notes.draw_filters(frame, paper_list_heading(body));
+            let filters = paper_list_heading(body);
+            notes.draw_filters(frame, filters);
             body = paper_list_body(body, 1);
+
+            // Use the existing gap so short terminals keep their first note visible.
+            let rule_y = filters.y + 1;
+            if notes.behind.is_none() && rule_y < body.y {
+                let rule = Rect::new(filters.x, rule_y, filters.width, 1);
+                draw_footer_rule(frame, rule);
+            }
         }
 
         let preview_active = matches!(notes.mode, Mode::Preview | Mode::Edit { .. });

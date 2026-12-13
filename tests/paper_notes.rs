@@ -1719,6 +1719,26 @@ fn all_notes_searches_across_types_and_restores_nested_notebook_origins() {
 }
 
 #[test]
+fn all_notes_matches_the_footer_rule_below_the_filters() {
+    let profile = Profile::new();
+    fs::write(profile.notes_path(1), "Field survey").unwrap();
+
+    let mut workspace = profile.workspace();
+    open_all_notes(&mut workspace);
+
+    for width in [58, 124] {
+        let screen = screen_at(&workspace, width, 18);
+        let mut rows = screen.lines().skip_while(|row| !row.contains("All types"));
+        let rule = rows.nth(1).unwrap();
+        assert!(rule.contains("│  ─"), "{screen}");
+        assert!(rows.next().unwrap().contains("Field survey"), "{screen}");
+
+        let footer = rows.find(|row| row.contains("──")).unwrap();
+        assert_eq!(rule, footer, "{screen}");
+    }
+}
+
+#[test]
 fn all_notes_keeps_filters_and_scroll_targets_aligned_below_the_heading() {
     let profile = Profile::new();
     for version in 1..=10 {
