@@ -582,6 +582,11 @@ impl Workspace {
             return true;
         }
 
+        if self.browse.is_some() && self.discovery.drag_subjects(mouse, screen) {
+            self.focus_pane(Focus::Content);
+            return true;
+        }
+
         // Browse can route wheel reports from the last frame's hit areas. Rebuilding
         // the pane layout and favorites for each tick delays queued reversals.
         if self.browse.is_some() && is_wheel(mouse) && self.pane_drag.is_none() {

@@ -123,7 +123,8 @@ pub(in crate::workspace) fn draw(
 
     let pane = discovery.visible_pane();
     let layout = FormLayout::new(area, framed, footer_rows);
-    let [categories, papers] = layout.content_areas(pane);
+    let subject_split = layout.subject_split(discovery.subject_width);
+    let [categories, papers] = layout.content_areas(pane, subject_split);
     let split = !categories.is_empty() && !papers.is_empty();
     let browsing = discovery.input.is_none() && discovery.abstract_scroll.get().is_none();
     let needs_toggle =
@@ -162,6 +163,15 @@ pub(in crate::workspace) fn draw(
             hits.hover_actions(frame, &workspace.hover.borrow());
         }
         return;
+    }
+
+    hits.subject_split = subject_split;
+    if let Some(split) = subject_split {
+        let handle = split.handle;
+        let divider = Block::default()
+            .borders(Borders::LEFT)
+            .border_style(theme::muted());
+        frame.render_widget(divider, handle);
     }
 
     let results_column = ResultsColumn {

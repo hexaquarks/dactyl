@@ -2122,6 +2122,71 @@ fn aligned_browse_headings_keep_their_spacer_when_details_just_fit() {
 }
 
 #[test]
+fn browse_subject_drag_and_prefix_share_limits_across_terminal_sizes() {
+    let mut workspace = Workspace::default();
+    let request = browse_galaxies(&mut workspace);
+    complete(&mut workspace, request, PAPERS);
+
+    let mut wide = Terminal::new(TestBackend::new(160, 40)).unwrap();
+    let handle = |workspace: &Workspace, terminal: &mut Terminal<TestBackend>| {
+        terminal.draw(|frame| workspace.draw(frame)).unwrap();
+        let buffer = terminal.backend().buffer();
+        let subjects = find_heading(buffer, "Subjects", &[""]);
+        let x = (subjects.x..buffer.area.right())
+            .find(|&x| buffer[(x, subjects.y)].symbol() == "│")
+            .unwrap();
+        Position::new(x, subjects.y)
+    };
+
+    let initial = handle(&workspace, &mut wide);
+    let screen = wide.backend().buffer().area;
+    let drag = MouseEventKind::Drag(MouseButton::Left);
+    let release = MouseEventKind::Up(MouseButton::Left);
+    let wider = Position::new(initial.x + 10, initial.y);
+    assert!(send_mouse(&mut workspace, screen, initial, LEFT_CLICK));
+    assert!(send_mouse(&mut workspace, screen, wider, drag));
+    assert_eq!(handle(&workspace, &mut wide), wider);
+    assert!(send_mouse(&mut workspace, screen, wider, release));
+    assert!(wide.backend().to_string().contains("Preview"));
+
+    prefix(&mut workspace, 'H');
+    assert_eq!(handle(&workspace, &mut wide), initial);
+    prefix(&mut workspace, 'L');
+    assert_eq!(handle(&workspace, &mut wide), wider);
+
+    let right = Position::new(screen.right() - 1, wider.y);
+    assert!(send_mouse(&mut workspace, screen, wider, LEFT_CLICK));
+    assert!(send_mouse(&mut workspace, screen, right, release));
+    let maximum = handle(&workspace, &mut wide);
+    assert!(maximum.x > wider.x);
+    assert!(
+        wide.backend()
+            .to_string()
+            .contains("Galaxies & their neighbors")
+    );
+
+    let mut narrow = Terminal::new(TestBackend::new(80, 24)).unwrap();
+    let clamped = handle(&workspace, &mut narrow);
+    assert!(clamped.x < maximum.x);
+    assert!(
+        narrow
+            .backend()
+            .to_string()
+            .contains("Galaxies & their neighbors")
+    );
+
+    let compact = render(&workspace, 58, 18);
+    assert!(!compact.contains("Favorites"));
+    assert!(compact.contains("Galaxies & their neighbors"));
+    assert_eq!(handle(&workspace, &mut wide), maximum);
+
+    let left = Position::new(0, maximum.y);
+    assert!(send_mouse(&mut workspace, screen, maximum, LEFT_CLICK));
+    assert!(send_mouse(&mut workspace, screen, left, release));
+    assert_eq!(handle(&workspace, &mut wide), initial);
+}
+
+#[test]
 fn browse_split_uses_content_width_and_height_after_sidebar_and_status() {
     let mut workspace = Workspace::default();
     let request = browse_galaxies(&mut workspace);
