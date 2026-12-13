@@ -28,6 +28,7 @@ use super::{EventId, InboxState, feed, picker::Picker, preview};
 
 pub(in crate::workspace) const TITLE: &str = "What's new";
 pub(super) const BROWSE_CURRENT: &str = "Browse current papers";
+const DEFAULT_EXPANDED_DAYS: usize = 2;
 const MIN_ROWS_FOR_FILTERS: u16 = 5;
 const MIN_ROWS_FOR_TITLE_GAP: u16 = 14;
 const MIN_ROWS_FOR_HEADER_RULE: u16 = 16;
@@ -128,7 +129,8 @@ pub(in crate::workspace) struct InboxView {
     expanded: BTreeMap<Date, usize>,
     collapsed: BTreeMap<Date, usize>,
     remembered: BTreeMap<Date, EventId>,
-    open_newest: bool,
+    has_opened: bool,
+    select_first_paper: bool,
     selected: usize,
     unread_only: bool,
     subject: Option<String>,
@@ -157,7 +159,8 @@ impl Default for InboxView {
             expanded: BTreeMap::new(),
             collapsed: BTreeMap::new(),
             remembered: BTreeMap::new(),
-            open_newest: true,
+            has_opened: false,
+            select_first_paper: true,
             selected: 0,
             unread_only: false,
             subject: None,
@@ -197,18 +200,23 @@ impl InboxView {
         self.subject.as_deref()
     }
 
+    pub(super) fn open(&mut self, state: &InboxState) {
+        self.has_opened = true;
+        self.update(state);
+    }
+
     pub(in crate::workspace) fn update(&mut self, state: &InboxState) {
+        // Background checks can populate the store before the user opens the feed.
+        if !self.has_opened {
+            return;
+        }
+
         let days = feed::days(state, self.unread_only, self.subject());
+        self.expand_default_days(&days);
+
         let current = self.rows.get(self.selected);
         let mut viewport = self.scroll.get_mut().position();
         let anchor = self.rows.get(viewport.record);
-        let first_open = self.open_newest && !days.is_empty();
-        if first_open {
-            self.expanded
-                .entry(days[0].date)
-                .or_insert(feed::INITIAL_PAPERS_PER_DAY);
-            self.open_newest = false;
-        }
 
         for retained in [current, anchor.filter(|_| viewport.detached)]
             .into_iter()
@@ -235,18 +243,30 @@ impl InboxView {
 
         let index_of = |key: &feed::Key| rows.iter().position(|row| row.key == *key);
         let previous = current.and_then(|row| index_of(&row.key));
-        let selected = match (first_open, previous) {
-            (_, Some(index)) => index,
-            (true, None) => rows
-                .iter()
-                .position(|row| row.kind == feed::Kind::Paper)
-                .unwrap_or(0),
-            (false, None) => self.selected.min(rows.len().saturating_sub(1)),
+        let first_paper = if self.select_first_paper {
+            rows.iter().position(|row| row.kind == feed::Kind::Paper)
+        } else {
+            None
         };
+        if first_paper.is_some() {
+            self.select_first_paper = false;
+        }
 
-        if first_open && previous.is_none() {
+        let selected = previous
+            .or(first_paper)
+            .unwrap_or_else(|| self.selected.min(rows.len().saturating_sub(1)));
+
+        if first_paper.is_some() && previous.is_none() {
             // Start at the day heading with its first paper selected.
-            viewport = ListPosition::default();
+            let date = rows[selected].date;
+            let heading = rows
+                .iter()
+                .position(|row| row.key == feed::Key::Day(date))
+                .unwrap_or(selected);
+            viewport = ListPosition {
+                record: heading,
+                ..ListPosition::default()
+            };
         } else if let Some(index) = anchor.and_then(|row| index_of(&row.key)) {
             viewport.record = index;
         } else {
@@ -277,6 +297,20 @@ impl InboxView {
         hits.commands.retain(|(command, _)| {
             !matches!(command, Command::ShowMore(_) | Command::ToggleDay(_))
         });
+    }
+
+    fn expand_default_days(&mut self, days: &[feed::Day]) {
+        // Take the newest groups before checking manual collapses so a collapse
+        // doesn't automatically open an older group in its place.
+        for day in days.iter().take(DEFAULT_EXPANDED_DAYS) {
+            if self.collapsed.contains_key(&day.date) {
+                continue;
+            }
+
+            self.expanded
+                .entry(day.date)
+                .or_insert(feed::INITIAL_PAPERS_PER_DAY);
+        }
     }
 
     pub(super) fn toggle_day(&mut self, date: Date, state: &InboxState) {
@@ -370,7 +404,7 @@ impl InboxView {
     pub(in crate::workspace) fn toggle_filter(&mut self, state: &InboxState) {
         self.unread_only = !self.unread_only;
         self.marked_last = false;
-        self.open_newest = self.selected().is_none_or(|id| {
+        self.select_first_paper = self.selected().is_none_or(|id| {
             self.unread_only && state.event(id).is_some_and(|event| event.is_read())
         });
         self.update(state);
@@ -384,7 +418,7 @@ impl InboxView {
 
         self.subject = subject;
         self.marked_last = false;
-        self.open_newest = true;
+        self.select_first_paper = true;
         self.expanded.clear();
         self.collapsed.clear();
         self.rows.clear();
