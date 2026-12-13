@@ -52,7 +52,7 @@ class Screen:
 
         bin_path = directory / "bin"
         bin_path.mkdir()
-        for program in ("pdfinfo", "pdftoppm", "pdftotext", "stty"):
+        for program in ("pdfinfo", "mutool", "pdftotext", "stty"):
             executable = shutil.which(program)
             assert executable, f"{program} is required"
             (bin_path / program).symlink_to(executable)

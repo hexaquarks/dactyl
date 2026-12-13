@@ -2,20 +2,20 @@
 # Keep the renderer in this PID so Dactyl can cancel and reap it normally.
 set -eu
 
-if [ "$#" -ne 10 ] || [ "$1" != -f ] || [ "$3" != -l ] || [ "$2" != "$4" ] ||
-    [ "$5" != -singlefile ] || [ "$6" != -cropbox ] || [ "$7" != -scale-to ]; then
+if [ "$#" -ne 16 ] || [ "$1 $2 $3 $4 $5 $6 $7 $8" != "draw -q -F pnm -c rgb -b CropBox" ] ||
+    [ "$9" != -w ] || [ "${11}" != -h ] || [ "${10}" != "${12}" ] ||
+    [ "${13}" != -o ] || [ "${14}" != "page-%d.ppm" ]; then
     echo "Unexpected Dactyl raster command" >&2
     exit 2
 fi
 
-page=$2
-edge=$8
-input=$9
-output=${10}
+edge=${10}
+input=${15}
+page=${16}
 printf '%s %s\n' "$page" "$edge" >> "$DACTYL_BENCH_RASTERS"
 
-if [ "$DACTYL_BENCH_ENGINE" = poppler ]; then
-    exec "$DACTYL_BENCH_POPPLER" "$@"
+if [ "$DACTYL_BENCH_ENGINE" = mupdf ]; then
+    exec "$DACTYL_BENCH_MUTOOL" "$@"
 fi
 
-exec "$DACTYL_BENCH_MUTOOL" draw -q -F pnm -c rgb -b CropBox -w "$edge" -h "$edge" -o "$output.ppm" "$input" "$page"
+exec "$DACTYL_BENCH_POPPLER" -f "$page" -l "$page" -singlefile -cropbox -scale-to "$edge" "$input" "page-$page"

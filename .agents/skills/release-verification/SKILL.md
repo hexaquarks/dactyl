@@ -14,7 +14,7 @@ cargo test --locked --release
 cargo test --locked --release --all-features
 ```
 
-Run the native pixel smoke from the same checkout on macOS. It needs Python 3.11+, Poppler (including `pdfseparate`), FFmpeg, the Xcode command-line tools, cached Cargo dependencies, Ghostty resources and the Ghostty 1.3.1 macOS SDK slice containing `Headers` and `libghostty.a`. Set `ghostty_kit` to that slice and `evidence_dir` to a path the runner can create. See `--help` for a resources override or pinned binaries with SHA-256 digests.
+Run the native pixel smoke from the same checkout on macOS. It needs Python 3.11+, MuPDF tools, Poppler (including `pdfseparate`), FFmpeg, the Xcode command-line tools, cached Cargo dependencies, Ghostty resources and the Ghostty 1.3.1 macOS SDK slice containing `Headers` and `libghostty.a`. Set `ghostty_kit` to that slice and `evidence_dir` to a path the runner can create. See `--help` for a resources override or pinned binaries with SHA-256 digests.
 
 ```sh
 python3 -B tests/pdf_pixel_smoke.py \

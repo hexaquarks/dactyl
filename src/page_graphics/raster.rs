@@ -11,7 +11,7 @@ use image::{DynamicImage, ImageReader, Limits};
 use super::worker::PageSource;
 
 pub(super) const MAX_IMAGE_EDGE_PIXELS: u32 = 1600;
-const POPPLER_ROUNDING_PIXELS: u32 = 1;
+pub(super) const RASTER_ROUNDING_PIXELS: u32 = 1;
 const RASTER_TIMEOUT: Duration = Duration::from_secs(12);
 const PROCESS_POLL_INTERVAL: Duration = Duration::from_millis(20);
 
@@ -28,22 +28,19 @@ pub(super) fn render_at_scale(
 
     let pdf = path::absolute(&source.pdf_path)?;
     let temporary = tempfile::tempdir()?;
-    let output = temporary.path().join("page");
+    let edge = edge_pixels.to_string();
     let page = source.page.to_string();
-    let mut command = Command::new("pdftoppm");
+
+    // MuPDF clamps out-of-range requests to the last page. Only accept the
+    // requested page's filename, and keep directory names out of the pattern.
+    let mut command = Command::new("mutool");
     command
-        .args([
-            "-f",
-            &page,
-            "-l",
-            &page,
-            "-singlefile",
-            "-cropbox",
-            "-scale-to",
-        ])
-        .arg(edge_pixels.to_string())
+        .current_dir(temporary.path())
+        .args(["draw", "-q", "-F", "pnm", "-c", "rgb", "-b", "CropBox"])
+        .args(["-w", &edge, "-h", &edge])
+        .args(["-o", "page-%d.ppm"])
         .arg(pdf)
-        .arg(&output)
+        .arg(&page)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -51,24 +48,25 @@ pub(super) fn render_at_scale(
     let child = command.spawn().map_err(|error| {
         io::Error::new(
             error.kind(),
-            format!("Could not start Poppler pdftoppm: {error}"),
+            format!("Could not start mutool draw. Check the MuPDF tools installation: {error}"),
         )
     })?;
+
     let mut process = RasterProcess(child);
     process.wait(cancelled)?;
     check_cancelled(cancelled)?;
 
-    // Poppler can round a scaled dimension up by one pixel.
-    let max_decoded_edge = edge_pixels + POPPLER_ROUNDING_PIXELS;
+    // Allow one pixel for rounding when scaling the page.
+    let max_decoded_edge = edge_pixels + RASTER_ROUNDING_PIXELS;
     let mut limits = Limits::default();
     limits.max_image_width = Some(max_decoded_edge);
     limits.max_image_height = Some(max_decoded_edge);
 
-    // Poppler's default PPM avoids compressing a temporary file that we immediately decode.
-    let mut reader = ImageReader::open(output.with_extension("ppm")).map_err(|error| {
+    let output = temporary.path().join(format!("page-{page}.ppm"));
+    let mut reader = ImageReader::open(output).map_err(|error| {
         io::Error::new(
             error.kind(),
-            format!("pdftoppm did not produce page {page}: {error}"),
+            format!("mutool draw did not produce page {page}: {error}"),
         )
     })?;
     reader.limits(limits);
@@ -103,14 +101,14 @@ impl RasterProcess {
                 }
 
                 return Err(io::Error::other(format!(
-                    "Poppler pdftoppm failed ({status})"
+                    "MuPDF mutool draw failed ({status})"
                 )));
             }
 
             if Instant::now() >= deadline {
                 return Err(io::Error::new(
                     io::ErrorKind::TimedOut,
-                    "Poppler pdftoppm timed out",
+                    "MuPDF mutool draw timed out",
                 ));
             }
 

@@ -473,8 +473,8 @@ def main():
     output.mkdir(mode=0o700)
     shim = output / "shim"
     shim.mkdir()
-    shutil.copyfile(ROOT / "tests/support/renderer_benchmark_shim.sh", shim / "pdftoppm")
-    (shim / "pdftoppm").chmod(0o700)
+    shutil.copyfile(ROOT / "tests/support/renderer_benchmark_shim.sh", shim / "mutool")
+    (shim / "mutool").chmod(0o700)
 
     build = output / "fixture"
     build.mkdir()
