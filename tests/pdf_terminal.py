@@ -722,6 +722,44 @@ def test_herdr_dialog_restores_the_native_placement(binary, profile):
         terminal.quit()
 
 
+def test_hidpi_reader_uploads_the_full_cell_grid_after_zoom(binary, profile):
+    create_profile(profile, source="continuous-pages.pdf")
+    cell_width, cell_height = 18, 40
+    reply = KITTY_REPLY.replace(b"6;24;14t", f"6;{cell_height};{cell_width}t".encode())
+
+    # A late Saved papers thumbnail can arrive after the reader opens.
+    min_reader_columns = 20
+    previous_edge_limit = 1600
+
+    def reader_upload(data):
+        for header, _ in graphics(data):
+            if int(header[b"c"]) >= min_reader_columns:
+                return header
+
+        return None
+
+    def read_grid(terminal):
+        header = reader_upload(terminal.wait(reader_upload))
+        columns = int(header[b"c"])
+        rows = int(header[b"r"])
+
+        assert rows * cell_height > previous_edge_limit
+        assert int(header[b"s"]) == columns * cell_width
+        assert int(header[b"v"]) == rows * cell_height
+
+        return columns, rows
+
+    with launch(binary, profile, columns=86, reply=reply) as terminal:
+        columns, rows = read_grid(terminal)
+
+        terminal.send(b"+")
+        zoomed_columns, zoomed_rows = read_grid(terminal)
+
+        assert zoomed_columns > columns
+        assert zoomed_rows > rows
+        terminal.quit()
+
+
 def test_herdr_resize_replays_placement_after_clear(binary, profile):
     create_profile(profile, page=2)
     with launch(binary, profile, herdr=True, rows=40) as terminal:
@@ -1182,6 +1220,7 @@ if __name__ == "__main__":
             test_herdr_scroll_repositions_retained_page,
             test_herdr_seam_separates_retained_placements,
             test_herdr_dialog_restores_the_native_placement,
+            test_hidpi_reader_uploads_the_full_cell_grid_after_zoom,
             test_herdr_resize_replays_placement_after_clear,
             test_text_extraction_failure_keeps_the_raster_reader,
             *tmux_tests,

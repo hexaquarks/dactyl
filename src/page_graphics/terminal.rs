@@ -28,12 +28,21 @@ use ratatui_image::{
     sliced::{SlicedImage, SlicedProtocol},
 };
 
-use super::{herdr::HerdrPage, layout::ColumnCrop, raster::MAX_IMAGE_EDGE_PIXELS};
+use super::{
+    herdr::HerdrPage,
+    layout::{ColumnCrop, MAX_FIT_WIDTH_PIXELS},
+    raster::MAX_READER_EDGE_PIXELS,
+};
 
 const CAPABILITY_QUERY_TIMEOUT_MS: i32 = 500;
 // Kitty's quiet mode suppresses replies so cleanup cannot inject terminal input.
 pub(super) const NO_PROTOCOL_REPLIES: u8 = 2;
 const HALF_BLOCKS_PER_CELL: u16 = 2;
+const HALFBLOCK_SOURCE_EDGE_PIXELS: u32 = 1600;
+const MAX_THUMBNAIL_UPLOAD_EDGE_PIXELS: u32 = 1600;
+// The Triangle filter stores a floating-point RGBA intermediate. Limit that
+// scratch space to 16 MiB for small adjustments to a cached reader page.
+const MAX_RESIZE_SCRATCH_PIXELS: u64 = 1024 * 1024;
 const DEFAULT_CELL_SIZE: FontSize = FontSize::new(10, 20);
 const KITTY_PLACEHOLDER: char = '\u{10eeee}';
 const TMUX_PASSTHROUGH: &str = "allow-passthrough";
@@ -103,12 +112,22 @@ impl GraphicsBackend {
         }
     }
 
-    pub(super) fn prepare_page(
+    pub(super) fn reader_bounds(&self, cells: Size) -> (u32, u32) {
+        if matches!(self, Self::Halfblocks(_)) {
+            // A half block represents one of two colors per cell regardless of display density.
+            return (HALFBLOCK_SOURCE_EDGE_PIXELS, HALFBLOCK_SOURCE_EDGE_PIXELS);
+        }
+
+        bitmap_bounds(cells, self.cell(), MAX_READER_EDGE_PIXELS)
+    }
+
+    pub(super) fn prepare_thumbnail(
         &self,
         raster: &DynamicImage,
         cells: Size,
     ) -> io::Result<PreparedPage> {
-        self.prepare_region(raster, cells, None)
+        let bounds = bitmap_bounds(cells, self.cell(), MAX_THUMBNAIL_UPLOAD_EDGE_PIXELS);
+        self.prepare_region(raster, cells, None, bounds)
     }
 
     pub(super) fn prepare_region(
@@ -116,11 +135,11 @@ impl GraphicsBackend {
         raster: &DynamicImage,
         cells: Size,
         crop: Option<ColumnCrop>,
+        bounds: (u32, u32),
     ) -> io::Result<PreparedPage> {
         let font = self.cell();
         match self {
             Self::Herdr(terminal) => {
-                let bounds = bitmap_bounds(cells, font);
                 let image = fit_bitmap(raster, cells, font, bounds, None);
                 let fallback = prepare_halfblocks(raster, cells, font)?;
                 let image = HerdrPage::new(image, cells, terminal.compress)?;
@@ -129,7 +148,6 @@ impl GraphicsBackend {
             }
             Self::Kitty(terminal) => {
                 // Kitty scales the upload to the cell grid and addresses each visible cell.
-                let bounds = bitmap_bounds(cells, font);
                 let image = fit_bitmap(raster, cells, font, bounds, None);
                 let fallback = native_image_fallback(&image, cells)?;
                 let id = rand::random::<NonZeroU32>();
@@ -172,18 +190,20 @@ impl GraphicsBackend {
     }
 }
 
+fn halfblock_bounds(cells: Size) -> (u32, u32) {
+    let height = u32::from(cells.height) * u32::from(HALF_BLOCKS_PER_CELL);
+    (u32::from(cells.width), height)
+}
+
 fn prepare_halfblocks(raster: &DynamicImage, cells: Size, font: FontSize) -> io::Result<Buffer> {
-    let halfblocks = FontSize::new(1, HALF_BLOCKS_PER_CELL);
-    let bounds = bitmap_bounds(cells, halfblocks);
-    let image = fit_bitmap(raster, cells, font, bounds, None);
+    let image = fit_bitmap(raster, cells, font, halfblock_bounds(cells), None);
 
     encode_halfblocks(image, cells)
 }
 
 fn native_image_fallback(image: &DynamicImage, cells: Size) -> io::Result<Buffer> {
     // The native bitmap already includes the viewport crop and page padding.
-    let halfblocks = FontSize::new(1, HALF_BLOCKS_PER_CELL);
-    let (width, height) = bitmap_bounds(cells, halfblocks);
+    let (width, height) = halfblock_bounds(cells);
     let reduced = image.resize_exact(width, height, imageops::FilterType::Triangle);
 
     encode_halfblocks(reduced, cells)
@@ -198,18 +218,17 @@ fn encode_halfblocks(image: DynamicImage, cells: Size) -> io::Result<Buffer> {
     Ok(buffer)
 }
 
-// An enlarged Kitty placement needs no more source detail than the raster contains.
-// Bound the upload before allocating while keeping the placement's aspect ratio.
-fn bitmap_bounds(cells: Size, pixels_per_cell: FontSize) -> (u32, u32) {
+// Scale both edges together so capped uploads still cover the same cell grid.
+fn bitmap_bounds(cells: Size, pixels_per_cell: FontSize, max_edge: u32) -> (u32, u32) {
     let width = u32::from(cells.width) * u32::from(pixels_per_cell.width);
     let height = u32::from(cells.height) * u32::from(pixels_per_cell.height);
     let longest = width.max(height);
 
-    if longest <= MAX_IMAGE_EDGE_PIXELS {
+    if longest <= max_edge {
         return (width, height);
     }
 
-    let ratio = f64::from(MAX_IMAGE_EDGE_PIXELS) / f64::from(longest);
+    let ratio = f64::from(max_edge) / f64::from(longest);
     let scaled = |edge| (f64::from(edge) * ratio).round().max(1.0) as u32;
     (scaled(width), scaled(height))
 }
@@ -236,18 +255,49 @@ fn fit_bitmap(
     });
 
     let source = cropped.as_ref().unwrap_or(raster);
-    let resized = source.resize_exact(
-        width,
-        image_height.clamp(1, height),
-        imageops::FilterType::Triangle,
-    );
-    if resized.height() == height {
+    let image_height = image_height.clamp(1, height);
+
+    let scratch_pixels = u64::from(source.width()) * u64::from(image_height);
+
+    // Bilinear sampling covers a 2x2 neighborhood. Keep the wider Triangle
+    // filter for larger reductions, including thumbnails and half blocks.
+    if let Some(rgb) = source.as_rgb8()
+        && scratch_pixels > MAX_RESIZE_SCRATCH_PIXELS
+        && width * 2 > source.width()
+        && image_height * 2 > source.height()
+    {
+        return fit_reader_pixels(rgb, width, height, image_height);
+    }
+
+    let resized = source.resize_exact(width, image_height, imageops::FilterType::Triangle);
+    if image_height == height {
         return resized;
     }
 
-    // Preserve the original aspect ratio when the last cell is only partially covered.
+    // Preserve the aspect ratio when the last cell is only partially covered.
     let mut aligned = RgbImage::from_pixel(width, height, Rgb([255; 3]));
     imageops::replace(&mut aligned, &resized.into_rgb8(), 0, 0);
+
+    DynamicImage::ImageRgb8(aligned)
+}
+
+fn fit_reader_pixels(image: &RgbImage, width: u32, height: u32, image_height: u32) -> DynamicImage {
+    let mut aligned = RgbImage::from_pixel(width, height, Rgb([255; 3]));
+
+    if image.dimensions() == (width, image_height) {
+        imageops::replace(&mut aligned, image, 0, 0);
+        return DynamicImage::ImageRgb8(aligned);
+    }
+
+    // Sample pixel centers directly into the page, leaving its bottom padding white.
+    for (y, row) in aligned.rows_mut().take(image_height as usize).enumerate() {
+        let v = (y as f32 + 0.5) / image_height as f32;
+
+        for (x, pixel) in row.enumerate() {
+            let u = (x as f32 + 0.5) / width as f32;
+            *pixel = imageops::sample_bilinear(image, u, v).expect("pixel center inside page");
+        }
+    }
 
     DynamicImage::ImageRgb8(aligned)
 }
@@ -560,7 +610,7 @@ fn detect_multiplexer(
 fn valid_cell_size(cell: FontSize) -> bool {
     cell.width > 0
         && cell.height > 0
-        && u32::from(cell.width.max(cell.height)) <= MAX_IMAGE_EDGE_PIXELS
+        && u32::from(cell.width.max(cell.height)) <= MAX_FIT_WIDTH_PIXELS
 }
 
 #[cfg(not(unix))]
@@ -877,5 +927,25 @@ impl Drop for TmuxPassthrough {
         // Check and restore in the same tmux command queue so a newer "off"
         // or "on" override survives the reader's cleanup.
         let _ = pane.run(&["if-shell", "-F", "-t", &pane.id, &still_enabled, &inherit]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use image::{Rgb, RgbImage};
+
+    use super::fit_reader_pixels;
+
+    #[test]
+    fn fitting_a_cached_page_preserves_pixel_centers_and_bottom_padding() {
+        let source = RgbImage::from_fn(4, 4, |x, y| Rgb([60 * x as u8, 60 * y as u8, 0]));
+
+        let exact = fit_reader_pixels(&source, 4, 4, 4);
+        assert_eq!(exact.as_rgb8(), Some(&source));
+
+        let smaller = fit_reader_pixels(&source, 3, 4, 3).into_rgb8();
+        assert_eq!(smaller.dimensions(), (3, 4));
+        assert_eq!(smaller[(1, 1)], Rgb([90, 90, 0]));
+        assert_eq!(smaller[(1, 3)], Rgb([255; 3]));
     }
 }

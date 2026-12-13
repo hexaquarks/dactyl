@@ -6,7 +6,9 @@ use ratatui_image::FontSize;
 use crate::library::ReadingPosition;
 use crate::pdf::PageDimensions;
 
-use super::{raster::MAX_IMAGE_EDGE_PIXELS, terminal::coordinate_limit};
+use super::terminal::coordinate_limit;
+
+pub(super) const MAX_FIT_WIDTH_PIXELS: u32 = 1600;
 
 const FIT_WIDTH_PERCENT: u16 = 100;
 const MAX_ZOOM_PERCENT: u16 = 300;
@@ -421,7 +423,7 @@ impl PageLayout {
         let max_width = grid_limit.min(width_at_grid_height.max(1));
 
         // Keep the existing fit-width baseline even on very wide terminals.
-        let raster_columns = MAX_IMAGE_EDGE_PIXELS / u32::from(font.width);
+        let raster_columns = MAX_FIT_WIDTH_PIXELS / u32::from(font.width);
         let fit_width = area.width.min(raster_columns as u16).clamp(1, max_width);
         let width_at_pane_height = (f64::from(area.height) / rows_per_column).floor() as u16;
         let whole_page_width = width_at_pane_height.clamp(1, fit_width);
