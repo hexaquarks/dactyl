@@ -1,6 +1,6 @@
 mod transfer;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -11,6 +11,7 @@ use time::OffsetDateTime;
 use crate::paper::{Paper, PaperId};
 use crate::paper_files;
 
+const MAX_EXCERPT_CHARS: usize = 160;
 const SUFFIX: &str = ".notes.md";
 
 #[derive(Clone, Debug)]
@@ -78,21 +79,27 @@ impl PaperNotes {
 
     /// Indicators must not trigger a transfer or load the full text of every note.
     pub fn ids(&self) -> io::Result<HashSet<PaperId>> {
-        let mut ids = HashSet::new();
-        let mut directories = vec![self.directory.as_path()];
-        if let Some(source) = self.pending_source()? {
-            directories.push(source);
-        }
+        Ok(self.excerpts()?.into_keys().collect())
+    }
 
-        for directory in directories {
-            for (id, path) in editions(directory)? {
-                if has_writing(&path).unwrap_or(false) {
-                    ids.insert(id);
-                }
+    /// Reuse the indicator scan, which already reads through the first nonblank line.
+    pub(crate) fn excerpts(&self) -> io::Result<HashMap<PaperId, String>> {
+        let mut paths: HashMap<_, _> = editions(&self.directory)?.into_iter().collect();
+        if let Some(source) = self.pending_source()? {
+            // A blank library note also takes precedence over an older cached copy.
+            for (id, path) in editions(source)? {
+                paths.entry(id).or_insert(path);
             }
         }
 
-        Ok(ids)
+        let mut excerpts = HashMap::new();
+        for (id, path) in paths {
+            if let Ok(Some(line)) = first_excerpt(&path) {
+                excerpts.insert(id, line);
+            }
+        }
+
+        Ok(excerpts)
     }
 
     pub fn list(&self) -> io::Result<Vec<PaperNote>> {
@@ -229,16 +236,26 @@ fn editions(directory: &Path) -> io::Result<Vec<(PaperId, PathBuf)>> {
     Ok(files)
 }
 
-fn has_writing(path: &Path) -> io::Result<bool> {
+fn first_excerpt(path: &Path) -> io::Result<Option<String>> {
     use std::io::{BufRead, BufReader};
 
     for line in BufReader::new(fs::File::open(path)?).lines() {
-        if !line?.trim().is_empty() {
-            return Ok(true);
+        let line = line?;
+        let text = line.trim();
+        if text.is_empty() {
+            continue;
         }
+
+        let mut chars = text.chars().filter(|ch| !ch.is_control());
+        let mut excerpt: String = chars.by_ref().take(MAX_EXCERPT_CHARS).collect();
+        if chars.next().is_some() {
+            excerpt.push('…');
+        }
+
+        return Ok(Some(excerpt));
     }
 
-    Ok(false)
+    Ok(None)
 }
 
 fn publish(staged: NamedTempFile, path: &Path) -> io::Result<()> {

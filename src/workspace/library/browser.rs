@@ -25,7 +25,7 @@ use crate::{
     workspace::{
         input::{is_list_navigation, move_list_selection},
         pdf_loading::PdfLoading,
-        text::wrapped_excerpt,
+        text::{truncate, wrapped_excerpt},
     },
 };
 
@@ -47,6 +47,8 @@ const WRAPPED_CARD_HEIGHT: u16 = COMPACT_CARD_HEIGHT + 1;
 const COMPACT_BODY_FOR_TWO_TITLES: u16 = 2 * WRAPPED_CARD_HEIGHT;
 const MAX_TITLE_ROWS: usize = 2;
 const MAX_SUBJECT_ROWS: usize = 2;
+// One subject row, one status row and one optional line for the edition or note.
+const MIN_ROWS_FOR_STACKED_METADATA: usize = 3;
 const COMPACT_METADATA_SEPARATOR: &str = " | ";
 const MIN_PREVIEW_BODY_HEIGHT: u16 = 2 * COMPACT_CARD_HEIGHT + 1;
 
@@ -468,7 +470,7 @@ fn draw_paper_card(
     let inset = row::CONTENT_INSET.min(area.width.saturating_sub(1));
     let mut text = Rect::new(area.x + inset, area.y, area.width - inset, area.height);
     let mut title = render_prose(&paper.title);
-    if slice.height == 1 && dashboard.noted.contains(&paper.id) {
+    if slice.height == 1 && dashboard.note_excerpts.contains_key(&paper.id) {
         title.to_mut().insert_str(0, "Notes  |  ");
     }
 
@@ -503,10 +505,14 @@ fn draw_paper_card(
         .map(|row| Line::styled(row, selection.title()))
         .collect();
 
-    lines.push(row::publication_line(paper, width));
+    lines.push(row::publication_line_with_color(
+        paper,
+        width,
+        theme::LAVENDER,
+    ));
 
     let remaining = usize::from(slice.height - top) - lines.len();
-    let metadata = paper_metadata(paper, dashboard, width, remaining >= 3);
+    let metadata = paper_metadata(paper, dashboard, width, remaining);
     let subject_rows = remaining
         .saturating_sub(metadata.len())
         .min(MAX_SUBJECT_ROWS);
@@ -542,56 +548,90 @@ fn paper_metadata(
     paper: &Paper,
     dashboard: &Dashboard,
     width: usize,
-    can_stack: bool,
+    remaining: usize,
 ) -> Vec<Line<'static>> {
     let id = &paper.id;
-    let mut metadata = Line::default();
-    let queue = &dashboard.queue;
-    if dashboard.noted.contains(id) {
-        metadata.push_span(Span::styled("Notes", Style::new().fg(theme::ACCENT)));
+    let note = dashboard.note_excerpts.get(id);
+    let mut status = reading_status(dashboard, id, width);
+    let mut lines = Vec::new();
+
+    let can_stack = remaining >= MIN_ROWS_FOR_STACKED_METADATA;
+    let arxiv = format!("arXiv {id}");
+    let stack_edition = can_stack
+        && status.width() > 0
+        && status.width() + METADATA_SEPARATOR.len() + arxiv.len() > width;
+    let show_excerpt = remaining >= MIN_ROWS_FOR_STACKED_METADATA + usize::from(stack_edition);
+    if note.is_some() && !show_excerpt {
+        let indicator = Span::styled("Notes", Style::new().fg(theme::ACCENT));
+        append_status(&mut status, indicator, width);
     }
 
-    if queue.is_finished(id) {
-        if metadata.width() > 0 {
-            metadata.push_span(Span::styled(COMPACT_METADATA_SEPARATOR, theme::muted()));
-        }
-        metadata.push_span(Span::styled("Finished", theme::muted()));
+    if status.width() == 0 {
+        status.push_span(Span::styled(arxiv, theme::muted()));
+    } else if status.width() + METADATA_SEPARATOR.len() + arxiv.len() <= width {
+        status.push_span(Span::styled(METADATA_SEPARATOR, theme::muted()));
+        status.push_span(Span::styled(arxiv, theme::muted()));
+    } else if stack_edition {
+        lines.push(status);
+        status = Line::styled(arxiv, theme::muted());
+    } else {
+        append_status(
+            &mut status,
+            Span::styled(id.to_string(), theme::muted()),
+            width,
+        );
+    }
+
+    lines.push(status);
+
+    if let Some(text) = note.filter(|_| show_excerpt) {
+        let label = "Notes  ";
+        let text = text.trim_start_matches(['>', ' ']);
+        let excerpt = truncate(text, width.saturating_sub(label.len()));
+        lines.push(Line::from(vec![
+            Span::styled(label, Style::new().fg(theme::ACCENT)),
+            Span::styled(excerpt, Style::new().fg(theme::TEXT)),
+        ]));
+    }
+
+    lines
+}
+
+fn reading_status(dashboard: &Dashboard, id: &PaperId, width: usize) -> Line<'static> {
+    let mut status = Line::default();
+    if dashboard.queue.is_finished(id) {
+        status.push_span(Span::styled(
+            "Finished",
+            Style::new().fg(theme::GREEN).bold(),
+        ));
     }
 
     if let Some(page) = dashboard.resume_page(id) {
-        let progress = Span::styled(
-            format!("Last read p. {page}"),
-            Style::new().fg(theme::METADATA),
-        );
-        if metadata.width() > 0 {
-            let status_width = metadata.width() + progress.width();
-            let separator = if status_width + METADATA_SEPARATOR.len() <= width {
-                METADATA_SEPARATOR
-            } else {
-                COMPACT_METADATA_SEPARATOR
-            };
-            metadata.push_span(Span::styled(separator, theme::muted()));
-        }
-        metadata.push_span(progress);
+        let progress = format!("Last read p. {page}");
+        let separator = if status.width() == 0 {
+            0
+        } else {
+            COMPACT_METADATA_SEPARATOR.len()
+        };
+        let label = if status.width() + separator + progress.len() <= width {
+            progress
+        } else {
+            format!("p. {page}")
+        };
+        let style = Style::new().fg(theme::ACCENT).bold();
+        append_status(&mut status, Span::styled(label, style), width);
     }
 
-    let arxiv = format!("arXiv {id}");
-    if metadata.width() == 0 {
-        metadata.push_span(Span::styled(arxiv, theme::muted()));
-    } else if metadata.width() + METADATA_SEPARATOR.len() + Line::raw(&arxiv).width() <= width {
-        metadata.push_span(Span::styled(METADATA_SEPARATOR, theme::muted()));
-        metadata.push_span(Span::styled(arxiv, theme::muted()));
-    } else if can_stack {
-        return vec![metadata, Line::styled(arxiv, theme::muted())];
-    } else if dashboard.noted.contains(id) {
-        // Keep the exact edition visible when Notes and reading progress share one line.
-        let edition = format!("{COMPACT_METADATA_SEPARATOR}{id}");
-        if metadata.width() + edition.len() <= width {
-            metadata.push_span(Span::styled(edition, theme::muted()));
-        }
-    }
+    status
+}
 
-    vec![metadata]
+fn append_status(line: &mut Line<'static>, field: Span<'static>, width: usize) {
+    if line.width() == 0 {
+        line.push_span(field);
+    } else if line.width() + COMPACT_METADATA_SEPARATOR.len() + field.width() <= width {
+        line.push_span(Span::styled(COMPACT_METADATA_SEPARATOR, theme::muted()));
+        line.push_span(field);
+    }
 }
 
 fn categories(paper: &Paper) -> impl Iterator<Item = &str> {
