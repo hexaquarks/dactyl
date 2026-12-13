@@ -142,7 +142,7 @@ def stream_in_terminal(binary, directory, capture_directory):
         tmux("new-session", "-d", "-s", "stream", "-x", "132", "-y", str(TERMINAL_ROWS), launch)
         expect(TITLE, SECOND_TITLE)
         press("C-x", "p", "Enter")
-        expect("Page 1 / 2", "GPT-6.2 Sol")
+        expect("Page 1 / 2", "GPT-6.3 Astra")
         press("C-j")
         type_text(QUESTION)
         expect(f"› {QUESTION}")

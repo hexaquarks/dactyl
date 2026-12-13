@@ -19,7 +19,7 @@ use super::prompt::{AssistantPrompt, PromptKind};
 
 mod codex_stream;
 
-pub(super) const DEFAULT_CODEX_MODEL: &str = "gpt-6.2-sol";
+pub(super) const DEFAULT_CODEX_MODEL: &str = "gpt-6.3-astra";
 const LOGIN_STATUS_PREFIX: &[u8] = b"Logged in using ";
 const CHATGPT_LOGIN_STATUS: &[u8] = b"Logged in using ChatGPT";
 const MAX_LOGIN_STATUS_BYTES: u64 = 4 * 1024;

@@ -15,6 +15,7 @@ use ratatui::{
 use secrecy::{ExposeSecret, SecretString};
 use serde_json::{Value, json};
 
+use crate::assistant::prompt::{AssistantPrompt, PromptKind};
 use crate::assistant::provider_api::ApiProviders;
 use crate::assistant::provider_profile::{KeySource, Profile, Provider, SecretStore};
 use crate::assistant::{AssistantError, PaperEvidence, ReplyUpdate};
@@ -25,8 +26,10 @@ use super::Assistant;
 const DEADLINE: Duration = Duration::from_secs(5);
 const OPENAI_KEY: &str = "openai-fixture-key";
 const ANTHROPIC_KEY: &str = "anthropic-fixture-key";
-const OPENAI_MODEL: &str = "gpt-6.1-sol";
-const ANTHROPIC_MODEL: &str = "claude-sonnet-5-5";
+const OPENAI_MODEL: &str = "gpt-6.3-astra";
+const OPENAI_LABEL: &str = "GPT-6.3 Astra";
+const ANTHROPIC_MODEL: &str = "claude-fable-5-2";
+const ANTHROPIC_LABEL: &str = "Claude Fable 5.2";
 const SCREEN: Rect = Rect::new(0, 0, 100, 20);
 
 #[test]
@@ -193,24 +196,22 @@ fn control_navigation_clamps_model_selection_and_enter_persists_it() {
     submit(&mut assistant, "/model", None);
 
     control(&mut assistant, 'p');
-    assert!(render_dialog(&assistant).contains(&format!("› {}", models[0])));
+    assert!(render_dialog(&assistant).contains("› GPT-6.3 Astra"));
     for _ in &models {
         control(&mut assistant, 'n');
     }
-    let last = models.last().unwrap();
-    assert!(render_dialog(&assistant).contains(&format!("› {last}")));
+    assert!(render_dialog(&assistant).contains("› GPT-5.6 Luna"));
 
     control(&mut assistant, 'p');
-    let selected = &models[models.len() - 2];
-    assert!(render_dialog(&assistant).contains(&format!("› {selected}")));
+    assert!(render_dialog(&assistant).contains("› GPT-6 Luna"));
     press(&mut assistant, KeyCode::Enter, None);
     wait_for(
         &mut assistant,
         |assistant| !assistant.provider_dialog_open(),
         "model chooser to close after saving",
     );
-    assert_eq!(assistant.model_label(), selected);
-    assert_eq!(Profile::load(&path).unwrap().model, *selected);
+    assert_eq!(assistant.model_label(), "GPT-6 Luna");
+    assert_eq!(Profile::load(&path).unwrap().model, "gpt-6-luna");
 }
 
 #[test]
@@ -218,7 +219,13 @@ fn openai_new_key_login_sends_grounded_questions_and_can_be_reused_after_restart
     let profile = tempfile::tempdir().unwrap();
     let path = profile.path().join("provider.json");
     let store = Arc::new(MemoryStore::default());
-    let catalog = json!({"data": [{"id": "unlisted"}, {"id": OPENAI_MODEL}]});
+    let catalog = json!({
+        "data": [
+            {"id": "unlisted"},
+            {"id": "gpt-6.2-sol"},
+            {"id": OPENAI_MODEL}
+        ]
+    });
     let (endpoint, requests) = http_fixture(vec![
         json_response(200, catalog.clone()),
         reply(Provider::OpenAi),
@@ -238,14 +245,14 @@ fn openai_new_key_login_sends_grounded_questions_and_can_be_reused_after_restart
     assert!(!dialog.contains(OPENAI_KEY));
 
     press(&mut assistant, KeyCode::Enter, None);
-    wait_screen(&mut assistant, OPENAI_MODEL);
+    wait_screen(&mut assistant, OPENAI_LABEL);
     assert!(!render_dialog(&assistant).contains("unlisted"));
     assert!(!path.exists());
     press(&mut assistant, KeyCode::Enter, None);
     wait_screen(&mut assistant, "Connected to OpenAI API");
     assert_eq!(Profile::load(&path).unwrap().key_source, KeySource::Saved);
     assert!(!std::fs::read_to_string(&path).unwrap().contains(OPENAI_KEY));
-    assert_eq!(assistant.model_label(), OPENAI_MODEL);
+    assert_eq!(assistant.model_label(), OPENAI_LABEL);
     press(&mut assistant, KeyCode::Esc, None);
 
     ask_about_paper(&mut assistant);
@@ -265,18 +272,18 @@ fn openai_new_key_login_sends_grounded_questions_and_can_be_reused_after_restart
     assert_grounded(question.body["input"].as_str().unwrap());
 
     let mut reopened = local(&path, &endpoint, &store);
-    assert_eq!(reopened.model_label(), OPENAI_MODEL);
+    assert_eq!(reopened.model_label(), OPENAI_LABEL);
     let revision = Profile::load(&path).unwrap().credential_revision;
     assert!(revision.is_some());
     submit(&mut reopened, "/model", None);
-    wait_screen(&mut reopened, OPENAI_MODEL);
+    wait_screen(&mut reopened, OPENAI_LABEL);
     press(&mut reopened, KeyCode::Esc, None);
     submit(&mut reopened, "/login", None);
     press(&mut reopened, KeyCode::Enter, None);
     press(&mut reopened, KeyCode::Down, None);
     press(&mut reopened, KeyCode::Down, None);
     press(&mut reopened, KeyCode::Enter, None);
-    wait_screen(&mut reopened, OPENAI_MODEL);
+    wait_screen(&mut reopened, OPENAI_LABEL);
     press(&mut reopened, KeyCode::Enter, None);
     wait_screen(&mut reopened, "Connected to OpenAI API");
     assert_ne!(Profile::load(&path).unwrap().credential_revision, revision);
@@ -305,7 +312,13 @@ fn anthropic_environment_login_paginates_without_using_the_saved_key() {
         ),
         json_response(
             200,
-            json!({"data": [{"id": ANTHROPIC_MODEL}], "has_more": false}),
+            json!({
+                "data": [
+                    {"id": "claude-opus-5-5"},
+                    {"id": ANTHROPIC_MODEL}
+                ],
+                "has_more": false
+            }),
         ),
         reply(Provider::Anthropic),
     ]);
@@ -317,9 +330,10 @@ fn anthropic_environment_login_paginates_without_using_the_saved_key() {
     press(&mut assistant, KeyCode::Down, None);
     press(&mut assistant, KeyCode::Down, None);
     press(&mut assistant, KeyCode::Enter, None);
-    wait_screen(&mut assistant, ANTHROPIC_MODEL);
+    wait_screen(&mut assistant, ANTHROPIC_LABEL);
     press(&mut assistant, KeyCode::Enter, None);
     wait_screen(&mut assistant, "Connected to Anthropic API");
+    assert_eq!(assistant.model_label(), ANTHROPIC_LABEL);
     assert_eq!(
         Profile::load(&path).unwrap().key_source,
         KeySource::Environment
@@ -355,6 +369,60 @@ fn anthropic_environment_login_paginates_without_using_the_saved_key() {
 }
 
 #[test]
+fn a_restricted_catalog_keeps_the_saved_model_selected() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = stream_profile(directory.path(), Provider::Anthropic, "claude-sonnet-5-5");
+    let catalog = json!({
+        "data": [
+            {"id": "claude-haiku-5-5"},
+            {"id": "claude-sonnet-5-5"},
+            {"id": "claude-opus-5-5"}
+        ],
+        "has_more": false
+    });
+    let (endpoint, _requests) = http_fixture(vec![json_response(200, catalog)]);
+    let mut assistant = local(&path, &endpoint, &Arc::new(MemoryStore::default()));
+
+    submit(&mut assistant, "/model", None);
+    wait_screen(&mut assistant, "› Claude Sonnet 5.5");
+    let dialog = render_dialog(&assistant);
+    assert!(dialog.contains("Claude Opus 5.5"));
+    assert!(dialog.contains("Claude Haiku 5.5"));
+    assert!(!dialog.contains("Fable"));
+
+    press(&mut assistant, KeyCode::Esc, None);
+    assert_eq!(Profile::load(&path).unwrap().model, "claude-sonnet-5-5");
+}
+
+#[test]
+fn findings_send_the_saved_api_id_instead_of_the_display_name() {
+    for (provider, model) in [
+        (Provider::OpenAi, OPENAI_MODEL),
+        (Provider::Anthropic, ANTHROPIC_MODEL),
+        (Provider::OpenAi, "gpt-6.1-sol"),
+        (Provider::Anthropic, "claude-fable-5-1"),
+    ] {
+        let directory = tempfile::tempdir().unwrap();
+        let path = stream_profile(directory.path(), provider, model);
+        let (endpoint, requests) = http_fixture(vec![reply(provider)]);
+        let mut assistant = local(&path, &endpoint, &Arc::new(MemoryStore::default()));
+
+        let prompt = AssistantPrompt {
+            kind: PromptKind::Findings,
+            instructions: "Summarize the findings.".into(),
+            input: "The peak is 500 nanometers.".into(),
+            supplied_pages: vec![1],
+        };
+        let _job = assistant
+            .start_findings(std::future::ready(Ok(prompt)))
+            .unwrap();
+
+        let request = requests.recv_timeout(DEADLINE).unwrap();
+        assert_eq!(request.body["model"], model);
+    }
+}
+
+#[test]
 fn failed_catalog_login_is_redacted_and_preserves_the_active_profile() {
     let profile = tempfile::tempdir().unwrap();
     let path = profile.path().join("provider.json");
@@ -375,7 +443,7 @@ fn failed_catalog_login_is_redacted_and_preserves_the_active_profile() {
     let dialog = render_dialog(&assistant);
     assert!(!dialog.contains("secret-from-provider"));
     assert!(!dialog.contains(OPENAI_KEY));
-    assert_eq!(assistant.model_label(), "GPT-6.2 Sol");
+    assert_eq!(assistant.model_label(), OPENAI_LABEL);
     assert!(!path.exists());
     assert!(store.get(Provider::OpenAi).unwrap().is_none());
 }
@@ -650,7 +718,7 @@ fn open_new_openai_key(assistant: &mut Assistant) {
 fn connect_new_openai_key(assistant: &mut Assistant, key: &str) {
     open_new_openai_key(assistant);
     submit(assistant, key, None);
-    wait_screen(assistant, OPENAI_MODEL);
+    wait_screen(assistant, OPENAI_LABEL);
     press(assistant, KeyCode::Enter, None);
     wait_screen(assistant, "Connected to OpenAI API");
     press(assistant, KeyCode::Esc, None);

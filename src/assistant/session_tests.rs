@@ -631,7 +631,7 @@ fn compact_pane_shows_the_question_draft_and_physical_page_citation() {
     assert!(screen.contains("• Ten photons."));
     assert!(!screen.contains("**Ten photons.**"));
     assert!(screen.contains("› q"));
-    assert!(screen.contains("GPT-6.2 Sol"));
+    assert!(screen.contains("GPT-6.3 Astra"));
 
     let caret = terminal.get_cursor_position().unwrap();
     assert_eq!(
@@ -689,7 +689,7 @@ fn transcript_reaches_the_composer_without_coaching_rows() {
 
         assert!(screen.contains("Advanced"), "{screen}");
         assert!(screen.contains("› Draft"), "{screen}");
-        assert!(screen.contains("GPT-6.2 Sol"), "{screen}");
+        assert!(screen.contains("GPT-6.3 Astra"), "{screen}");
         for hint in ["prefix+", "Level:", "Ctrl+E", "Enter", "Ask", "Read"] {
             assert!(!screen.contains(hint), "{width}x{height}: {screen}");
         }

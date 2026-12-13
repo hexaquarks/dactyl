@@ -116,13 +116,13 @@ def exercise_selectors(screen, save):
     screen.expect(absent=("Enter an API key",))
 
     screen.type_text("/model")
-    screen.press("Enter", "C-p")
-    screen.expect("Choose a model", "› gpt-6.2-sol")
-    screen.press("C-n")
-    screen.expect("› gpt-6.1-sol")
+    screen.press("Enter")
+    screen.expect("Choose a model", "› GPT-6.2 Sol")
+    screen.press("C-p")
+    screen.expect("› GPT-6.3 Astra")
     save("08-model")
     screen.press("Enter", EDIT_TEXT)
-    screen.expect("gpt-6.1-sol", EDIT_TEXT, absent=("Provider settings", "Choose a model"))
+    screen.expect("GPT-6.3 Astra", EDIT_TEXT, absent=("Provider settings", "Choose a model"))
     screen.press("C-n", "C-p")
     screen.expect(EDIT_TEXT, absent=("Choose a model", "/login"))
     save("09-chat-draft")
@@ -197,7 +197,7 @@ def verify(binary, directory, size, output):
         screen.tmux("new-session", "-d", "-s", SESSION, "-x", str(width), "-y", str(height), launch)
         exercise_workspace(screen, save)
         exercise_selectors(screen, save)
-        assert json.loads(preferences.read_text())["model"] == "gpt-6.1-sol"
+        assert json.loads(preferences.read_text())["model"] == "gpt-6.3-astra"
         exercise_discover_and_help(screen, save)
     finally:
         screen.tmux("kill-server", check=False)
