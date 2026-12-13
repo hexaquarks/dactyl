@@ -282,6 +282,9 @@ def wrap_mutool(shim, script):
     wrapper.write_text(
         "#!/bin/sh\n"
         f"mutool={shlex.quote(shutil.which('mutool'))}\n"
+        'if [ "$1" != draw ]; then\n'
+        '  exec "$mutool" "$@"\n'
+        'fi\n'
         "for argument in \"$@\"; do\n"
         "  page=$argument\n"
         "done\n"

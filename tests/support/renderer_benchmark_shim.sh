@@ -2,6 +2,10 @@
 # Keep the renderer in this PID so Dactyl can cancel and reap it normally.
 set -eu
 
+if [ "$1" != draw ]; then
+    exec "$DACTYL_BENCH_MUTOOL" "$@"
+fi
+
 if [ "$#" -ne 16 ] || [ "$1 $2 $3 $4 $5 $6 $7 $8" != "draw -q -F pnm -c rgb -b CropBox" ] ||
     [ "$9" != -w ] || [ "${11}" != -h ] || [ "${10}" != "${12}" ] ||
     [ "${13}" != -o ] || [ "${14}" != "page-%d.ppm" ]; then

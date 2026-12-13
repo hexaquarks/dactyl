@@ -17,9 +17,6 @@ pub(crate) use preview::PreviewPdf;
 
 const PDF_USER_AGENT: &str = concat!("Dactyl/", env!("CARGO_PKG_VERSION"));
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(45);
-const PDF_OPEN_ERROR: i32 = 1;
-// pdfinfo treats an end page above its page count as the last physical page.
-const ALL_PDF_PAGES: &str = "2147483647";
 const PDF_PAGE_BREAK: char = '\x0c';
 
 #[derive(Clone, Debug)]
@@ -219,117 +216,64 @@ pub(crate) fn validate_cached_pdf(path: &Path) -> io::Result<()> {
 }
 
 fn read_page_dimensions(path: &Path) -> io::Result<Vec<PageDimensions>> {
-    let output = Command::new("pdfinfo")
-        .env("LC_ALL", "C")
-        .args(["-f", "1", "-l", ALL_PDF_PAGES, "-box"])
+    // mutool run needs a seekable script. Keep the script embedded in the binary
+    // and pass the PDF path separately, including for extensionless staged files.
+    let mut script = NamedTempFile::new()?;
+    script.write_all(include_bytes!("pdf/page_bounds.js"))?;
+
+    let output = Command::new("mutool")
+        .arg("run")
+        .arg(script.path())
         .arg(path::absolute(path)?)
         .output()
-        .map_err(|error| io::Error::other(format!("Could not run Poppler pdfinfo: {error}")))?;
+        .map_err(|error| io::Error::other(format!("Could not run MuPDF (mutool run): {error}")))?;
 
     if !output.status.success() {
-        let details = String::from_utf8_lossy(&output.stderr);
-        let reason = details.lines().next().unwrap_or("pdfinfo failed");
-        // Open errors can also mean a password or inaccessible file. Only repair syntax failures.
-        let corrupt = output.status.code() == Some(PDF_OPEN_ERROR)
-            && details
-                .lines()
-                .any(|line| line.starts_with("Syntax Error:"));
-        let kind = if corrupt {
-            io::ErrorKind::InvalidData
-        } else {
-            io::ErrorKind::Other
-        };
+        return Err(page_bounds_error(&String::from_utf8_lossy(&output.stderr)));
+    }
 
+    let bounds: Vec<[f64; 4]> = serde_json::from_slice(&output.stdout)
+        .map_err(|error| io::Error::other(format!("Unexpected MuPDF page bounds: {error}")))?;
+    if bounds.is_empty() {
         return Err(io::Error::new(
-            kind,
-            format!("Could not open PDF: {reason}"),
+            io::ErrorKind::InvalidData,
+            "PDF contains no pages",
         ));
     }
 
-    let information = String::from_utf8_lossy(&output.stdout);
-    parse_dimensions(&information).ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::InvalidData,
-            "Could not determine PDF page dimensions",
-        )
-    })
+    bounds.into_iter().map(page_dimensions).collect()
 }
 
-fn parse_dimensions(information: &str) -> Option<Vec<PageDimensions>> {
-    let count: usize = information
+fn page_bounds_error(details: &str) -> io::Error {
+    let reason = details
         .lines()
-        .find_map(|line| line.strip_prefix("Pages:"))?
-        .trim()
-        .parse()
-        .ok()?;
-    if count == 0 {
-        return None;
-    }
+        .find_map(|line| line.strip_prefix("Error: "))
+        .unwrap_or("mutool run failed");
 
-    let mut rotations = vec![false; count];
-    let mut crop_boxes = vec![None; count];
-    let mut page_sizes = vec![None; count];
-    for line in information.lines() {
-        let Some((attribute, values)) = line.split_once(':') else {
-            continue;
-        };
-        let mut words = attribute.split_whitespace();
-        if words.next() != Some("Page") {
-            continue;
-        }
+    // Only confirmed damage permits replacement of a cached PDF on retry.
+    // A missing tool, password prompt or filesystem failure must preserve it.
+    let missing_page = reason.starts_with("cannot find page ") && reason.ends_with(" in page tree");
+    let kind = if missing_page || matches!(reason, "Invalid PDF page box" | "no objects found") {
+        io::ErrorKind::InvalidData
+    } else {
+        io::ErrorKind::Other
+    };
 
-        let index = words.next()?.parse::<usize>().ok()?.checked_sub(1)?;
-        match words.next() {
-            Some("size") if index < count => {
-                page_sizes[index] = page_size_ratio(values);
-            }
-            Some("rot") => {
-                let rotation: i16 = values.trim().parse().ok()?;
-                *rotations.get_mut(index)? = rotation.rem_euclid(180) == 90;
-            }
-            Some("CropBox") => {
-                *crop_boxes.get_mut(index)? = crop_box_ratio(values);
-            }
-            _ => {}
-        }
-    }
-
-    crop_boxes
-        .into_iter()
-        .zip(page_sizes)
-        .zip(rotations)
-        .map(|((crop_box, page_size), rotated)| {
-            // pdfinfo rounds box coordinates to two decimals. Its size line can
-            // still describe a positive crop when those coordinates collapse.
-            let ratio = crop_box.or(page_size)?;
-            let height_over_width = if rotated { ratio.recip() } else { ratio };
-            Some(PageDimensions { height_over_width })
-        })
-        .collect()
+    io::Error::new(kind, format!("Could not open PDF: {reason}"))
 }
 
-fn page_size_ratio(values: &str) -> Option<f64> {
-    let mut words = values.split_whitespace();
-    let width = words.next()?.parse().ok()?;
-    if words.next()? != "x" {
-        return None;
+fn page_dimensions([left, top, right, bottom]: [f64; 4]) -> io::Result<PageDimensions> {
+    let width = right - left;
+    let height = bottom - top;
+    let height_over_width = height / width;
+    if width <= 0.0 || height <= 0.0 || !height_over_width.is_finite() || height_over_width <= 0.0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Invalid PDF page dimensions",
+        ));
     }
-    let height = words.next()?.parse().ok()?;
 
-    positive_ratio(width, height)
-}
-
-fn crop_box_ratio(values: &str) -> Option<f64> {
-    let mut coordinates = values.split_whitespace();
-    let mut coordinate = || coordinates.next()?.parse::<f64>().ok();
-    let (left, bottom, right, top) = (coordinate()?, coordinate()?, coordinate()?, coordinate()?);
-    positive_ratio(right - left, top - bottom)
-}
-
-fn positive_ratio(width: f64, height: f64) -> Option<f64> {
-    let ratio = height / width;
-
-    (width > 0.0 && height > 0.0 && ratio.is_finite() && ratio > 0.0).then_some(ratio)
+    Ok(PageDimensions { height_over_width })
 }
 
 enum CachedPdf {
@@ -551,37 +495,80 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rounded_crop_box_uses_the_page_size_with_rotation() {
-        let report = concat!(
-            "Pages: 2\n",
-            "Page 1 size: 0.004 x 0.009 pts\n",
-            "Page 2 size: 0.004 x 0.009 pts\n",
-            "Page 1 rot: 0\n",
-            "Page 2 rot: 90\n",
-            "Page 1 CropBox: 0.00 0.00 0.00 0.01\n",
-            "Page 2 CropBox: 0.00 0.00 0.00 0.01",
-        );
+    fn inherited_crop_and_rotation_match_the_rotated_sheet() {
+        // The same boxes and rotation as rotated-crop.pdf, stored on the parent Pages node.
+        let path = Path::new("tests/fixtures/inherited-geometry.pdf");
+        let dimensions = read_page_dimensions(path).unwrap();
 
-        let dimensions = parse_dimensions(report).expect("nonzero page size");
-        let portrait = dimensions[0].height_over_width;
-        let landscape = dimensions[1].height_over_width;
-
-        assert!((portrait - 2.25).abs() < f64::EPSILON);
-        assert!((landscape - portrait.recip()).abs() < f64::EPSILON);
+        assert_eq!(dimensions.len(), 1);
+        assert_eq!(dimensions[0].height_over_width, 2.0 / 3.0);
     }
 
     #[test]
-    fn usable_crop_box_takes_precedence_over_page_size() {
-        let report = concat!(
-            "Pages: 1\n",
-            "Page 99 size: 1 x 1 pts\n",
-            "Page 1 size: 240 x 320 pts\n",
-            "Page 1 rot: 0\n",
-            "Page 1 CropBox: 20.00 40.00 100.00 200.00",
-        );
+    fn invalid_page_bounds_are_rejected() {
+        for bounds in [
+            [0.0, 0.0, 0.0, 100.0],
+            [0.0, 0.0, 100.0, -1.0],
+            [0.0, 0.0, f64::NAN, 100.0],
+        ] {
+            assert_eq!(
+                page_dimensions(bounds).unwrap_err().kind(),
+                io::ErrorKind::InvalidData
+            );
+        }
+    }
 
-        let dimensions = parse_dimensions(report).unwrap();
-        assert!((dimensions[0].height_over_width - 2.0).abs() < f64::EPSILON);
+    #[test]
+    fn a_broken_page_tree_or_crop_allows_cache_repair() {
+        let directory = tempfile::tempdir().unwrap();
+        let cache = PdfCache::new(directory.path().into());
+        let id = PaperId::new("2501.01234", NonZeroU32::MIN);
+        let path = cache.cached_path(&id).unwrap();
+
+        let missing_page = ("/Count 1", "/Count 2");
+        let invalid_crop = ("40 40 200 280", "40 40 null 90");
+        for (original, broken) in [missing_page, invalid_crop] {
+            // Preserve object offsets so each case isolates a single broken field.
+            let mut pdf = include_bytes!("../tests/fixtures/rotated-crop.pdf").to_vec();
+            let start = pdf
+                .windows(original.len())
+                .position(|bytes| bytes == original.as_bytes())
+                .unwrap();
+            pdf[start..start + original.len()].copy_from_slice(broken.as_bytes());
+            fs::write(&path, &pdf).unwrap();
+
+            assert!(cache.open_cached(&id, true).unwrap().is_none());
+            assert_eq!(fs::read(&path).unwrap(), pdf);
+        }
+    }
+
+    #[test]
+    fn password_protected_cache_is_never_replaced_on_retry() {
+        let directory = tempfile::tempdir().unwrap();
+        let cache = PdfCache::new(directory.path().into());
+        let id = PaperId::new("2501.01234", NonZeroU32::MIN);
+        let path = cache.cached_path(&id).unwrap();
+
+        let status = Command::new("mutool")
+            .args(["clean", "-E", "aes-256", "-U", "fixture-password"])
+            .arg("tests/fixtures/continuous-pages.pdf")
+            .arg(&path)
+            .status()
+            .unwrap();
+        assert!(status.success());
+
+        let error = cache.open_cached(&id, true).unwrap_err();
+        assert!(error.to_string().contains("password"));
+        assert!(path.exists());
+    }
+
+    #[test]
+    fn a_missing_pdf_is_not_repairable_corruption() {
+        let directory = tempfile::tempdir().unwrap();
+        let missing = directory.path().join("missing.pdf");
+
+        let error = read_page_dimensions(&missing).unwrap_err();
+        assert_ne!(error.kind(), io::ErrorKind::InvalidData);
     }
 
     #[test]
