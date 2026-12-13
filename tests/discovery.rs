@@ -3037,8 +3037,13 @@ fn browse_result_background_extends_through_metadata_padding_and_the_scrollbar()
             .find(|&x| matches!(buffer[(x, first.y)].symbol(), "▐" | "▕"))
             .unwrap();
         let left = find_heading(buffer, "Astrophysics of Galaxies", &[""]).x;
-        let date = find_label(buffer, "2025-01-03");
-        assert_eq!(date.x + "2025-01-03".len() as u16, track);
+
+        let published = "2025-01-03";
+        let date = find_label(buffer, published);
+        let inset = Position::new(date.x + published.len() as u16, date.y);
+        assert_eq!(inset.x + 1, track);
+        assert_eq!(buffer[inset].symbol(), " ");
+        assert_eq!(buffer[inset].bg, theme::SELECTION);
 
         for x in left..track {
             assert_eq!(buffer[(x, first.y)].bg, theme::SELECTION);
