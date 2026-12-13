@@ -756,6 +756,10 @@ fn draw_results(
             focused,
             needs_list_gap,
         );
+        if details_fit {
+            hits.preview_column = thumbnail.map(|area| area.x);
+        }
+
         return DrawnResults {
             thumbnail,
             column_rows,
@@ -1636,12 +1640,15 @@ pub(in crate::workspace) fn footer_controls(workspace: &Workspace, footer: &mut 
         None
     };
 
-    if discovery.pane == Pane::Papers && discovery.selected_paper().is_some() {
+    let paper_selected = discovery.pane == Pane::Papers && discovery.selected_paper().is_some();
+    let preview_column = discovery.hits.borrow().preview_column;
+    if paper_selected {
         footer.browse_paper_controls(
             dismiss,
             escape_available,
             workspace.action_target().is_some(),
             workspace.queue_shortcut_target().is_some(),
+            preview_column.is_some(),
         );
     } else {
         if let Some(label) = dismiss {
@@ -1674,6 +1681,10 @@ pub(in crate::workspace) fn footer_controls(workspace: &Workspace, footer: &mut 
 
     if dismiss.is_none() && workspace.browse_can_go_back() {
         footer.shortcut(escape, "Esc", "Back");
+    }
+
+    if paper_selected && let Some(column) = preview_column {
+        footer.preview_findings(column);
     }
 }
 

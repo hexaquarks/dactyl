@@ -23,6 +23,7 @@ pub(super) enum Target {
 #[derive(Default)]
 pub(super) struct HitAreas {
     screen: Rect,
+    pub(super) preview_column: Option<u16>,
     pub(super) subject_split: Option<SubjectSplit>,
     subject_drag: Option<(SubjectSplit, u16)>,
     pub(super) search: Rect,
@@ -47,6 +48,7 @@ impl HitAreas {
             self.preview_abstract.cancel_drag();
         }
         self.screen = screen;
+        self.preview_column = None;
         self.subject_split = None;
         self.search = Rect::default();
         self.pane_toggle = Rect::default();

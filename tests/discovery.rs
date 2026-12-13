@@ -2906,6 +2906,38 @@ fn find_heading(buffer: &Buffer, label: &str, glyphs: &[&str]) -> Position {
 }
 
 #[test]
+fn browse_findings_keycap_follows_preview_and_returns_to_the_compact_controls() {
+    let (mut workspace, requests) = findings_workspace(Workspace::default());
+    let mut wide = Terminal::new(TestBackend::new(160, 40)).unwrap();
+
+    for direction in ['L', 'H'] {
+        wide.draw(|frame| workspace.draw(frame)).unwrap();
+        prefix(&mut workspace, direction);
+        let key = find_label_after_draw(&workspace, &mut wide, "i  Findings");
+        let buffer = wide.backend().buffer();
+        let preview = find_heading(buffer, "Preview", &[""]);
+        let open = find_label(buffer, "Open");
+        let actions = find_label(buffer, "Actions");
+
+        assert_eq!(key.x - 1, preview.x);
+        assert_eq!(key.y, open.y);
+        assert!(actions.x < key.x);
+        assert_eq!(wide.backend().to_string().matches("Findings").count(), 1);
+    }
+
+    let mut compact = Terminal::new(TestBackend::new(58, 18)).unwrap();
+    let key = find_label_after_draw(&workspace, &mut compact, "i  Findings");
+    let buffer = compact.backend().buffer();
+    assert!(key.x < find_label(buffer, "Abstract").x);
+
+    let label = find_label_after_draw(&workspace, &mut wide, "Findings");
+    let screen = wide.backend().buffer().area;
+    assert!(send_mouse(&mut workspace, screen, label, LEFT_CLICK));
+    let _request = requests.recv_timeout(PDF_FIXTURE_TIMEOUT).unwrap();
+    assert!(render(&workspace, 160, 40).contains("Stop"));
+}
+
+#[test]
 fn browse_groups_paper_actions_on_one_row_with_a_single_primary_button() {
     for (width, height) in [(132, 42), (55, 15), (38, 23)] {
         let mut workspace = Workspace::default();

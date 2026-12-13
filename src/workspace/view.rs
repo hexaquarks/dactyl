@@ -240,7 +240,7 @@ pub(super) fn scale_pane_width(width: u16, old_total: u16, new_total: u16) -> u1
 
 pub(super) fn draw(frame: &mut Frame, workspace: &Workspace) {
     let area = frame.area();
-    let layout = workspace.workspace_layout(area);
+    let mut layout = workspace.workspace_layout(area);
     workspace.reader_pane.set(layout.paper);
 
     frame.render_widget(Block::default().style(theme::text()), area);
@@ -278,6 +278,7 @@ pub(super) fn draw(frame: &mut Frame, workspace: &Workspace) {
             layout.paper
         };
         discovery::view::draw(frame, inner, workspace, framed, layout.footer.height());
+        discovery::view::footer_controls(workspace, &mut layout.footer);
         draw_browse_note_recovery(frame, &layout);
     } else {
         draw_paper(frame, &layout, workspace);
@@ -633,12 +634,16 @@ pub(super) fn draw_empty_state(frame: &mut Frame, area: Rect, message: &str) {
 }
 
 pub(super) fn status_command(
-    layout: &WorkspaceLayout,
+    layout: &mut WorkspaceLayout,
     workspace: &Workspace,
     point: Position,
 ) -> Option<StatusCommand> {
     if layout.browse_note_retry.contains(point) {
         return Some(StatusCommand::RetryNoteMembership);
+    }
+
+    if workspace.browse.is_some() {
+        discovery::view::footer_controls(workspace, &mut layout.footer);
     }
 
     layout
