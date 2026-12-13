@@ -613,13 +613,23 @@ def test_rapid_reader_ticks_move_one_row_each_even_with_pointer_drift(binary, pr
     with launch(binary, profile) as terminal:
         terminal.image()
 
+        def first_viewport(data):
+            # A one-cell repaint can share a PTY read with the next scroll frame.
+            for body in data.split(FRAME_END)[:-1]:
+                frame = body + FRAME_END
+                if viewport_frame(frame):
+                    return frame
+
+            return None
+
         def step(report, expected_row):
             # Wait for each frame so the next tick arrives individually, outside a batch.
             terminal.send(report)
-            frame = terminal.wait(viewport_frame)
+            output = terminal.wait(first_viewport)
+            frame = first_viewport(output)
             first_pixel = frame.index(KITTY_PLACEHOLDER)
             assert frame.startswith(kitty_row(expected_row), first_pixel), expected_row
-            assert graphic(frame) is None
+            assert graphic(output) is None
 
         for row in range(1, SCROLL_STEPS + 1):
             step(WHEEL_DOWN_PAPER, row)
