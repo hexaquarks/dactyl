@@ -256,7 +256,11 @@ def launch(binary, profile, rows=17, columns=108, herdr=False, shim=None, reply=
         start = terminal.wait(lambda data: b"Saved papers" in data and FRAME_END in data)
         assert PROBE not in start
 
-        terminal.send(FOCUS_PDF + b"\r")
+        # The sidebar can appear before the library finishes loading. Enter
+        # only opens the selected paper once its footer action is available.
+        terminal.send(FOCUS_PDF)
+        terminal.wait_frame(lambda frame: b"Open" in frame or b"Resume" in frame)
+        terminal.send(b"\r")
 
         yield terminal
         assert process.wait(timeout=TIMEOUT) == 0
