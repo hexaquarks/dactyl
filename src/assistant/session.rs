@@ -71,7 +71,7 @@ pub struct Assistant {
     runtime: Option<Runtime>,
     transport: Option<Arc<dyn AssistantTransport>>,
     providers: ProviderSettings,
-    suggestions: Suggestions,
+    pub(super) suggestions: Suggestions,
     idle_command: String,
     provider_dialog: Option<ProviderDialog>,
 }
@@ -229,14 +229,20 @@ impl Assistant {
     }
 
     pub(crate) fn draw_command_suggestions(&self, frame: &mut Frame, chat: Rect) {
-        if !self.is_pending() {
-            self.suggestions.draw(
-                frame,
-                chat,
-                self.command_draft(),
-                self.active_paper.is_none(),
-            );
+        if chat.is_empty() || self.idle_command.is_empty() || self.is_pending() {
+            return;
         }
+
+        let mut menu = chat;
+        menu.height -= 1;
+        let input = Rect::new(chat.x, menu.bottom(), chat.width, 1);
+        let draft = format!(" › {}", self.idle_command);
+        frame.render_widget(
+            ratatui::text::Line::styled(draft, crate::theme::text()),
+            input,
+        );
+
+        self.suggestions.draw(frame, menu, &self.idle_command, 1);
     }
 
     pub(crate) fn handle_command_mouse(&mut self, mouse: MouseEvent) -> bool {

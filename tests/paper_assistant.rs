@@ -413,6 +413,24 @@ fn short_assistant_shows_the_question_draft_before_sending() {
 }
 
 #[test]
+fn short_chat_keeps_the_selected_command_above_the_draft() {
+    let profile = tempfile::tempdir().unwrap();
+    let (mut workspace, _) = workspace(&profile);
+
+    workspace.open(cached_paper(&profile, 1));
+    wait_for_document(&mut workspace);
+    press(&mut workspace, KeyCode::Tab);
+    press(&mut workspace, KeyCode::Char('/'));
+    press(&mut workspace, KeyCode::Down);
+
+    for height in [5, 6] {
+        let screen = render_at(&workspace, 40, height);
+        assert!(screen.contains("› /logout"), "{screen}");
+        assert_eq!(screen.matches("› /").count(), 2, "{screen}");
+    }
+}
+
+#[test]
 fn short_assistant_shows_complete_provider_recovery_guidance() {
     let profile = tempfile::tempdir().unwrap();
     let (mut workspace, requests) = workspace(&profile);
@@ -443,7 +461,7 @@ fn short_assistant_shows_complete_provider_recovery_guidance() {
             text.contains("In /login, choose Sign in with ChatGPT."),
             "height {height}: {screen}"
         );
-        assert!(screen.contains("› Type a question"), "{screen}");
+        assert!(screen.contains("›   Type a question"), "{screen}");
     }
 }
 
