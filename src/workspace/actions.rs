@@ -450,12 +450,7 @@ impl Workspace {
                         return None;
                     }
 
-                    Some(
-                        self.graphics
-                            .borrow()
-                            .displayed_position()
-                            .unwrap_or(reader.position),
-                    )
+                    self.graphics.borrow().displayed_resume_position()
                 });
                 let position = self
                     .dashboard

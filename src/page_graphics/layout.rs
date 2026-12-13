@@ -34,6 +34,7 @@ pub(super) struct DocumentLayout {
     left_fraction: f64,
     crop_in_worker: bool,
     pages: Vec<PageLayout>,
+    scroll_origin: Option<(u64, ReadingPosition)>,
     last_content_top: u64,
     last_display_top: u64,
 }
@@ -109,6 +110,16 @@ impl PageHit {
 }
 
 impl Viewport {
+    // Save the source anchor of this frame. Converting the displayed row back
+    // to the original page height on reopen can round down a second time.
+    pub(super) fn resume_position(&self) -> ReadingPosition {
+        if self.requested_position.pdf_scroll_page_rows == 0 {
+            self.position
+        } else {
+            self.requested_position
+        }
+    }
+
     pub(super) fn hit(&self, area: Rect, point: Position) -> Option<PageHit> {
         for slice in &self.slices {
             let image = slice.area(area);
@@ -163,23 +174,47 @@ impl DocumentLayout {
             left_fraction: 0.0,
             crop_in_worker,
             pages,
+            scroll_origin: None,
             last_content_top,
             last_display_top: last_content_top + gutter_rows,
         }
     }
 
-    pub(super) fn scroll(&self, position: ReadingPosition, rows: i32) -> ReadingPosition {
-        let target = self
-            .content_offset(position)
+    pub(super) fn scroll(&mut self, position: ReadingPosition, rows: i32) -> ReadingPosition {
+        let current = self.content_offset(position);
+        let target = current
             .saturating_add_signed(i64::from(rows))
             .min(self.last_content_top);
+
+        // A taller viewport can temporarily clamp the final page. Scrolling
+        // against that limit must not replace the original reading position.
+        if target == current {
+            return position;
+        }
+
+        // Several source rows can map to one row after reflow. Keep the exact
+        // anchor so reversing back to that row undoes the entire scroll.
+        if position.pdf_scroll_page_rows == 0 {
+            self.scroll_origin = None;
+        } else if self.scroll_origin.is_none() {
+            self.scroll_origin = Some((current, position));
+        }
+
+        if let Some((offset, origin)) = self.scroll_origin
+            && target == offset
+        {
+            return origin;
+        }
 
         self.position_at(target, |page| page.content_top)
     }
 
+    pub(super) fn position(&self, requested: ReadingPosition) -> ReadingPosition {
+        self.position_at(self.content_offset(requested), |page| page.content_top)
+    }
+
     pub(super) fn viewport(&self, requested_position: ReadingPosition) -> Viewport {
-        let content_offset = self.content_offset(requested_position);
-        let position = self.position_at(content_offset, |page| page.content_top);
+        let position = self.position(requested_position);
         let first_page = &self.pages[position.page - 1];
         let display_offset = first_page.display_top + u64::from(position.pdf_scroll_row);
         let bottom = display_offset + u64::from(self.area.height);
@@ -317,6 +352,8 @@ impl DocumentLayout {
         if drag.pointer == point {
             return None;
         }
+
+        self.scroll_origin = None;
 
         let columns = i32::from(drag.pointer.x) - i32::from(point.x);
         let rows = i64::from(drag.pointer.y) - i64::from(point.y);

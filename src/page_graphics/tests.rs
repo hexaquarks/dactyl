@@ -105,7 +105,7 @@ fn failed_or_cancelled_render_cannot_return_another_pages_pixels() {
 fn scroll_keeps_source_position_on_resize_and_reverses_across_the_seam() {
     let pdf = load_fixture();
     let cell = FontSize::new(10, 20);
-    let layout = DocumentLayout::new(
+    let mut layout = DocumentLayout::new(
         VIEWPORT.as_size(),
         cell,
         pdf.document.dimensions(),
@@ -126,7 +126,7 @@ fn scroll_keeps_source_position_on_resize_and_reverses_across_the_seam() {
     assert_eq!(next.pdf_scroll_row, 0);
     assert_eq!(layout.scroll(next, -3), position);
 
-    let narrow = DocumentLayout::new(
+    let mut narrow = DocumentLayout::new(
         Size::new(10, 6),
         cell,
         pdf.document.dimensions(),
@@ -136,7 +136,47 @@ fn scroll_keeps_source_position_on_resize_and_reverses_across_the_seam() {
     let resized = narrow.viewport(position);
     assert_eq!(resized.position.page, position.page);
     assert_eq!(resized.position.pdf_scroll_row, 5);
-    assert_eq!(layout.viewport(position).position, position);
+
+    // The short landscape page fits between two portrait pages. Reversing
+    // across both seams must recover row 11 despite the rounding to row 5.
+    let third = narrow.scroll(position, 5);
+    assert_eq!((third.page, third.pdf_scroll_row), (3, 0));
+
+    let back = narrow.scroll(third, -5);
+    assert_eq!(narrow.viewport(back).position, resized.position);
+    assert_eq!(layout.viewport(back).position, position);
+}
+
+#[test]
+fn scrolling_against_the_last_page_limit_preserves_the_pre_resize_anchor() {
+    let pdf = load_fixture();
+    let cell = FontSize::new(10, 20);
+    let pages = pdf.document.dimensions();
+    let mut original = DocumentLayout::new(VIEWPORT.as_size(), cell, pages, Zoom::default(), false);
+    let last = original.scroll(ReadingPosition::default(), i32::MAX);
+    assert_eq!((last.page, last.pdf_scroll_row), (3, 7));
+
+    for height in [10, 16] {
+        let area = Size::new(VIEWPORT.width, height);
+        let mut taller = DocumentLayout::new(area, cell, pages, Zoom::default(), false);
+        let clamped = taller.viewport(last).position;
+        assert_eq!(clamped.page, last.page);
+        assert!(clamped.pdf_scroll_row < last.pdf_scroll_row);
+
+        let blocked = taller.scroll(last, 1);
+        assert_eq!(taller.viewport(blocked).position, clamped);
+        assert_eq!(original.viewport(blocked).position, last);
+
+        let reversed = taller.scroll(blocked, -1);
+        if clamped.pdf_scroll_row == 0 {
+            assert_eq!(reversed.page, 2);
+        } else {
+            assert_eq!(reversed.pdf_scroll_row, clamped.pdf_scroll_row - 1);
+        }
+
+        let returned = taller.scroll(reversed, 1);
+        assert_eq!(original.viewport(returned).position, last);
+    }
 }
 
 #[test]
@@ -146,7 +186,7 @@ fn page_gutters_only_separate_visible_physical_pages() {
     let short_page = crate::pdf::PageDimensions {
         height_over_width: 0.25,
     };
-    let layout = DocumentLayout::new(area, cell, &[short_page; 3], Zoom::default(), false);
+    let mut layout = DocumentLayout::new(area, cell, &[short_page; 3], Zoom::default(), false);
     let first = ReadingPosition::default();
 
     let viewport = layout.viewport(first);
@@ -164,7 +204,8 @@ fn page_gutters_only_separate_visible_physical_pages() {
     assert_eq!((viewport.slices[0].top, viewport.slices[0].rows), (0, 3));
 
     let short_view = Size::new(area.width, 4);
-    let layout = DocumentLayout::new(short_view, cell, &[short_page; 2], Zoom::default(), false);
+    let mut layout =
+        DocumentLayout::new(short_view, cell, &[short_page; 2], Zoom::default(), false);
     assert_eq!(layout.viewport(first).slices.len(), 1);
 
     let next_row = layout.scroll(first, 1);

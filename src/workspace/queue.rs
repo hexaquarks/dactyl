@@ -488,12 +488,9 @@ impl Workspace {
         {
             // Shortcut Browse leaves its reader and displayed position available.
             *opened_at = reader.opened_at.or(*opened_at);
-            *initial_position = Some(
-                self.graphics
-                    .borrow()
-                    .displayed_position()
-                    .unwrap_or(reader.position),
-            );
+            if let Some(displayed) = self.graphics.borrow().displayed_resume_position() {
+                *initial_position = Some(displayed);
+            }
         }
 
         self.dashboard.queue_job(job);

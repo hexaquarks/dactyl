@@ -635,13 +635,21 @@ fn notes_open_for_the_loaded_paper_and_accept_a_multiline_draft() {
 }
 
 #[test]
-fn reader_actions_saves_the_current_page_for_a_new_library_record() {
+fn reader_actions_preserve_the_source_row_when_bookmarking_after_zoom() {
     let profile = Profile::new();
     let paper = profile.paper(1);
     let mut workspace = profile.workspace();
     open(&mut workspace, paper.clone());
     press(&mut workspace, KeyCode::Right);
-    assert_eq!(workspace.active_document().unwrap().2.page, 2);
+    wait_for_text(&mut workspace, "Page 2 / 3");
+
+    press(&mut workspace, KeyCode::Down);
+    let anchor = workspace.active_document().unwrap().2;
+    assert_eq!(anchor.page, 2);
+    assert_eq!(anchor.pdf_scroll_row, 1);
+
+    press(&mut workspace, KeyCode::Char('+'));
+    wait_for_text(&mut workspace, "120%");
 
     press(&mut workspace, KeyCode::Char('a'));
     assert!(screen(&workspace).contains("❯ Bookmark"));
@@ -649,7 +657,26 @@ fn reader_actions_saves_the_current_page_for_a_new_library_record() {
     drop(workspace);
 
     let library = Library::new(profile.library_dir());
-    assert_eq!(library.load().unwrap().position(&paper.id).unwrap().page, 2);
+    assert_eq!(library.load().unwrap().position(&paper.id), Some(anchor));
+}
+
+#[test]
+fn bookmarking_before_the_first_frame_does_not_save_a_pending_page_turn() {
+    let profile = Profile::new();
+    let paper = profile.paper(1);
+    let mut workspace = profile.workspace();
+    open(&mut workspace, paper.clone());
+
+    // Request page two and open Actions before drawing any reader frame.
+    press(&mut workspace, KeyCode::Right);
+    press(&mut workspace, KeyCode::Char('a'));
+    assert!(screen(&workspace).contains("❯ Bookmark"));
+    press(&mut workspace, KeyCode::Enter);
+    drop(workspace);
+
+    let library = Library::new(profile.library_dir());
+    let saved = library.load().unwrap();
+    assert_eq!(saved.position(&paper.id), Some(ReadingPosition::default()));
 }
 
 #[test]

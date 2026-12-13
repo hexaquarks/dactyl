@@ -392,6 +392,17 @@ def test_zoom_pan_and_resume_use_the_same_physical_page(binary, profile):
         left = terminal.wait(lambda data: kitty_row(source_row) in data and viewport_frame(data))
         assert graphic(left) is None
 
+        # SGR mouse reports for a horizontal drag on the zoomed page.
+        press_left = b"\x1b[<0;50;10M"
+        drag_left = b"\x1b[<32;46;10M"
+        release_left = b"\x1b[<0;46;10m"
+        terminal.send(press_left + drag_left + release_left)
+
+        dragged_columns = 4
+        origin = KITTY_COORDINATES[source_row] + KITTY_COORDINATES[dragged_columns]
+        dragged = KITTY_PLACEHOLDER + origin.encode()
+        terminal.wait(lambda data: dragged in data and viewport_frame(data))
+
         terminal.send(b"s")
         terminal.wait(FRAME_END)
         terminal.quit()
@@ -399,15 +410,43 @@ def test_zoom_pan_and_resume_use_the_same_physical_page(binary, profile):
     position = json.loads(record.read_text())["position"]
     assert position == {
         "page": 1,
-        "pdf_scroll_row": source_row,
-        "pdf_scroll_page_rows": page_rows,
+        "pdf_scroll_row": SCROLL_STEPS,
+        "pdf_scroll_page_rows": original_rows,
     }
 
     with launch(binary, profile) as terminal:
-        restored_row = source_row * original_rows // page_rows
-        frame = terminal.wait(lambda data: graphic(data) and kitty_row(restored_row) in data)
+        frame = terminal.wait(lambda data: graphic(data) and KITTY_PLACEHOLDER in data)
+        assert frame.startswith(kitty_row(SCROLL_STEPS), frame.index(KITTY_PLACEHOLDER))
         restored, _ = next(graphics(frame))
         assert int(restored[b"c"]) == pane_columns
+        terminal.quit()
+
+
+def test_zoom_reversal_keeps_the_original_row_on_reopen(binary, profile):
+    record = create_profile(profile, source="continuous-pages.pdf", scroll_row=SCROLL_STEPS)
+    with launch(binary, profile) as terminal:
+        original, pixels = next(graphics(terminal.wait(graphic)))
+        original_rows = int(original[b"r"])
+
+        terminal.send(b"+")
+        zoomed, _ = next(graphics(terminal.wait(graphic)))
+        zoomed_row = SCROLL_STEPS * int(zoomed[b"r"]) // original_rows
+
+        terminal.send(DOWN)
+        terminal.wait(lambda data: kitty_row(zoomed_row + 1) in data and viewport_frame(data))
+
+        terminal.send(WHEEL_UP_PAPER)
+        terminal.wait(lambda data: kitty_row(zoomed_row) in data and viewport_frame(data))
+        terminal.quit()
+
+    position = json.loads(record.read_text())["position"]
+    assert position["pdf_scroll_row"] == SCROLL_STEPS, position
+    assert position["pdf_scroll_page_rows"] == original_rows, position
+
+    with launch(binary, profile) as terminal:
+        frame = terminal.wait(lambda data: graphic(data) and KITTY_PLACEHOLDER in data)
+        assert frame.startswith(kitty_row(SCROLL_STEPS), frame.index(KITTY_PLACEHOLDER))
+        assert graphic(frame) == pixels
         terminal.quit()
 
 
@@ -1274,6 +1313,7 @@ if __name__ == "__main__":
             test_missing_mutool_offers_retry,
             test_resume,
             test_zoom_pan_and_resume_use_the_same_physical_page,
+            test_zoom_reversal_keeps_the_original_row_on_reopen,
             test_resume_tracks_the_presented_page_during_a_pending_turn,
             test_question_capture_keeps_the_presented_page_during_a_pending_turn,
             test_native_seam_contains_both_image_only_pages,
