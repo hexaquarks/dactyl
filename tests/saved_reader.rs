@@ -1816,6 +1816,7 @@ fn saved_cards_show_page_completion_and_first_note_line() {
     let note = profile.cache_dir().join(format!("{id}.notes.md"));
     fs::write(note, "\n> Compare estimates\nSecond line").unwrap();
     let mut workspace = profile.workspace();
+    press(&mut workspace, KeyCode::Tab);
     wait_until_screen(&mut workspace, |screen| {
         screen.contains("Compare estimates") && screen.contains("Finished")
     });
