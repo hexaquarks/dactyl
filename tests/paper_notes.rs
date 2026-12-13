@@ -1585,14 +1585,16 @@ fn all_notes_searches_across_types_and_restores_nested_notebook_origins() {
 
     type_text(&mut workspace, "ftt");
     assert!(!screen(&workspace).contains("Shared paper findings"));
-    press(&mut workspace, KeyCode::Enter);
+    press(&mut workspace, KeyCode::Char('o'));
     wait_for(&mut workspace, |app| screen(app).contains("Sources"));
     press(&mut workspace, KeyCode::Char('p'));
     wait_for(&mut workspace, |app| {
         screen(app).contains("Shared paper findings")
     });
     assert!(!screen(&workspace).contains("Other edition"));
-    assert!(screen_at(&workspace, 50, 15).contains("Esc  Back"));
+    let project_notes = screen_at(&workspace, 50, 15);
+    assert_notes_heading_gap(&project_notes, "Paper notes  |  Agent audit");
+    assert!(project_notes.contains("Esc  Back"));
     press(&mut workspace, KeyCode::Esc);
     wait_for(&mut workspace, |app| screen(app).contains("Sources"));
     press(&mut workspace, KeyCode::Esc);
@@ -1601,6 +1603,158 @@ fn all_notes_searches_across_types_and_restores_nested_notebook_origins() {
     });
     assert!(screen(&workspace).contains("SHARED"));
     assert!(!screen(&workspace).contains("Shared paper findings"));
+}
+
+#[test]
+fn all_notes_keeps_filters_and_scroll_targets_aligned_below_the_heading() {
+    let profile = Profile::new();
+    for version in 1..=10 {
+        let note = profile.notes_path(version);
+        fs::write(&note, format!("Survey {version:02}\n\nDetail {version:02}")).unwrap();
+
+        let file = fs::File::options().write(true).open(note).unwrap();
+        let modified = std::time::UNIX_EPOCH + Duration::from_secs(u64::from(version));
+        file.set_times(fs::FileTimes::new().set_modified(modified))
+            .unwrap();
+    }
+
+    let mut workspace = profile.workspace();
+    open_all_notes(&mut workspace);
+
+    let compact = Rect::new(0, 0, 67, 18);
+    let render = |workspace: &Workspace| screen_at(workspace, compact.width, compact.height);
+    let initial = render(&workspace);
+    assert_notes_heading_gap(&initial, "t  All types");
+    assert!(initial.contains("Survey 10"), "{initial}");
+    assert!(!initial.contains("Survey 01"), "{initial}");
+
+    click_label_at(&mut workspace, "All types", compact);
+    let filtered = render(&workspace);
+    assert_notes_heading_gap(&filtered, "t  Paper notes");
+
+    let (first_row, first_line) = filtered
+        .lines()
+        .enumerate()
+        .find(|(_, line)| line.contains("astro-ph/0601001v10"))
+        .unwrap();
+    assert!(first_line.contains('▐'), "{filtered}");
+
+    let mut wheel = MouseEvent {
+        kind: MouseEventKind::ScrollDown,
+        row: first_row as u16 - 1,
+        column: 2,
+        modifiers: KeyModifiers::NONE,
+    };
+    workspace.handle_mouse(wheel, compact);
+    assert_eq!(render(&workspace), filtered);
+
+    wheel.row += 1;
+    for _ in 0..10 {
+        workspace.handle_mouse(wheel, compact);
+        render(&workspace);
+    }
+
+    let scrolled = render(&workspace);
+    assert!(scrolled.contains("Survey 01"), "{scrolled}");
+    click_label_at(&mut workspace, "Survey 01", compact);
+    assert!(render(&workspace).contains("Detail 01"));
+
+    press(&mut workspace, KeyCode::Home);
+    let short = screen_at(&workspace, 50, 8);
+    assert!(
+        short
+            .lines()
+            .any(|row| row.contains('▌') && row.contains("│  Survey 10")),
+        "{short}"
+    );
+}
+
+fn assert_notes_heading_gap(screen: &str, filters: &str) {
+    let mut rows = screen.lines().skip_while(|row| !row.contains("All notes"));
+    assert!(rows.next().is_some(), "{screen}");
+
+    let gap = rows.next().unwrap();
+    assert!(
+        gap.trim_matches('"').trim_matches('│').trim().is_empty(),
+        "{screen}"
+    );
+    assert!(
+        rows.next().is_some_and(|row| row.contains(filters)),
+        "{screen}"
+    );
+}
+
+#[test]
+fn all_notes_keeps_the_paper_title_only_when_the_list_is_hidden() {
+    let profile = Profile::new();
+    let title = "astro-ph/0601001v1";
+    fs::write(
+        profile.notes_path(1),
+        "# Findings\n\n[Sample](https://example.com)",
+    )
+    .unwrap();
+
+    let mut workspace = profile.workspace();
+    open_all_notes(&mut workspace);
+    press(&mut workspace, KeyCode::Enter);
+
+    let check_layout = |workspace: &Workspace, heading: &str| {
+        for width in [138, 67] {
+            let split = screen_at(workspace, width, 18);
+            let row = split.lines().find(|line| line.contains(title)).unwrap();
+            assert!(row.contains(&format!("│  {heading}")), "{split}");
+            assert!(split.contains("Sample"), "{split}");
+        }
+
+        let standalone = screen_at(workspace, 24, 18);
+        assert!(standalone.contains(title), "{standalone}");
+        assert!(standalone.contains(heading), "{standalone}");
+    };
+
+    check_layout(&workspace, "Findings");
+    press(&mut workspace, KeyCode::Char('e'));
+    wait_for(&mut workspace, |app| app.accepts_paste());
+    check_layout(&workspace, "# Findings");
+}
+
+#[test]
+fn all_notes_previews_the_first_result_and_updates_the_split_on_selection() {
+    let profile = Profile::new();
+    let first = profile.notes_path(1);
+    let second = profile.notes_path(2);
+    fs::write(&first, "First summary\n\nFirst detail").unwrap();
+    fs::write(&second, "Second summary\n\nSecond detail").unwrap();
+    let older_note = fs::File::options().write(true).open(&second).unwrap();
+    older_note
+        .set_times(fs::FileTimes::new().set_modified(std::time::UNIX_EPOCH))
+        .unwrap();
+
+    let mut workspace = profile.workspace();
+    open_all_notes(&mut workspace);
+
+    let first_view = screen(&workspace);
+    assert!(
+        first_view
+            .lines()
+            .any(|line| line.contains("All notes") && line.contains("/  Search"))
+    );
+    assert!(first_view.contains("t  All types"));
+    assert!(first_view.contains("First detail"));
+    assert!(!first_view.contains("Second detail"));
+
+    press(&mut workspace, KeyCode::Down);
+    let second_view = screen_at(&workspace, 50, 15);
+    assert!(second_view.contains("Second detail"), "{second_view}");
+    assert!(second_view.contains("First summary"), "{second_view}");
+    assert!(!second_view.contains("First detail"), "{second_view}");
+
+    press(&mut workspace, KeyCode::Enter);
+    assert!(screen(&workspace).contains("Second detail"));
+
+    type_text(&mut workspace, "/First");
+    let filtered_view = screen(&workspace);
+    assert!(filtered_view.contains("First detail"));
+    assert!(!filtered_view.contains("Second summary"));
 }
 
 #[test]
@@ -1616,8 +1770,13 @@ fn all_notes_opens_the_exact_cached_source_and_returns_to_search() {
     open_all_notes(&mut workspace);
     type_text(&mut workspace, "/exact");
     press(&mut workspace, KeyCode::Enter);
+    let compact = |app: &Workspace| screen_at(app, 67, 18);
+    assert!(compact(&workspace).contains("“exact”"));
     press(&mut workspace, KeyCode::Char('p'));
     wait_for_document(&mut workspace, &paper.id);
+
+    let reader_notes = compact(&workspace);
+    assert!(reader_notes.contains("Exact source"), "{reader_notes}");
     press(&mut workspace, KeyCode::Esc);
     wait_for(&mut workspace, |app| screen(app).contains("Exact source"));
     assert!(screen(&workspace).contains("“exact”"));
@@ -1679,7 +1838,10 @@ fn all_notes_opens_notebook_in_edit_mode_and_searches_its_updated_contents() {
     open_all_notes(&mut workspace);
     type_text(&mut workspace, "/audit");
     press(&mut workspace, KeyCode::Enter);
-    assert!(screen(&workspace).contains("Initial finding"));
+    let preview = screen_at(&workspace, 67, 18);
+    assert_eq!(preview.matches(NOTEBOOK_PROJECT).count(), 1, "{preview}");
+    assert!(preview.contains("│  Initial finding"), "{preview}");
+
     press(&mut workspace, KeyCode::Char('e'));
     wait_for(&mut workspace, |app| {
         app.accepts_paste() && screen(app).contains("Initial finding")
@@ -1712,7 +1874,8 @@ fn all_notes_keeps_vim_escape_and_recovers_conflicting_edits() {
 
     fs::write(&path, "External").unwrap();
     press(&mut workspace, KeyCode::Esc);
-    assert!(screen(&workspace).contains("notes changed on disk"));
+    let conflict = screen_at(&workspace, 160, 28);
+    assert!(conflict.contains("notes changed on disk"), "{conflict}");
     press_control(&mut workspace, 'z');
     press(&mut workspace, KeyCode::Esc);
     wait_for(&mut workspace, |app| screen(app).contains("External"));
