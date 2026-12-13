@@ -20,6 +20,8 @@ use super::{
     terminal::{GraphicsBackend, PreparedPage},
 };
 
+const RESIZE_HEADROOM_PERCENT: u32 = 10;
+
 pub(super) struct PageSource {
     pub(super) pdf_path: PathBuf,
     pub(super) page: NonZeroUsize,
@@ -99,14 +101,38 @@ fn prepare_page(
     cached: Option<Arc<DynamicImage>>,
     cancelled: &AtomicBool,
 ) -> PreparedRaster {
-    let raster = match cached {
-        Some(image) => image,
-        None => Arc::new(raster::render(source, cancelled)?),
-    };
+    let bounds = backend.reader_bounds(key.cells);
+    let raster = page_raster(source, bounds, cached, cancelled)?;
 
     raster::check_cancelled(cancelled)?;
 
-    let page = backend.prepare_region(&raster, key.cells, key.crop)?;
+    let page = backend.prepare_region(&raster, key.cells, key.crop, bounds)?;
 
     Ok((raster, page))
+}
+
+fn page_raster(
+    source: &PageSource,
+    (width, height): (u32, u32),
+    cached: Option<Arc<DynamicImage>>,
+    cancelled: &AtomicBool,
+) -> io::Result<Arc<DynamicImage>> {
+    // MuPDF fits the page into the requested rectangle, so only one edge
+    // needs to reach its target. Keep one source per page across smaller views.
+    if let Some(image) = cached {
+        if image.width() >= width || image.height() >= height {
+            return Ok(image);
+        }
+
+        // Leave some room during a gradual resize. Open and larger zoom steps
+        // render at exactly the output width to avoid a second sampling pass.
+        let extra_width = width * RESIZE_HEADROOM_PERCENT / 100;
+        if width - image.width() <= extra_width {
+            let wider = (width + extra_width).min(raster::MAX_READER_EDGE_PIXELS);
+            let bounds = (wider, raster::MAX_READER_EDGE_PIXELS);
+            return raster::render(source, cancelled, bounds).map(Arc::new);
+        }
+    }
+
+    raster::render(source, cancelled, (width, height)).map(Arc::new)
 }

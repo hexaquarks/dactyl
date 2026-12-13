@@ -32,6 +32,7 @@ use super::{
 const FIXTURE: &[u8] = include_bytes!("../../tests/fixtures/continuous-pages.pdf");
 const RETENTION_FIXTURE: &[u8] = include_bytes!("../../tests/fixtures/raster-retention.pdf");
 const VIEWPORT: Rect = Rect::new(0, 0, 20, 6);
+const RASTER_BOUNDS: (u32, u32) = (1600, 1600);
 const WAIT_FOR_RASTER: Duration = Duration::from_secs(5);
 const POLL_INTERVAL: Duration = Duration::from_millis(5);
 const PLACEHOLDER: char = '\u{10eeee}';
@@ -47,10 +48,20 @@ fn mupdf_rasterizes_only_the_requested_physical_page() {
         .collect();
     assert_eq!(ratios, [4.0 / 3.0, 0.5, 1.25]);
 
-    let portrait = raster::render(&source(&pdf.document, 1), &AtomicBool::new(false)).unwrap();
-    let landscape = raster::render(&source(&pdf.document, 2), &AtomicBool::new(false)).unwrap();
+    let portrait = raster::render(
+        &source(&pdf.document, 1),
+        &AtomicBool::new(false),
+        RASTER_BOUNDS,
+    )
+    .unwrap();
+    let landscape = raster::render(
+        &source(&pdf.document, 2),
+        &AtomicBool::new(false),
+        RASTER_BOUNDS,
+    )
+    .unwrap();
 
-    let edge = raster::MAX_IMAGE_EDGE_PIXELS;
+    let edge = RASTER_BOUNDS.0;
     assert_eq!(portrait.dimensions(), (edge * 3 / 4, edge));
     assert_eq!(landscape.dimensions(), (edge, edge / 2));
     assert!(portrait.as_rgb8().is_some());
@@ -70,7 +81,7 @@ fn raster_uses_the_rotated_crop_box_at_reader_and_thumbnail_scales() {
     let page = source(&pdf.document, 1);
     let cancelled = AtomicBool::new(false);
 
-    let reader = raster::render(&page, &cancelled).unwrap();
+    let reader = raster::render(&page, &cancelled, RASTER_BOUNDS).unwrap();
     let thumbnail = super::thumbnail::first_page(pdf.document.path(), &cancelled).unwrap();
 
     assert_eq!(pdf.document.page_count(), 1);
@@ -83,10 +94,10 @@ fn raster_uses_the_rotated_crop_box_at_reader_and_thumbnail_scales() {
 fn failed_or_cancelled_render_cannot_return_another_pages_pixels() {
     let pdf = load_fixture();
     let missing = source(&pdf.document, 4);
-    let error = raster::render(&missing, &AtomicBool::new(false)).unwrap_err();
+    let error = raster::render(&missing, &AtomicBool::new(false), RASTER_BOUNDS).unwrap_err();
     assert!(error.to_string().contains("mutool draw"));
 
-    let cancelled = raster::render(&missing, &AtomicBool::new(true)).unwrap_err();
+    let cancelled = raster::render(&missing, &AtomicBool::new(true), RASTER_BOUNDS).unwrap_err();
     assert_eq!(cancelled.kind(), std::io::ErrorKind::Interrupted);
 }
 
@@ -556,6 +567,49 @@ fn load_pdf(bytes: &[u8]) -> Fixture {
         _directory: directory,
         document,
     }
+}
+
+#[test]
+fn reader_raster_grows_with_the_pane_and_reuses_resize_headroom() {
+    let pdf = load_pdf(include_bytes!("../../tests/fixtures/rotated-crop.pdf"));
+    let mut terminal = new_terminal();
+    let mut graphics = PageGraphics::for_test();
+    let cell = graphics.backend.cell();
+
+    let mut resize = |width| {
+        let area = Rect { width, ..VIEWPORT };
+        settle_viewport(
+            &mut terminal,
+            &mut graphics,
+            &pdf.document,
+            area,
+            ReadingPosition::default(),
+        );
+
+        Arc::clone(&graphics.rasters[&1])
+    };
+
+    let start = VIEWPORT.width / 2;
+    let original = resize(start);
+    assert_eq!(original.width(), u32::from(start * cell.width));
+
+    let wider = resize(start + 1);
+    assert!(wider.width() >= u32::from((start + 2) * cell.width));
+    assert!(Arc::ptr_eq(&wider, &resize(start + 2)));
+
+    let full = resize(VIEWPORT.width);
+    assert_eq!(full.width(), u32::from(VIEWPORT.width * cell.width));
+    assert!(Arc::ptr_eq(&full, &resize(start)));
+}
+
+#[test]
+fn large_zoom_bounds_the_reader_bitmap_without_changing_page_proportions() {
+    let graphics = PageGraphics::for_test();
+    let portrait = Size::new(200, 200);
+    let (width, height) = graphics.backend.reader_bounds(portrait);
+
+    assert_eq!(height, raster::MAX_READER_EDGE_PIXELS);
+    assert_eq!(width * 2, height);
 }
 
 #[test]

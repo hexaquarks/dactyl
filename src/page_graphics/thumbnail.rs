@@ -124,7 +124,7 @@ impl ThumbnailRenderer {
         let rows_per_column = f64::from(raster.height()) * f64::from(cell.width)
             / (f64::from(raster.width()) * f64::from(cell.height));
         let size = fitted_size(bounds, rows_per_column);
-        let page = self.0.prepare_page(raster, size)?;
+        let page = self.0.prepare_thumbnail(raster, size)?;
 
         Ok(Thumbnail {
             page,
@@ -170,7 +170,8 @@ pub(super) fn first_page(path: &Path, cancelled: &AtomicBool) -> io::Result<Dyna
         pdf_path: path.to_owned(),
         page: NonZeroUsize::MIN,
     };
-    let raster = raster::render_at_scale(&source, cancelled, THUMBNAIL_EDGE_PIXELS)?;
+    let bounds = (THUMBNAIL_EDGE_PIXELS, THUMBNAIL_EDGE_PIXELS);
+    let raster = raster::render(&source, cancelled, bounds)?;
     raster::check_cancelled(cancelled)?;
 
     Ok(raster)

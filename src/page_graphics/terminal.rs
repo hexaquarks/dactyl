@@ -28,12 +28,18 @@ use ratatui_image::{
     sliced::{SlicedImage, SlicedProtocol},
 };
 
-use super::{herdr::HerdrPage, layout::ColumnCrop, raster::MAX_IMAGE_EDGE_PIXELS};
+use super::{
+    herdr::HerdrPage,
+    layout::{ColumnCrop, MAX_FIT_WIDTH_PIXELS},
+    raster::MAX_READER_EDGE_PIXELS,
+};
 
 const CAPABILITY_QUERY_TIMEOUT_MS: i32 = 500;
 // Kitty's quiet mode suppresses replies so cleanup cannot inject terminal input.
 pub(super) const NO_PROTOCOL_REPLIES: u8 = 2;
 const HALF_BLOCKS_PER_CELL: u16 = 2;
+const HALFBLOCK_SOURCE_EDGE_PIXELS: u32 = 1600;
+const MAX_THUMBNAIL_UPLOAD_EDGE_PIXELS: u32 = 1600;
 const DEFAULT_CELL_SIZE: FontSize = FontSize::new(10, 20);
 const KITTY_PLACEHOLDER: char = '\u{10eeee}';
 const TMUX_PASSTHROUGH: &str = "allow-passthrough";
@@ -103,12 +109,22 @@ impl GraphicsBackend {
         }
     }
 
-    pub(super) fn prepare_page(
+    pub(super) fn reader_bounds(&self, cells: Size) -> (u32, u32) {
+        if matches!(self, Self::Halfblocks(_)) {
+            // A half block represents one of two colors per cell regardless of display density.
+            return (HALFBLOCK_SOURCE_EDGE_PIXELS, HALFBLOCK_SOURCE_EDGE_PIXELS);
+        }
+
+        bitmap_bounds(cells, self.cell(), MAX_READER_EDGE_PIXELS)
+    }
+
+    pub(super) fn prepare_thumbnail(
         &self,
         raster: &DynamicImage,
         cells: Size,
     ) -> io::Result<PreparedPage> {
-        self.prepare_region(raster, cells, None)
+        let bounds = bitmap_bounds(cells, self.cell(), MAX_THUMBNAIL_UPLOAD_EDGE_PIXELS);
+        self.prepare_region(raster, cells, None, bounds)
     }
 
     pub(super) fn prepare_region(
@@ -116,11 +132,11 @@ impl GraphicsBackend {
         raster: &DynamicImage,
         cells: Size,
         crop: Option<ColumnCrop>,
+        bounds: (u32, u32),
     ) -> io::Result<PreparedPage> {
         let font = self.cell();
         match self {
             Self::Herdr(terminal) => {
-                let bounds = bitmap_bounds(cells, font);
                 let image = fit_bitmap(raster, cells, font, bounds, None);
                 let fallback = prepare_halfblocks(raster, cells, font)?;
                 let image = HerdrPage::new(image, cells, terminal.compress)?;
@@ -129,7 +145,6 @@ impl GraphicsBackend {
             }
             Self::Kitty(terminal) => {
                 // Kitty scales the upload to the cell grid and addresses each visible cell.
-                let bounds = bitmap_bounds(cells, font);
                 let image = fit_bitmap(raster, cells, font, bounds, None);
                 let fallback = native_image_fallback(&image, cells)?;
                 let id = rand::random::<NonZeroU32>();
@@ -172,18 +187,20 @@ impl GraphicsBackend {
     }
 }
 
+fn halfblock_bounds(cells: Size) -> (u32, u32) {
+    let height = u32::from(cells.height) * u32::from(HALF_BLOCKS_PER_CELL);
+    (u32::from(cells.width), height)
+}
+
 fn prepare_halfblocks(raster: &DynamicImage, cells: Size, font: FontSize) -> io::Result<Buffer> {
-    let halfblocks = FontSize::new(1, HALF_BLOCKS_PER_CELL);
-    let bounds = bitmap_bounds(cells, halfblocks);
-    let image = fit_bitmap(raster, cells, font, bounds, None);
+    let image = fit_bitmap(raster, cells, font, halfblock_bounds(cells), None);
 
     encode_halfblocks(image, cells)
 }
 
 fn native_image_fallback(image: &DynamicImage, cells: Size) -> io::Result<Buffer> {
     // The native bitmap already includes the viewport crop and page padding.
-    let halfblocks = FontSize::new(1, HALF_BLOCKS_PER_CELL);
-    let (width, height) = bitmap_bounds(cells, halfblocks);
+    let (width, height) = halfblock_bounds(cells);
     let reduced = image.resize_exact(width, height, imageops::FilterType::Triangle);
 
     encode_halfblocks(reduced, cells)
@@ -198,18 +215,17 @@ fn encode_halfblocks(image: DynamicImage, cells: Size) -> io::Result<Buffer> {
     Ok(buffer)
 }
 
-// An enlarged Kitty placement needs no more source detail than the raster contains.
-// Bound the upload before allocating while keeping the placement's aspect ratio.
-fn bitmap_bounds(cells: Size, pixels_per_cell: FontSize) -> (u32, u32) {
+// Scale both edges together so capped uploads still cover the same cell grid.
+fn bitmap_bounds(cells: Size, pixels_per_cell: FontSize, max_edge: u32) -> (u32, u32) {
     let width = u32::from(cells.width) * u32::from(pixels_per_cell.width);
     let height = u32::from(cells.height) * u32::from(pixels_per_cell.height);
     let longest = width.max(height);
 
-    if longest <= MAX_IMAGE_EDGE_PIXELS {
+    if longest <= max_edge {
         return (width, height);
     }
 
-    let ratio = f64::from(MAX_IMAGE_EDGE_PIXELS) / f64::from(longest);
+    let ratio = f64::from(max_edge) / f64::from(longest);
     let scaled = |edge| (f64::from(edge) * ratio).round().max(1.0) as u32;
     (scaled(width), scaled(height))
 }
@@ -560,7 +576,7 @@ fn detect_multiplexer(
 fn valid_cell_size(cell: FontSize) -> bool {
     cell.width > 0
         && cell.height > 0
-        && u32::from(cell.width.max(cell.height)) <= MAX_IMAGE_EDGE_PIXELS
+        && u32::from(cell.width.max(cell.height)) <= MAX_FIT_WIDTH_PIXELS
 }
 
 #[cfg(not(unix))]

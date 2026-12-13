@@ -10,25 +10,22 @@ use image::{DynamicImage, ImageReader, Limits};
 
 use super::worker::PageSource;
 
-pub(super) const MAX_IMAGE_EDGE_PIXELS: u32 = 1600;
+// Keep each decoded page below 24 MiB of RGB, even for a square page.
+// Kitty and Herdr use the same limit for the uploaded bitmap.
+pub(super) const MAX_READER_EDGE_PIXELS: u32 = 2880;
 pub(super) const RASTER_ROUNDING_PIXELS: u32 = 1;
 const RASTER_TIMEOUT: Duration = Duration::from_secs(12);
 const PROCESS_POLL_INTERVAL: Duration = Duration::from_millis(20);
 
-pub(super) fn render(source: &PageSource, cancelled: &AtomicBool) -> io::Result<DynamicImage> {
-    render_at_scale(source, cancelled, MAX_IMAGE_EDGE_PIXELS)
-}
-
-pub(super) fn render_at_scale(
+pub(super) fn render(
     source: &PageSource,
     cancelled: &AtomicBool,
-    edge_pixels: u32,
+    (width, height): (u32, u32),
 ) -> io::Result<DynamicImage> {
     check_cancelled(cancelled)?;
 
     let pdf = path::absolute(&source.pdf_path)?;
     let temporary = tempfile::tempdir()?;
-    let edge = edge_pixels.to_string();
     let page = source.page.to_string();
 
     // MuPDF clamps out-of-range requests to the last page. Only accept the
@@ -37,7 +34,7 @@ pub(super) fn render_at_scale(
     command
         .current_dir(temporary.path())
         .args(["draw", "-q", "-F", "pnm", "-c", "rgb", "-b", "CropBox"])
-        .args(["-w", &edge, "-h", &edge])
+        .args(["-w", &width.to_string(), "-h", &height.to_string()])
         .args(["-o", "page-%d.ppm"])
         .arg(pdf)
         .arg(&page)
@@ -57,10 +54,9 @@ pub(super) fn render_at_scale(
     check_cancelled(cancelled)?;
 
     // Allow one pixel for rounding when scaling the page.
-    let max_decoded_edge = edge_pixels + RASTER_ROUNDING_PIXELS;
     let mut limits = Limits::default();
-    limits.max_image_width = Some(max_decoded_edge);
-    limits.max_image_height = Some(max_decoded_edge);
+    limits.max_image_width = Some(width + RASTER_ROUNDING_PIXELS);
+    limits.max_image_height = Some(height + RASTER_ROUNDING_PIXELS);
 
     let output = temporary.path().join(format!("page-{page}.ppm"));
     let mut reader = ImageReader::open(output).map_err(|error| {
