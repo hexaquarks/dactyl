@@ -567,18 +567,38 @@ fn a_dollar_inside_a_bracket_delimiter_keeps_malformed_math_literal() {
 }
 
 #[test]
-fn model_indent_yields_to_long_labels_before_the_level_is_clipped() {
+fn compact_status_keeps_model_versions_and_shortens_only_when_needed() {
+    use ExplanationLevel::{Advanced, Beginner, Expert, Intermediate, Novice};
     use ratatui::{Terminal, backend::TestBackend};
 
-    for (width, model, expected) in [
-        (22, "GPT-6.3 Astra", "GPT-6.3 Astra Advanced"),
-        (22, "Claude Sonnet 5.5", "Claude Sonnet Advanced"),
-        (28, "Claude Sonnet 5.5", "  Claude Sonnet 5.5 Advanced"),
+    for (width, model, level, expected) in [
+        (
+            28,
+            "Claude Sonnet 5.5",
+            Advanced,
+            "  Claude Sonnet 5.5 Advanced",
+        ),
+        (22, "GPT-6.3 Astra", Advanced, "GPT-6.3 Astra Advanced"),
+        (22, "GPT-6.3 Astra", Intermediate, "  GPT-6.3 Astra   Int."),
+        (22, "Claude Sonnet 5.5", Beginner, "Claude Sonnet 5.5 Beg."),
+        (22, "Claude Sonnet 5.5", Novice, "Claude Sonnet 5.5 Nov."),
+        (
+            22,
+            "Claude Sonnet 5.5",
+            Intermediate,
+            "Claude Sonnet 5.5 Int.",
+        ),
+        (22, "Claude Sonnet 5.5", Advanced, "Claude Sonnet 5.5 Adv."),
+        (22, "Claude Sonnet 5.5", Expert, "Claude Sonnet 5.5 Exp."),
+        (22, "Claude Fable 5.2", Advanced, " Claude Fable 5.2 Adv."),
+        (22, "Claude Opus 5.5", Advanced, "  Claude Opus 5.5 Adv."),
+        (22, "Claude Haiku 5.5", Advanced, " Claude Haiku 5.5 Adv."),
+        (15, "Claude Sonnet 5.5", Advanced, "Sonnet 5.5 Adv."),
     ] {
         let mut terminal = Terminal::new(TestBackend::new(width, 1)).unwrap();
         terminal
             .draw(|frame| {
-                draw_chat_status(frame, frame.area(), model, Some(ExplanationLevel::Advanced));
+                draw_chat_status(frame, frame.area(), model, Some(level));
             })
             .unwrap();
 

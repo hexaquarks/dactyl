@@ -267,7 +267,10 @@ fn draw_chat_status(
     selected_level: Option<ExplanationLevel>,
 ) {
     let model_area = if let Some(level) = selected_level {
-        let label = Line::styled(format!(" {}", level.label()), theme::muted());
+        let available = area.width.saturating_sub(model.cell_width());
+        let level_text = status_level_label(level, available);
+        let label = Line::styled(format!(" {level_text}"), theme::muted());
+
         let [model_area, level_area] = Layout::horizontal([
             Constraint::Fill(1),
             Constraint::Length(label.width() as u16),
@@ -280,6 +283,13 @@ fn draw_chat_status(
         area
     };
 
+    // Drop the provider prefix before clipping the model version.
+    let model = if model.cell_width() > model_area.width {
+        model.strip_prefix("Claude ").unwrap_or(model)
+    } else {
+        model
+    };
+
     // Align with the draft when possible, yielding the indent before clipping a name.
     let draft_indent = composer::PROMPT.cell_width();
     let indent = draft_indent.min(model_area.width.saturating_sub(model.cell_width()));
@@ -288,6 +298,21 @@ fn draw_chat_status(
         Span::raw(model),
     ]);
     frame.render_widget(label.style(theme::muted()), model_area);
+}
+
+fn status_level_label(level: ExplanationLevel, available: u16) -> &'static str {
+    // Leave one cell between the model and the level.
+    if level.label().cell_width() < available {
+        return level.label();
+    }
+
+    match level {
+        ExplanationLevel::Beginner => "Beg.",
+        ExplanationLevel::Novice => "Nov.",
+        ExplanationLevel::Intermediate => "Int.",
+        ExplanationLevel::Advanced => "Adv.",
+        ExplanationLevel::Expert => "Exp.",
+    }
 }
 
 fn feedback_capacity(area: Rect) -> u16 {
