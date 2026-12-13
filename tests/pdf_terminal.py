@@ -24,6 +24,8 @@ import zlib
 ROOT = Path(__file__).resolve().parents[1]
 PAPER_ID = "2501.01234v1"
 TIMEOUT = 10
+PTY_SHUTDOWN_GRACE_SECONDS = 1
+PTY_GROUP_RETRY_SECONDS = 0.02
 SCROLL_STEPS = 8
 PROBE = b"\x1b[5n"
 KITTY_REPLY = b"\x1b_Gi=31;OK\x1b\\\x1b_Gi=32;OK\x1b\\\x1b[6;24;14t\x1b[0n"
@@ -231,21 +233,46 @@ def launch(binary, profile, rows=17, columns=108, herdr=False, shim=None, reply=
 
 
 @contextmanager
-def run_in_pty(command, environment, rows, columns):
+def run_in_pty(command, environment, rows, columns, *, own_process_group=False):
     master, slave = pty.openpty()
     try:
         termios.tcsetwinsize(slave, (rows, columns))
         with subprocess.Popen(
             command, stdin=slave, stdout=slave, stderr=slave, env=environment,
+            start_new_session=own_process_group,
         ) as process:
             try:
                 yield Terminal(master, process.pid), process
             finally:
-                if process.poll() is None:
+                if own_process_group:
+                    stop_pty_process_group(process)
+                elif process.poll() is None:
                     process.kill()
     finally:
         os.close(master)
         os.close(slave)
+
+
+def stop_pty_process_group(process):
+    if process.poll() is None:
+        process.terminate()
+        try:
+            process.wait(timeout=PTY_SHUTDOWN_GRACE_SECONDS)
+        except subprocess.TimeoutExpired:
+            pass
+
+    # An interrupted fixture may still own a raster child after the app exits.
+    try:
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except PermissionError:
+            # On macOS a forked renderer can still be completing exec after its parent exits.
+            time.sleep(PTY_GROUP_RETRY_SECONDS)
+            os.killpg(process.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+
+    process.wait(timeout=TIMEOUT)
 
 
 def test_retry(binary, profile):
