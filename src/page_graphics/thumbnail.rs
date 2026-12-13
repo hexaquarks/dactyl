@@ -182,8 +182,8 @@ fn read_cached_image(path: &Path, revision: PdfRevision) -> Option<DynamicImage>
         return None;
     }
 
-    // Poppler can round the scaled dimensions up by one pixel.
-    let max_edge = THUMBNAIL_EDGE_PIXELS + 1;
+    // Allow one pixel for rounding when scaling the page.
+    let max_edge = THUMBNAIL_EDGE_PIXELS + raster::RASTER_ROUNDING_PIXELS;
     let mut limits = Limits::default();
     limits.max_image_width = Some(max_edge);
     limits.max_image_height = Some(max_edge);

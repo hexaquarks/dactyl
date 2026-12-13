@@ -20,6 +20,7 @@ import tempfile
 import termios
 import time
 import zlib
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 PAPER_ID = "2501.01234v1"
@@ -275,19 +276,48 @@ def stop_pty_process_group(process):
     process.wait(timeout=TIMEOUT)
 
 
+def wrap_mutool(shim, script):
+    # The final argument to mutool draw selects the physical page.
+    wrapper = shim / "mutool"
+    wrapper.write_text(
+        "#!/bin/sh\n"
+        f"mutool={shlex.quote(shutil.which('mutool'))}\n"
+        "for argument in \"$@\"; do\n"
+        "  page=$argument\n"
+        "done\n"
+        + script
+    )
+    wrapper.chmod(0o755)
+
+
+def test_missing_mutool_offers_retry_without_poppler_fallback(binary, profile):
+    create_profile(profile, page=2)
+    tools = profile / "tools"
+    tools.mkdir()
+    for program in ("pdfinfo", "pdftotext", "pdftoppm"):
+        (tools / program).symlink_to(shutil.which(program))
+
+    with patch.dict(os.environ, PATH=str(tools)):
+        with launch(binary, profile) as terminal:
+            terminal.wait(lambda data: b"Retry" in data and FRAME_END in data)
+            terminal.quit()
+
+
 def test_retry(binary, profile):
     create_profile(profile, page=2)
     shim = profile / "shim"
     shim.mkdir()
     fail = shim / "fail-once"
     fail.touch()
-    poppler = shutil.which("pdftoppm")
-    wrapper = shim / "pdftoppm"
-    wrapper.write_text(
-        f"#!/bin/sh\nif [ -e {shlex.quote(str(fail))} ]; then\n"
-        f'  rm -- {shlex.quote(str(fail))}\n  exit 29\nfi\nexec {shlex.quote(poppler)} "$@"\n'
+
+    wrap_mutool(
+        shim,
+        f"if [ -e {shlex.quote(str(fail))} ]; then\n"
+        f"  rm -- {shlex.quote(str(fail))}\n"
+        "  exit 29\n"
+        "fi\n"
+        'exec "$mutool" "$@"\n',
     )
-    wrapper.chmod(0o755)
 
     with launch(binary, profile, rows=8, columns=50, shim=shim) as terminal:
         # The Retry keycap and label have separate ANSI styles.
@@ -384,17 +414,15 @@ def test_resume_tracks_the_presented_page_during_a_pending_turn(binary, profile)
     shim = profile / "shim"
     shim.mkdir()
     pending = shim / "page-three-started"
-    poppler = shlex.quote(shutil.which("pdftoppm"))
-    wrapper = shim / "pdftoppm"
-    wrapper.write_text(
-        "#!/bin/sh\n"
-        'if [ "$2" = 3 ]; then\n'
+
+    wrap_mutool(
+        shim,
+        'if [ "$page" = 3 ]; then\n'
         f"  touch {shlex.quote(str(pending))}\n"
         f"  exec sleep {2 * TIMEOUT}\n"
         "fi\n"
-        f'exec {poppler} "$@"\n'
+        'exec "$mutool" "$@"\n',
     )
-    wrapper.chmod(0o755)
 
     for save_pending in (True, False):
         with launch(binary, profile, shim=shim) as terminal:
@@ -437,17 +465,17 @@ def test_question_capture_keeps_the_presented_page_during_a_pending_turn(binary,
     pending = shim / "page-started"
     release = shim / "release-page"
     finished = shim / "page-finished"
-    poppler = shlex.quote(shutil.which("pdftoppm"))
-    wrapper = shim / "pdftoppm"
-    wrapper.write_text(
-        "#!/bin/sh\n"
-        f'if [ "$2" != {requested_page} ]; then exec {poppler} "$@"; fi\n'
+
+    wrap_mutool(
+        shim,
+        f'if [ "$page" != {requested_page} ]; then\n'
+        '  exec "$mutool" "$@"\n'
+        "fi\n"
         f"touch {shlex.quote(str(pending))}\n"
         f"while [ ! -e {shlex.quote(str(release))} ]; do sleep 0.01; done\n"
-        f'{poppler} "$@" || exit $?\n'
-        f"touch {shlex.quote(str(finished))}\n"
+        '"$mutool" "$@" || exit $?\n'
+        f"touch {shlex.quote(str(finished))}\n",
     )
-    wrapper.chmod(0o755)
 
     def wait_for_file(file):
         deadline = time.monotonic() + TIMEOUT
@@ -958,16 +986,14 @@ def test_ghostty_tmux_retains_the_previous_view_until_a_seam_upload_settles(bina
 def test_ghostty_tmux_replays_a_retained_page_after_a_failed_turn(binary, profile):
     record = create_profile(profile, page=2, source="continuous-pages.pdf")
     counter, shim = tmux_discard_counter(profile)
-    poppler = shlex.quote(shutil.which("pdftoppm"))
-    wrapper = shim / "pdftoppm"
-    wrapper.write_text(
-        "#!/bin/sh\n"
-        'if [ "$2" = 3 ]; then\n'
+
+    wrap_mutool(
+        shim,
+        'if [ "$page" = 3 ]; then\n'
         "  exit 1\n"
         "fi\n"
-        f'exec {poppler} "$@"\n'
+        'exec "$mutool" "$@"\n',
     )
-    wrapper.chmod(0o755)
 
     # The reader image is wider than the Dashboard's 12-column thumbnail.
     min_reader_columns = 20
@@ -1124,6 +1150,7 @@ if __name__ == "__main__":
         )
         tests = (
             test_retry,
+            test_missing_mutool_offers_retry_without_poppler_fallback,
             test_resume,
             test_zoom_pan_and_resume_use_the_same_physical_page,
             test_resume_tracks_the_presented_page_during_a_pending_turn,

@@ -62,7 +62,7 @@ FRAMEWORKS = (
 def arguments():
     parser = argparse.ArgumentParser(
         description=__doc__,
-        epilog="Requires macOS, Python 3.11+, Poppler, FFmpeg and the GhosttyKit SDK. "
+        epilog="Requires macOS, Python 3.11+, Poppler, MuPDF tools, FFmpeg and the GhosttyKit SDK. "
                "The application sessions are offline. The release executable checks Saved and reader pixels, "
                "and the same-revision offline fixture runner exercises Browse's production UI and PDF renderer.",
     )

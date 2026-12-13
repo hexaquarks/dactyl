@@ -198,7 +198,7 @@ fn encode_halfblocks(image: DynamicImage, cells: Size) -> io::Result<Buffer> {
     Ok(buffer)
 }
 
-// An enlarged Kitty placement needs no more source detail than Poppler produced.
+// An enlarged Kitty placement needs no more source detail than the raster contains.
 // Bound the upload before allocating while keeping the placement's aspect ratio.
 fn bitmap_bounds(cells: Size, pixels_per_cell: FontSize) -> (u32, u32) {
     let width = u32::from(cells.width) * u32::from(pixels_per_cell.width);

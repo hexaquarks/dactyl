@@ -37,15 +37,16 @@ const POLL_INTERVAL: Duration = Duration::from_millis(5);
 const PLACEHOLDER: char = '\u{10eeee}';
 
 #[test]
-fn poppler_rasterizes_only_the_requested_physical_page() {
+fn mupdf_rasterizes_only_the_requested_physical_page() {
     let pdf = load_fixture();
     let portrait = raster::render(&source(&pdf.document, 1), &AtomicBool::new(false)).unwrap();
     let landscape = raster::render(&source(&pdf.document, 2), &AtomicBool::new(false)).unwrap();
 
-    assert!(portrait.height() > portrait.width());
-    assert!(landscape.width() > landscape.height());
-    assert!(portrait.height() <= raster::MAX_IMAGE_EDGE_PIXELS + 1);
-    assert!(landscape.width() <= raster::MAX_IMAGE_EDGE_PIXELS + 1);
+    let edge = raster::MAX_IMAGE_EDGE_PIXELS;
+    assert_eq!(portrait.dimensions(), (edge * 3 / 4, edge));
+    assert_eq!(landscape.dimensions(), (edge, edge / 2));
+    assert!(portrait.as_rgb8().is_some());
+    assert!(landscape.as_rgb8().is_some());
 
     let red = portrait.get_pixel(portrait.width() / 2, portrait.height() / 2);
     let green = landscape.get_pixel(landscape.width() / 2, landscape.height() / 2);
@@ -59,7 +60,7 @@ fn failed_or_cancelled_render_cannot_return_another_pages_pixels() {
     let pdf = load_fixture();
     let missing = source(&pdf.document, 4);
     let error = raster::render(&missing, &AtomicBool::new(false)).unwrap_err();
-    assert!(error.to_string().contains("pdftoppm"));
+    assert!(error.to_string().contains("mutool draw"));
 
     let cancelled = raster::render(&missing, &AtomicBool::new(true)).unwrap_err();
     assert_eq!(cancelled.kind(), std::io::ErrorKind::Interrupted);
