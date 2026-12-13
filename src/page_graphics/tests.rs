@@ -39,6 +39,14 @@ const PLACEHOLDER: char = '\u{10eeee}';
 #[test]
 fn mupdf_rasterizes_only_the_requested_physical_page() {
     let pdf = load_fixture();
+    let ratios: Vec<_> = pdf
+        .document
+        .dimensions()
+        .iter()
+        .map(|page| page.height_over_width)
+        .collect();
+    assert_eq!(ratios, [4.0 / 3.0, 0.5, 1.25]);
+
     let portrait = raster::render(&source(&pdf.document, 1), &AtomicBool::new(false)).unwrap();
     let landscape = raster::render(&source(&pdf.document, 2), &AtomicBool::new(false)).unwrap();
 
@@ -65,6 +73,8 @@ fn raster_uses_the_rotated_crop_box_at_reader_and_thumbnail_scales() {
     let reader = raster::render(&page, &cancelled).unwrap();
     let thumbnail = super::thumbnail::first_page(pdf.document.path(), &cancelled).unwrap();
 
+    assert_eq!(pdf.document.page_count(), 1);
+    assert_eq!(pdf.document.dimensions()[0].height_over_width, 2.0 / 3.0);
     assert_eq!(reader.dimensions(), (1600, 1067));
     assert_eq!(thumbnail.dimensions(), (480, 320));
 }
