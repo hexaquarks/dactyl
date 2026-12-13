@@ -187,7 +187,7 @@ async fn prepare_prompt(
     }
 
     let (send_prompt, prepared) = oneshot::channel();
-    // Like reader PDF loads, local Poppler work must not keep the app open on exit.
+    // Like reader PDF loads, local PDF extraction must not keep the app open on exit.
     // The detached worker only prepares evidence. Dropping the receiver stops provider dispatch.
     thread::Builder::new()
         .name("findings-evidence".to_owned())

@@ -110,7 +110,7 @@ impl QueuePdfChecks {
         } else {
             QueuePdfStatus::Unavailable
         };
-        // An atomic replacement can race with Poppler. Only report the revision it checked.
+        // An atomic replacement can race with PDF validation. Only report the revision it checked.
         if CachedPdfRevision::read(path).ok() != Some(revision) {
             self.by_edition.remove(id);
             return QueuePdfStatus::Unavailable;

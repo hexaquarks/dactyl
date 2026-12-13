@@ -22,12 +22,53 @@ fn preserves_empty_physical_pages_in_default_reading_order() {
 
     let document = cache.open(&id, &url).unwrap();
 
+    assert!(!document.path().with_extension("text.json").exists());
     assert_eq!(document.pages().len(), 3);
     assert!(document.pages()[0].starts_with("An original fixture"));
     assert!(document.pages()[0].contains("Reading-order body line 20."));
     assert!(document.pages()[1].is_empty());
     assert!(document.pages()[2].starts_with("The third physical page"));
     server.join().unwrap();
+}
+
+#[test]
+fn reads_columns_in_order_and_preserves_wrapped_identifiers() {
+    let profile = tempdir().unwrap();
+    let cache = PdfCache::new(profile.path().to_path_buf());
+    let id = PaperId::new("2501.01234", NonZeroU32::MIN);
+    let columns = include_bytes!("fixtures/reading-order.pdf");
+    fs::write(profile.path().join(format!("{id}.pdf")), columns).unwrap();
+
+    let document = cache.open(&id, "offline").unwrap();
+    let [page] = document.pages() else {
+        panic!("Expected one physical page");
+    };
+
+    // The PDF uses a ﬁ ligature and wraps both a word and a model name.
+    let expected = concat!(
+        "Left column: café and an efficient method. ",
+        "We tested transduc- tion models [12]. ",
+        "Compare ViT- L/16 with baseline. ",
+        "Right column: García et al. [13]. ",
+        "x + y = 7",
+    );
+    assert_eq!(
+        page.split_whitespace().collect::<Vec<_>>().join(" "),
+        expected
+    );
+}
+
+#[test]
+fn image_only_pages_keep_their_slots_without_inventing_evidence() {
+    let profile = tempdir().unwrap();
+    let cache = PdfCache::new(profile.path().to_path_buf());
+    let id = PaperId::new("2501.01234", NonZeroU32::MIN);
+    let images = include_bytes!("fixtures/continuous-pages.pdf");
+    fs::write(profile.path().join(format!("{id}.pdf")), images).unwrap();
+
+    let document = cache.open(&id, "offline").unwrap();
+
+    assert_eq!(document.pages(), ["", "", ""]);
 }
 
 #[test]
