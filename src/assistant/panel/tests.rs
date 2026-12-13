@@ -19,8 +19,7 @@ fn answer_structure_has_consistent_semantic_styles() {
     let rows = answer_rows(Reply::Partial(STRUCTURED_REPLY), 60);
     let heading = &rows[0].spans[0];
 
-    assert_eq!(heading.content, "Photon threshold");
-    assert_eq!(heading.style.fg, Some(theme::ACCENT));
+    assert_eq!(heading.content, "## Photon threshold");
     assert!(heading.style.add_modifier.contains(Modifier::BOLD));
 
     let prose = rows
@@ -289,7 +288,7 @@ fn an_open_fence_keeps_its_header_while_the_reply_grows() {
     for (source, visible) in chunks {
         let rows = answer_rows(Reply::Partial(source), 60);
 
-        assert_eq!(contents(&rows[0]), "Method");
+        assert_eq!(contents(&rows[0]), "## Method");
         assert!(rows.iter().any(|row| contents(row) == visible), "{source}");
     }
 }

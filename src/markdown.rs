@@ -17,6 +17,12 @@ const LIST_INDENT: &str = "  ";
 const QUOTE_INDENT: &str = "│ ";
 const BLOCK_BREAKS: usize = 2;
 
+// Glow's dark theme uses these entries in the terminal's 256-color palette.
+const TITLE_TEXT: Color = Color::Indexed(228);
+const TITLE_BACKGROUND: Color = Color::Indexed(63);
+const SECTION_TEXT: Color = Color::Indexed(39);
+const MINOR_HEADING_TEXT: Color = Color::Indexed(35);
+
 #[derive(Clone)]
 pub(crate) struct Markdown {
     pub(crate) text: String,
@@ -112,7 +118,7 @@ impl Markdown {
         wrapped_ranges(&self.text, width, &self.fitted_row_starts)
             .into_iter()
             .map(|row| {
-                let line = styled_row(&self.text, &self.styles, row.start, row.end);
+                let line = styled_row(&self.text, &self.styles, row.start, row.end, width);
                 let links = self
                     .links
                     .iter()
@@ -257,6 +263,7 @@ impl SourceLines {
                             &markdown.styles,
                             start + row.start,
                             start + row.end,
+                            width,
                         )
                     })
                     .collect()
@@ -367,6 +374,7 @@ struct Renderer<'a> {
     lists: Vec<Option<u64>>,
     quote_colors: Vec<Color>,
     pending_breaks: usize,
+    pending_heading: Option<HeadingLevel>,
     table_cells: usize,
     visible_fence: Option<VisibleFence<'a>>,
 }
@@ -388,6 +396,15 @@ struct VisibleFence<'a> {
 
 impl<'a> Renderer<'a> {
     fn render(&mut self, event: Event<'a>, range: Range<usize>) {
+        // A streamed heading marker alone should not reveal an empty reply.
+        if let Some(level) = self.pending_heading.take() {
+            if matches!(event, Event::End(TagEnd::Heading(_))) {
+                return;
+            }
+
+            self.start_heading(level);
+        }
+
         match event {
             Event::Start(tag) => self.start(tag, range),
             Event::End(tag) => self.end(tag, range.end),
@@ -430,7 +447,7 @@ impl<'a> Renderer<'a> {
 
     fn start(&mut self, tag: Tag<'a>, range: Range<usize>) {
         match tag {
-            Tag::Heading { level, .. } => self.push_style(heading_style(level)),
+            Tag::Heading { level, .. } => self.pending_heading = Some(level),
             Tag::BlockQuote(kind) => self.start_quote(kind),
             Tag::CodeBlock(kind) => self.start_code_block(kind, range),
             Tag::List(first) => {
@@ -495,6 +512,24 @@ impl<'a> Renderer<'a> {
             }
             _ => {}
         }
+    }
+
+    fn start_heading(&mut self, level: HeadingLevel) {
+        if level == HeadingLevel::H1 {
+            self.push_style(Style::new().fg(TITLE_TEXT).bg(TITLE_BACKGROUND).bold());
+            self.write(" ");
+            return;
+        }
+
+        let style = if level == HeadingLevel::H6 {
+            Style::new().fg(MINOR_HEADING_TEXT)
+        } else {
+            Style::new().fg(SECTION_TEXT).bold()
+        };
+
+        self.push_style(style);
+        let markers = "#".repeat(level as usize);
+        self.write(&format!("{markers} "));
     }
 
     fn start_quote(&mut self, kind: Option<BlockQuoteKind>) {
@@ -829,20 +864,6 @@ impl<'a> Renderer<'a> {
     }
 }
 
-fn heading_style(level: HeadingLevel) -> Style {
-    let bold = Style::new().bold();
-
-    match level {
-        // Keep cyan links visible even when the entire title is underlined.
-        HeadingLevel::H1 => bold.fg(theme::TEXT).underlined(),
-        HeadingLevel::H2 => bold.fg(theme::ACCENT),
-        HeadingLevel::H3 => bold.fg(theme::TEXT),
-        HeadingLevel::H4 => bold.fg(theme::REFERENCE_TEXT),
-        HeadingLevel::H5 => bold.fg(theme::METADATA),
-        HeadingLevel::H6 => Style::new().fg(theme::METADATA),
-    }
-}
-
 fn code_style() -> Style {
     Style::new().fg(theme::TEAL).bg(theme::ELEVATED)
 }
@@ -873,7 +894,7 @@ pub(crate) fn wrap_text(
 ) -> Vec<Line<'static>> {
     wrapped_ranges(text, width, fitted_row_starts)
         .into_iter()
-        .map(|bytes| styled_row(text, styles, bytes.start, bytes.end))
+        .map(|bytes| styled_row(text, styles, bytes.start, bytes.end, width))
         .collect()
 }
 
@@ -960,7 +981,13 @@ fn append_grapheme_rows<'a>(
     rows.push(current);
 }
 
-fn styled_row(text: &str, styles: &[StyledText], start: usize, end: usize) -> Line<'static> {
+fn styled_row(
+    text: &str,
+    styles: &[StyledText],
+    start: usize,
+    end: usize,
+    width: usize,
+) -> Line<'static> {
     if styles.is_empty() {
         return Line::raw(text[start..end].to_owned());
     }
@@ -976,7 +1003,32 @@ fn styled_row(text: &str, styles: &[StyledText], start: usize, end: usize) -> Li
             Span::styled(text[start..end].to_owned(), span.style)
         })
         .collect::<Vec<_>>();
-    Line::from(spans)
+    let mut line = Line::from(spans);
+
+    // Glow fills wrapped title rows and leaves a single cell after the
+    // final word. Add padding after wrapping so links never include it.
+    let is_title = line
+        .spans
+        .iter()
+        .any(|span| span.style.bg == Some(TITLE_BACKGROUND));
+    if is_title {
+        let remaining = width.saturating_sub(line.width());
+        let continues = end < text.len() && !text[end..].starts_with('\n');
+        let padding = if continues {
+            remaining
+        } else {
+            remaining.min(1)
+        };
+
+        if padding > 0 {
+            line.push_span(Span::styled(
+                " ".repeat(padding),
+                Style::new().bg(TITLE_BACKGROUND),
+            ));
+        }
+    }
+
+    line
 }
 
 #[cfg(test)]
@@ -984,42 +1036,82 @@ mod source_line_tests {
     use super::*;
 
     #[test]
-    fn heading_levels_stay_distinct_across_wraps_and_rendering_modes() {
-        let width = 7;
-        let mut styles = Vec::new();
+    fn section_markers_and_styles_survive_wrapping_in_previews_and_hybrid_notes() {
+        let width = 14;
 
-        for level in 1..=6 {
-            let source = format!("{} Survey results", "#".repeat(level));
+        for level in 2..=6 {
+            let markers = "#".repeat(level);
+            let source = format!("{markers} Survey findings");
             let preview = Markdown::parse(&source, width).rows(width);
             let hybrid = Markdown::rows_by_source_line(&source, width, 0..1);
 
             assert_eq!(hybrid[0], preview);
             assert_eq!(preview.len(), 2);
-            assert_eq!(preview[0].to_string(), "Survey");
-            assert_eq!(preview[1].to_string(), "results");
+            assert_eq!(preview[0].to_string(), format!("{markers} Survey"));
+            assert_eq!(preview[1].to_string(), "findings");
 
             let style = preview[0].spans[0].style;
             assert_eq!(preview[1].spans[0].style, style);
-            assert!(!styles.contains(&style), "duplicate style at H{level}");
-            styles.push(style);
-        }
 
-        assert!(styles[0].add_modifier.contains(Modifier::UNDERLINED));
-        assert!(styles[0].add_modifier.contains(Modifier::BOLD));
-        assert!(!styles[3].add_modifier.contains(Modifier::UNDERLINED));
+            let expected = if level == 6 {
+                Style::new().fg(MINOR_HEADING_TEXT)
+            } else {
+                Style::new().fg(SECTION_TEXT).bold()
+            };
+            assert_eq!(style, expected);
+        }
     }
 
     #[test]
-    fn a_link_in_an_underlined_title_keeps_its_color_and_hit_area() {
-        let width = 40;
-        let markdown = Markdown::parse_linked("# See [plot](paper)", width, |_| true);
-        let rows = markdown.linked_rows(width);
-        let (title, links) = &rows[0];
+    fn wrapped_titles_fill_the_first_row_and_pad_after_inline_code() {
+        let width = 12;
+        let rows = Markdown::parse("# Survey results `x`", width).rows(width);
 
-        assert_eq!(title.to_string(), "See plot");
-        assert_ne!(title.spans[0].style.fg, title.spans[1].style.fg);
-        assert_eq!(title.spans[1].style.fg, Some(theme::ACCENT));
-        assert_eq!(links[0].columns, 4..8);
+        assert_eq!(rows[0].to_string(), " Survey     ");
+        assert_eq!(rows[1].to_string(), "results x ");
+        assert_eq!(
+            rows[1].spans.last().unwrap().style.bg,
+            Some(TITLE_BACKGROUND)
+        );
+    }
+
+    #[test]
+    fn a_full_title_does_not_wrap_its_padding_or_color_the_setext_delimiter() {
+        let source = "Title\n=====";
+        let rows = Markdown::rows_by_source_line(source, 6, 0..2);
+
+        assert_eq!(rows[0].len(), 1);
+        assert_eq!(rows[0][0].to_string(), " Title");
+        assert_eq!(rows[1], [Line::default()]);
+    }
+
+    #[test]
+    fn heading_markers_alone_do_not_start_a_streamed_reply() {
+        for source in ["# ", "## ", "###### "] {
+            assert!(Markdown::parse_partial(source, 40).text.is_empty());
+        }
+    }
+
+    #[test]
+    fn title_padding_and_section_markers_keep_links_on_their_labels() {
+        let width = 40;
+        let source = "# See [plot](paper)\n## See [plot](paper)";
+        let markdown = Markdown::parse_linked(source, width, |_| true);
+        let rows = markdown.linked_rows(width);
+        let (title, title_links) = &rows[0];
+
+        assert_eq!(title.to_string(), " See plot ");
+        let title_style = title.spans[0].style;
+        assert_eq!(title_style.bg, Some(TITLE_BACKGROUND));
+        assert_eq!(title_style.add_modifier, Modifier::BOLD);
+
+        let link_style = title.spans[1].style;
+        assert!(link_style.add_modifier.contains(Modifier::UNDERLINED));
+        assert_eq!(title_links[0].columns, 5..9);
+
+        let (section, section_links) = &rows[2];
+        assert_eq!(section.to_string(), "## See plot");
+        assert_eq!(section_links[0].columns, 7..11);
     }
 
     #[test]
@@ -1097,7 +1189,7 @@ mod source_line_tests {
         assert_eq!(
             text,
             [
-                vec!["Heading"],
+                vec![" Heading "],
                 vec![""],
                 vec!["first second", "third"],
                 vec!["soft break"],
