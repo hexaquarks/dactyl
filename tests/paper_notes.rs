@@ -1736,7 +1736,8 @@ fn all_notes_keeps_the_paper_title_only_when_the_list_is_hidden() {
         assert!(standalone.contains(heading), "{standalone}");
     };
 
-    check_layout(&workspace, "Findings");
+    // Rendered headings include one more cell of padding than editable Markdown.
+    check_layout(&workspace, " Findings");
     press(&mut workspace, KeyCode::Char('e'));
     wait_for(&mut workspace, |app| app.accepts_paste());
     check_layout(&workspace, "# Findings");
