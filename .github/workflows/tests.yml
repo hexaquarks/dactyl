@@ -1,0 +1,71 @@
+name: Tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: macos-15
+    env:
+      CARGO_BUILD_JOBS: 2
+      # Timing-sensitive PDF and assistant tests compete for CPU under coverage.
+      RUST_TEST_THREADS: 1
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: llvm-tools-preview
+
+      - uses: taiki-e/install-action@cargo-llvm-cov
+
+      - name: Install PDF tools
+        run: brew install poppler
+
+      - name: Test default features
+        run: cargo llvm-cov --locked --all-targets --remap-path-prefix --no-report
+
+      - name: Test all features and combine coverage
+        run: >-
+          cargo llvm-cov --locked --all-targets --all-features
+          --remap-path-prefix --no-clean --lcov --output-path target/lcov.info
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: coverage
+          path: target/lcov.info
+          if-no-files-found: error
+
+  codecov:
+    needs: test
+    if: >-
+      github.event_name == 'push' ||
+      (github.event.pull_request.head.repo.full_name == github.repository &&
+       github.actor != 'dependabot[bot]')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: coverage
+
+      - uses: codecov/codecov-action@v7
+        with:
+          use_oidc: true
+          files: lcov.info
+          disable_search: true
+          fail_ci_if_error: true
