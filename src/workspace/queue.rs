@@ -59,6 +59,7 @@ pub(super) struct QueueView {
 #[derive(Default)]
 struct Geometry {
     hits: Vec<(Rect, usize)>,
+    pinned_count: usize,
     scroll: ListScroll,
 }
 
@@ -342,10 +343,13 @@ impl QueueView {
             KeyCode::Char(REMOVE_PAPER_KEY) => QueueJob::Remove(id.clone()),
             _ => {
                 let geometry = self.geometry.get_mut();
-                if is_list_navigation(key) {
+                if key == KeyCode::End {
+                    geometry.scroll.reveal_end();
+                } else if is_list_navigation(key) {
                     geometry.scroll.reveal_selection();
                 }
-                let visible = geometry.hits.len();
+
+                let visible = geometry.hits.len().saturating_sub(geometry.pinned_count);
                 self.selected =
                     move_list_selection(key, self.selected, self.paper_ids.len(), visible);
                 return None;
