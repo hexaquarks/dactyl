@@ -8,7 +8,7 @@ use crossterm::{
     queue,
 };
 use flate2::{Compression, write::ZlibEncoder};
-use image::DynamicImage;
+use image::{DynamicImage, Pixel, RgbaImage};
 use kitty_graphics_protocol::{
     Action, Command as GraphicsCommand, Compression as KittyCompression, CursorPolicy,
     DeleteTarget, ImageFormat, TransmissionMedium,
@@ -39,17 +39,14 @@ impl HerdrPage {
             .dimensions(pixels.0, pixels.1)
             .image_id(id.get())
             .quiet(NO_PROTOCOL_REPLIES);
-        let rgba = image.into_rgba8().into_raw();
+
         let (command, payload) = if compress {
-            let mut encoder = ZlibEncoder::new(Vec::new(), Compression::fast());
-            encoder.write_all(&rgba)?;
-            (
-                command.compression(KittyCompression::Zlib),
-                encoder.finish()?,
-            )
+            let payload = compress_page(image)?;
+            (command.compression(KittyCompression::Zlib), payload)
         } else {
-            (command, rgba)
+            (command, image.into_rgba8().into_raw())
         };
+
         let upload = command
             .build()
             .serialize_chunked(&payload)
@@ -97,6 +94,24 @@ impl HerdrPage {
     }
 }
 
+// Herdr needs RGBA for its native image path. Convert one scanline at a time
+// so compression does not need a second full page alongside MuPDF's RGB data.
+fn compress_page(image: DynamicImage) -> io::Result<Vec<u8>> {
+    let image = image.into_rgb8();
+    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::fast());
+    let mut row = RgbaImage::new(image.width(), 1);
+
+    for source in image.rows() {
+        for (output, pixel) in row.pixels_mut().zip(source) {
+            *output = pixel.to_rgba();
+        }
+
+        encoder.write_all(row.as_raw())?;
+    }
+
+    encoder.finish()
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct HerdrPlacement {
     pub(super) id: NonZeroU32,
@@ -136,5 +151,29 @@ impl HerdrPlacement {
 
         let sequence = command.serialize(&[]).map_err(io::Error::other)?;
         writer.write_all(sequence.as_bytes())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Read;
+
+    use flate2::read::ZlibDecoder;
+    use image::{DynamicImage, Rgb, RgbImage};
+
+    use super::compress_page;
+
+    #[test]
+    fn compressed_scanlines_preserve_the_rgba_upload() {
+        let pixels = RgbImage::from_fn(3, 2, |x, y| Rgb([x as u8, y as u8, 255]));
+        let image = DynamicImage::ImageRgb8(pixels);
+        let expected = image.to_rgba8();
+
+        let payload = compress_page(image).unwrap();
+        let mut decoder = ZlibDecoder::new(payload.as_slice());
+        let mut decoded = Vec::new();
+        decoder.read_to_end(&mut decoded).unwrap();
+
+        assert_eq!(decoded, expected.into_raw());
     }
 }

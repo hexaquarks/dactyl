@@ -108,6 +108,10 @@ fn prepare_page(
 
     let page = backend.prepare_region(&raster, key.cells, key.crop, bounds)?;
 
+    // A resize can invalidate a page while the terminal upload is being encoded.
+    // Drop those buffers here instead of queuing them for the next UI poll.
+    raster::check_cancelled(cancelled)?;
+
     Ok((raster, page))
 }
 

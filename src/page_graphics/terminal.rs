@@ -40,6 +40,9 @@ pub(super) const NO_PROTOCOL_REPLIES: u8 = 2;
 const HALF_BLOCKS_PER_CELL: u16 = 2;
 const HALFBLOCK_SOURCE_EDGE_PIXELS: u32 = 1600;
 const MAX_THUMBNAIL_UPLOAD_EDGE_PIXELS: u32 = 1600;
+// The Triangle filter stores a floating-point RGBA intermediate. Limit that
+// scratch space to 16 MiB for small adjustments to a cached reader page.
+const MAX_RESIZE_SCRATCH_PIXELS: u64 = 1024 * 1024;
 const DEFAULT_CELL_SIZE: FontSize = FontSize::new(10, 20);
 const KITTY_PLACEHOLDER: char = '\u{10eeee}';
 const TMUX_PASSTHROUGH: &str = "allow-passthrough";
@@ -252,18 +255,49 @@ fn fit_bitmap(
     });
 
     let source = cropped.as_ref().unwrap_or(raster);
-    let resized = source.resize_exact(
-        width,
-        image_height.clamp(1, height),
-        imageops::FilterType::Triangle,
-    );
-    if resized.height() == height {
+    let image_height = image_height.clamp(1, height);
+
+    let scratch_pixels = u64::from(source.width()) * u64::from(image_height);
+
+    // Bilinear sampling covers a 2x2 neighborhood. Keep the wider Triangle
+    // filter for larger reductions, including thumbnails and half blocks.
+    if let Some(rgb) = source.as_rgb8()
+        && scratch_pixels > MAX_RESIZE_SCRATCH_PIXELS
+        && width * 2 > source.width()
+        && image_height * 2 > source.height()
+    {
+        return fit_reader_pixels(rgb, width, height, image_height);
+    }
+
+    let resized = source.resize_exact(width, image_height, imageops::FilterType::Triangle);
+    if image_height == height {
         return resized;
     }
 
-    // Preserve the original aspect ratio when the last cell is only partially covered.
+    // Preserve the aspect ratio when the last cell is only partially covered.
     let mut aligned = RgbImage::from_pixel(width, height, Rgb([255; 3]));
     imageops::replace(&mut aligned, &resized.into_rgb8(), 0, 0);
+
+    DynamicImage::ImageRgb8(aligned)
+}
+
+fn fit_reader_pixels(image: &RgbImage, width: u32, height: u32, image_height: u32) -> DynamicImage {
+    let mut aligned = RgbImage::from_pixel(width, height, Rgb([255; 3]));
+
+    if image.dimensions() == (width, image_height) {
+        imageops::replace(&mut aligned, image, 0, 0);
+        return DynamicImage::ImageRgb8(aligned);
+    }
+
+    // Sample pixel centers directly into the page, leaving its bottom padding white.
+    for (y, row) in aligned.rows_mut().take(image_height as usize).enumerate() {
+        let v = (y as f32 + 0.5) / image_height as f32;
+
+        for (x, pixel) in row.enumerate() {
+            let u = (x as f32 + 0.5) / width as f32;
+            *pixel = imageops::sample_bilinear(image, u, v).expect("pixel center inside page");
+        }
+    }
 
     DynamicImage::ImageRgb8(aligned)
 }
@@ -893,5 +927,25 @@ impl Drop for TmuxPassthrough {
         // Check and restore in the same tmux command queue so a newer "off"
         // or "on" override survives the reader's cleanup.
         let _ = pane.run(&["if-shell", "-F", "-t", &pane.id, &still_enabled, &inherit]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use image::{Rgb, RgbImage};
+
+    use super::fit_reader_pixels;
+
+    #[test]
+    fn fitting_a_cached_page_preserves_pixel_centers_and_bottom_padding() {
+        let source = RgbImage::from_fn(4, 4, |x, y| Rgb([60 * x as u8, 60 * y as u8, 0]));
+
+        let exact = fit_reader_pixels(&source, 4, 4, 4);
+        assert_eq!(exact.as_rgb8(), Some(&source));
+
+        let smaller = fit_reader_pixels(&source, 3, 4, 3).into_rgb8();
+        assert_eq!(smaller.dimensions(), (3, 4));
+        assert_eq!(smaller[(1, 1)], Rgb([90, 90, 0]));
+        assert_eq!(smaller[(1, 3)], Rgb([255; 3]));
     }
 }
