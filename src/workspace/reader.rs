@@ -524,7 +524,11 @@ impl Reader {
                 );
             }
             GraphicsStatus::Failed if graphics.displayed_position().is_none() => {
-                draw_empty_state(frame, page_area, "Could not render PDF.");
+                draw_empty_state(
+                    frame,
+                    page_area,
+                    "Could not render PDF. Rendering requires MuPDF (mutool).",
+                );
             }
             _ => {}
         }

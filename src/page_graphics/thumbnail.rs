@@ -165,7 +165,7 @@ fn cached_raster(
     Ok(raster)
 }
 
-fn first_page(path: &Path, cancelled: &AtomicBool) -> io::Result<DynamicImage> {
+pub(super) fn first_page(path: &Path, cancelled: &AtomicBool) -> io::Result<DynamicImage> {
     let source = PageSource {
         pdf_path: path.to_owned(),
         page: NonZeroUsize::MIN,

@@ -299,7 +299,8 @@ def test_missing_mutool_offers_retry_without_poppler_fallback(binary, profile):
 
     with patch.dict(os.environ, PATH=str(tools)):
         with launch(binary, profile) as terminal:
-            terminal.wait(lambda data: b"Retry" in data and FRAME_END in data)
+            failure = terminal.wait(lambda data: b"Retry" in data and FRAME_END in data)
+            assert b"mutool" in failure
             terminal.quit()
 
 

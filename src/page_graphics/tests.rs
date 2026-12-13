@@ -56,6 +56,20 @@ fn mupdf_rasterizes_only_the_requested_physical_page() {
 }
 
 #[test]
+fn raster_uses_the_rotated_crop_box_at_reader_and_thumbnail_scales() {
+    // A 160 × 240 point crop inside a 240 × 320 page, rotated 90 degrees.
+    let pdf = load_pdf(include_bytes!("../../tests/fixtures/rotated-crop.pdf"));
+    let page = source(&pdf.document, 1);
+    let cancelled = AtomicBool::new(false);
+
+    let reader = raster::render(&page, &cancelled).unwrap();
+    let thumbnail = super::thumbnail::first_page(pdf.document.path(), &cancelled).unwrap();
+
+    assert_eq!(reader.dimensions(), (1600, 1067));
+    assert_eq!(thumbnail.dimensions(), (480, 320));
+}
+
+#[test]
 fn failed_or_cancelled_render_cannot_return_another_pages_pixels() {
     let pdf = load_fixture();
     let missing = source(&pdf.document, 4);
