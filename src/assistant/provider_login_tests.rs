@@ -101,16 +101,14 @@ fn the_method_picker_scrollbar_consumes_clicks_without_starting_sign_in() {
     let screen = Rect::new(0, 0, 64, 4);
     let mut terminal = Terminal::new(TestBackend::new(screen.width, screen.height)).unwrap();
     terminal
-        .draw(|frame| assistant.draw_provider_dialog(frame))
+        .draw(|frame| assistant.draw_provider_dialog(frame, frame.area()))
         .unwrap();
     let track = scrollbar_point(&terminal, "▕");
-    assert!(assistant.handle_provider_dialog(
-        Event::Mouse(mouse_at(track, MouseEventKind::Down(MouseButton::Left))),
-        screen,
-    ));
+    let click = mouse_at(track, MouseEventKind::Down(MouseButton::Left));
+    assert!(assistant.handle_provider_dialog(Event::Mouse(click)));
 
     terminal
-        .draw(|frame| assistant.draw_provider_dialog(frame))
+        .draw(|frame| assistant.draw_provider_dialog(frame, frame.area()))
         .unwrap();
     let image = terminal.backend().to_string();
     assert!(image.contains("Choose a sign-in method"), "{image}");
@@ -119,7 +117,7 @@ fn the_method_picker_scrollbar_consumes_clicks_without_starting_sign_in() {
 
     let mut tall_terminal = Terminal::new(TestBackend::new(64, 16)).unwrap();
     tall_terminal
-        .draw(|frame| assistant.draw_provider_dialog(frame))
+        .draw(|frame| assistant.draw_provider_dialog(frame, frame.area()))
         .unwrap();
     let image = tall_terminal.backend().to_string();
     assert!(!image.contains(['▐', '▕']), "{image}");
@@ -215,6 +213,67 @@ fn control_navigation_clamps_model_selection_and_enter_persists_it() {
 }
 
 #[test]
+fn scrolling_the_inline_picker_keeps_enter_on_a_visible_choice() {
+    let profile = tempfile::tempdir().unwrap();
+    let path = profile.path().join("provider.json");
+    let mut assistant = Assistant::with_profile(path.clone());
+    submit(&mut assistant, "/model", None);
+
+    let chat = Rect::new(40, 2, 22, 6);
+    let mut terminal = Terminal::new(TestBackend::new(64, 10)).unwrap();
+    terminal
+        .draw(|frame| assistant.draw_provider_dialog(frame, chat))
+        .unwrap();
+
+    let wheel = mouse_at(
+        Position::new(chat.x + 1, chat.bottom() - 2),
+        MouseEventKind::ScrollDown,
+    );
+    assert!(assistant.handle_provider_dialog(Event::Mouse(wheel)));
+    terminal
+        .draw(|frame| assistant.draw_provider_dialog(frame, chat))
+        .unwrap();
+    let screen = terminal.backend().to_string();
+    assert!(screen.contains("› GPT-6.2 Sol"), "{screen}");
+    assert!(screen.contains("GPT-6.3 Astra"), "{screen}");
+
+    press(&mut assistant, KeyCode::Enter, None);
+    wait_for(
+        &mut assistant,
+        |assistant| !assistant.provider_dialog_open(),
+        "scrolled selection to save",
+    );
+    assert_eq!(Profile::load(&path).unwrap().model, "gpt-6.2-sol");
+}
+
+#[test]
+fn a_failed_model_save_keeps_the_choice_and_recovery_visible() {
+    let profile = tempfile::tempdir().unwrap();
+    let path = profile.path().join("provider.json");
+    let mut assistant = Assistant::with_profile(path.clone());
+    submit(&mut assistant, "/model", None);
+    press(&mut assistant, KeyCode::Down, None);
+
+    // Another window changed the profile while this picker was open.
+    Profile::new(Provider::Codex, "gpt-6-luna")
+        .stage(&path)
+        .unwrap()
+        .persist(&path)
+        .unwrap();
+    press(&mut assistant, KeyCode::Enter, None);
+    wait_screen(&mut assistant, "changed in another window");
+
+    let mut terminal = Terminal::new(TestBackend::new(22, 10)).unwrap();
+    terminal
+        .draw(|frame| assistant.draw_provider_dialog(frame, frame.area()))
+        .unwrap();
+    let screen = terminal.backend().to_string();
+    assert!(screen.contains("› GPT-6.2 Sol"), "{screen}");
+    assert!(screen.contains("/login"), "{screen}");
+    assert!(screen.contains("reconnect."), "{screen}");
+}
+
+#[test]
 fn openai_new_key_login_sends_grounded_questions_and_can_be_reused_after_restart() {
     let profile = tempfile::tempdir().unwrap();
     let path = profile.path().join("provider.json");
@@ -245,7 +304,7 @@ fn openai_new_key_login_sends_grounded_questions_and_can_be_reused_after_restart
     assert!(!dialog.contains(OPENAI_KEY));
 
     press(&mut assistant, KeyCode::Enter, None);
-    wait_screen(&mut assistant, OPENAI_LABEL);
+    wait_screen(&mut assistant, &format!("› {OPENAI_LABEL}"));
     assert!(!render_dialog(&assistant).contains("unlisted"));
     assert!(!path.exists());
     press(&mut assistant, KeyCode::Enter, None);
@@ -276,14 +335,14 @@ fn openai_new_key_login_sends_grounded_questions_and_can_be_reused_after_restart
     let revision = Profile::load(&path).unwrap().credential_revision;
     assert!(revision.is_some());
     submit(&mut reopened, "/model", None);
-    wait_screen(&mut reopened, OPENAI_LABEL);
+    wait_screen(&mut reopened, &format!("› {OPENAI_LABEL}"));
     press(&mut reopened, KeyCode::Esc, None);
     submit(&mut reopened, "/login", None);
     press(&mut reopened, KeyCode::Enter, None);
     press(&mut reopened, KeyCode::Down, None);
     press(&mut reopened, KeyCode::Down, None);
     press(&mut reopened, KeyCode::Enter, None);
-    wait_screen(&mut reopened, OPENAI_LABEL);
+    wait_screen(&mut reopened, &format!("› {OPENAI_LABEL}"));
     press(&mut reopened, KeyCode::Enter, None);
     wait_screen(&mut reopened, "Connected to OpenAI API");
     assert_ne!(Profile::load(&path).unwrap().credential_revision, revision);
@@ -330,7 +389,7 @@ fn anthropic_environment_login_paginates_without_using_the_saved_key() {
     press(&mut assistant, KeyCode::Down, None);
     press(&mut assistant, KeyCode::Down, None);
     press(&mut assistant, KeyCode::Enter, None);
-    wait_screen(&mut assistant, ANTHROPIC_LABEL);
+    wait_screen(&mut assistant, &format!("› {ANTHROPIC_LABEL}"));
     press(&mut assistant, KeyCode::Enter, None);
     wait_screen(&mut assistant, "Connected to Anthropic API");
     assert_eq!(assistant.model_label(), ANTHROPIC_LABEL);
@@ -699,7 +758,7 @@ fn an_interrupted_saved_key_update_requires_reconnect_before_sending_a_question(
 fn a_multiline_key_paste_is_rejected_as_one_masked_operation() {
     let mut assistant = Assistant::default();
     open_new_openai_key(&mut assistant);
-    assert!(assistant.handle_provider_dialog(Event::Paste("fixture\nsecret".into()), SCREEN));
+    assert!(assistant.handle_provider_dialog(Event::Paste("fixture\nsecret".into())));
 
     let dialog = render_dialog(&assistant);
     assert!(dialog.contains("Enter an API key"));
@@ -718,7 +777,7 @@ fn open_new_openai_key(assistant: &mut Assistant) {
 fn connect_new_openai_key(assistant: &mut Assistant, key: &str) {
     open_new_openai_key(assistant);
     submit(assistant, key, None);
-    wait_screen(assistant, OPENAI_LABEL);
+    wait_screen(assistant, &format!("› {OPENAI_LABEL}"));
     press(assistant, KeyCode::Enter, None);
     wait_screen(assistant, "Connected to OpenAI API");
     press(assistant, KeyCode::Esc, None);
@@ -739,14 +798,14 @@ fn local(path: &std::path::Path, base: &str, store: &Arc<MemoryStore>) -> Assist
 
 fn press(assistant: &mut Assistant, code: KeyCode, paper: Option<PaperEvidence<'_>>) {
     let key = KeyEvent::from(code);
-    if !assistant.handle_provider_dialog(Event::Key(key), SCREEN) {
+    if !assistant.handle_provider_dialog(Event::Key(key)) {
         assert!(assistant.handle_key(key, paper));
     }
 }
 
 fn control(assistant: &mut Assistant, character: char) {
     let key = KeyEvent::new(KeyCode::Char(character), KeyModifiers::CONTROL);
-    if !assistant.handle_provider_dialog(Event::Key(key), SCREEN) {
+    if !assistant.handle_provider_dialog(Event::Key(key)) {
         assert!(assistant.handle_key(key, None));
     }
 }
@@ -765,7 +824,7 @@ fn submit(assistant: &mut Assistant, text: &str, paper: Option<PaperEvidence<'_>
 fn render_dialog(assistant: &Assistant) -> String {
     let mut terminal = Terminal::new(TestBackend::new(SCREEN.width, SCREEN.height)).unwrap();
     terminal
-        .draw(|frame| assistant.draw_provider_dialog(frame))
+        .draw(|frame| assistant.draw_provider_dialog(frame, frame.area()))
         .unwrap();
     terminal.backend().to_string()
 }

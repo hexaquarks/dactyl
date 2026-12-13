@@ -144,6 +144,18 @@ def stream_in_terminal(binary, directory, capture_directory):
         press("C-x", "p", "Enter")
         expect("Page 1 / 2", "GPT-6.3 Astra")
         press("C-j")
+        type_text("/model")
+        press("Enter", "Down")
+        expect("GPT-6.3 Astra (current)", "› GPT-6.2 Sol")
+        press("Escape")
+        expect("GPT-6.3 Astra", absent=("Choose a model",))
+
+        type_text("/model")
+        press("Enter", "Down", "Enter")
+        expect("GPT-6.2 Sol", absent=("Choose a model",))
+        preferences = profile / "library" / "assistant" / "provider.json"
+        assert json.loads(preferences.read_text())["model"] == "gpt-6.2-sol"
+
         type_text(QUESTION)
         expect(f"› {QUESTION}")
         capture("question")
@@ -157,6 +169,8 @@ def stream_in_terminal(binary, directory, capture_directory):
         capture("thinking")
 
         after_structure = wait_for_thinking_frame_after(directory / "structural-delta", first)
+        thread = json.loads((directory / "thread").read_text())
+        assert thread["model"] == "gpt-6.2-sol"
         capture("thinking-next")
 
         (directory / "heading-release").touch()

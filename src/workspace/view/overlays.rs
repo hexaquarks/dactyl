@@ -41,7 +41,7 @@ impl Workspace {
     }
 }
 
-pub(super) fn draw(frame: &mut Frame, workspace: &Workspace) {
+pub(super) fn draw(frame: &mut Frame, workspace: &Workspace, layout: &super::WorkspaceLayout) {
     let mut overlays = workspace.open_overlays().peekable();
 
     while let Some(overlay) = overlays.next() {
@@ -51,7 +51,11 @@ pub(super) fn draw(frame: &mut Frame, workspace: &Workspace) {
         }
 
         match overlay {
-            Overlay::Provider => workspace.assistant.draw_provider_dialog(frame),
+            Overlay::Provider => {
+                let pane = layout.content_pane(layout.chat);
+                let chat = super::chat_pane_content(workspace, pane);
+                workspace.assistant.draw_provider_dialog(frame, chat);
+            }
             Overlay::Inbox => workspace.draw_inbox_overlay(frame),
             Overlay::NotebookCapture(capture) => capture.draw(frame),
             Overlay::Settings(dialog) => dialog.draw(frame),

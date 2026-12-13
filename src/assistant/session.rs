@@ -184,6 +184,12 @@ impl Assistant {
         self.provider_dialog.is_some()
     }
 
+    pub(crate) fn model_picker_open(&self) -> bool {
+        self.provider_dialog
+            .as_ref()
+            .is_some_and(ProviderDialog::picking_model)
+    }
+
     pub(crate) fn saving_model(&self) -> bool {
         self.provider_dialog
             .as_ref()
@@ -196,7 +202,7 @@ impl Assistant {
             .is_some_and(ProviderDialog::accepts_key_paste)
     }
 
-    pub(crate) fn handle_provider_dialog(&mut self, event: Event, screen: Rect) -> bool {
+    pub(crate) fn handle_provider_dialog(&mut self, event: Event) -> bool {
         let Some(dialog) = self.provider_dialog.as_mut() else {
             return false;
         };
@@ -204,7 +210,7 @@ impl Assistant {
             self.provider_dialog = None;
             return true;
         };
-        if dialog.handle(event, screen, &self.providers, runtime) {
+        if dialog.handle(event, &self.providers, runtime) {
             self.provider_dialog = None;
         }
 
@@ -217,9 +223,10 @@ impl Assistant {
         }
     }
 
-    pub(crate) fn draw_provider_dialog(&self, frame: &mut Frame) {
+    pub(crate) fn draw_provider_dialog(&self, frame: &mut Frame, chat: Rect) {
         if let Some(dialog) = &self.provider_dialog {
-            dialog.draw(frame);
+            let level = self.conversation().and_then(|chat| chat.selected_level);
+            dialog.draw(frame, chat, self.model_label(), level);
         }
     }
 

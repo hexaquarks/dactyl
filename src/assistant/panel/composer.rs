@@ -20,7 +20,12 @@ pub(super) const PROMPT: &str = "› ";
 
 pub(super) fn input_block(padding: u16) -> Block<'static> {
     let inset = u16::from(padding > 0);
-    Block::default().padding(Padding::new(PROMPT.cell_width() + inset, inset, padding, 0))
+    Block::default().padding(Padding::new(
+        PROMPT.cell_width() + inset,
+        inset,
+        padding,
+        padding,
+    ))
 }
 
 pub(super) struct DraftRows<'a> {

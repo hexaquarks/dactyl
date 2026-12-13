@@ -89,7 +89,7 @@ impl Assistant {
         frame.render_widget(feedback, layout.feedback);
 
         let composer = Block::default().style(Style::new().bg(theme::ELEVATED));
-        frame.render_widget(composer, layout.input.union(layout.status));
+        frame.render_widget(composer, layout.input);
 
         layout.draft.draw(
             frame,
@@ -99,7 +99,7 @@ impl Assistant {
         );
         draw_chat_status(
             frame,
-            layout.status.inner(Margin::new(layout.padding, 0)),
+            layout.status,
             self.model_label(),
             conversation.selected_level,
         );
@@ -205,7 +205,7 @@ impl<'a> ChatLayout<'a> {
             .height
             .saturating_sub(feedback_height + MIN_COMPOSER_ROWS);
         let heading_height = u16::from(heading_fits(inner, feedback_height));
-        let status_height = u16::from(remaining >= HEADING_AND_STATUS_ROWS);
+        let status_height = u16::from(remaining > 0);
         let spare_rows = remaining.saturating_sub(heading_height + status_height);
         let padded = inner.width >= MIN_PADDED_COMPOSER_WIDTH && spare_rows > MIN_HISTORY_ROWS;
 
@@ -234,8 +234,8 @@ impl<'a> ChatLayout<'a> {
             Constraint::Length(header_gap),
             Constraint::Fill(1),
             Constraint::Length(feedback_height),
-            Constraint::Length(composer_rows + padding),
-            Constraint::Length(status_height + padding),
+            Constraint::Length(composer_rows + padding * 2),
+            Constraint::Length(status_height),
         ])
         .areas(inner);
 
@@ -260,12 +260,15 @@ impl<'a> ChatLayout<'a> {
     }
 }
 
-fn draw_chat_status(
+pub(super) fn draw_chat_status(
     frame: &mut Frame,
     area: Rect,
     model: &str,
     selected_level: Option<ExplanationLevel>,
 ) {
+    // Anchor the label independently of the draft height, including while the picker is open.
+    let inset = u16::from(area.width >= MIN_PADDED_COMPOSER_WIDTH);
+    let area = area.inner(Margin::new(inset, 0));
     let model_area = if let Some(level) = selected_level {
         let available = area.width.saturating_sub(model.cell_width());
         let level_text = status_level_label(level, available);
@@ -297,7 +300,7 @@ fn draw_chat_status(
         Span::raw(" ".repeat(usize::from(indent))),
         Span::raw(model),
     ]);
-    frame.render_widget(label.style(theme::muted()), model_area);
+    frame.render_widget(label.style(theme::text()), model_area);
 }
 
 fn status_level_label(level: ExplanationLevel, available: u16) -> &'static str {
@@ -320,7 +323,7 @@ fn feedback_capacity(area: Rect) -> u16 {
 }
 
 fn heading_fits(area: Rect, feedback_height: u16) -> bool {
-    area.height > feedback_height.saturating_add(MIN_COMPOSER_ROWS)
+    area.height >= feedback_height.saturating_add(MIN_COMPOSER_ROWS + HEADING_AND_STATUS_ROWS)
 }
 
 fn draw_transcript(

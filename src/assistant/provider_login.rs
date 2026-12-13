@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::future::Future;
 use std::sync::Arc;
 
@@ -89,6 +89,7 @@ pub(super) struct ProviderDialog {
     key_rejected: bool,
     models: Vec<String>,
     selected: usize,
+    body: Cell<Rect>,
     scroll: RefCell<ListScroll>,
     message: String,
     job: Option<LoginJob>,
@@ -122,6 +123,7 @@ impl ProviderDialog {
             key_rejected: false,
             models: Vec::new(),
             selected: 0,
+            body: Cell::default(),
             scroll: RefCell::default(),
             message: String::new(),
             job: None,
@@ -142,6 +144,10 @@ impl ProviderDialog {
 
     pub(super) fn accepts_key_paste(&self) -> bool {
         self.step == Step::EnterKey
+    }
+
+    pub(super) fn picking_model(&self) -> bool {
+        matches!(self.step, Step::ChooseModel | Step::LoadingModels) || self.saving_model()
     }
 
     pub(super) fn saving_model(&self) -> bool {
@@ -177,7 +183,6 @@ impl ProviderDialog {
     pub(super) fn handle(
         &mut self,
         event: Event,
-        screen: Rect,
         settings: &ProviderSettings,
         runtime: &Runtime,
     ) -> bool {
@@ -198,7 +203,7 @@ impl ProviderDialog {
             Event::Key(key) if key.kind != KeyEventKind::Release => {
                 self.handle_key(key, settings, runtime)
             }
-            Event::Mouse(mouse) => self.handle_mouse(mouse, screen, settings, runtime),
+            Event::Mouse(mouse) => self.handle_mouse(mouse, settings, runtime),
             _ => false,
         }
     }
@@ -206,11 +211,13 @@ impl ProviderDialog {
     fn handle_mouse(
         &mut self,
         mouse: MouseEvent,
-        screen: Rect,
         settings: &ProviderSettings,
         runtime: &Runtime,
     ) -> bool {
         if self.scroll.get_mut().wheel(mouse) {
+            let list = self.choice_area(self.body.get());
+            let window = self.choice_window(list, self.choices().len());
+            self.selected = clamp_selection(self.selected, &window);
             return false;
         }
         if let Some(update) = self.scroll.get_mut().mouse(mouse) {
@@ -224,7 +231,7 @@ impl ProviderDialog {
             return false;
         }
 
-        let (_, body) = self.layout(screen);
+        let body = self.body.get();
         let position = Position::new(mouse.column, mouse.row);
         if self.step == Step::Message {
             return self.close_button(body).contains(position);
