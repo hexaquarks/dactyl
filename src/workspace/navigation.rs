@@ -360,7 +360,7 @@ impl Workspace {
                     reader,
                     viewport: self.graphics.get_mut().take_viewport(),
                     origin: self.reader_origin.take(),
-                    notes: std::mem::take(&mut self.notes),
+                    notes: self.notes.suspend(),
                 });
                 self.notes.visible = side_mode;
             } else {
@@ -450,7 +450,7 @@ impl Workspace {
                 reader,
                 viewport: self.graphics.get_mut().take_viewport(),
                 origin: self.reader_origin.take(),
-                notes: std::mem::take(&mut self.notes),
+                notes: self.notes.suspend(),
             });
 
             NotebookOrigin { panes, reader }

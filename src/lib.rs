@@ -7,6 +7,7 @@ mod math;
 mod page_graphics;
 pub mod paper;
 mod paper_files;
+pub mod paper_notes;
 pub mod paper_source;
 pub mod pdf;
 pub mod project_questions;

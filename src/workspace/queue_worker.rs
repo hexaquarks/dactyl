@@ -7,6 +7,7 @@ use time::OffsetDateTime;
 use crate::{
     library::{Library, ReadingPosition, SaveOutcome},
     paper::{Paper, PaperId},
+    paper_notes::PaperNotes,
     pdf::{PdfCache, validate_cached_pdf},
 };
 
@@ -155,7 +156,8 @@ impl QueueJob {
             _ => None,
         };
         let result = self.apply(store).map(|(queue, outcome)| {
-            let details = paper_details(&queue, cache, checks);
+            let notes = PaperNotes::with_profile(library.directory(), cache.directory());
+            let details = paper_details(&queue, cache, checks, &notes);
             QueueSnapshot {
                 queue,
                 outcome,
@@ -233,6 +235,7 @@ fn paper_details(
     queue: &ReadingQueue,
     cache: &PdfCache,
     checks: &mut QueuePdfChecks,
+    store: &PaperNotes,
 ) -> HashMap<PaperId, QueueDetails> {
     let ids = queue
         .reading()
@@ -242,9 +245,13 @@ fn paper_details(
     let details = ids
         .filter_map(|id| {
             let path = cache.cached_path(id).ok()?;
+            let latest_note = store
+                .excerpt_path(id)
+                .ok()
+                .and_then(|path| notes::latest_excerpt(&path));
             let details = QueueDetails {
                 pdf_status: checks.status(id, &path),
-                latest_note: notes::latest_excerpt(&path),
+                latest_note,
             };
             Some((id.clone(), details))
         })

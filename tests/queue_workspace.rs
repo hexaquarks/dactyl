@@ -34,7 +34,7 @@ fn both_started_papers_have_matching_cards_and_plain_note_excerpts() {
     )
     .unwrap();
     fs::write(
-        profile.pdf().join(format!("{}.notes.md", second.id)),
+        profile.notes().join(format!("{}.notes.md", second.id)),
         "> Check the data",
     )
     .unwrap();
@@ -88,7 +88,7 @@ fn queue_highlights_the_current_paper_and_keeps_actions_in_one_footer() {
         9,
         true,
     );
-    let note = profile.pdf().join(format!("{}.notes.md", current.id));
+    let note = profile.notes().join(format!("{}.notes.md", current.id));
     fs::write(note, "Compare the estimates").unwrap();
     ResearchStore::new(profile.library())
         .apply_queue(QueueCommand::Opened {
@@ -373,7 +373,7 @@ fn compact_saved_shows_the_full_queue_failure_and_a_clickable_retry_menu() {
 fn queue_reopens_at_saved_position_and_restores_finish_through_undo() {
     let profile = Profile::new();
     let edition = profile.save_and_queue("2611.34934", "Reading sequence", 9, true);
-    let note = profile.pdf().join(format!("{}.notes.md", edition.id));
+    let note = profile.notes().join(format!("{}.notes.md", edition.id));
     fs::write(note, "First thought\n\nCompare the estimates\n").unwrap();
 
     let mut workspace = profile.workspace();
@@ -598,6 +598,12 @@ struct Profile(TempDir);
 impl Profile {
     fn new() -> Self {
         Self(tempfile::tempdir().unwrap())
+    }
+
+    fn notes(&self) -> PathBuf {
+        let notes = self.library().join("notes");
+        fs::create_dir_all(&notes).unwrap();
+        notes
     }
 
     fn library(&self) -> PathBuf {

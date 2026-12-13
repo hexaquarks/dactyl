@@ -78,6 +78,10 @@ impl PdfCache {
         publish_new_pdf(path, staged, dimensions)
     }
 
+    pub(crate) fn directory(&self) -> &Path {
+        &self.directory
+    }
+
     pub(crate) fn cached_path(&self, id: &PaperId) -> io::Result<PathBuf> {
         let filename = format!("{}.pdf", paper_files::file_stem(id)?);
         Ok(self.directory.join(filename))

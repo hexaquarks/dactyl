@@ -47,7 +47,8 @@ class Screen:
         self.rows = rows
         self.profile = directory / "profile"
         create_profile(self.profile, page=2)
-        self.note = self.profile / "pdf" / f"{PAPER_ID}.notes.md"
+        self.note = self.profile / "library" / "notes" / f"{PAPER_ID}.notes.md"
+        self.note.parent.mkdir(exist_ok=True)
 
         bin_path = directory / "bin"
         bin_path.mkdir()
@@ -142,9 +143,19 @@ class Screen:
 
     def open_notes(self):
         self.keys("C-x", "m")
-        visible = self.expect("AI Chat  |  Notes")
-        header = next(row for row in visible.splitlines() if "AI Chat  |  Notes" in row)
-        assert "Ctrl-x m" not in header, visible
+
+        # Both tabs are always visible. Wait for Notes to own input before pasting.
+        deadline = time.monotonic() + TIMEOUT
+        while time.monotonic() < deadline:
+            for row in self.capture(styles=True).splitlines():
+                header = SGR.sub("", row)
+                if "AI Chat  |  Notes" in header and is_bold(row, "Notes"):
+                    assert "Ctrl-x m" not in header, header
+                    return
+
+            time.sleep(POLL_INTERVAL)
+
+        raise AssertionError(f"Notes did not become active. Terminal:\n{self.capture()}")
 
     def enable_vim(self):
         self.keys("C-x", "s")
@@ -179,10 +190,11 @@ class Screen:
             self.expect("Dactyl exited 0", "Terminal restored")
 
 
-def assert_bold(capture, phrase):
+def is_bold(capture, phrase):
     bold = False
     before, remainder = capture.split(phrase, 1)
     assert remainder, capture
+
     for match in SGR.finditer(before):
         for code in match[1].split(";"):
             if code in ("", "0", "22"):
@@ -190,7 +202,42 @@ def assert_bold(capture, phrase):
             elif code == "1":
                 bold = True
 
-    assert bold, f"Expected bold text for {phrase!r}: {capture!r}"
+    return bold
+
+
+def assert_bold(capture, phrase):
+    assert is_bold(capture, phrase), f"Expected bold text for {phrase!r}: {capture!r}"
+
+
+def test_transferred_note_reopens_without_the_cached_sidecar(runner, directory):
+    screen = Screen(runner, directory)
+    sidecar = screen.profile / "pdf" / screen.note.name
+    original = "# Evidence\n\nCompare slopes [PDF p. 2]."
+    addition = "\nRepeat with control."
+    sidecar.write_text(original)
+
+    with screen:
+        screen.open_paper()
+        assert not screen.note.exists()
+        screen.open_notes()
+        screen.expect("# Evidence", "Compare slopes")
+        screen.expect_note(original)
+
+        screen.keys("M->", "End")
+        screen.paste(addition)
+        screen.expect_note(original + addition)
+        assert sidecar.read_text() == original
+        screen.exit_dactyl()
+
+    # Remove just the fixture sidecar so the reader can still open its offline PDF.
+    sidecar.unlink()
+    with screen:
+        screen.open_paper()
+        screen.resize(58, 18)
+        screen.open_notes()
+        screen.expect("Compare slopes", "Repeat with control.")
+        screen.expect_note(original + addition)
+        screen.exit_dactyl()
 
 
 def test_vim_notes_and_offline_reopen(runner, directory):
@@ -306,7 +353,7 @@ def test_busy_lock_keeps_the_draft_and_allows_retry(runner, directory):
             screen.expect("notes are locked", "Draft # Figure notes")
             screen.expect_note(ORIGINAL)
             screen.keys("C-z")
-            screen.expect("Draft kept beside the paper")
+            screen.expect("Draft kept in notes")
             recovery, = screen.note.parent.glob(".dactyl-notes-*.md")
             assert recovery.read_text() == "Draft " + ORIGINAL
 
@@ -326,15 +373,16 @@ def test_sigterm_flushes_the_draft_and_restores_the_terminal(runner, directory):
         screen.expect_note(MARKDOWN)
 
 
-def test_recovery_uses_temp_if_cache_fails(runner, directory):
+def test_recovery_uses_temp_if_notes_directory_fails(runner, directory):
     with Screen(runner, directory) as screen:
         screen.note.write_text(ORIGINAL)
         screen.open_paper()
         screen.open_notes()
+        screen.expect("# Figure notes")
 
-        cache = screen.note.parent
-        retained_cache = cache.rename(cache.with_name("retained-pdf"))
-        cache.touch()
+        notes = screen.note.parent
+        retained_notes = notes.rename(notes.with_name("retained-notes"))
+        notes.touch()
         screen.paste("Draft ")
         screen.expect("Could not save notes")
 
@@ -342,7 +390,7 @@ def test_recovery_uses_temp_if_cache_fails(runner, directory):
         screen.expect("Draft kept at")
         recovery, = screen.recovery_dir.glob(".dactyl-notes-*.md")
         assert recovery.read_text() == "Draft " + ORIGINAL
-        assert (retained_cache / screen.note.name).read_text() == ORIGINAL
+        assert (retained_notes / screen.note.name).read_text() == ORIGINAL
         screen.exit_dactyl()
 
 
@@ -351,12 +399,13 @@ if __name__ == "__main__":
         directory = Path(temporary)
         runner = build_fixture_runner(directory)
         scenarios = [
+            test_transferred_note_reopens_without_the_cached_sidecar,
             test_vim_notes_and_offline_reopen,
             test_compact_scroll_resize_and_paper_keys,
             test_mode_header_clicks_keep_drafts_in_short_layout,
             test_busy_lock_keeps_the_draft_and_allows_retry,
             test_sigterm_flushes_the_draft_and_restores_the_terminal,
-            test_recovery_uses_temp_if_cache_fails,
+            test_recovery_uses_temp_if_notes_directory_fails,
         ]
         for test in scenarios:
             test(runner, directory / test.__name__)

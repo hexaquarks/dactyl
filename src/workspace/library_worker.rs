@@ -369,27 +369,24 @@ mod tests {
         let profile = tempfile::tempdir().unwrap();
         let library_path = profile.path().join("library");
         let pdf_directory = profile.path().join("pdfs");
-        let cache = PdfCache::new(pdf_directory.clone());
         let worker = start_worker(&library_path);
         let paper = fixture_paper();
+        let note_path = crate::paper_notes::PaperNotes::new(&library_path)
+            .path(&paper.id)
+            .unwrap();
 
-        let pdf_path = cache.cached_path(&paper.id).unwrap();
-        fs::create_dir(&pdf_directory).unwrap();
-        fs::write(
-            &pdf_path,
-            include_bytes!("../../tests/fixtures/physical-pages.pdf"),
-        )
-        .unwrap();
-        let note_path = pdf_path.with_extension("notes.md");
         let text = "The first fixture note.";
-        let mut notes = Notes::default();
+        let mut notes = Notes::in_profile(&library_path);
         notes.visible = true;
-        notes.attach(&pdf_path);
+        notes.attach(&paper);
         assert!(notes.handle_paste(text, crate::workspace::EditorInputMode::Standard));
         notes.flush().unwrap();
         assert_eq!(fs::read_to_string(&note_path).unwrap(), text);
 
-        // Break only library writes. The real note sidecar stays writable.
+        assert!(!pdf_directory.exists());
+        assert_eq!(notes.take_nonempty_write(), Some(paper.clone()));
+
+        // Break only bookmark writes. The Markdown file stays writable.
         let lock = library_path.join(".lock");
         fs::create_dir_all(&lock).unwrap();
         assert!(save_metadata(&worker, paper.clone()).is_err());

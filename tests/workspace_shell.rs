@@ -143,9 +143,11 @@ fn reopening_the_paper_preserves_its_notes_chat_draft_and_split() {
     for (width, height) in [(COLUMNS, ROWS), (COMPACT_COLUMNS, ROWS), (36, 15)] {
         let profile = tempfile::tempdir().unwrap();
         let mut workspace = offline_workspace(profile.path());
-        let (paper, document, _) = workspace.active_document().unwrap();
+        let (paper, _, _) = workspace.active_document().unwrap();
         let paper = paper.clone();
-        let sidecar = document.path().with_extension("notes.md");
+        let note = dactyl::paper_notes::PaperNotes::new(&profile.path().join("library"))
+            .path(&paper.id)
+            .unwrap();
         draw(&workspace, width, height);
         prefix(&mut workspace, if width == COLUMNS { 'H' } else { 'K' });
         let focus_chat = KeyEvent::new(KeyCode::Char('j'), KeyModifiers::CONTROL);
@@ -192,7 +194,7 @@ fn reopening_the_paper_preserves_its_notes_chat_draft_and_split() {
         let rendered = text(&draw(&workspace, width, height));
         assert!(rendered.contains("Observation"));
         assert!(!rendered.contains("# Observation"));
-        assert_eq!(fs::read_to_string(&sidecar).unwrap(), "# Observation\n");
+        assert_eq!(fs::read_to_string(&note).unwrap(), "# Observation\n");
 
         prefix(&mut workspace, 'm');
         let restored = draw(&workspace, width, height);

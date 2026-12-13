@@ -20,6 +20,8 @@ use ratatui_textarea::{CursorMove, TextArea, WrapMode};
 use tempfile::{Builder, NamedTempFile};
 
 use crate::markdown::{Markdown, RowLink};
+use crate::paper::Paper;
+use crate::paper_notes::{PaperNotes, read_markdown};
 use crate::scrollbar::{ListRows, ListScroll, Scroll};
 use crate::theme;
 use hybrid::{Cursor, Hybrid};
@@ -31,15 +33,14 @@ use super::{
 };
 
 pub(super) const AUTOSAVE_DELAY: Duration = Duration::from_millis(350);
-const SIDECAR_EXTENSION: &str = "notes.md";
 const WRITE_LOCK_FILE: &str = ".notes.lock";
 const RECOVERY_FILE_PREFIX: &str = ".dactyl-notes-";
 const MAX_ERROR_ROWS: u16 = 3;
 pub(super) const MIN_FEEDBACK_ROWS: u16 = 3;
 
-pub(super) fn latest_excerpt(pdf_path: &Path) -> Option<String> {
+pub(super) fn latest_excerpt(path: &Path) -> Option<String> {
     const EXCERPT_COLUMNS: usize = 160;
-    let text = fs::read_to_string(pdf_path.with_extension(SIDECAR_EXTENSION)).ok()?;
+    let text = fs::read_to_string(path).ok()?;
     let line = text
         .lines()
         .rev()
@@ -52,6 +53,7 @@ pub(super) fn latest_excerpt(pdf_path: &Path) -> Option<String> {
 #[derive(Default)]
 pub(super) struct Notes {
     pub(super) visible: bool,
+    store: Option<PaperNotes>,
     draft: Option<Draft>,
 }
 
@@ -72,7 +74,8 @@ pub(super) struct Preview {
 type PreviewRow = (Line<'static>, Vec<RowLink>);
 
 struct Draft {
-    path: PathBuf,
+    store: PaperNotes,
+    paper: Paper,
     editor: io::Result<Editor>,
     save: SaveState,
     nonempty_write: bool,
@@ -81,6 +84,7 @@ struct Draft {
 struct Editor {
     widget: RefCell<TextArea<'static>>,
     saved_text: Option<String>,
+    conflict: bool,
     hybrid: RefCell<Hybrid>,
     vim: vim::Vim,
 }
@@ -93,19 +97,46 @@ enum SaveState {
 }
 
 impl Notes {
-    pub(super) fn attach(&mut self, pdf_path: &Path) {
+    pub(super) fn in_profile(library: &Path) -> Self {
+        Self {
+            store: Some(PaperNotes::new(library)),
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn with_profile(library: &Path, pdf: &Path) -> Self {
+        let mut notes = Self::in_profile(library);
+        if let Some(store) = &mut notes.store {
+            store.set_transfer_source(pdf);
+        }
+
+        notes
+    }
+
+    pub(super) fn attach(&mut self, paper: &Paper) {
         if !self.visible || self.draft.is_some() {
             return;
         }
+        let Some(store) = &self.store else {
+            return;
+        };
 
-        let path = pdf_path.with_extension(SIDECAR_EXTENSION);
-        let editor = read_editor(&path);
         self.draft = Some(Draft {
-            path,
-            editor,
+            store: store.clone(),
+            paper: paper.clone(),
+            editor: read_editor(store, paper),
             save: SaveState::Clean,
             nonempty_write: false,
         });
+    }
+
+    // Park the draft with its reader while keeping the profile available to the next one.
+    pub(super) fn suspend(&mut self) -> Self {
+        Self {
+            visible: std::mem::take(&mut self.visible),
+            store: self.store.clone(),
+            draft: self.draft.take(),
+        }
     }
 
     pub(super) fn detach(&mut self) {
@@ -232,7 +263,7 @@ impl Notes {
         };
         if (key.code, key.modifiers) == (KeyCode::Char('s'), KeyModifiers::CONTROL) {
             if draft.editor.is_err() {
-                draft.editor = read_editor(&draft.path);
+                draft.editor = read_editor(&draft.store, &draft.paper);
             } else {
                 draft.save_now();
             }
@@ -287,10 +318,9 @@ impl Notes {
         Ok(())
     }
 
-    pub(super) fn take_nonempty_write(&mut self) -> bool {
-        self.draft
-            .as_mut()
-            .is_some_and(|draft| std::mem::take(&mut draft.nonempty_write))
+    pub(super) fn take_nonempty_write(&mut self) -> Option<Paper> {
+        let draft = self.draft.as_mut()?;
+        std::mem::take(&mut draft.nonempty_write).then(|| draft.paper.clone())
     }
 
     pub(super) fn recover_failed_draft(&mut self) {
@@ -334,7 +364,7 @@ impl Notes {
             SaveState::Recovered(path) => {
                 if path.parent() == Some(draft.directory()) {
                     let file = path.file_name().expect("recovery file has a name");
-                    return Some(format!("Draft kept beside the paper as {}", file.display()));
+                    return Some(format!("Draft kept in notes as {}", file.display()));
                 }
 
                 return Some(format!("Draft kept at {}", path.display()));
@@ -345,6 +375,12 @@ impl Notes {
             && let Err(error) = &draft.editor
         {
             return Some(format!("Could not load notes: {error}"));
+        }
+
+        if let Ok(editor) = &draft.editor
+            && editor.conflict
+        {
+            return Some("Conflicting copy kept in notes/conflicts".into());
         }
 
         None
@@ -632,7 +668,7 @@ impl Draft {
             return Ok(());
         }
 
-        if let Err(error) = write_sidecar(&self.path, &text, saved_text) {
+        if let Err(error) = write_note(&self.store, &self.paper, &text, saved_text) {
             let result = io::Error::new(error.kind(), save_error(&error));
             self.save = SaveState::Failed(error);
             return Err(result);
@@ -645,7 +681,7 @@ impl Draft {
     }
 
     fn directory(&self) -> &Path {
-        self.path.parent().expect("the PDF cache path has a parent")
+        self.store.directory()
     }
 
     fn write_recovery(&self) -> io::Result<PathBuf> {
@@ -690,8 +726,10 @@ pub(super) fn clipboard_markdown(text: &str) -> String {
     markdown
 }
 
-fn read_editor(path: &Path) -> io::Result<Editor> {
-    let saved_text = read_sidecar(path)?;
+fn read_editor(store: &PaperNotes, paper: &Paper) -> io::Result<Editor> {
+    let saved_text = store.read(&paper.id)?;
+    let conflict = store.conflict(&paper.id)?;
+
     let text = saved_text.as_deref().unwrap_or_default();
     let mut widget = editor_widget(text);
     widget.set_max_histories(vim::HISTORY_EDITS);
@@ -699,6 +737,7 @@ fn read_editor(path: &Path) -> io::Result<Editor> {
     Ok(Editor {
         widget: RefCell::new(widget),
         saved_text,
+        conflict,
         hybrid: RefCell::default(),
         vim: vim::Vim::default(),
     })
@@ -725,15 +764,14 @@ pub(super) fn draw_editor(frame: &mut Frame, area: Rect, widget: &mut TextArea<'
     frame.render_widget(&*widget, area);
 }
 
-fn read_sidecar(path: &Path) -> io::Result<Option<String>> {
-    match fs::read_to_string(path) {
-        Ok(text) => Ok(Some(text)),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error),
-    }
-}
-
-fn write_sidecar(path: &Path, text: &str, saved_text: Option<&str>) -> io::Result<()> {
+fn write_note(
+    store: &PaperNotes,
+    paper: &Paper,
+    text: &str,
+    saved_text: Option<&str>,
+) -> io::Result<()> {
+    let path = store.path(&paper.id)?;
+    fs::create_dir_all(store.directory())?;
     let lock = OpenOptions::new()
         .write(true)
         .create(true)
@@ -749,7 +787,9 @@ fn write_sidecar(path: &Path, text: &str, saved_text: Option<&str>) -> io::Resul
         TryLockError::Error(error) => error,
     })?;
 
-    let result = replace_sidecar_if_unchanged(path, text, saved_text);
+    let result = store
+        .remember(paper)
+        .and_then(|_| replace_if_unchanged(&path, text, saved_text));
 
     // A child starting during a save can still hold a copy of this file descriptor.
     // Release the lock as soon as the save finishes, even if that copy is still open.
@@ -757,12 +797,8 @@ fn write_sidecar(path: &Path, text: &str, saved_text: Option<&str>) -> io::Resul
     result.and(unlocked)
 }
 
-fn replace_sidecar_if_unchanged(
-    path: &Path,
-    text: &str,
-    saved_text: Option<&str>,
-) -> io::Result<()> {
-    let current_text = read_sidecar(path)?;
+fn replace_if_unchanged(path: &Path, text: &str, saved_text: Option<&str>) -> io::Result<()> {
+    let current_text = read_markdown(path)?;
     if current_text.as_deref() == Some(text) {
         return Ok(());
     }
@@ -772,12 +808,19 @@ fn replace_sidecar_if_unchanged(
         )));
     }
 
-    let directory = path.parent().expect("the PDF cache path has a parent");
+    let directory = path.parent().expect("the note path has a parent");
     let mut staged = NamedTempFile::new_in(directory)?;
 
     staged.write_all(text.as_bytes())?;
     staged.as_file().sync_all()?;
-    staged.persist(path).map_err(|error| error.error)?;
+
+    if saved_text.is_some() {
+        staged.persist(path).map_err(|error| error.error)?;
+    } else {
+        staged
+            .persist_noclobber(path)
+            .map_err(|error| error.error)?;
+    }
 
     Ok(())
 }
