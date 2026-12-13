@@ -2187,6 +2187,28 @@ fn browse_subject_drag_and_prefix_share_limits_across_terminal_sizes() {
 }
 
 #[test]
+fn browse_resize_moves_the_sidebar_when_the_subject_split_is_hidden() {
+    let mut workspace = Workspace::default();
+    let request = browse_galaxies(&mut workspace);
+    complete(&mut workspace, request, PAPERS);
+
+    let mut terminal = Terminal::new(TestBackend::new(100, 28)).unwrap();
+    let initial = find_label_after_draw(&workspace, &mut terminal, "Browse arXiv");
+    prefix(&mut workspace, 'h');
+    prefix(&mut workspace, 'L');
+    prefix(&mut workspace, 'l');
+
+    let narrow = find_label_after_draw(&workspace, &mut terminal, "Browse arXiv");
+    assert!(narrow.x > initial.x);
+    assert!(!terminal.backend().to_string().contains("Favorites"));
+
+    prefix(&mut workspace, 'H');
+    let restored = find_label_after_draw(&workspace, &mut terminal, "Browse arXiv");
+    assert_eq!(restored, initial);
+    assert!(terminal.backend().to_string().contains("Favorites"));
+}
+
+#[test]
 fn browse_split_uses_content_width_and_height_after_sidebar_and_status() {
     let mut workspace = Workspace::default();
     let request = browse_galaxies(&mut workspace);

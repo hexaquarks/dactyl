@@ -577,10 +577,13 @@ impl Discovery {
         self.tree.show_list(list);
     }
 
-    pub(super) fn resize_subjects(&mut self, columns: i32) {
-        if let Some(split) = self.hits.get_mut().subject_split {
-            self.subject_width = Some(split.moved(columns));
-        }
+    pub(super) fn resize_subjects(&mut self, columns: i32) -> bool {
+        let Some(split) = self.hits.get_mut().subject_split else {
+            return false;
+        };
+
+        self.subject_width = Some(split.moved(columns));
+        true
     }
 
     pub(super) fn drag_subjects(&mut self, mouse: MouseEvent, screen: Rect) -> bool {

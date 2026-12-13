@@ -132,8 +132,7 @@ impl Workspace {
             -PANE_RESIZE_CELLS
         };
 
-        if horizontal && self.discovery_has_focus() {
-            self.discovery.resize_subjects(movement);
+        if horizontal && self.discovery_has_focus() && self.discovery.resize_subjects(movement) {
             return;
         }
 
