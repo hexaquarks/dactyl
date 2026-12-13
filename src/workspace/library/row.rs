@@ -13,6 +13,7 @@ use crate::{paper::Paper, theme, workspace::text::truncate};
 pub(in crate::workspace) const CONTENT_INSET: u16 = 4;
 const PAPER_SELECTION_BAR: &str = "▌";
 const METADATA_GAP: usize = 2;
+const DATE_RIGHT_INSET: usize = 1;
 const MIN_AUTHOR_COLUMNS_WITH_DATE: usize = 4;
 
 pub(in crate::workspace) struct Slice {
@@ -126,15 +127,18 @@ pub(in crate::workspace) fn metadata_line(
         .width()
         .min(MIN_AUTHOR_COLUMNS_WITH_DATE);
     let subject_columns = subject.map_or(0, |code| Span::raw(code).width() + METADATA_GAP);
-    // At narrow widths, give the byline room before reserving space for the date.
-    let date =
-        date.filter(|date| date.len() + METADATA_GAP + author_columns + subject_columns <= width);
+
+    // Reserve the inset inside the painted row only when the full date fits.
+    let minimum_byline = subject_columns + author_columns + METADATA_GAP;
+    let date = date.filter(|date| minimum_byline + date.len() + DATE_RIGHT_INSET <= width);
+    let leading_columns = date
+        .as_ref()
+        .map_or(width, |date| width - date.len() - DATE_RIGHT_INSET);
+
     let mut spans = Vec::new();
-    let date_width = date.as_ref().map_or(0, String::len);
-    let leading_columns = width - date_width;
     let mut columns = leading_columns;
     if date.is_some() {
-        columns = columns.saturating_sub(METADATA_GAP);
+        columns -= METADATA_GAP;
     }
 
     if let Some(subject) = subject {
