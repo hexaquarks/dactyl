@@ -28,7 +28,7 @@ jobs:
       - uses: taiki-e/install-action@cargo-llvm-cov
 
       - name: Install PDF tools
-        run: brew install poppler mupdf-tools
+        run: brew install mupdf-tools
 
       - name: Test default features
         run: cargo llvm-cov --locked --all-targets --remap-path-prefix --no-report

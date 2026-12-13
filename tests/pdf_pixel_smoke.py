@@ -62,7 +62,7 @@ FRAMEWORKS = (
 def arguments():
     parser = argparse.ArgumentParser(
         description=__doc__,
-        epilog="Requires macOS, Python 3.11+, Poppler, MuPDF tools, FFmpeg and the GhosttyKit SDK. "
+        epilog="Requires macOS, Python 3.11+, MuPDF tools, FFmpeg and the GhosttyKit SDK. "
                "The application sessions are offline. The release executable checks Saved and reader pixels, "
                "and the same-revision offline fixture runner exercises Browse's production UI and PDF renderer.",
     )
@@ -234,10 +234,9 @@ def seed_profile(output, *, production):
 
     shutil.copyfile(FIXTURE, cache / f"{SAVED_ID}.pdf")
     shutil.copyfile(FIXTURE, cache / f"{BROWSE_ID}.pdf")
-    subprocess.run([
-        "pdfseparate", "-f", "2", "-l", "2", FIXTURE, output / "fixture-page-%d.pdf",
-    ], check=True)
     second_page = output / "fixture-page-2.pdf"
+    subprocess.run(["mutool", "merge", "-o", second_page, FIXTURE, "2"], check=True)
+
     shutil.copyfile(second_page, cache / f"{SECOND_SAVED_ID}.pdf")
     second_page.replace(cache / f"{SECOND_BROWSE_ID}.pdf")
     log(f"Isolated library {library}")

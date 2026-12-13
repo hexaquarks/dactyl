@@ -2,7 +2,7 @@
 # Keep the renderer in this PID so Dactyl can cancel and reap it normally.
 set -eu
 
-if [ "$1" != draw ]; then
+if [ "$#" -lt 4 ] || [ "$1 $2 $3 $4" != "draw -q -F pnm" ]; then
     exec "$DACTYL_BENCH_MUTOOL" "$@"
 fi
 
@@ -14,12 +14,7 @@ if [ "$#" -ne 16 ] || [ "$1 $2 $3 $4 $5 $6 $7 $8" != "draw -q -F pnm -c rgb -b C
 fi
 
 edge=${10}
-input=${15}
 page=${16}
 printf '%s %s\n' "$page" "$edge" >> "$DACTYL_BENCH_RASTERS"
 
-if [ "$DACTYL_BENCH_ENGINE" = mupdf ]; then
-    exec "$DACTYL_BENCH_MUTOOL" "$@"
-fi
-
-exec "$DACTYL_BENCH_POPPLER" -f "$page" -l "$page" -singlefile -cropbox -scale-to "$edge" "$input" "page-$page"
+exec "$DACTYL_BENCH_MUTOOL" "$@"
