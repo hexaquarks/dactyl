@@ -12,6 +12,7 @@ use super::{
 };
 
 pub(super) enum ReaderOrigin {
+    AllNotes,
     Saved(library::Origin),
     ReadingQueue(PaperId),
     Inbox,
@@ -53,6 +54,7 @@ pub(super) struct BrowseOrigin {
 }
 
 enum ReopenedReader {
+    AllNotes,
     ReadingQueue(PaperId),
     Inbox,
     ProjectPapers(ProjectId),
@@ -245,6 +247,7 @@ impl Workspace {
         }
 
         match destination {
+            Destination::AllNotes => self.show_all_notes(),
             Destination::Inbox => self.show_inbox(),
             Destination::ReadingQueue => {
                 self.show_reading_queue();
@@ -325,6 +328,10 @@ impl Workspace {
                     visit.behind.destination = Destination::ProjectPapers(id);
                     (None, Some(ReopenedReader::ProjectPapers(id)))
                 }
+                Some(ReaderOrigin::AllNotes) if visit.entry == BrowseEntry::Shortcut => {
+                    visit.behind.destination = Destination::AllNotes;
+                    (None, Some(ReopenedReader::AllNotes))
+                }
                 Some(ReaderOrigin::ProjectQuestions(id))
                     if visit.entry == BrowseEntry::Shortcut =>
                 {
@@ -403,6 +410,11 @@ impl Workspace {
                 self.restore_panes(PaneOrigin::saved_list());
                 self.dashboard.refresh();
             }
+            Some(ReaderOrigin::AllNotes) => {
+                self.destination = Destination::AllNotes;
+                self.focus_pane(Focus::Content);
+                self.reload_notes();
+            }
             Some(ReaderOrigin::ReadingQueue(id)) => {
                 self.destination = Destination::ReadingQueue;
                 self.dashboard.queue.select(id);
@@ -413,6 +425,7 @@ impl Workspace {
             Some(ReaderOrigin::Browse(mut origin)) => {
                 self.reader_origin = origin.reopened_reader.take().map(|reader| match reader {
                     ReopenedReader::ReadingQueue(id) => ReaderOrigin::ReadingQueue(id),
+                    ReopenedReader::AllNotes => ReaderOrigin::AllNotes,
                     ReopenedReader::Inbox => ReaderOrigin::Inbox,
                     ReopenedReader::ProjectPapers(id) => ReaderOrigin::ProjectPapers(id),
                     ReopenedReader::ProjectQuestions(id) => ReaderOrigin::ProjectQuestions(id),
@@ -466,6 +479,9 @@ impl Workspace {
     pub(super) fn close_notebook_destination(&mut self) {
         self.notebook.close();
         if let Some(origin) = self.notebook_origin.take() {
+            if origin.panes.destination == Destination::AllNotes {
+                self.reload_notes();
+            }
             self.restore_panes(origin.panes);
             if let Some(reader) = origin.reader {
                 self.resume_reader(reader);
@@ -477,12 +493,16 @@ impl Workspace {
     }
 
     pub(super) fn leave_notebook_for_source(&mut self, project: ProjectId) -> ReaderOrigin {
+        ReaderOrigin::ProjectNotebook(self.suspend_notebook(project))
+    }
+
+    pub(super) fn suspend_notebook(&mut self, project: ProjectId) -> Box<NotebookSourceOrigin> {
         let document = self.notebook.suspend();
-        ReaderOrigin::ProjectNotebook(Box::new(NotebookSourceOrigin {
+        Box::new(NotebookSourceOrigin {
             project,
             document,
             behind: self.notebook_origin.take(),
-        }))
+        })
     }
 
     pub(super) fn return_to_citing_notebook(&mut self, project: ProjectId) -> bool {
@@ -509,7 +529,7 @@ impl Workspace {
         true
     }
 
-    fn restore_notebook_source(&mut self, origin: NotebookSourceOrigin) {
+    pub(super) fn restore_notebook_source(&mut self, origin: NotebookSourceOrigin) {
         self.destination = Destination::ProjectNotebook(origin.project);
         self.notebook_origin = origin.behind;
         self.notebook.appended = None;

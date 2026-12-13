@@ -1400,6 +1400,224 @@ fn nested_browse_keeps_both_readers_bound_to_the_same_notes_directory() {
     );
 }
 
+fn open_all_notes(workspace: &mut Workspace) {
+    prefix(workspace, 'r');
+    press(workspace, KeyCode::Home);
+    press(workspace, KeyCode::Down);
+    press(workspace, KeyCode::Down);
+    press(workspace, KeyCode::Enter);
+    wait_for(workspace, |app| screen(app).contains("All types"));
+}
+
+#[test]
+fn all_notes_edits_unbookmarked_writing_without_a_pdf_or_new_membership() {
+    let profile = Profile::new();
+    let paper = profile.paper(1);
+    let library = Library::new(profile.library_dir());
+    library
+        .save(paper.clone(), ReadingPosition::default())
+        .unwrap();
+    let mut workspace = profile.workspace();
+    open(&mut workspace, paper.clone());
+    toggle_notes(&mut workspace);
+    assert!(workspace.handle_paste("Orphaned evidence".into()));
+    assert!(workspace.flush_notes_before_leaving());
+    drop(workspace);
+
+    ResearchStore::new(profile.library_dir())
+        .unlink_saved(&paper.id)
+        .unwrap();
+    fs::remove_file(profile.pdf_path(1)).unwrap();
+    let mut workspace = profile.workspace();
+    wait_for(&mut workspace, |app| screen(app).contains("Browse arXiv"));
+    open_all_notes(&mut workspace);
+    assert!(screen(&workspace).contains(&paper.title));
+    press(&mut workspace, KeyCode::Enter);
+    assert!(screen(&workspace).contains("Orphaned evidence"));
+    press(&mut workspace, KeyCode::Char('e'));
+    type_text(&mut workspace, "query? ");
+    press(&mut workspace, KeyCode::Esc);
+
+    wait_for(&mut workspace, |app| {
+        screen(app).contains("query? Orphaned evidence")
+    });
+    assert!(!profile.pdf_path(1).exists());
+    assert!(library.load().unwrap().entries().is_empty());
+}
+
+#[test]
+fn all_notes_searches_across_types_and_restores_nested_notebook_origins() {
+    let profile = Profile::new();
+    let paper = profile.paper(1);
+    Library::new(profile.library_dir())
+        .save(paper.clone(), ReadingPosition::default())
+        .unwrap();
+    let project = ResearchStore::new(profile.library_dir())
+        .apply_project(ProjectCommand::Create {
+            name: NOTEBOOK_PROJECT.into(),
+            papers: vec![paper.id.clone()],
+        })
+        .unwrap()
+        .id;
+    let path = profile.notebook_path(project);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, "Shared notebook findings").unwrap();
+    fs::write(profile.notes_path(1), "Shared paper findings").unwrap();
+    fs::write(profile.notes_path(2), "Other edition").unwrap();
+
+    let mut workspace = profile.workspace();
+    wait_for(&mut workspace, |app| screen(app).contains("Notes"));
+    open_all_notes(&mut workspace);
+    assert!(screen(&workspace).contains("Other edition"));
+    type_text(&mut workspace, "/SHARED");
+    press(&mut workspace, KeyCode::Enter);
+    let results = screen(&workspace);
+    assert!(results.contains("Shared paper findings"));
+    assert!(results.contains("Shared notebook findings"));
+    assert!(!results.contains("Other edition"));
+
+    type_text(&mut workspace, "ftt");
+    assert!(!screen(&workspace).contains("Shared paper findings"));
+    press(&mut workspace, KeyCode::Enter);
+    wait_for(&mut workspace, |app| screen(app).contains("Sources"));
+    workspace.open_project_paper_notes(project);
+    wait_for(&mut workspace, |app| {
+        screen(app).contains("Shared paper findings")
+    });
+    assert!(!screen(&workspace).contains("Other edition"));
+    assert!(screen_at(&workspace, 50, 15).contains("Esc  Back"));
+    press(&mut workspace, KeyCode::Esc);
+    wait_for(&mut workspace, |app| screen(app).contains("Sources"));
+    press(&mut workspace, KeyCode::Esc);
+    wait_for(&mut workspace, |app| {
+        screen(app).contains("Shared notebook findings")
+    });
+    assert!(screen(&workspace).contains("SHARED"));
+    assert!(!screen(&workspace).contains("Shared paper findings"));
+}
+
+#[test]
+fn all_notes_opens_the_exact_cached_source_and_returns_to_search() {
+    let profile = Profile::new();
+    let paper = profile.paper(1);
+    Library::new(profile.library_dir())
+        .save(paper.clone(), ReadingPosition::default())
+        .unwrap();
+    fs::write(profile.notes_path(1), "Exact source").unwrap();
+    let mut workspace = profile.workspace();
+    wait_for(&mut workspace, |app| screen(app).contains("Notes"));
+    open_all_notes(&mut workspace);
+    type_text(&mut workspace, "/exact");
+    press(&mut workspace, KeyCode::Enter);
+    press(&mut workspace, KeyCode::Char('p'));
+    wait_for_document(&mut workspace, &paper.id);
+    press(&mut workspace, KeyCode::Esc);
+    wait_for(&mut workspace, |app| screen(app).contains("Exact source"));
+    assert!(screen(&workspace).contains("“exact”"));
+}
+
+#[test]
+fn saved_note_shortcut_switches_drafts_safely_after_sidebar_filter_navigation() {
+    let profile = Profile::new();
+    let library = Library::new(profile.library_dir());
+    for version in [1, 2] {
+        let mut paper = profile.paper(version);
+        paper.title = format!("Edition {version}");
+        library.save(paper, ReadingPosition::default()).unwrap();
+        fs::write(profile.notes_path(version), format!("Draft {version}")).unwrap();
+    }
+
+    let mut workspace = profile.workspace();
+    press(&mut workspace, KeyCode::Tab);
+    wait_for(&mut workspace, |app| screen(app).contains("n  Notes"));
+    press(&mut workspace, KeyCode::Char('n'));
+    let first = if screen(&workspace).contains("Draft 1") {
+        1
+    } else {
+        2
+    };
+    type_text(&mut workspace, "First ");
+
+    prefix(&mut workspace, 'r');
+    press(&mut workspace, KeyCode::Home);
+    press(&mut workspace, KeyCode::Char('f'));
+    press(&mut workspace, KeyCode::Esc);
+    wait_for(&mut workspace, |app| screen(app).contains("n  Notes"));
+    press(&mut workspace, KeyCode::Down);
+    press(&mut workspace, KeyCode::Char('n'));
+    let second = if first == 1 { 2 } else { 1 };
+    assert!(screen(&workspace).contains(&format!("Draft {second}")));
+    type_text(&mut workspace, "Next ");
+    press(&mut workspace, KeyCode::Esc);
+
+    assert_eq!(
+        fs::read_to_string(profile.notes_path(first)).unwrap(),
+        format!("First Draft {first}")
+    );
+    assert_eq!(
+        fs::read_to_string(profile.notes_path(second)).unwrap(),
+        format!("Next Draft {second}")
+    );
+}
+
+#[test]
+fn all_notes_opens_notebook_in_edit_mode_and_searches_its_updated_contents() {
+    let profile = Profile::new();
+    let project = profile.create_notebook_project();
+    let path = profile.notebook_path(project);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, "Initial finding").unwrap();
+
+    let mut workspace = profile.workspace();
+    open_all_notes(&mut workspace);
+    type_text(&mut workspace, "/audit");
+    press(&mut workspace, KeyCode::Enter);
+    assert!(screen(&workspace).contains("Initial finding"));
+    press(&mut workspace, KeyCode::Char('e'));
+    wait_for(&mut workspace, |app| {
+        app.accepts_paste() && screen(app).contains("Initial finding")
+    });
+    assert!(workspace.handle_paste("New ".into()));
+    press(&mut workspace, KeyCode::Esc);
+    wait_for(&mut workspace, |app| screen(app).contains("e  Edit"));
+    press(&mut workspace, KeyCode::Esc);
+    wait_for(&mut workspace, |app| screen(app).contains("“audit”"));
+
+    let text = fs::read_to_string(path).unwrap();
+    assert!(text.contains("Initial finding"));
+    assert!(text.contains("New "));
+}
+
+#[test]
+fn all_notes_keeps_vim_escape_and_recovers_conflicting_edits() {
+    let profile = Profile::new();
+    let path = profile.notes_path(1);
+    fs::write(&path, "Original").unwrap();
+    let mut workspace = profile.workspace();
+    open_all_notes(&mut workspace);
+    press(&mut workspace, KeyCode::Char('e'));
+    change_notes_mode(&mut workspace, KeyCode::Right);
+    type_text(&mut workspace, "iLocal ");
+    assert!(workspace.vim_insert_cursor());
+    press(&mut workspace, KeyCode::Esc);
+    assert!(!workspace.vim_insert_cursor());
+    assert!(screen(&workspace).contains("Local Original"));
+
+    fs::write(&path, "External").unwrap();
+    press(&mut workspace, KeyCode::Esc);
+    assert!(screen(&workspace).contains("notes changed on disk"));
+    press_control(&mut workspace, 'z');
+    press(&mut workspace, KeyCode::Esc);
+    wait_for(&mut workspace, |app| screen(app).contains("External"));
+    assert_eq!(fs::read_to_string(path).unwrap(), "External");
+
+    let saved_copy = fs::read_dir(profile.library_dir().join("notes"))
+        .unwrap()
+        .flatten()
+        .any(|entry| fs::read_to_string(entry.path()).is_ok_and(|text| text == "Local Original"));
+    assert!(saved_copy);
+}
+
 struct Profile(TempDir);
 
 impl Profile {

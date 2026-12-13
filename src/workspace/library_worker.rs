@@ -28,6 +28,8 @@ pub(super) struct LibraryWorker {
 
 pub(super) enum Request {
     Load,
+    NoteIds,
+    Notes(Sender<super::all_notes::Catalog>),
     LoadProjects,
     WriteProject(ProjectWrite),
     WriteQuestion(QuestionMutation<ProjectId>),
@@ -50,6 +52,7 @@ pub(super) enum Request {
 }
 
 pub(super) enum Reply {
+    NoteIds(io::Result<std::collections::HashSet<PaperId>>),
     Loaded(io::Result<SavedPapers>),
     Project(ProjectReply),
     PaneSizesSaved(io::Result<()>),
@@ -150,6 +153,8 @@ fn run(
     replies: Sender<Reply>,
 ) {
     let research = ResearchStore::new(library.directory().to_path_buf());
+    let notes =
+        crate::paper_notes::PaperNotes::with_profile(library.directory(), cache.directory());
     let mut queue_pdf_checks = QueuePdfChecks::default();
     let mut unsaved_sizes = None;
     let mut unsaved_list = None;
@@ -157,6 +162,13 @@ fn run(
     for request in requests {
         let reply = match request {
             Request::Load => Reply::Loaded(library.load()),
+            Request::NoteIds => Reply::NoteIds(notes.ids()),
+            Request::Notes(results) => {
+                let catalog =
+                    super::all_notes::Catalog::load(library.directory(), &notes, &research);
+                let _ = results.send(catalog);
+                continue;
+            }
             Request::LoadProjects => Reply::Project(ProjectReply::Loaded(research.load_projects())),
             Request::WriteQuestion(mutation) => Reply::Project(write_question(&research, mutation)),
             Request::WriteProject(write) => {

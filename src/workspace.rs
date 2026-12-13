@@ -1,4 +1,5 @@
 mod actions;
+mod all_notes;
 mod confirmation;
 mod discovery;
 pub mod inbox;
@@ -98,6 +99,7 @@ pub struct Workspace {
     pdf_loading: pdf_loading::PdfLoading,
     graphics: RefCell<PageGraphics>,
     assistant: Assistant,
+    all_notes: all_notes::AllNotes,
     notes: Notes,
     notebook: notebook::Notebook,
     notebook_origin: Option<navigation::NotebookOrigin>,
@@ -142,6 +144,7 @@ impl Default for Workspace {
             pdf_loading: pdf_loading::PdfLoading::default(),
             graphics: RefCell::default(),
             assistant: Assistant::default(),
+            all_notes: all_notes::AllNotes::default(),
             notes: Notes::default(),
             notebook: notebook::Notebook::default(),
             notebook_origin: None,
@@ -162,6 +165,7 @@ impl Workspace {
 
     pub fn with_profile(library_dir: PathBuf, cache_dir: PathBuf) -> io::Result<Self> {
         let assistant = Assistant::with_profile(library_dir.join("assistant/provider.json"));
+        let all_notes = all_notes::AllNotes::with_profile(&library_dir, &cache_dir);
         let notes = Notes::with_profile(&library_dir, &cache_dir);
         let cache = PdfCache::new(cache_dir);
         let mut discovery = discovery::Discovery::with_profile(&library_dir);
@@ -176,8 +180,10 @@ impl Workspace {
         let inbox = inbox::session::Inbox::with_profile(&library_dir)?;
         let dashboard =
             library::Dashboard::new(library_dir, sizes_path, pane_sizes, cache.clone())?;
+        dashboard.refresh_note_ids();
         dashboard.request_projects();
         Ok(Self {
+            all_notes,
             notes,
             notebook,
             inbox,
@@ -310,13 +316,23 @@ impl Workspace {
 
     /// Persist edits before leaving the terminal.
     pub fn finish_notes(&mut self) -> io::Result<()> {
-        self.notes.finish().and(self.notebook.finish())?;
+        let detached = self.all_notes.editor.finish();
+        self.notes
+            .finish()
+            .and(self.notebook.finish())
+            .and(detached)?;
         self.ensure_noted_paper();
         Ok(())
     }
 
     /// Keep the current paper and surface its draft if a write fails.
     pub fn flush_notes_before_leaving(&mut self) -> bool {
+        if self.all_notes.editing() && !self.finish_note_edit() {
+            self.dismiss_browse();
+            self.focus_pane(Focus::Content);
+            return false;
+        }
+
         if !self.notebook.ready_to_leave() {
             if self.notebook_screen() && self.notebook.is_editing() {
                 self.focus_pane(Focus::Content);
@@ -326,6 +342,9 @@ impl Workspace {
 
         if self.notes.flush().is_ok() {
             self.ensure_noted_paper();
+            if self.reader.is_some() {
+                self.dashboard.refresh_note_ids();
+            }
             return true;
         }
 
@@ -396,6 +415,8 @@ impl Workspace {
             self.load_reader_chat(reader_changed);
         }
         let assistant_changed = self.poll_assistant();
+        let detached_changed = self.all_notes.editor.poll(now);
+        let catalog_changed = self.all_notes.poll();
         let notes_changed = self.notes.poll(now);
         let notebook_changed = self.notebook.poll(now);
         self.ensure_noted_paper();
@@ -413,6 +434,8 @@ impl Workspace {
             || reader_changed
             || graphics_changed
             || assistant_changed
+            || detached_changed
+            || catalog_changed
             || notes_changed
             || notebook_changed
             || chat_progress_changed

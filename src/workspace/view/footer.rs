@@ -183,7 +183,11 @@ impl PaneFooter {
         used + gap + width <= self.width
     }
 
-    fn push(&mut self, mut line: Line<'static>, command: Option<StatusCommand>) -> bool {
+    pub(in crate::workspace) fn push(
+        &mut self,
+        mut line: Line<'static>,
+        command: Option<StatusCommand>,
+    ) -> bool {
         if self.max_rows == 0 || line.width() > self.width {
             return false;
         }
@@ -456,7 +460,7 @@ pub(super) fn place(workspace: &Workspace, layout: &mut WorkspaceLayout) {
     };
     let content = if framed { pane_content(pane) } else { pane };
     let saved = workspace.saved_landing();
-    let paper_list = saved || project_papers;
+    let paper_list = saved || project_papers || workspace.notes_screen();
     let min_body_rows = if saved && workspace.dashboard.scope_visible() {
         SAVED_SCOPE_ROWS
     } else if let Some(reader) = &workspace.reader
@@ -483,7 +487,9 @@ pub(super) fn place(workspace: &Workspace, layout: &mut WorkspaceLayout) {
         available.min(1)
     };
     let mut footer = PaneFooter::new(content.width, max_rows);
-    if saved {
+    if workspace.notes_screen() {
+        workspace.note_controls(&mut footer);
+    } else if saved {
         saved_controls(workspace, &mut footer, content);
     } else if workspace.on_reading_queue() {
         queue_controls(workspace, &mut footer);
@@ -492,6 +498,14 @@ pub(super) fn place(workspace: &Workspace, layout: &mut WorkspaceLayout) {
             project_paper_controls(workspace, &mut footer);
         }
         route_controls(workspace, layout, &mut footer);
+    }
+
+    if workspace.focus.get() == Focus::Content && workspace.paper_row_note().is_some() {
+        let key = KeyCode::Char(crate::workspace::all_notes::NOTE_KEY);
+        footer.push(
+            theme::shortcuts(&[("n", "Notes")]),
+            Some(StatusCommand::Key(key)),
+        );
     }
 
     footer.place(pane, content, min_body_rows);

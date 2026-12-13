@@ -387,6 +387,7 @@ fn open_inbox_for_check(workspace: &mut Workspace) -> CoverageRequest {
         KeyEvent::from(KeyCode::Down),
         KeyEvent::from(KeyCode::Down),
         KeyEvent::from(KeyCode::Down),
+        KeyEvent::from(KeyCode::Down),
         KeyEvent::from(KeyCode::Enter),
     ];
     for key in input {
