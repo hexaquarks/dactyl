@@ -477,6 +477,7 @@ fn draw_paper(frame: &mut Frame, layout: &WorkspaceLayout, workspace: &Workspace
             frame,
             paper_list_content(area, inner),
             super::library::browser::CardPresentation {
+                show_progress: true,
                 focused,
                 workspace_visible: allow_hover,
                 hover: &hover,
