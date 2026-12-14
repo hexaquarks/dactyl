@@ -1660,6 +1660,47 @@ fn all_notes_edits_unbookmarked_writing_without_a_pdf_or_new_membership() {
 }
 
 #[test]
+fn all_notes_distinguishes_source_labels_from_editions_and_excerpts() {
+    use dactyl::theme;
+
+    let profile = Profile::new();
+    let project = profile.create_notebook_project();
+    let path = profile.notebook_path(project);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, "Survey plan").unwrap();
+    fs::write(profile.notes_path(1), "Compare estimates").unwrap();
+
+    let mut workspace = profile.workspace();
+    open_all_notes(&mut workspace);
+
+    let mut terminal = Terminal::new(TestBackend::new(144, 28)).unwrap();
+    for key in [KeyCode::Home, KeyCode::Down] {
+        press(&mut workspace, key);
+        terminal.draw(|frame| workspace.draw(frame)).unwrap();
+        let buffer = terminal.backend().buffer();
+
+        let locate = |label: &str| {
+            let index = buffer
+                .content()
+                .windows(label.len())
+                .position(|cells| {
+                    cells.iter().map(|cell| cell.symbol()).collect::<String>() == label
+                })
+                .unwrap_or_else(|| panic!("Missing {label}"));
+            buffer.pos_of(index)
+        };
+
+        let (x, y) = locate("Paper  |  astro-ph/0601001v1");
+        let edition = x + "Paper  |  ".len() as u16;
+        assert_eq!(buffer[(x, y - 1)].fg, theme::TEXT);
+        assert_eq!(buffer[(x, y)].fg, theme::LAVENDER);
+        assert_eq!(buffer[(edition, y)].fg, theme::REFERENCE_TEXT);
+        assert_eq!(buffer[(x, y + 1)].fg, theme::MUTED);
+        assert_eq!(buffer[locate("Project notebook")].fg, theme::TEAL);
+    }
+}
+
+#[test]
 fn all_notes_searches_across_types_and_restores_nested_notebook_origins() {
     let profile = Profile::new();
     let paper = profile.paper(1);

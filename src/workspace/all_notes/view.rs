@@ -511,26 +511,9 @@ impl Entry {
         }
 
         if let Some(metadata) = lines.next() {
-            let date = self.modified.date().to_string();
-            let (label, compact) = match &self.source {
-                Source::Paper(paper) => (format!("Paper  |  {}", paper.id), paper.id.to_string()),
-                Source::Notebook(_) => ("Project notebook".into(), "Notebook".into()),
-            };
-
-            let metadata_width = |label: &str| label.len() + DATE_GAP + date.len();
-            let label = if width >= metadata_width(&label) {
-                label
-            } else {
-                compact
-            };
-            let mut line = Line::styled(truncate(&label, width), theme::muted());
-            if width >= metadata_width(&label) {
-                line.push_span(" ".repeat(width - date.len() - line.width()));
-                line.push_span(Span::styled(date, Style::new().fg(theme::METADATA)));
-            }
-
-            frame.render_widget(line, metadata);
+            frame.render_widget(self.metadata_line(width), metadata);
         }
+
         if let Some(excerpt) = lines.next() {
             let text = self
                 .text
@@ -541,4 +524,57 @@ impl Entry {
             frame.render_widget(Line::styled(truncate(text, width), theme::muted()), excerpt);
         }
     }
+
+    fn metadata_line(&self, width: usize) -> Line<'static> {
+        const NOTEBOOK_LABEL: &str = "Project notebook";
+
+        let date = self.modified.date().to_string();
+        let date_columns = DATE_GAP + date.len();
+
+        let mut line = match &self.source {
+            Source::Paper(paper) => paper_label(paper.id.to_string(), width, date_columns),
+            Source::Notebook(_) => {
+                let label = if NOTEBOOK_LABEL.len() + date_columns <= width {
+                    NOTEBOOK_LABEL
+                } else {
+                    "Notebook"
+                };
+                Line::styled(truncate(label, width), theme::TEAL)
+            }
+        };
+
+        if line.width() + date_columns <= width {
+            line.push_span(" ".repeat(width - date.len() - line.width()));
+            line.push_span(Span::styled(date, theme::METADATA));
+        }
+
+        line
+    }
+}
+
+fn paper_label(id: String, width: usize, date_columns: usize) -> Line<'static> {
+    const LABEL: &str = "Paper";
+    const SEPARATOR: &str = "  |  ";
+    const COMPACT_GAP: &str = "  ";
+
+    // Preserve the edition and date first. If the date is hidden, reuse its space for the type.
+    let available = if id.len() + date_columns <= width {
+        width - date_columns
+    } else {
+        width
+    };
+    let gap = if LABEL.len() + SEPARATOR.len() + id.len() <= available {
+        SEPARATOR
+    } else {
+        COMPACT_GAP
+    };
+
+    let mut line = Line::default();
+    if LABEL.len() + gap.len() + id.len() <= available {
+        line.push_span(Span::styled(LABEL, theme::LAVENDER));
+        line.push_span(Span::styled(gap, theme::muted()));
+    }
+    line.push_span(Span::styled(truncate(&id, width), theme::REFERENCE_TEXT));
+
+    line
 }
