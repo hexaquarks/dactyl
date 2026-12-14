@@ -9,6 +9,8 @@ use super::AnswerProgress;
 use super::answer_progress::preview_markdown;
 use super::prompt::{AssistantPrompt, PromptKind};
 use super::provider::{Answer, AssistantError, AssistantTransport, Codex, Passage, render_answer};
+use super::provider_profile::{Profile, Provider};
+use super::provider_settings::ProviderBackends;
 
 const WAIT_FOR_FIXTURE: Duration = Duration::from_secs(3);
 
@@ -49,6 +51,29 @@ fn quick_findings_reuse_the_codex_index_with_temporary_logs_and_an_ephemeral_thr
     assert_cli_restrictions(&fixture);
     assert!(!fixture.read("arguments").contains("sqlite_home="));
     assert_eq!(fixture.turn()["effort"], "low");
+}
+
+#[test]
+fn codex_uses_the_saved_model_for_chat_and_findings() {
+    for kind in [PromptKind::Chat, PromptKind::Findings] {
+        let fixture = CliFixture::app_server();
+        let backends = ProviderBackends {
+            codex: fixture.codex(),
+            ..ProviderBackends::default()
+        };
+        let path = fixture.path.join("provider.json");
+        let profile = Profile::new(Provider::Codex, "gpt-6.2-sol");
+        profile.stage(&path).unwrap().persist(&path).unwrap();
+
+        let request = AssistantPrompt { kind, ..prompt() };
+        let (progress, _updates) = AnswerProgress::channel();
+        runtime()
+            .block_on(backends.answer(profile, &request, Some(path), progress))
+            .unwrap();
+
+        let thread: serde_json::Value = serde_json::from_str(&fixture.read("thread")).unwrap();
+        assert_eq!(thread["model"], "gpt-6.2-sol");
+    }
 }
 
 #[test]
@@ -378,6 +403,7 @@ fn assert_cli_restrictions(fixture: &CliFixture) {
     let args = fixture.read("arguments");
     let expected = [
         "log_dir=",
+        r#"model_provider="openai""#,
         "approval_policy=\"never\"",
         "sandbox_mode=\"read-only\"",
         "openai_base_url=\"https://chatgpt.com/backend-api/codex\"",
@@ -402,7 +428,8 @@ fn assert_cli_restrictions(fixture: &CliFixture) {
     assert_eq!(thread["approvalPolicy"], "never");
     assert_eq!(thread["sandbox"], "read-only");
     assert_eq!(thread["ephemeral"], true);
-    assert_eq!(thread["model"], "gpt-6.2-sol");
+    assert_eq!(thread["modelProvider"], "openai");
+    assert_eq!(thread["model"], "gpt-6.3-astra");
     assert_eq!(
         thread["config"]["mcp_servers"]["fixture-mcp"]["enabled"],
         false

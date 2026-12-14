@@ -26,7 +26,7 @@ use super::prompt::{
     Action, AssistantPrompt, ExplanationLevel, MAX_QUESTION_BYTES, PaperEvidence, Turn,
     build_prompt,
 };
-use super::provider::{AssistantError, AssistantTransport, DEFAULT_CODEX_MODEL, render_answer};
+use super::provider::{AssistantError, AssistantTransport, render_answer};
 use super::provider_login::{LoginPoll, ProviderDialog};
 use super::provider_profile::Provider;
 use super::provider_settings::{ProviderSettings, check_profile};
@@ -99,12 +99,7 @@ impl Assistant {
     pub fn model_label(&self) -> &str {
         match &self.providers.profile {
             Ok(profile) if profile.provider == Provider::Disconnected => "Not connected",
-            Ok(profile)
-                if profile.provider == Provider::Codex && profile.model == DEFAULT_CODEX_MODEL =>
-            {
-                "GPT-6.2 Sol"
-            }
-            Ok(profile) => &profile.model,
+            Ok(profile) => super::provider_api::model_label(&profile.model),
             Err(_) => "Provider preferences unavailable",
         }
     }

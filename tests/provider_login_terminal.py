@@ -124,25 +124,25 @@ def test_slash_login(binary, directory):
         press("Enter", "Enter")
         expect_screen("Use the existing Codex login")
         press("Down", "Down", "Down", "Down", "Enter")
-        expect_screen("Connected to ChatGPT / Codex with gpt-6.2-sol")
+        expect_screen("Connected to ChatGPT / Codex with GPT-6.3 Astra")
         preferences_path = profile / "library" / "assistant" / "provider.json"
         preferences = json.loads(preferences_path.read_text())
         initial_revision = preferences.pop("credential_revision")
         assert UUID(initial_revision).version == 4
         assert preferences == {
             "provider": "codex",
-            "model": "gpt-6.2-sol",
+            "model": "gpt-6.3-astra",
             "key_source": "saved",
         }
         press("Enter")
 
         type_text("/model")
         press("Enter")
-        expect_screen("Choose a model", "› gpt-6.2-sol", "gpt-6.1-sol")
+        expect_screen("Choose a model", "› GPT-6.3 Astra", "GPT-6.2 Sol")
         press("Down", "Enter")
         expect_screen("AI Chat  |  Notes", absent=("Choose a model", "Provider settings"))
         preferences = json.loads(preferences_path.read_text())
-        assert preferences["model"] == "gpt-6.1-sol"
+        assert preferences["model"] == "gpt-6.2-sol"
         assert preferences["credential_revision"] == initial_revision
 
         type_text("/login")
@@ -158,12 +158,12 @@ def test_slash_login(binary, directory):
 
         type_text("/login")
         press("Enter", "Enter", "Enter")
-        expect_screen("Connected to ChatGPT / Codex with gpt-6.2-sol")
+        expect_screen("Connected to ChatGPT / Codex with GPT-6.2 Sol")
         assert browser_log.read_text() == "fixture-browser-login\n"
         browser_revision = json.loads(preferences_path.read_text())["credential_revision"]
         assert UUID(browser_revision).version == 4 and browser_revision != initial_revision
         tmux("resize-window", "-t", "paper-chat", "-x", "40", "-y", "16")
-        success = expect_screen("Connected to ChatGPT / Codex with", "gpt-6.2-sol.", "Close")
+        success = expect_screen("Connected to ChatGPT / Codex with", "GPT-6.2 Sol.", "Close")
         click_label(success, "Close")
         expect_screen("AI Chat  |  Notes", absent=("Connected to",))
         tmux("resize-window", "-t", "paper-chat", "-x", "120", "-y", "24")
@@ -172,15 +172,15 @@ def test_slash_login(binary, directory):
         press("C-j")
         type_text("/model")
         press("Enter")
-        expect_screen("Choose a model", "› gpt-6.2-sol", "gpt-6.1-sol")
-        press("Down", "Enter", "/")
-        expect_screen("gpt-6.1-sol", SELECTED_LOGIN, absent=("Provider settings",))
+        expect_screen("Choose a model", "› GPT-6.2 Sol", "GPT-6.3 Astra")
+        press("Up", "Enter", "/")
+        expect_screen("GPT-6.3 Astra", SELECTED_LOGIN, absent=("Provider settings",))
         type_text("log")
         expect_screen(SELECTED_LOGIN, "/logout", absent=("/model",))
         press("Enter")
         expect_screen("Choose a provider", "OpenAI / ChatGPT", "Anthropic / Claude")
         press("Escape")
-        expect_screen("gpt-6.1-sol", absent=("Choose a provider",))
+        expect_screen("GPT-6.3 Astra", absent=("Choose a provider",))
     finally:
         tmux("kill-server", check=False)
 

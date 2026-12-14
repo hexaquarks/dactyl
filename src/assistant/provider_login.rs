@@ -16,8 +16,8 @@ use zeroize::{Zeroize, Zeroizing};
 use crate::scrollbar::{ListScroll, Scroll, clamp_selection};
 
 use super::commands::Command;
-use super::provider::{AssistantError, DEFAULT_CODEX_MODEL};
-use super::provider_api::codex_models;
+use super::provider::AssistantError;
+use super::provider_api::{codex_models, model_label};
 use super::provider_profile::{
     KeySource, MAX_API_KEY_BYTES, Profile, Provider, resolve_key, validate_key,
 };
@@ -348,7 +348,7 @@ impl ProviderDialog {
                 .iter()
                 .map(|method| method.label(self.provider))
                 .collect(),
-            Step::ChooseModel => self.models.iter().map(String::as_str).collect(),
+            Step::ChooseModel => self.models.iter().map(|id| model_label(id)).collect(),
             _ => Vec::new(),
         }
     }
@@ -511,7 +511,11 @@ impl ProviderDialog {
         match result {
             Ok(Outcome::Models(models)) => self.choose_models(models, settings),
             Ok(Outcome::CodexVerified) => {
-                let profile = Profile::new(Provider::Codex, DEFAULT_CODEX_MODEL);
+                let profile = match &settings.profile {
+                    Ok(active) if active.provider == Provider::Codex => active.clone(),
+                    _ => Profile::default(),
+                };
+
                 self.save(profile, settings, runtime);
             }
             Ok(Outcome::ProfileSaved(profile, warning)) => {
@@ -567,7 +571,7 @@ fn connection_message(profile: &Profile, warning: Option<AssistantError>) -> Str
     format!(
         "Connected to {} with {}.",
         profile.provider.label(),
-        profile.model
+        model_label(&profile.model)
     )
 }
 

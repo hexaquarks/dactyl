@@ -24,21 +24,49 @@ const MAX_CATALOG_PAGES: usize = 100;
 const ANTHROPIC_PAGE_SIZE: &str = "1000";
 const ANTHROPIC_VERSION: &str = "2023-06-01";
 const MAX_OUTPUT_TOKENS: u32 = 16_384;
-const OPENAI_MODELS: &[&str] = &[
+
+// Codex shows a fixed list. API keys can only select IDs returned by /models.
+const CODEX_MODELS: &[&str] = &[
+    DEFAULT_CODEX_MODEL,
+    "gpt-6.2-sol",
+    "gpt-6.2-astra",
+    "gpt-6.1-terra",
     "gpt-6.1-sol",
     "gpt-6-astra",
-    "gpt-6-luna",
     "gpt-6-sol",
-    "gpt-5.6-sol",
-    "gpt-5.6-terra",
+    "gpt-6-luna",
     "gpt-5.6-luna",
 ];
-const ANTHROPIC_MODELS: &[&str] = &[
-    "claude-fable-5-1",
-    "claude-opus-5-5",
-    "claude-sonnet-5-5",
-    "claude-haiku-5-5",
+
+const OPENAI_MODELS: &[(&str, &str)] = &[
+    ("gpt-6.3-astra", "GPT-6.3 Astra"),
+    ("gpt-6.2-sol", "GPT-6.2 Sol"),
+    ("gpt-6.2-astra", "GPT-6.2 Astra"),
+    ("gpt-6.1-terra", "GPT-6.1 Terra"),
+    ("gpt-6.1-sol", "GPT-6.1 Sol"),
+    ("gpt-6-astra", "GPT-6 Astra"),
+    ("gpt-6-sol", "GPT-6 Sol"),
+    ("gpt-6-luna", "GPT-6 Luna"),
+    ("gpt-5.6-sol", "GPT-5.6 Sol"),
+    ("gpt-5.6-terra", "GPT-5.6 Terra"),
+    ("gpt-5.6-luna", "GPT-5.6 Luna"),
 ];
+
+const ANTHROPIC_MODELS: &[(&str, &str)] = &[
+    ("claude-fable-5-2", "Claude Fable 5.2"),
+    ("claude-opus-5-5", "Claude Opus 5.5"),
+    ("claude-sonnet-5-5", "Claude Sonnet 5.5"),
+    ("claude-haiku-5-5", "Claude Haiku 5.5"),
+    ("claude-fable-5-1", "Claude Fable 5.1"),
+];
+
+pub(super) fn model_label(model: &str) -> &str {
+    OPENAI_MODELS
+        .iter()
+        .chain(ANTHROPIC_MODELS)
+        .find(|(id, _)| *id == model)
+        .map_or(model, |(_, label)| label)
+}
 
 #[derive(Clone)]
 pub(super) struct ApiProviders {
@@ -56,10 +84,7 @@ impl Default for ApiProviders {
 }
 
 pub(super) fn codex_models() -> Vec<String> {
-    std::iter::once(DEFAULT_CODEX_MODEL)
-        .chain(OPENAI_MODELS.iter().copied())
-        .map(str::to_owned)
-        .collect()
+    CODEX_MODELS.iter().map(|id| (*id).to_owned()).collect()
 }
 
 impl ApiProviders {
@@ -99,8 +124,8 @@ impl ApiProviders {
             let ids = fetch_models(client, provider, &endpoint, headers, admit_request).await?;
             let models: Vec<String> = curated
                 .iter()
-                .filter(|model| ids.iter().any(|id| id == **model))
-                .map(|model| (*model).into())
+                .filter(|(model, _)| ids.iter().any(|id| id == model))
+                .map(|(model, _)| (*model).into())
                 .collect();
             if models.is_empty() {
                 return Err(AssistantError::NoProviderModels);
