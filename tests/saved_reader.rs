@@ -1806,6 +1806,42 @@ fn dashboard_insets_card_text_and_draws_the_selection_rail_at_full_height() {
 }
 
 #[test]
+fn paper_dates_keep_one_blank_cell_inside_selection_and_hover() {
+    let date = "1970-01-01";
+
+    // Keep the first card visible when selection moves to the second.
+    for (width, height) in [(120, 28), (58, 24)] {
+        let profile = TestProfile::new();
+        let mut workspace = saved_dashboard(&profile, &["Atlas", "Binary stars", "Cosmos"]);
+        let screen = Rect::new(0, 0, width, height);
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+
+        let published = dashboard_label(&workspace, screen, date);
+        let padding = Position::new(published.x + date.len() as u16, published.y);
+        let outside = Position::new(padding.x + 1, padding.y);
+
+        terminal.draw(|frame| workspace.draw(frame)).unwrap();
+        let selected = terminal.backend().buffer();
+        assert_eq!(selected[padding].symbol(), " ");
+        assert_eq!(selected[padding].bg, theme::SELECTION);
+        assert_ne!(selected[outside].bg, theme::SELECTION);
+
+        press(&mut workspace, KeyCode::Down);
+        assert_eq!(dashboard_label(&workspace, screen, date), published);
+
+        mouse(&mut workspace, screen, padding, MouseEventKind::Moved);
+        assert_eq!(dashboard_label(&workspace, screen, date), published);
+
+        terminal.draw(|frame| workspace.draw(frame)).unwrap();
+        let hovered = terminal.backend().buffer();
+        assert_eq!(hovered[padding].symbol(), " ");
+        assert_eq!(hovered[padding].bg, hovered[published].bg);
+        assert_ne!(hovered[padding].bg, hovered[outside].bg);
+        assert_ne!(hovered[padding].bg, theme::SELECTION);
+    }
+}
+
+#[test]
 fn dashboard_keeps_the_first_paper_actionable_in_short_terminals() {
     let profile = TestProfile::new();
     let mut workspace = saved_dashboard(&profile, &["Atlas", "Binary stars"]);
