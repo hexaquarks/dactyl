@@ -218,7 +218,7 @@ pub(super) fn paper_lines(
             Some(date),
             "Authors unavailable",
             columns,
-            theme::LAVENDER,
+            None,
         );
 
         metadata.spans.insert(0, Span::raw(" ".repeat(indent)));

@@ -1,4 +1,4 @@
-use std::{borrow::Cow, cell::RefCell};
+use std::cell::RefCell;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::{
@@ -48,11 +48,14 @@ pub(super) enum Choice<K> {
 }
 
 impl<K> Choice<K> {
-    fn label(&self) -> Cow<'_, str> {
+    fn label(&self) -> Line<'_> {
         match self {
             Self::NewProject => "New project…".into(),
             Self::Project(_, name) | Self::Question(_, name) => name.as_str().into(),
-            Self::Paper(paper) => format!("{}  {}", paper.id, paper.title).into(),
+            Self::Paper(paper) => Line::from(vec![
+                Span::styled(format!("{}  ", paper.id), theme::muted()),
+                Span::raw(&paper.title),
+            ]),
         }
     }
 }
@@ -274,17 +277,7 @@ impl<K: Copy + Eq> Picker<K> {
         }
         for (row, index) in visible.clone().enumerate() {
             let selected = index == self.selected;
-            let style = if selected {
-                theme::title(true).bg(theme::SELECTION)
-            } else {
-                theme::title(false)
-            };
-            let marker = if selected { theme::LIST_POINTER } else { " " };
-            let choice = Line::from(vec![
-                Span::styled(marker, theme::focus_rail(selected)),
-                Span::raw(format!(" {}", self.entries[index].label())),
-            ])
-            .style(style);
+            let choice = theme::choice_line(self.entries[index].label(), selected, true);
             frame.render_widget(choice, cell_row(visible_body, row));
         }
         scroll.draw(frame, body, rows, visible.start, true);

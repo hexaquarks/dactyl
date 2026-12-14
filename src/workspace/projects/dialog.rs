@@ -471,7 +471,7 @@ impl Source {
 }
 
 impl Destinations {
-    fn rows(&self, projects: &Projects) -> Vec<(Destination, String)> {
+    fn rows(&self, projects: &Projects) -> Vec<(Destination, Line<'static>)> {
         let mut active: Vec<_> = projects
             .records()
             .iter()
@@ -484,9 +484,12 @@ impl Destinations {
             .map(|project| {
                 let name = project.name();
                 let label = if project.papers().contains(&self.source.paper.id) {
-                    format!("[Already added] {name}")
+                    Line::from(vec![
+                        Span::styled("[Already added] ", theme::GREEN),
+                        Span::raw(name.to_owned()),
+                    ])
                 } else {
-                    name.to_owned()
+                    Line::raw(name.to_owned())
                 };
                 (Destination::Project(project.id()), label)
             })
@@ -545,7 +548,7 @@ impl AddPicker {
         self.selected.retain(|id| saved.position(id).is_some());
     }
 
-    fn rows(&self, saved: &SavedPapers, projects: &Projects) -> Vec<(PaperId, String)> {
+    fn rows(&self, saved: &SavedPapers, projects: &Projects) -> Vec<(PaperId, Line<'static>)> {
         let query = value(&self.search).to_lowercase();
         let membership = projects
             .get(self.project)
@@ -572,16 +575,19 @@ impl AddPicker {
                 }
 
                 let marker = if membership.contains(&paper.id) {
-                    "[Added]"
+                    Span::styled("[Added]", theme::GREEN)
                 } else if self.selected.contains(&paper.id) {
-                    "[x]"
+                    Span::styled("[x]", theme::ACCENT)
                 } else {
-                    "[ ]"
+                    Span::raw("[ ]")
                 };
-                Some((
-                    paper.id.clone(),
-                    format!("{marker} {version}  {}", paper.title),
-                ))
+                let label = Line::from(vec![
+                    marker,
+                    Span::styled(format!(" {version}  "), theme::muted()),
+                    Span::raw(paper.title.clone()),
+                ]);
+
+                Some((paper.id.clone(), label))
             })
             .collect()
     }

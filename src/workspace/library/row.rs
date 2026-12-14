@@ -3,7 +3,7 @@ use std::ops::Range;
 use ratatui::{
     Frame,
     layout::Rect,
-    style::{Color, Style},
+    style::Style,
     text::{Line, Span},
     widgets::Paragraph,
 };
@@ -109,18 +109,46 @@ impl Selection {
 }
 
 pub(in crate::workspace) fn publication_line(paper: &Paper, width: usize) -> Line<'static> {
-    publication_line_with_color(paper, width, theme::ACCENT)
+    metadata_line(
+        paper,
+        None,
+        publication_date(paper),
+        "Unknown author",
+        width,
+        None,
+    )
 }
 
-pub(in crate::workspace) fn publication_line_with_color(
+fn publication_date(paper: &Paper) -> Option<String> {
+    paper
+        .published_at
+        .map(|published| published.date().to_string())
+}
+
+/// Keep short bylines readable and move the entire edition to the status row if needed.
+pub(super) fn saved_publication_line(
     paper: &Paper,
     width: usize,
-    author_color: Color,
-) -> Line<'static> {
-    let date = paper
-        .published_at
-        .map(|published| published.date().to_string());
-    metadata_line(paper, None, date, "Unknown author", width, author_color)
+) -> (Line<'static>, Option<String>) {
+    const MIN_AUTHOR_COLUMNS_WITH_EDITION: usize = 12;
+
+    let date = publication_date(paper);
+    let date_columns = date
+        .as_ref()
+        .map_or(0, |date| date.len() + DATE_RIGHT_INSET + METADATA_GAP);
+    let edition = format!("arXiv {}", paper.id);
+    let reserved = MIN_AUTHOR_COLUMNS_WITH_EDITION + METADATA_GAP + date_columns;
+    let id = paper.id.to_string();
+    let label = if reserved + edition.len() <= width {
+        &edition
+    } else if reserved + id.len() <= width {
+        &id
+    } else {
+        return (publication_line(paper, width), Some(edition));
+    };
+
+    let line = metadata_line(paper, None, date, "Unknown author", width, Some(label));
+    (line, None)
 }
 
 pub(in crate::workspace) fn metadata_line(
@@ -129,7 +157,7 @@ pub(in crate::workspace) fn metadata_line(
     date: Option<String>,
     unavailable: &str,
     width: usize,
-    author_color: Color,
+    edition: Option<&str>,
 ) -> Line<'static> {
     let authors = author_label(paper, unavailable);
     let author_columns = Span::raw(&authors)
@@ -163,15 +191,24 @@ pub(in crate::workspace) fn metadata_line(
         }
     }
 
+    if let Some(edition) = edition {
+        columns -= METADATA_GAP + edition.len();
+    }
+
     let color = if paper.authors.is_empty() {
-        theme::REFERENCE_TEXT
+        theme::METADATA
     } else {
-        author_color
+        theme::LAVENDER
     };
     spans.push(Span::styled(
         truncate(&authors, columns),
         Style::new().fg(color),
     ));
+
+    if let Some(edition) = edition {
+        spans.push(Span::raw(" ".repeat(METADATA_GAP)));
+        spans.push(Span::styled(edition.to_owned(), theme::muted()));
+    }
 
     if let Some(date) = date {
         let used: usize = spans.iter().map(Span::width).sum();
@@ -189,4 +226,20 @@ fn author_label(paper: &Paper, unavailable: &str) -> String {
         [first, second] => format!("{first}, {second}"),
         [first, ..] => format!("{first} et al."),
     }
+}
+
+pub(in crate::workspace) fn note_excerpt(
+    label: &'static str,
+    note: &str,
+    width: usize,
+) -> Line<'static> {
+    let excerpt = truncate(&format!("{label}{note}"), width);
+    let Some(text) = excerpt.strip_prefix(label) else {
+        return Line::styled(excerpt, theme::muted());
+    };
+
+    Line::from(vec![
+        Span::styled(label, Style::new().fg(theme::METADATA)),
+        Span::styled(text.to_owned(), theme::muted()),
+    ])
 }

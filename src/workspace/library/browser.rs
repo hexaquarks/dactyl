@@ -20,7 +20,6 @@ use crate::{
     math::render_prose,
     paper::{Paper, PaperId},
     scrollbar::{ListPosition, ListRows, ListScroll, Scroll, clamp_selection},
-    taxonomy::Taxonomy,
     theme,
     workspace::{
         input::{is_list_navigation, move_list_selection},
@@ -32,7 +31,7 @@ use crate::{
 use super::{
     Dashboard, METADATA_SEPARATOR, row,
     thumbnails::{HEIGHT as THUMBNAIL_HEIGHT, WIDTH as THUMBNAIL_WIDTH, draw_thumbnail},
-    view::{subject_excerpt, subject_label_is_code},
+    view::subject_excerpt,
 };
 
 const MIN_TITLE_WIDTH_WITH_PREVIEW: u16 = 12;
@@ -49,7 +48,10 @@ const MAX_TITLE_ROWS: usize = 2;
 const MAX_SUBJECT_ROWS: usize = 2;
 // One subject row, one status row and one optional line for the edition or note.
 const MIN_ROWS_FOR_STACKED_METADATA: usize = 3;
+const MIN_ROWS_FOR_SUBJECT_AND_NOTE: usize = 2;
 const COMPACT_METADATA_SEPARATOR: &str = " | ";
+const NOTE_INDICATOR: &str = "Notes";
+const FINISHED_LABEL: &str = "Finished";
 const MIN_PREVIEW_BODY_HEIGHT: u16 = 2 * COMPACT_CARD_HEIGHT + 1;
 
 pub(in crate::workspace) struct CardPresentation<'a> {
@@ -469,17 +471,20 @@ fn draw_paper_card(
 
     let inset = row::CONTENT_INSET.min(area.width.saturating_sub(1));
     let mut text = Rect::new(area.x + inset, area.y, area.width - inset, area.height);
-    let mut title = render_prose(&paper.title);
-    if slice.height == 1 && dashboard.note_excerpts.contains_key(&paper.id) {
-        title.to_mut().insert_str(0, "Notes  |  ");
-    }
-
+    let title = render_prose(&paper.title);
     if slice.height == 1 {
-        let line = format!("{}  {title}", paper.id);
-        let excerpt = wrapped_excerpt(&line, usize::from(text.width), 1);
-        if let Some(line) = excerpt.into_iter().next() {
-            frame.render_widget(Line::styled(line, selection.title()), text);
-        }
+        let notes = if dashboard.note_excerpts.contains_key(&paper.id) {
+            "Notes  |  "
+        } else {
+            ""
+        };
+        let prefix = Span::styled(format!("{}  {notes}", paper.id), theme::muted());
+        let width = usize::from(text.width).saturating_sub(prefix.width());
+        let line = Line::from(vec![
+            prefix,
+            Span::styled(truncate(&title, width), selection.title()),
+        ]);
+        frame.render_widget(line, text);
         return None;
     }
 
@@ -505,14 +510,11 @@ fn draw_paper_card(
         .map(|row| Line::styled(row, selection.title()))
         .collect();
 
-    lines.push(row::publication_line_with_color(
-        paper,
-        width,
-        theme::LAVENDER,
-    ));
+    let (byline, edition) = row::saved_publication_line(paper, width);
+    lines.push(byline);
 
     let remaining = usize::from(slice.height - top) - lines.len();
-    let metadata = paper_metadata(paper, dashboard, width, remaining);
+    let metadata = paper_metadata(paper, dashboard, width, remaining, edition);
     let subject_rows = remaining
         .saturating_sub(metadata.len())
         .min(MAX_SUBJECT_ROWS);
@@ -523,10 +525,9 @@ fn draw_paper_card(
             subjects.push_str(METADATA_SEPARATOR);
         }
 
-        let label = Taxonomy::bundled().subject_label(code);
         let start = subjects.len();
-        subjects.push_str(&label);
-        if subject_label_is_code(&label, code) {
+        subjects.push_str(code);
+        if code != UNCATEGORIZED {
             code_ranges.push(start..subjects.len());
         }
     }
@@ -549,49 +550,67 @@ fn paper_metadata(
     dashboard: &Dashboard,
     width: usize,
     remaining: usize,
+    edition: Option<String>,
 ) -> Vec<Line<'static>> {
     let id = &paper.id;
     let note = dashboard.note_excerpts.get(id);
-    let mut status = reading_status(dashboard, id, width);
+
+    // In a short card, leave a row for subjects and fit the edition and note beside progress.
+    let compact = remaining < MIN_ROWS_FOR_STACKED_METADATA;
+    let edition_width = if compact && note.is_some() {
+        width.saturating_sub(COMPACT_METADATA_SEPARATOR.len() + NOTE_INDICATOR.len())
+    } else {
+        width
+    };
+    let status_width = if compact && edition.is_some() {
+        edition_width.saturating_sub(COMPACT_METADATA_SEPARATOR.len() + id.to_string().len())
+    } else {
+        edition_width
+    };
+
+    let mut status = reading_status(dashboard, id, status_width);
     let mut lines = Vec::new();
 
-    let can_stack = remaining >= MIN_ROWS_FOR_STACKED_METADATA;
-    let arxiv = format!("arXiv {id}");
-    let stack_edition = can_stack
-        && status.width() > 0
-        && status.width() + METADATA_SEPARATOR.len() + arxiv.len() > width;
-    let show_excerpt = remaining >= MIN_ROWS_FOR_STACKED_METADATA + usize::from(stack_edition);
-    if note.is_some() && !show_excerpt {
-        let indicator = Span::styled("Notes", Style::new().fg(theme::ACCENT));
-        append_status(&mut status, indicator, width);
+    if let Some(edition) = edition {
+        let fits =
+            status.width() + COMPACT_METADATA_SEPARATOR.len() + edition.len() <= edition_width;
+        if !fits && status.width() > 0 && !compact {
+            lines.push(status);
+            status = Line::default();
+        }
+
+        let fits_alone = status.width() == 0 && edition.len() <= edition_width;
+        let label = if fits || fits_alone {
+            edition
+        } else {
+            id.to_string()
+        };
+        append_status(&mut status, Span::styled(label, theme::muted()), width);
     }
 
-    if status.width() == 0 {
-        status.push_span(Span::styled(arxiv, theme::muted()));
-    } else if status.width() + METADATA_SEPARATOR.len() + arxiv.len() <= width {
-        status.push_span(Span::styled(METADATA_SEPARATOR, theme::muted()));
-        status.push_span(Span::styled(arxiv, theme::muted()));
-    } else if stack_edition {
-        lines.push(status);
-        status = Line::styled(arxiv, theme::muted());
-    } else {
+    if let Some(text) = note {
+        let available = remaining.saturating_sub(lines.len() + usize::from(status.width() > 0));
+        if available >= MIN_ROWS_FOR_SUBJECT_AND_NOTE {
+            if status.width() > 0 {
+                lines.push(status);
+            }
+            lines.push(row::note_excerpt(
+                "Notes  ",
+                text.trim_start_matches(['>', ' ']),
+                width,
+            ));
+            return lines;
+        }
+
         append_status(
             &mut status,
-            Span::styled(id.to_string(), theme::muted()),
+            Span::styled(NOTE_INDICATOR, theme::muted()),
             width,
         );
     }
 
-    lines.push(status);
-
-    if let Some(text) = note.filter(|_| show_excerpt) {
-        let label = "Notes  ";
-        let text = text.trim_start_matches(['>', ' ']);
-        let excerpt = truncate(text, width.saturating_sub(label.len()));
-        lines.push(Line::from(vec![
-            Span::styled(label, Style::new().fg(theme::ACCENT)),
-            Span::styled(excerpt, Style::new().fg(theme::TEXT)),
-        ]));
+    if status.width() > 0 {
+        lines.push(status);
     }
 
     lines
@@ -599,9 +618,9 @@ fn paper_metadata(
 
 fn reading_status(dashboard: &Dashboard, id: &PaperId, width: usize) -> Line<'static> {
     let mut status = Line::default();
-    if dashboard.queue.is_finished(id) {
+    if dashboard.queue.is_finished(id) && FINISHED_LABEL.len() <= width {
         status.push_span(Span::styled(
-            "Finished",
+            FINISHED_LABEL,
             Style::new().fg(theme::GREEN).bold(),
         ));
     }
@@ -618,8 +637,10 @@ fn reading_status(dashboard: &Dashboard, id: &PaperId, width: usize) -> Line<'st
         } else {
             format!("p. {page}")
         };
-        let style = Style::new().fg(theme::ACCENT).bold();
-        append_status(&mut status, Span::styled(label, style), width);
+        let style = Style::new().fg(theme::METADATA);
+        if label.len() <= width {
+            append_status(&mut status, Span::styled(label, style), width);
+        }
     }
 
     status

@@ -109,6 +109,7 @@ impl Workspace {
     pub(in crate::workspace) fn draw_inbox_overlay(&self, frame: &mut Frame) {
         if let Some(picker) = &self.inbox.view.picker {
             picker.draw(frame);
+            picker.hover_actions(frame, &self.hover.borrow());
         } else if let Some(dialog) = &self.inbox.view.preview_dialog {
             let panel = preview::Panel {
                 preview: &self.discovery.preview,

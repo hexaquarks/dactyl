@@ -16,7 +16,7 @@ use crate::{
         Workspace,
         library::{row, thumbnails},
         queue_worker::{QueueDetails, QueuePdfStatus},
-        text::{truncate, wrapped_excerpt},
+        text::wrapped_excerpt,
     },
 };
 
@@ -422,17 +422,7 @@ fn paper_lines(
     if let Some(note) = note
         && lines.len() < usize::from(height)
     {
-        let label = "Note  ";
-        let excerpt = truncate(&format!("{label}{note}"), width);
-        let note_line = if let Some(text) = excerpt.strip_prefix(label) {
-            Line::from(vec![
-                Span::styled(label, Style::new().fg(theme::METADATA)),
-                Span::styled(text.to_owned(), theme::muted()),
-            ])
-        } else {
-            Line::styled(excerpt, theme::muted())
-        };
-        lines.push(note_line);
+        lines.push(row::note_excerpt("Note  ", note, width));
     }
 
     lines

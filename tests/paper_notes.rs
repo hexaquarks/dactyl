@@ -1660,6 +1660,47 @@ fn all_notes_edits_unbookmarked_writing_without_a_pdf_or_new_membership() {
 }
 
 #[test]
+fn all_notes_distinguishes_source_labels_from_editions_and_excerpts() {
+    use dactyl::theme;
+
+    let profile = Profile::new();
+    let project = profile.create_notebook_project();
+    let path = profile.notebook_path(project);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, "Survey plan").unwrap();
+    fs::write(profile.notes_path(1), "Compare estimates").unwrap();
+
+    let mut workspace = profile.workspace();
+    open_all_notes(&mut workspace);
+
+    let mut terminal = Terminal::new(TestBackend::new(144, 28)).unwrap();
+    for key in [KeyCode::Home, KeyCode::Down] {
+        press(&mut workspace, key);
+        terminal.draw(|frame| workspace.draw(frame)).unwrap();
+        let buffer = terminal.backend().buffer();
+
+        let locate = |label: &str| {
+            let index = buffer
+                .content()
+                .windows(label.len())
+                .position(|cells| {
+                    cells.iter().map(|cell| cell.symbol()).collect::<String>() == label
+                })
+                .unwrap_or_else(|| panic!("Missing {label}"));
+            buffer.pos_of(index)
+        };
+
+        let (x, y) = locate("Paper  |  astro-ph/0601001v1");
+        let edition = x + "Paper  |  ".len() as u16;
+        assert_eq!(buffer[(x, y - 1)].fg, theme::TEXT);
+        assert_eq!(buffer[(x, y)].fg, theme::LAVENDER);
+        assert_eq!(buffer[(edition, y)].fg, theme::REFERENCE_TEXT);
+        assert_eq!(buffer[(x, y + 1)].fg, theme::MUTED);
+        assert_eq!(buffer[locate("Project notebook")].fg, theme::TEAL);
+    }
+}
+
+#[test]
 fn all_notes_searches_across_types_and_restores_nested_notebook_origins() {
     let profile = Profile::new();
     let paper = profile.paper(1);
@@ -1735,6 +1776,67 @@ fn all_notes_matches_the_footer_rule_below_the_filters() {
 
         let footer = rows.find(|row| row.contains("──")).unwrap();
         assert_eq!(rule, footer, "{screen}");
+    }
+}
+
+#[test]
+fn all_notes_selection_and_mouse_targets_start_at_the_filter_rule() {
+    use dactyl::theme;
+
+    const TEXT_OFFSET: u16 = 2;
+
+    let profile = Profile::new();
+    fs::write(profile.notes_path(1), "Survey one").unwrap();
+    fs::write(profile.notes_path(2), "Survey two").unwrap();
+
+    let mut workspace = profile.workspace();
+    open_all_notes(&mut workspace);
+
+    for width in [58, 136] {
+        press(&mut workspace, KeyCode::Home);
+        let area = Rect::new(0, 0, width, 18);
+        let mut terminal = Terminal::new(TestBackend::new(width, area.height)).unwrap();
+        terminal.draw(|frame| workspace.draw(frame)).unwrap();
+
+        let buffer = terminal.backend().buffer();
+        let marker = area
+            .positions()
+            .find(|&p| buffer[p].symbol() == "▌")
+            .unwrap();
+        let left = marker.x;
+        let rule = marker.y - 1;
+        assert_eq!(buffer[(left, rule)].symbol(), "─");
+        assert_eq!(buffer[(left - 1, rule)].symbol(), " ");
+        assert_eq!(buffer[(left - 1, marker.y)].bg, theme::CANVAS);
+
+        let text = left + TEXT_OFFSET;
+        let second = (marker.y..area.bottom())
+            .filter(|&y| buffer[(text, y)].symbol() == "S")
+            .nth(1)
+            .expect("both survey excerpts should share the same text column");
+
+        for column in [left - 1, left] {
+            let inside_row = column == left;
+            let mut mouse = MouseEvent {
+                kind: MouseEventKind::Moved,
+                row: second,
+                column,
+                modifiers: KeyModifiers::NONE,
+            };
+            workspace.handle_mouse(mouse, area);
+            terminal.draw(|frame| workspace.draw(frame)).unwrap();
+
+            let buffer = terminal.backend().buffer();
+            assert_eq!(buffer[(left - 1, second)].bg, theme::CANVAS);
+            assert_eq!(buffer[(left, second)].bg != theme::CANVAS, inside_row);
+
+            mouse.kind = MouseEventKind::Down(MouseButton::Left);
+            workspace.handle_mouse(mouse, area);
+            terminal.draw(|frame| workspace.draw(frame)).unwrap();
+
+            let buffer = terminal.backend().buffer();
+            assert_eq!(buffer[(left, second)].symbol() == "▌", inside_row);
+        }
     }
 }
 

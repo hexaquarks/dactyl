@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use dactyl::library::{Library, ReadingPosition};
 use dactyl::paper::{Paper, PaperId};
+use dactyl::theme;
 use dactyl::workspace::{
     Workspace,
     research::{QueueCommand, ResearchStore},
@@ -299,6 +300,17 @@ fn queue_without_a_current_paper_keeps_numbered_rows_and_open_at_compact_sizes()
         "{compact}"
     );
     assert!(lines.next().unwrap().contains("Page 1"), "{compact}");
+
+    let mut terminal = Terminal::new(TestBackend::new(55, 13)).unwrap();
+    terminal.draw(|frame| workspace.draw(frame)).unwrap();
+    let buffer = terminal.backend().buffer();
+    let author = "Fixture Author";
+    let byline_cells = buffer
+        .content
+        .windows(author.len())
+        .find(|cells| cells.iter().map(|cell| cell.symbol()).collect::<String>() == author)
+        .unwrap();
+    assert!(byline_cells.iter().all(|cell| cell.fg == theme::LAVENDER));
 
     let tiny = wait_at(&mut workspace, "First paper", 36, 7);
     assert_numbered_row(&tiny, "01", "First paper");

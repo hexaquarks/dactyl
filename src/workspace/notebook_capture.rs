@@ -541,6 +541,13 @@ impl Capture {
         }
 
         let layout = self.dialog_layout(frame.area());
+        let count = self.choice_count();
+        if count > 0 {
+            let body = ListRows::single_lines(count, layout.body.height).body(layout.body);
+            let visible = self.view.borrow().visible.len();
+            hover.paint_rows(frame, body.rows().take(visible));
+        }
+
         hover.paint_all(
             frame,
             self.button_areas(layout.buttons)
@@ -690,18 +697,8 @@ impl Capture {
         for (offset, index) in window.clone().enumerate() {
             let row = Rect::new(body.x, body.y + offset as u16, body.width, 1);
             let selected = index == self.selection();
-            let focused = selected && self.button.is_none() && !self.pending;
-            let mut style = theme::title(focused);
-            if selected {
-                style = style.bg(theme::SELECTION);
-            }
-
-            let marker = if selected { theme::LIST_POINTER } else { " " };
-            let label = Line::from(vec![
-                Span::styled(marker, theme::focus_rail(focused)),
-                Span::raw(format!(" {}", self.choice_label(index))),
-            ])
-            .style(style);
+            let focused = self.button.is_none() && !self.pending;
+            let label = theme::choice_line(self.choice_label(index), selected, focused);
             frame.render_widget(label, row);
         }
 
@@ -747,16 +744,18 @@ impl Capture {
         .rows(width)
     }
 
-    fn choice_label(&self, index: usize) -> String {
+    fn choice_label(&self, index: usize) -> Line<'static> {
         match (&self.content, self.step) {
             (Content::Note(excerpt), Step::NoteSource) if index == 0 => {
-                format!("Current page (p. {})", excerpt.page)
+                format!("Current page (p. {})", excerpt.page).into()
             }
             (_, Step::NoteSource) => "Paper only".into(),
-            (Content::Chat { turns, .. }, Step::ChatTurn) => compact_line(&turns[index].question),
+            (Content::Chat { turns, .. }, Step::ChatTurn) => {
+                compact_line(&turns[index].question).into()
+            }
             (Content::Question { sources, .. }, Step::QuestionSources) => sources[index].label(),
-            (_, Step::Project) => compact_line(&self.targets[index].name),
-            _ => String::new(),
+            (_, Step::Project) => compact_line(&self.targets[index].name).into(),
+            _ => Line::default(),
         }
     }
 }
@@ -841,11 +840,19 @@ impl Excerpt {
 }
 
 impl QuestionSource {
-    fn label(&self) -> String {
-        let check = if self.included { "[x]" } else { "[ ]" };
-        let title = compact_line(&self.paper.title);
+    fn label(&self) -> Line<'static> {
+        let check = if self.included {
+            Span::styled("[x]", theme::ACCENT)
+        } else {
+            Span::raw("[ ]")
+        };
+        let reference = format!(" {} p. {}  ", self.paper.id, self.page);
 
-        format!("{check} {} p. {}  {title}", self.paper.id, self.page)
+        Line::from(vec![
+            check,
+            Span::styled(reference, theme::muted()),
+            Span::raw(compact_line(&self.paper.title)),
+        ])
     }
 }
 

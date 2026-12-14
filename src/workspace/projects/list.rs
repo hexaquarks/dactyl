@@ -4,7 +4,7 @@ use crossterm::event::{KeyCode, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::{
     Frame,
     layout::{Position, Rect},
-    text::{Line, Span},
+    text::Line,
 };
 
 use crate::{
@@ -117,7 +117,13 @@ impl<K: Clone + Eq> Cursor<K> {
         hover.paint_rows(frame, hits.iter().map(|(area, _)| *area));
     }
 
-    pub(super) fn draw(&self, frame: &mut Frame, area: Rect, rows: &[(K, String)], focused: bool) {
+    pub(super) fn draw(
+        &self,
+        frame: &mut Frame,
+        area: Rect,
+        rows: &[(K, Line<'_>)],
+        focused: bool,
+    ) {
         self.draw_rows(
             frame,
             area,
@@ -125,7 +131,7 @@ impl<K: Clone + Eq> Cursor<K> {
             RowLayout { height: 1, gap: 0 },
             focused,
             |frame, row, (_, label), selected| {
-                let line = row_line(label, selected, focused);
+                let line = theme::choice_line(label.clone(), selected, focused);
                 frame.buffer_mut().set_style(row, line.style);
                 frame.render_widget(line, row);
             },
@@ -171,19 +177,4 @@ impl<K: Clone + Eq> Cursor<K> {
 
         scroll.draw(frame, area, heights, window.start, focused);
     }
-}
-
-fn row_line(label: &str, selected: bool, focused: bool) -> Line<'static> {
-    let row_focused = selected && focused;
-    let marker = if selected { theme::LIST_POINTER } else { " " };
-    let mut style = theme::title(row_focused);
-    if selected {
-        style = style.bg(theme::SELECTION);
-    }
-
-    Line::from(vec![
-        Span::styled(marker, theme::focus_rail(row_focused)),
-        Span::raw(format!(" {label}")),
-    ])
-    .style(style)
 }

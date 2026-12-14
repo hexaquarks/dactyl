@@ -83,6 +83,19 @@ pub fn active_tab(active: bool) -> Style {
     }
 }
 
+pub(crate) fn choice_line<'a>(label: Line<'a>, selected: bool, focused: bool) -> Line<'a> {
+    let active = selected && focused;
+    let marker = if selected { LIST_POINTER } else { " " };
+    let mut style = title(active);
+    if selected {
+        style = style.bg(SELECTION);
+    }
+
+    let mut line = Line::from(Span::styled(format!("{marker} "), focus_rail(active)));
+    line.extend(label.spans);
+    line.style(style)
+}
+
 pub fn attention(active: bool) -> Style {
     Style::new().fg(if active { ATTENTION } else { MUTED })
 }
