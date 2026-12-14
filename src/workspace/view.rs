@@ -241,6 +241,8 @@ pub(super) fn scale_pane_width(width: u16, old_total: u16, new_total: u16) -> u1
 pub(super) fn draw(frame: &mut Frame, workspace: &Workspace) {
     let area = frame.area();
     let layout = workspace.workspace_layout(area);
+    workspace.reader_pane.set(layout.paper);
+
     frame.render_widget(Block::default().style(theme::text()), area);
     {
         let mut graphics = workspace.graphics.borrow_mut();

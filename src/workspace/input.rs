@@ -493,6 +493,17 @@ impl Workspace {
         }
     }
 
+    /// Use the last drawn pane to follow pointer movement during a swipe.
+    pub fn over_reader(&self, mouse: MouseEvent, screen: Rect) -> bool {
+        let point = Position::new(mouse.column, mouse.row);
+
+        self.reader.is_some()
+            && self.browse.is_none()
+            && !self.overlay_open()
+            && self.screen.get() == screen
+            && self.reader_pane.get().contains(point)
+    }
+
     /// Route mouse events through the topmost dialog before the workspace. Returns whether to redraw.
     pub fn handle_mouse(&mut self, mouse: MouseEvent, screen: Rect) -> bool {
         if mouse.kind == MouseEventKind::Moved {
@@ -523,6 +534,14 @@ impl Workspace {
     }
 
     fn handle_mouse_action(&mut self, mouse: MouseEvent, screen: Rect) -> bool {
+        // Rebuilding the layout and sidebar for every tick can leave a reversal
+        // queued behind several frames of movement in the old direction.
+        if is_wheel(mouse) && mouse.modifiers.is_empty() && self.over_reader(mouse, screen) {
+            self.pane_drag = None;
+            self.graphics.get_mut().end_drag();
+            return self.scroll_pane(Focus::Content, mouse);
+        }
+
         if matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left)) {
             self.sidebar.cancel_scroll_drag();
             self.dashboard.cancel_scroll_drag();

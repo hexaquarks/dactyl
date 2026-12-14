@@ -28,6 +28,7 @@ const MAX_MOUSE_MOVE_BATCH: usize = 32;
 // Allow a whole trackpad swipe and reversal in one frame when routing is cheap.
 const MAX_WHEEL_BATCH: usize = 512;
 const WHEEL_BATCH_BUDGET: Duration = Duration::from_millis(4);
+const READER_BURST_GAP: Duration = Duration::from_millis(1);
 const RAPID_TICK_INTERVAL: Duration = Duration::from_millis(30);
 const RAPID_TICKS_PER_EXTRA_STEP: usize = 4;
 
@@ -268,35 +269,50 @@ impl WheelSpeed {
         pending: &mut Option<Event>,
     ) -> io::Result<bool> {
         let start = Instant::now();
+        let mut reader_burst = workspace.over_reader(mouse, screen);
         let mut redraw = workspace.handle_mouse(mouse, screen);
 
         // Crossterm has no arrival timestamps. Draining queued reports quickly says
         // nothing about swipe speed, so only time individually delivered ticks.
         if !event::poll(Duration::ZERO)? {
-            if self.extra_step(mouse, start) {
+            // Each reader report moves one row, whether delivered alone or in a burst.
+            if reader_burst {
+                *self = Self::default();
+            } else if self.extra_step(mouse, start) {
                 redraw |= workspace.handle_mouse(mouse, screen);
             }
+
             return Ok(redraw);
         }
 
         *self = Self::default();
         for _ in 1..MAX_WHEEL_BATCH {
-            if start.elapsed() >= WHEEL_BATCH_BUDGET {
+            // Reader ticks use the drawn pane and can drain the bounded queue
+            // even if this thread was briefly descheduled. Other routes rebuild layout.
+            if !reader_burst && start.elapsed() >= WHEEL_BATCH_BUDGET {
                 break;
             }
 
-            match event::read()? {
-                Event::Mouse(next) if shares_wheel_frame(next) => {
-                    redraw |= workspace.handle_mouse(next, screen);
-                }
+            let next = match event::read()? {
+                Event::Mouse(next) if shares_wheel_frame(next) => next,
                 next => {
                     // Refresh hit targets before processing a click, drag or other input.
                     *pending = Some(next);
                     break;
                 }
-            }
+            };
+            reader_burst = reader_burst && workspace.over_reader(next, screen);
+            redraw |= workspace.handle_mouse(next, screen);
 
-            if !event::poll(Duration::ZERO)? {
+            // A terminal can split a single swipe across writes. Only bridge short
+            // gaps once a burst is underway, within the existing frame budget.
+            let wait = if reader_burst {
+                READER_BURST_GAP.min(WHEEL_BATCH_BUDGET.saturating_sub(start.elapsed()))
+            } else {
+                Duration::ZERO
+            };
+
+            if !event::poll(wait)? {
                 break;
             }
         }
