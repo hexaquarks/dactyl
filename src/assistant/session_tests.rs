@@ -753,6 +753,25 @@ fn prompt_padding_and_trailing_cells_use_texos_prompt_background() {
             crate::theme::ELEVATED
         );
     }
+
+    let screen = terminal.backend().to_string();
+    let input_row = screen
+        .lines()
+        .position(|line| line.contains("Type a question"))
+        .unwrap();
+    let padding_row = input_row + 1;
+    let status_row = padding_row + 1;
+    let status = screen.lines().nth(status_row).unwrap();
+
+    assert!(status.contains("GPT-6.3 Astra"), "{status}");
+    assert_eq!(
+        buffer[(final_column, padding_row as u16)].bg,
+        crate::theme::ELEVATED
+    );
+    assert_eq!(
+        buffer[(final_column, status_row as u16)].bg,
+        crate::theme::BACKGROUND
+    );
 }
 
 #[test]

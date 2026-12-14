@@ -303,7 +303,7 @@ pub(super) fn draw(frame: &mut Frame, workspace: &Workspace) {
             .draw_command_suggestions(frame, pane_content(chat));
     }
 
-    overlays::draw(frame, workspace);
+    overlays::draw(frame, workspace, &layout);
 }
 
 pub(super) fn hover_dialog_actions(frame: &mut Frame, workspace: &Workspace) {

@@ -452,7 +452,8 @@ pub(super) fn place(workspace: &Workspace, layout: &mut WorkspaceLayout) {
         return;
     }
 
-    if workspace.overlay_open() {
+    // Keep the chat input and its replacement picker anchored to the same row.
+    if workspace.overlay_open() && !workspace.assistant.model_picker_open() {
         return;
     }
 

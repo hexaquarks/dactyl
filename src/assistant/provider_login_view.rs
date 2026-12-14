@@ -8,17 +8,20 @@ use ratatui::{
     widgets::{Block, BorderType, Clear, Paragraph, Wrap},
 };
 
+use crate::assistant::{ExplanationLevel, panel::draw_chat_status};
 use crate::{scrollbar::ListRows, theme};
 
-use super::{ProviderDialog, Step};
+use super::{Command, ProviderDialog, Step};
 
 const DIALOG_WIDTH: u16 = 62;
 const MESSAGE_ROWS: u16 = 3;
 const ERROR_ROWS: u16 = 2;
+const MODEL_HEADING_ROWS: u16 = 2;
+const CURRENT_MODEL_SUFFIX: &str = " (current)";
 const CLOSE_BUTTON_LABEL: &str = " Close ";
 
 impl ProviderDialog {
-    pub(super) fn layout(&self, screen: Rect) -> (Rect, Rect) {
+    fn centered_layout(&self, screen: Rect) -> (Rect, Rect) {
         let width = screen.width.min(DIALOG_WIDTH);
         let rows = if self.step == Step::Message {
             let message = Paragraph::new(self.message.as_str()).wrap(Wrap { trim: false });
@@ -58,7 +61,7 @@ impl ProviderDialog {
     }
 
     pub(in crate::assistant) fn hover_actions(&self, frame: &mut Frame, hover: &theme::Hover) {
-        let (_, body) = self.layout(frame.area());
+        let body = self.body.get();
         if self.step == Step::Message {
             hover.paint(frame, self.close_button(body));
             return;
@@ -72,11 +75,83 @@ impl ProviderDialog {
         hover.paint_rows(frame, body.rows().take(window.len()));
     }
 
-    pub(in crate::assistant) fn draw(&self, frame: &mut Frame) {
+    pub(in crate::assistant) fn draw(
+        &self,
+        frame: &mut Frame,
+        chat: Rect,
+        model: &str,
+        level: Option<ExplanationLevel>,
+    ) {
         self.scroll.borrow_mut().clear_geometry();
-        let (area, body) = self.layout(frame.area());
-        if area.is_empty() {
+        let body = if self.picking_model() && !chat.is_empty() {
+            self.draw_model_panel(frame, theme::paper_side_content(chat), model, level)
+        } else {
+            self.draw_centered_panel(frame)
+        };
+
+        // Clicks and hover must use the same rows as the last rendered frame.
+        if self.body.replace(body) != body {
+            self.scroll.borrow_mut().reveal_selection();
+        }
+        if body.is_empty() {
             return;
+        }
+
+        match self.step {
+            Step::Message => self.draw_message(frame, body),
+            Step::ConnectingCodex => {
+                draw_text(frame, body, "Waiting for Codex sign-in…", theme::muted())
+            }
+            Step::LoadingModels => {
+                draw_text(frame, body, "Loading available models…", theme::muted())
+            }
+            Step::Saving => draw_text(frame, body, "Saving provider preferences…", theme::muted()),
+            Step::EnterKey => self.draw_key(frame, body),
+            _ => self.draw_choices(frame, body, model),
+        }
+    }
+
+    fn draw_model_panel(
+        &self,
+        frame: &mut Frame,
+        chat: Rect,
+        model: &str,
+        level: Option<ExplanationLevel>,
+    ) -> Rect {
+        // Replace the composer while picking. Keep the committed model below the list.
+        let status_height = u16::from(chat.height > 1);
+        let bottom = chat.bottom() - status_height;
+        let status = Rect::new(chat.x, bottom, chat.width, status_height);
+        frame.render_widget(Clear, status);
+        draw_chat_status(frame, status, model, level);
+
+        let available = chat.height - status_height;
+        let error_rows = self.error_rows(chat.width);
+        let rows = (self.models.len() as u16)
+            .max(MESSAGE_ROWS)
+            .saturating_add(error_rows);
+        let heading = if available.saturating_sub(error_rows) > MODEL_HEADING_ROWS {
+            MODEL_HEADING_ROWS
+        } else {
+            0
+        };
+        let height = available.min(rows.saturating_add(heading));
+        let area = Rect::new(chat.x, bottom - height, chat.width, height);
+
+        frame.render_widget(Clear, area);
+        frame.render_widget(Block::default().style(theme::dialog()), area);
+        if heading > 0 {
+            let title = Line::styled("   Choose a model", theme::title(true));
+            frame.render_widget(title, area);
+        }
+
+        Rect::new(area.x, area.y + heading, area.width, area.height - heading)
+    }
+
+    fn draw_centered_panel(&self, frame: &mut Frame) -> Rect {
+        let (area, body) = self.centered_layout(frame.area());
+        if area.is_empty() {
+            return body;
         }
 
         let title = match self.step {
@@ -97,18 +172,7 @@ impl ProviderDialog {
             area,
         );
 
-        match self.step {
-            Step::Message => self.draw_message(frame, body),
-            Step::ConnectingCodex => {
-                draw_text(frame, body, "Waiting for Codex sign-in…", theme::muted())
-            }
-            Step::LoadingModels => {
-                draw_text(frame, body, "Loading available models…", theme::muted())
-            }
-            Step::Saving => draw_text(frame, body, "Saving provider preferences…", theme::muted()),
-            Step::EnterKey => self.draw_key(frame, body),
-            _ => self.draw_choices(frame, body),
-        }
+        body
     }
 
     fn draw_message(&self, frame: &mut Frame, body: Rect) {
@@ -162,30 +226,25 @@ impl ProviderDialog {
         );
     }
 
-    fn draw_choices(&self, frame: &mut Frame, body: Rect) {
+    fn draw_choices(&self, frame: &mut Frame, body: Rect, model: &str) {
         let list = self.choice_area(body);
         let choices = self.choices();
         let rows = ListRows::single_lines(choices.len(), list.height);
         let mut scroll = self.scroll.borrow_mut();
         let window = scroll.visible(&rows, Some(self.selected));
         let choices = choices.into_iter().enumerate().skip(window.start);
+
         for ((index, choice), row) in choices.zip(rows.body(list).rows()) {
             let selected = index == self.selected;
-            let marker = if selected { " › " } else { "   " };
-            let background = if selected {
-                theme::SELECTION
+            let line = if self.step == Step::ChooseModel {
+                let current = self.command == Command::Model && choice == model;
+                model_row(choice, selected, current, row.width)
             } else {
-                theme::DIALOG_BACKGROUND
+                provider_row(choice, selected)
             };
-            let line = Line::from(vec![
-                Span::styled(marker, theme::focus_rail(selected)),
-                Span::styled(choice, theme::title(selected)),
-            ]);
 
-            frame.render_widget(
-                Paragraph::new(line).style(theme::dialog().bg(background)),
-                row,
-            );
+            let style = line.style;
+            frame.render_widget(Paragraph::new(line).style(style), row);
         }
 
         scroll.draw(frame, list, rows, window.start, true);
@@ -199,17 +258,57 @@ impl ProviderDialog {
         );
     }
 
+    fn error_rows(&self, width: u16) -> u16 {
+        if self.message.is_empty() {
+            return 0;
+        }
+        if self.step != Step::ChooseModel {
+            return ERROR_ROWS;
+        }
+
+        let message = Paragraph::new(self.message.as_str()).wrap(Wrap { trim: false });
+        u16::try_from(message.line_count(width.max(1))).unwrap_or(u16::MAX)
+    }
+
     pub(super) fn choice_area(&self, body: Rect) -> Rect {
-        let message_rows = if self.message.is_empty() {
-            0
-        } else {
-            ERROR_ROWS.min(body.height.saturating_sub(1))
-        };
+        let keep_choice = self.step != Step::ChooseModel || !self.models.is_empty();
+        let available = body.height.saturating_sub(u16::from(keep_choice));
+        let message_rows = self.error_rows(body.width).min(available);
+
         Rect {
             height: body.height - message_rows,
             ..body
         }
     }
+}
+
+fn model_row(label: &str, selected: bool, current: bool, width: u16) -> Line<'_> {
+    let marker = if selected { " › " } else { "   " };
+    let mut line = Line::from(vec![Span::raw(marker), Span::raw(label)]);
+    if current && line.width() + CURRENT_MODEL_SUFFIX.len() <= usize::from(width) {
+        line.push_span(CURRENT_MODEL_SUFFIX);
+    }
+
+    if selected {
+        line.style(Style::new().fg(theme::CANVAS).bg(theme::ACCENT).bold())
+    } else {
+        line.style(theme::dialog())
+    }
+}
+
+fn provider_row(choice: &str, selected: bool) -> Line<'_> {
+    let marker = if selected { " › " } else { "   " };
+    let background = if selected {
+        theme::SELECTION
+    } else {
+        theme::DIALOG_BACKGROUND
+    };
+
+    Line::from(vec![
+        Span::styled(marker, theme::focus_rail(selected)),
+        Span::styled(choice, theme::title(selected)),
+    ])
+    .style(theme::dialog().bg(background))
 }
 
 fn draw_text(frame: &mut Frame, area: Rect, text: &str, style: Style) {

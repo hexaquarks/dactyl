@@ -68,6 +68,44 @@ fn login_opens_from_the_open_papers_chat_composer() {
 }
 
 #[test]
+fn model_picker_stays_inside_chat_and_cancel_preserves_the_active_model() {
+    let profile = tempfile::tempdir().unwrap();
+    let (mut workspace, _) = workspace(&profile);
+    workspace.open(cached_paper(&profile, 1));
+    wait_for_document(&mut workspace);
+    press_modified(&mut workspace, KeyCode::Char('j'), KeyModifiers::CONTROL);
+    press(&mut workspace, KeyCode::Right);
+
+    for character in "/model".chars() {
+        press(&mut workspace, KeyCode::Char(character));
+    }
+    press(&mut workspace, KeyCode::Enter);
+    press(&mut workspace, KeyCode::Down);
+
+    let wide = render_at(&workspace, 120, 28);
+    assert!(wide.contains("AI Chat"), "{wide}");
+    assert!(wide.contains("GPT-6.3 Astra (current)"), "{wide}");
+    assert!(wide.contains("› GPT-6.2 Sol"), "{wide}");
+    for line in wide.lines().filter(|line| line.contains("GPT-")) {
+        let (left, _) = line.split_once("GPT-").unwrap();
+        assert!(left.contains("││"), "{line}");
+    }
+
+    for height in [7, 12, 18] {
+        let compact = render_at(&workspace, 24, height);
+        assert!(compact.contains("› GPT-6.2 Sol"), "{compact}");
+        assert!(compact.contains("GPT-6.3 Astra Advanced"), "{compact}");
+    }
+
+    press(&mut workspace, KeyCode::Esc);
+    let restored = render_at(&workspace, 24, 18);
+    assert!(restored.contains("GPT-6.3 Astra Advanced"), "{restored}");
+    assert!(!restored.contains("GPT-6.2 Sol"), "{restored}");
+    let preferences = profile.path().join("library/assistant/provider.json");
+    assert!(!preferences.exists());
+}
+
+#[test]
 fn assistant_shortcuts_use_the_loaded_pdf_and_all_five_skills() {
     let profile = tempfile::tempdir().unwrap();
     let paper = cached_paper(&profile, 1);

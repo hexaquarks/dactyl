@@ -100,9 +100,7 @@ impl Workspace {
         }
 
         if self.accepts_provider_paste() {
-            return self
-                .assistant
-                .handle_provider_dialog(Event::Paste(text), self.screen.get());
+            return self.assistant.handle_provider_dialog(Event::Paste(text));
         }
 
         if self.discovery_has_focus() && self.discovery.handle_paste(&text) {
@@ -173,10 +171,7 @@ impl Workspace {
         if self.is_quit_shortcut(key) {
             return self.request_quit();
         }
-        if self
-            .assistant
-            .handle_provider_dialog(Event::Key(key), self.screen.get())
-        {
+        if self.assistant.handle_provider_dialog(Event::Key(key)) {
             return ControlFlow::Continue(());
         }
         if self.notebook_dialog_key(key) {
@@ -551,10 +546,7 @@ impl Workspace {
             self.handle_confirmation(Event::Mouse(mouse), screen);
             return true;
         }
-        if self
-            .assistant
-            .handle_provider_dialog(Event::Mouse(mouse), screen)
-        {
+        if self.assistant.handle_provider_dialog(Event::Mouse(mouse)) {
             return true;
         }
         if self.questions.overlay_open() {
