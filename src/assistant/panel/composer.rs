@@ -9,25 +9,18 @@ use ratatui::{
     layout::{Position, Rect},
     style::Style,
     text::{Line, Span},
-    widgets::{Block, Borders, Padding},
+    widgets::{Block, Padding},
 };
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::display_question_text;
 use crate::theme;
 
-const PROMPT: &str = "› ";
+pub(super) const PROMPT: &str = "› ";
 
 pub(super) fn input_block(padding: u16) -> Block<'static> {
     let inset = u16::from(padding > 0);
-    Block::default()
-        .style(Style::new().bg(theme::ELEVATED))
-        .padding(Padding::new(
-            PROMPT.cell_width() + inset,
-            inset,
-            padding,
-            padding,
-        ))
+    Block::default().padding(Padding::new(PROMPT.cell_width() + inset, inset, padding, 0))
 }
 
 pub(super) struct DraftRows<'a> {
@@ -107,17 +100,6 @@ impl<'a> DraftRows<'a> {
 
         let block = input_block(padding);
         let content = block.inner(input);
-        frame.render_widget(block, input);
-
-        if padding > 0 {
-            let rule = Rect::new(input.x, input.y, input.width, 1);
-            frame.render_widget(
-                Block::default()
-                    .borders(Borders::TOP)
-                    .border_style(Style::new().fg(theme::DIVIDER)),
-                rule,
-            );
-        }
 
         let prompt = Rect::new(
             input.x + u16::from(padding > 0),
@@ -133,7 +115,13 @@ impl<'a> DraftRows<'a> {
 
         let first = self.first_visible;
         if self.text.is_empty() {
-            frame.render_widget(Line::styled("Type a question", theme::muted()), content);
+            // Leave the terminal's block cursor clear of the first letter.
+            let placeholder = if focused {
+                "  Type a question"
+            } else {
+                "Type a question"
+            };
+            frame.render_widget(Line::styled(placeholder, theme::muted()), content);
         } else {
             for (y, bytes) in (content.top()..content.bottom()).zip(&self.rows[first..]) {
                 let area = Rect::new(content.x, y, content.width, 1);

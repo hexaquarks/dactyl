@@ -292,13 +292,14 @@ pub(super) fn draw(frame: &mut Frame, workspace: &Workspace) {
     footer::draw_status_bar(frame, &layout, workspace);
 
     if workspace.focus.get() == Focus::Assistant
+        && workspace.active_document().is_none()
         && !workspace.notes.visible
         && !workspace.overlay_open()
     {
         let chat = layout.content_pane(layout.chat);
         workspace
             .assistant
-            .draw_command_suggestions(frame, chat_suggestions_area(workspace, chat));
+            .draw_command_suggestions(frame, pane_content(chat));
     }
 
     overlays::draw(frame, workspace);
@@ -578,16 +579,6 @@ pub(super) fn paper_side_heading(workspace: &Workspace, area: Rect) -> Rect {
         height: u16::from(fits),
         ..inner
     }
-}
-
-pub(super) fn chat_suggestions_area(workspace: &Workspace, area: Rect) -> Rect {
-    let inner = pane_content(area);
-    let heading = paper_side_heading(workspace, area);
-    if !heading.is_empty() && (inner.y..inner.bottom()).contains(&heading.y) {
-        return below_header(inner, heading.bottom() - inner.y);
-    }
-
-    inner
 }
 
 fn right_pane_inner(workspace: &Workspace, area: Rect) -> Rect {

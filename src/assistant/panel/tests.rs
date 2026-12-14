@@ -401,8 +401,7 @@ fn clicking_a_scrolled_row_keeps_that_row_under_the_pointer() {
     conversation.caret = conversation.draft.len();
 
     let inner = Rect::new(7, 4, 56, 15);
-    let feedback = Paragraph::default();
-    let layout = ChatLayout::new(inner, &feedback, &conversation, false);
+    let layout = ChatLayout::new(inner, 0, &conversation, false);
     let content = composer::input_block(layout.padding).inner(layout.input);
     let click = Position::new(content.x + 1, content.y);
     let first_byte = layout
@@ -412,7 +411,7 @@ fn clicking_a_scrolled_row_keeps_that_row_under_the_pointer() {
     assert!(first_byte > "zero".len());
 
     conversation.caret = first_byte;
-    let layout = ChatLayout::new(inner, &feedback, &conversation, false);
+    let layout = ChatLayout::new(inner, 0, &conversation, false);
     assert_eq!(
         layout.draft.byte_at(layout.input, layout.padding, click),
         Some(first_byte)
@@ -451,12 +450,7 @@ fn draft_height_leaves_history_visible_at_compact_and_large_sizes() {
     conversation.caret = conversation.draft.len();
 
     for (area, expected_rows) in [(Rect::new(0, 0, 58, 17), 4), (Rect::new(71, 0, 90, 42), 6)] {
-        let layout = ChatLayout::new(
-            theme::paper_side_content(area),
-            &Paragraph::default(),
-            &conversation,
-            false,
-        );
+        let layout = ChatLayout::new(theme::paper_side_content(area), 0, &conversation, false);
         let content = composer::input_block(layout.padding).inner(layout.input);
         assert_eq!(content.height, expected_rows);
         assert!(layout.history.height >= MIN_HISTORY_ROWS);
@@ -569,5 +563,46 @@ fn a_dollar_inside_a_bracket_delimiter_keeps_malformed_math_literal() {
         let rows = answer_rows(Reply::Partial(source), 60);
 
         assert_eq!(contents(&rows[0]), expected);
+    }
+}
+
+#[test]
+fn compact_status_keeps_model_versions_and_shortens_only_when_needed() {
+    use ExplanationLevel::{Advanced, Beginner, Expert, Intermediate, Novice};
+    use ratatui::{Terminal, backend::TestBackend};
+
+    for (width, model, level, expected) in [
+        (
+            28,
+            "Claude Sonnet 5.5",
+            Advanced,
+            "  Claude Sonnet 5.5 Advanced",
+        ),
+        (22, "GPT-6.3 Astra", Advanced, "GPT-6.3 Astra Advanced"),
+        (22, "GPT-6.3 Astra", Intermediate, "  GPT-6.3 Astra   Int."),
+        (22, "Claude Sonnet 5.5", Beginner, "Claude Sonnet 5.5 Beg."),
+        (22, "Claude Sonnet 5.5", Novice, "Claude Sonnet 5.5 Nov."),
+        (
+            22,
+            "Claude Sonnet 5.5",
+            Intermediate,
+            "Claude Sonnet 5.5 Int.",
+        ),
+        (22, "Claude Sonnet 5.5", Advanced, "Claude Sonnet 5.5 Adv."),
+        (22, "Claude Sonnet 5.5", Expert, "Claude Sonnet 5.5 Exp."),
+        (22, "Claude Fable 5.2", Advanced, " Claude Fable 5.2 Adv."),
+        (22, "Claude Opus 5.5", Advanced, "  Claude Opus 5.5 Adv."),
+        (22, "Claude Haiku 5.5", Advanced, " Claude Haiku 5.5 Adv."),
+        (15, "Claude Sonnet 5.5", Advanced, "Sonnet 5.5 Adv."),
+    ] {
+        let mut terminal = Terminal::new(TestBackend::new(width, 1)).unwrap();
+        terminal
+            .draw(|frame| {
+                draw_chat_status(frame, frame.area(), model, Some(level));
+            })
+            .unwrap();
+
+        let screen = terminal.backend().to_string();
+        assert!(screen.contains(expected), "{screen}");
     }
 }

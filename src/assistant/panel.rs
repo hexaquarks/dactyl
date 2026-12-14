@@ -7,7 +7,7 @@ use std::borrow::Cow;
 use ratatui::{
     Frame,
     buffer::CellWidth,
-    layout::{Constraint, Layout, Position, Rect},
+    layout::{Constraint, Layout, Margin, Position, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
     widgets::{Block, Paragraph, Wrap},
@@ -25,6 +25,7 @@ use super::session::{AnswerJob, Conversation, Notice};
 
 const CONTINUATION: &str = "   ";
 const MIN_COMPOSER_ROWS: u16 = 1;
+const HEADING_AND_STATUS_ROWS: u16 = 2;
 const MAX_COMPOSER_ROWS: u16 = 6;
 const INPUT_VERTICAL_PADDING: u16 = 1;
 const MIN_DRAFT_ROWS_BEFORE_HEADER_GAP: u16 = 3;
@@ -68,7 +69,13 @@ impl Assistant {
         };
 
         let feedback = self.feedback(inner.width, focused);
-        let layout = ChatLayout::new(inner, &feedback, conversation, self.is_question_pending());
+        let feedback_height = self.feedback_height(inner, &feedback);
+        let layout = ChatLayout::new(
+            inner,
+            feedback_height,
+            conversation,
+            self.is_question_pending(),
+        );
 
         draw_transcript(
             frame,
@@ -81,6 +88,9 @@ impl Assistant {
         );
         frame.render_widget(feedback, layout.feedback);
 
+        let composer = Block::default().style(Style::new().bg(theme::ELEVATED));
+        frame.render_widget(composer, layout.input.union(layout.status));
+
         layout.draft.draw(
             frame,
             layout.input,
@@ -89,10 +99,16 @@ impl Assistant {
         );
         draw_chat_status(
             frame,
-            layout.status,
+            layout.status.inner(Margin::new(layout.padding, 0)),
             self.model_label(),
             conversation.selected_level,
         );
+
+        if focused && !self.is_pending() {
+            let menu = layout.history.union(layout.feedback);
+            self.suggestions
+                .draw(frame, menu, &conversation.draft, layout.padding);
+        }
     }
 
     pub(crate) fn place_draft_caret(&mut self, area: Rect, point: Position) {
@@ -102,12 +118,13 @@ impl Assistant {
 
         let inner = theme::paper_side_content(area);
         let feedback = self.feedback(inner.width, false);
+        let feedback_height = self.feedback_height(inner, &feedback);
 
         let Some(conversation) = self.conversation_mut() else {
             return;
         };
 
-        let layout = ChatLayout::new(inner, &feedback, conversation, false);
+        let layout = ChatLayout::new(inner, feedback_height, conversation, false);
         if let Some(byte) = layout.draft.byte_at(layout.input, layout.padding, point) {
             conversation.caret = byte;
         }
@@ -119,10 +136,23 @@ impl Assistant {
     }
 
     pub(crate) fn heading_fits(&self, inner: Rect) -> bool {
-        heading_fits(
-            inner,
-            line_count(&self.feedback(inner.width, false), inner.width),
-        )
+        let feedback = self.feedback(inner.width, false);
+        heading_fits(inner, self.feedback_height(inner, &feedback))
+    }
+
+    fn feedback_height(&self, inner: Rect, feedback: &Paragraph<'_>) -> u16 {
+        let mut rows = line_count(feedback, inner.width);
+
+        // Normally suggestions overlay history. If no history fits, reserve a
+        // selection row before allocating space to the heading and status.
+        if inner.height <= MIN_COMPOSER_ROWS + HEADING_AND_STATUS_ROWS
+            && let Some(chat) = self.conversation()
+            && self.suggestions.open(&chat.draft)
+        {
+            rows = rows.max(1);
+        }
+
+        rows.min(feedback_capacity(inner))
     }
 
     fn feedback(&self, width: u16, focused: bool) -> Paragraph<'static> {
@@ -167,16 +197,15 @@ struct ChatLayout<'a> {
 impl<'a> ChatLayout<'a> {
     fn new(
         inner: Rect,
-        feedback: &Paragraph<'_>,
+        feedback_height: u16,
         conversation: &'a Conversation,
         question_pending: bool,
     ) -> Self {
-        let feedback_height = line_count(feedback, inner.width).min(feedback_capacity(inner));
         let remaining = inner
             .height
             .saturating_sub(feedback_height + MIN_COMPOSER_ROWS);
         let heading_height = u16::from(heading_fits(inner, feedback_height));
-        let status_height = u16::from(remaining >= 2);
+        let status_height = u16::from(remaining >= HEADING_AND_STATUS_ROWS);
         let spare_rows = remaining.saturating_sub(heading_height + status_height);
         let padded = inner.width >= MIN_PADDED_COMPOSER_WIDTH && spare_rows > MIN_HISTORY_ROWS;
 
@@ -205,8 +234,8 @@ impl<'a> ChatLayout<'a> {
             Constraint::Length(header_gap),
             Constraint::Fill(1),
             Constraint::Length(feedback_height),
-            Constraint::Length(composer_rows + padding * 2),
-            Constraint::Length(status_height),
+            Constraint::Length(composer_rows + padding),
+            Constraint::Length(status_height + padding),
         ])
         .areas(inner);
 
@@ -238,7 +267,10 @@ fn draw_chat_status(
     selected_level: Option<ExplanationLevel>,
 ) {
     let model_area = if let Some(level) = selected_level {
-        let label = Line::styled(format!(" {}", level.label()), theme::muted());
+        let available = area.width.saturating_sub(model.cell_width());
+        let level_text = status_level_label(level, available);
+        let label = Line::styled(format!(" {level_text}"), theme::muted());
+
         let [model_area, level_area] = Layout::horizontal([
             Constraint::Fill(1),
             Constraint::Length(label.width() as u16),
@@ -251,10 +283,36 @@ fn draw_chat_status(
         area
     };
 
-    frame.render_widget(
-        Line::styled(format!(" {model}"), theme::muted()),
-        model_area,
-    );
+    // Drop the provider prefix before clipping the model version.
+    let model = if model.cell_width() > model_area.width {
+        model.strip_prefix("Claude ").unwrap_or(model)
+    } else {
+        model
+    };
+
+    // Align with the draft when possible, yielding the indent before clipping a name.
+    let draft_indent = composer::PROMPT.cell_width();
+    let indent = draft_indent.min(model_area.width.saturating_sub(model.cell_width()));
+    let label = Line::from(vec![
+        Span::raw(" ".repeat(usize::from(indent))),
+        Span::raw(model),
+    ]);
+    frame.render_widget(label.style(theme::muted()), model_area);
+}
+
+fn status_level_label(level: ExplanationLevel, available: u16) -> &'static str {
+    // Leave one cell between the model and the level.
+    if level.label().cell_width() < available {
+        return level.label();
+    }
+
+    match level {
+        ExplanationLevel::Beginner => "Beg.",
+        ExplanationLevel::Novice => "Nov.",
+        ExplanationLevel::Intermediate => "Int.",
+        ExplanationLevel::Advanced => "Adv.",
+        ExplanationLevel::Expert => "Exp.",
+    }
 }
 
 fn feedback_capacity(area: Rect) -> u16 {
