@@ -36,6 +36,13 @@ impl Cursor {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum LineNumbers {
+    Hidden,
+    Muted,
+    Vim,
+}
+
 #[derive(Default)]
 pub(super) struct Hybrid {
     width: u16,
@@ -53,10 +60,12 @@ impl Hybrid {
         area: Rect,
         widget: &TextArea<'_>,
         cursor: Cursor,
-        vim: bool,
+        numbers: LineNumbers,
         selection: Option<&Selection>,
     ) {
-        let gutter = gutter::Gutter::new(area, widget.lines().len(), vim);
+        let vim = numbers == LineNumbers::Vim;
+        let gutter =
+            gutter::Gutter::new(area, widget.lines().len(), numbers != LineNumbers::Hidden);
         let area = gutter.text;
         self.height = area.height;
         self.update_markdown(widget, area.width);
@@ -96,7 +105,7 @@ impl Hybrid {
             let visible = remaining.min(usize::from(area.bottom() - y)) as u16;
             let line_area = Rect::new(area.x, y, area.width, visible);
             let source = self.first_line + index;
-            gutter.draw(frame, line_area, source, skipped, index == active);
+            gutter.draw(frame, line_area, source, skipped, vim && index == active);
 
             if index == active {
                 cursor.draw(frame, line_area, &mut raw);
@@ -271,18 +280,28 @@ fn copy_line_selection(
 mod tests {
     use ratatui::{Terminal, backend::TestBackend};
 
+    use super::LineNumbers::{Hidden, Muted, Vim};
     use super::*;
 
     fn render(
         hybrid: &mut Hybrid,
         widget: &TextArea<'_>,
         size: (u16, u16),
-        vim: bool,
+        numbers: LineNumbers,
         selection: Option<&Selection>,
     ) -> Buffer {
         let mut terminal = Terminal::new(TestBackend::new(size.0, size.1)).unwrap();
         terminal
-            .draw(|frame| hybrid.draw(frame, frame.area(), widget, Cursor::Block, vim, selection))
+            .draw(|frame| {
+                hybrid.draw(
+                    frame,
+                    frame.area(),
+                    widget,
+                    Cursor::Block,
+                    numbers,
+                    selection,
+                )
+            })
             .unwrap();
 
         terminal.backend().buffer().clone()
@@ -296,7 +315,7 @@ mod tests {
         let mut terminal = Terminal::new(TestBackend::new(10, 2)).unwrap();
         terminal
             .draw(|frame| {
-                hybrid.draw(frame, frame.area(), &widget, Cursor::Insert, true, None);
+                hybrid.draw(frame, frame.area(), &widget, Cursor::Insert, Vim, None);
             })
             .unwrap();
 
@@ -313,7 +332,7 @@ mod tests {
         let widget = editor_widget("alpha beta gamma\n\ntail");
         let mut hybrid = Hybrid::default();
 
-        let wrapped = render(&mut hybrid, &widget, (10, 6), true, None);
+        let wrapped = render(&mut hybrid, &widget, (10, 6), Vim, None);
         assert_eq!(wrapped[(0, 0)].symbol(), "1");
         for y in 1..3 {
             assert_eq!(wrapped[(0, y)].symbol(), " ");
@@ -323,13 +342,20 @@ mod tests {
         assert_eq!(wrapped[(0, 4)].symbol(), "3");
         assert_eq!(wrapped[(2, 0)].bg, theme::FOCUS);
 
-        let wide = render(&mut hybrid, &widget, (25, 4), true, None);
+        let muted = render(&mut hybrid, &widget, (10, 6), Muted, None);
+        assert_eq!(muted[(0, 0)].symbol(), "1");
+        assert_eq!(muted[(0, 1)].symbol(), " ");
+        assert_eq!(muted[(0, 3)].symbol(), "2");
+        assert_eq!(muted[(0, 4)].symbol(), "3");
+        assert_ne!(muted[(9, 0)].bg, theme::ELEVATED);
+
+        let wide = render(&mut hybrid, &widget, (25, 4), Vim, None);
         assert_eq!(wide[(0, 1)].symbol(), "2");
-        let standard = render(&mut hybrid, &widget, (25, 4), false, None);
+        let standard = render(&mut hybrid, &widget, (25, 4), Hidden, None);
         assert_eq!(standard[(0, 0)].symbol(), "a");
         assert_ne!(standard[(24, 0)].bg, theme::ELEVATED);
 
-        let tiny = render(&mut hybrid, &widget, (3, 1), true, None);
+        let tiny = render(&mut hybrid, &widget, (3, 1), Vim, None);
         assert_eq!(tiny[(0, 0)].symbol(), "a");
     }
 
@@ -341,14 +367,14 @@ mod tests {
         widget.move_cursor(CursorMove::Bottom);
         widget.move_cursor(CursorMove::Head);
 
-        let bottom = render(&mut hybrid, &widget, (30, 3), true, None);
+        let bottom = render(&mut hybrid, &widget, (30, 3), Vim, None);
         assert_eq!(bottom[(0, 2)].symbol(), "1");
         assert_eq!(bottom[(1, 2)].symbol(), "0");
         assert_eq!(bottom[(2, 2)].symbol(), "0");
         assert_eq!(bottom[(1, 1)].symbol(), "9");
 
         widget.move_cursor(CursorMove::End);
-        let clipped = render(&mut hybrid, &widget, (12, 2), true, None);
+        let clipped = render(&mut hybrid, &widget, (12, 2), Vim, None);
         assert_eq!(clipped[(2, 0)].symbol(), " ");
         assert_eq!(clipped[(2, 1)].symbol(), " ");
         assert_eq!(clipped[(4, 1)].symbol(), "g");
@@ -364,7 +390,7 @@ mod tests {
         };
         let selected = theme::selected_control(theme::TEXT).bg.unwrap();
         let mut hybrid = Hybrid::default();
-        let buffer = render(&mut hybrid, &widget, (8, 5), true, Some(&selection));
+        let buffer = render(&mut hybrid, &widget, (8, 5), Vim, Some(&selection));
 
         let highlighted: String = buffer
             .content()
@@ -383,7 +409,7 @@ mod tests {
         let range = Selection::Characters(DataCursor(0, 2)..DataCursor(1, 2));
         let selected = theme::selected_control(theme::TEXT).bg.unwrap();
 
-        let buffer = render(&mut hybrid, &widget, (20, 4), true, Some(&range));
+        let buffer = render(&mut hybrid, &widget, (20, 4), Vim, Some(&range));
         assert_eq!(buffer[(2, 0)].symbol(), "*");
         assert_ne!(buffer[(3, 0)].bg, selected);
         assert_eq!(buffer[(4, 0)].bg, selected);
@@ -393,7 +419,7 @@ mod tests {
         assert_eq!(buffer[(2, 2)].symbol(), "l");
 
         let lines = Selection::Lines(0..2);
-        let buffer = render(&mut hybrid, &widget, (20, 4), true, Some(&lines));
+        let buffer = render(&mut hybrid, &widget, (20, 4), Vim, Some(&lines));
         assert_eq!(buffer[(19, 0)].bg, selected);
         assert_eq!(buffer[(19, 1)].bg, selected);
         assert_ne!(buffer[(19, 2)].bg, selected);

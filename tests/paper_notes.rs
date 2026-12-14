@@ -1569,6 +1569,62 @@ fn open_all_notes(workspace: &mut Workspace) {
 }
 
 #[test]
+fn all_notes_enter_without_a_selection_keeps_the_empty_list() {
+    let profile = Profile::new();
+    let mut workspace = profile.workspace();
+    open_all_notes(&mut workspace);
+
+    press(&mut workspace, KeyCode::Enter);
+    assert!(!workspace.handle_paste("ignored".into()));
+    assert!(screen(&workspace).contains("No notes yet"));
+}
+
+#[test]
+fn all_notes_enter_edits_the_selected_source_and_escape_restores_preview() {
+    let profile = Profile::new();
+    let path = profile.notes_path(1);
+    let original = "First line that wraps across several rows in compact terminals\nLast line";
+    fs::write(&path, original).unwrap();
+
+    // Select the older note so autosave moves it to the top of the list.
+    let older_note = fs::File::options().write(true).open(&path).unwrap();
+    older_note.set_modified(std::time::UNIX_EPOCH).unwrap();
+    fs::write(profile.notes_path(2), "Another note").unwrap();
+
+    let mut workspace = profile.workspace();
+    open_all_notes(&mut workspace);
+    press(&mut workspace, KeyCode::Down);
+    assert!(screen(&workspace).contains("Last line"));
+    assert!(!workspace.handle_paste("ignored".into()));
+    assert!(!screen(&workspace).contains("2 Last line"));
+
+    press(&mut workspace, KeyCode::Enter);
+    for width in [58, 124] {
+        let editing = screen_at(&workspace, width, 18);
+        assert!(editing.contains("1 First line"), "{editing}");
+        assert!(editing.contains("2 Last line"), "{editing}");
+    }
+    assert_eq!(fs::read_to_string(&path).unwrap(), original);
+
+    press(&mut workspace, KeyCode::Char('e'));
+    let updated = format!("e{original}");
+    wait_for(&mut workspace, |_| {
+        fs::read_to_string(&path).unwrap() == updated
+    });
+
+    press(&mut workspace, KeyCode::Esc);
+    wait_for(&mut workspace, |app| screen(app).contains("Last line"));
+    assert!(!workspace.handle_paste("ignored".into()));
+    assert!(!screen(&workspace).contains("2 Last line"));
+
+    drop(workspace);
+    let mut reopened = profile.workspace();
+    open_all_notes(&mut reopened);
+    press(&mut reopened, KeyCode::Enter);
+    assert!(screen(&reopened).contains("1 eFirst line"));
+}
+
+#[test]
 fn all_notes_edits_unbookmarked_writing_without_a_pdf_or_new_membership() {
     let profile = Profile::new();
     let paper = profile.paper(1);
@@ -1593,7 +1649,6 @@ fn all_notes_edits_unbookmarked_writing_without_a_pdf_or_new_membership() {
     assert!(screen(&workspace).contains(&paper.title));
     press(&mut workspace, KeyCode::Enter);
     assert!(screen(&workspace).contains("Orphaned evidence"));
-    press(&mut workspace, KeyCode::Char('e'));
     type_text(&mut workspace, "query? ");
     press(&mut workspace, KeyCode::Esc);
 
@@ -1647,6 +1702,12 @@ fn all_notes_searches_across_types_and_restores_nested_notebook_origins() {
     let project_notes = screen_at(&workspace, 50, 15);
     assert_notes_heading_gap(&project_notes, "Paper notes  |  Agent audit");
     assert!(project_notes.contains("Esc  Back"));
+
+    press(&mut workspace, KeyCode::Enter);
+    assert!(!workspace.handle_paste("ignored".into()));
+    assert!(screen(&workspace).contains("e  Edit"));
+    press(&mut workspace, KeyCode::Esc);
+    assert!(screen(&workspace).contains("Paper notes"));
     press(&mut workspace, KeyCode::Esc);
     wait_for(&mut workspace, |app| screen(app).contains("Sources"));
     press(&mut workspace, KeyCode::Esc);
@@ -1655,6 +1716,26 @@ fn all_notes_searches_across_types_and_restores_nested_notebook_origins() {
     });
     assert!(screen(&workspace).contains("SHARED"));
     assert!(!screen(&workspace).contains("Shared paper findings"));
+}
+
+#[test]
+fn all_notes_matches_the_footer_rule_below_the_filters() {
+    let profile = Profile::new();
+    fs::write(profile.notes_path(1), "Field survey").unwrap();
+
+    let mut workspace = profile.workspace();
+    open_all_notes(&mut workspace);
+
+    for width in [58, 124] {
+        let screen = screen_at(&workspace, width, 18);
+        let mut rows = screen.lines().skip_while(|row| !row.contains("All types"));
+        let rule = rows.nth(1).unwrap();
+        assert!(rule.contains("│  ─"), "{screen}");
+        assert!(rows.next().unwrap().contains("Field survey"), "{screen}");
+
+        let footer = rows.find(|row| row.contains("──")).unwrap();
+        assert_eq!(rule, footer, "{screen}");
+    }
 }
 
 #[test]
@@ -1748,26 +1829,31 @@ fn all_notes_keeps_the_paper_title_only_when_the_list_is_hidden() {
 
     let mut workspace = profile.workspace();
     open_all_notes(&mut workspace);
-    press(&mut workspace, KeyCode::Enter);
 
-    let check_layout = |workspace: &Workspace, heading: &str| {
+    let check_split = |workspace: &Workspace, heading: &str, body: &str| {
         for width in [138, 67] {
             let split = screen_at(workspace, width, 18);
             let row = split.lines().find(|line| line.contains(title)).unwrap();
-            assert!(row.contains(&format!("│  {heading}")), "{split}");
-            assert!(split.contains("Sample"), "{split}");
+            assert!(row.contains(heading), "{split}");
+            assert!(split.contains(body), "{split}");
         }
+    };
 
+    let check_standalone = |workspace: &Workspace, heading: &str| {
         let standalone = screen_at(workspace, 24, 18);
-        assert!(standalone.contains(title), "{standalone}");
+        assert!(standalone.contains(&format!("│  {title}")), "{standalone}");
         assert!(standalone.contains(heading), "{standalone}");
     };
 
-    // Rendered headings include one more cell of padding than editable Markdown.
-    check_layout(&workspace, " Findings");
-    press(&mut workspace, KeyCode::Char('e'));
-    wait_for(&mut workspace, |app| app.accepts_paste());
-    check_layout(&workspace, "# Findings");
+    // Glow insets Markdown headings one cell beyond the pane padding.
+    check_split(&workspace, "│   Findings", "│  Sample");
+    press(&mut workspace, KeyCode::Right);
+    check_standalone(&workspace, "│   Findings");
+
+    press(&mut workspace, KeyCode::Esc);
+    press(&mut workspace, KeyCode::Enter);
+    check_split(&workspace, "│  1 # Findings", "│  3 Sample");
+    check_standalone(&workspace, "│  1 # Findings");
 }
 
 #[test]
@@ -1801,7 +1887,7 @@ fn all_notes_previews_the_first_result_and_updates_the_split_on_selection() {
     assert!(second_view.contains("First summary"), "{second_view}");
     assert!(!second_view.contains("First detail"), "{second_view}");
 
-    press(&mut workspace, KeyCode::Enter);
+    press(&mut workspace, KeyCode::Right);
     assert!(screen(&workspace).contains("Second detail"));
 
     type_text(&mut workspace, "/First");
@@ -1895,10 +1981,15 @@ fn all_notes_opens_notebook_in_edit_mode_and_searches_its_updated_contents() {
     assert_eq!(preview.matches(NOTEBOOK_PROJECT).count(), 1, "{preview}");
     assert!(preview.contains("│  Initial finding"), "{preview}");
 
-    press(&mut workspace, KeyCode::Char('e'));
-    wait_for(&mut workspace, |app| {
-        app.accepts_paste() && screen(app).contains("Initial finding")
-    });
+    press(&mut workspace, KeyCode::Enter);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "Initial finding");
+
+    for width in [58, 124] {
+        let editor = screen_at(&workspace, width, 18);
+        assert!(editor.contains("1 Initial finding"), "{editor}");
+    }
+
+    press(&mut workspace, KeyCode::Char('?'));
     assert!(workspace.handle_paste("New ".into()));
     press(&mut workspace, KeyCode::Esc);
     wait_for(&mut workspace, |app| screen(app).contains("e  Edit"));
@@ -1906,8 +1997,52 @@ fn all_notes_opens_notebook_in_edit_mode_and_searches_its_updated_contents() {
     wait_for(&mut workspace, |app| screen(app).contains("“audit”"));
 
     let text = fs::read_to_string(path).unwrap();
-    assert!(text.contains("Initial finding"));
-    assert!(text.contains("New "));
+    assert_eq!(text, "?New Initial finding");
+}
+
+#[test]
+fn all_notes_retries_the_notebook_read_before_editing() {
+    let profile = Profile::new();
+    let project = profile.create_notebook_project();
+    let path = profile.notebook_path(project);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, "Catalog snapshot").unwrap();
+
+    let mut workspace = profile.workspace();
+    open_all_notes(&mut workspace);
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(&path).unwrap();
+
+    press(&mut workspace, KeyCode::Enter);
+    assert!(screen(&workspace).contains("Could not load notebook"));
+    assert!(!workspace.handle_paste("ignored".into()));
+
+    fs::remove_dir(&path).unwrap();
+    fs::write(&path, "Fresh source").unwrap();
+    press(&mut workspace, KeyCode::Char('r'));
+    wait_for(&mut workspace, |app| screen(app).contains("1 Fresh source"));
+    assert!(workspace.handle_paste("Updated ".into()));
+}
+
+#[test]
+fn all_notes_keeps_archived_notebooks_read_only() {
+    let profile = Profile::new();
+    let project = profile.create_notebook_project();
+    let path = profile.notebook_path(project);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, "Archived finding").unwrap();
+    ResearchStore::new(profile.library_dir())
+        .apply_project(ProjectCommand::Archive(project))
+        .unwrap();
+
+    let mut workspace = profile.workspace();
+    open_all_notes(&mut workspace);
+    assert!(screen(&workspace).contains("Enter  Preview"));
+
+    press(&mut workspace, KeyCode::Enter);
+    let preview = screen_at(&workspace, 24, 18);
+    assert!(preview.contains("Archived finding"), "{preview}");
+    assert!(!workspace.handle_paste("ignored".into()));
 }
 
 #[test]
@@ -1917,7 +2052,7 @@ fn all_notes_keeps_vim_escape_and_recovers_conflicting_edits() {
     fs::write(&path, "Original").unwrap();
     let mut workspace = profile.workspace();
     open_all_notes(&mut workspace);
-    press(&mut workspace, KeyCode::Char('e'));
+    press(&mut workspace, KeyCode::Enter);
     change_notes_mode(&mut workspace, KeyCode::Right);
     type_text(&mut workspace, "iLocal ");
     assert!(workspace.vim_insert_cursor());

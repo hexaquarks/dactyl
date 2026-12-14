@@ -307,7 +307,20 @@ impl Workspace {
 
         self.show_project_notebook(*project, true);
         if edit && self.notebook_screen() {
-            self.notebook.edit_when_loaded();
+            self.notebook.edit_from_list();
+        }
+    }
+
+    fn note_edit_key(&self, entry: &Entry) -> Option<KeyCode> {
+        if let Source::Notebook(id) = entry.source {
+            self.notebook_target(id)?;
+        }
+
+        let notes = &self.all_notes;
+        if notes.behind.is_none() && matches!(notes.mode, Mode::List) {
+            Some(KeyCode::Enter)
+        } else {
+            Some(KeyCode::Char('e'))
         }
     }
 
@@ -380,8 +393,16 @@ impl Workspace {
             }
             KeyCode::Char('r') => self.reload_notes(),
             _ if notes.pending.is_some() => {}
-            KeyCode::Enter | KeyCode::Right if notes.selected().is_some() => {
-                notes.mode = Mode::Preview;
+            KeyCode::Enter | KeyCode::Right => {
+                let Some(entry) = self.all_notes.selected() else {
+                    return;
+                };
+
+                if self.note_edit_key(entry) == Some(key.code) {
+                    self.edit_selected_note();
+                } else {
+                    self.all_notes.mode = Mode::Preview;
+                }
             }
             KeyCode::Char('e') => self.edit_selected_note(),
             KeyCode::Char('o') => self.open_notebook_note(false),

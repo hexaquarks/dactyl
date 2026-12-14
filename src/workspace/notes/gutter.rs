@@ -16,9 +16,9 @@ pub(super) struct Gutter {
 }
 
 impl Gutter {
-    pub(super) fn new(area: Rect, lines: usize, vim: bool) -> Self {
+    pub(super) fn new(area: Rect, lines: usize, numbered: bool) -> Self {
         let digits = lines.to_string().len() as u16;
-        let width = if vim && area.width >= digits + NUMBER_GAP + MIN_TEXT_COLUMNS {
+        let width = if numbered && area.width >= digits + NUMBER_GAP + MIN_TEXT_COLUMNS {
             digits + NUMBER_GAP
         } else {
             0

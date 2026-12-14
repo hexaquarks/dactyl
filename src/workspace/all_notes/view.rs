@@ -15,7 +15,7 @@ use crate::{
         library::{paper_list_body, paper_list_heading, row},
         sidebar::Destination,
         text::truncate,
-        view::{PaneFooter, StatusCommand, below_header, draw_empty_state},
+        view::{PaneFooter, StatusCommand, below_header, draw_empty_state, draw_footer_rule},
     },
 };
 
@@ -58,20 +58,19 @@ impl Workspace {
         }
 
         if let Some(entry) = notes.selected().filter(|_| notes.pending.is_none()) {
-            if matches!(notes.mode, Mode::List) {
+            let edit_key = self.note_edit_key(entry);
+            if matches!(notes.mode, Mode::List) && edit_key != Some(KeyCode::Enter) {
                 add(KeyCode::Enter, "Enter", "Preview");
             }
 
-            match &entry.source {
-                Source::Paper(_) => {
-                    add(KeyCode::Char('e'), "e", "Edit");
-                    add(KeyCode::Char('p'), "p", "Paper");
+            if let Some(key) = edit_key {
+                let hint = if key == KeyCode::Enter { "Enter" } else { "e" };
+                add(key, hint, "Edit");
+
+                match entry.source {
+                    Source::Paper(_) => add(KeyCode::Char('p'), "p", "Paper"),
+                    Source::Notebook(_) => add(KeyCode::Char('o'), "o", "Notebook"),
                 }
-                Source::Notebook(id) if self.notebook_target(*id).is_some() => {
-                    add(KeyCode::Char('e'), "e", "Edit");
-                    add(KeyCode::Char('o'), "o", "Notebook");
-                }
-                _ => {}
             }
         }
 
@@ -110,8 +109,16 @@ impl Workspace {
 
         let mut body = paper_list_body(area, 1);
         if body.height > 2 && notes.pending.is_none() {
-            notes.draw_filters(frame, paper_list_heading(body));
+            let filters = paper_list_heading(body);
+            notes.draw_filters(frame, filters);
             body = paper_list_body(body, 1);
+
+            // Use the existing gap so short terminals keep their first note visible.
+            let rule_y = filters.y + 1;
+            if notes.behind.is_none() && rule_y < body.y {
+                let rule = Rect::new(filters.x, rule_y, filters.width, 1);
+                draw_footer_rule(frame, rule);
+            }
         }
 
         let preview_active = matches!(notes.mode, Mode::Preview | Mode::Edit { .. });
@@ -382,11 +389,18 @@ impl AllNotes {
         self.preview_area.set(area);
         let mut preview = self.preview.borrow_mut();
 
-        if let Mode::Edit { title, .. } = &self.mode {
+        if let Mode::Edit { title, origin } = &self.mode {
             preview.hide();
             let body = layout.body(frame, area, title, focused);
-            self.editor
-                .draw(frame, body, focused, None, workspace.editor_input_mode());
+            let from_list = *origin == Destination::AllNotes && self.behind.is_none();
+            self.editor.draw(
+                frame,
+                body,
+                focused,
+                None,
+                workspace.editor_input_mode(),
+                from_list,
+            );
         } else if let Some(entry) = self.selected().filter(|_| self.pending.is_none()) {
             let body = layout.body(frame, area, &entry.title, focused);
             preview.draw(frame, body, focused);
