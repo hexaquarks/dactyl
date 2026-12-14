@@ -409,7 +409,7 @@ fn draw_paper(frame: &mut Frame, layout: &WorkspaceLayout, workspace: &Workspace
         );
     } else if workspace.notebook_screen() {
         workspace.dashboard.hide();
-        let notebook_focused = focused && (allow_hover || !workspace.notebook.editing_from_list());
+        let notebook_focused = focused && allow_hover;
         workspace
             .notebook
             .draw(frame, pane_with_shortcuts(inner), notebook_focused, |id| {

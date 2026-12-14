@@ -433,6 +433,10 @@ impl Workspace {
         let catalog_changed = self.all_notes.poll();
         let notes_changed = self.notes.poll(now);
         let notebook_changed = self.notebook.poll(now);
+        if notebook_changed && let Some(source) = self.notebook.take_saved_source() {
+            self.open_notebook_source(source);
+        }
+
         self.ensure_noted_paper();
         let chat_progress_changed =
             self.assistant.advance_progress(now) && self.chat_feedback_visible();

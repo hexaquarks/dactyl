@@ -456,6 +456,7 @@ impl Workspace {
             return;
         }
 
+        self.notebook.set_input_mode(self.editor_input_mode());
         self.dismiss_browse();
         self.notebook_origin = remember_origin.then(|| {
             let panes = self.pane_origin();
@@ -534,6 +535,7 @@ impl Workspace {
         self.notebook_origin = origin.behind;
         self.notebook.appended = None;
         self.notebook.resume(origin.document);
+        self.notebook.set_input_mode(self.editor_input_mode());
         self.focus_pane(Focus::Content);
     }
 

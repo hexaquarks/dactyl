@@ -592,6 +592,15 @@ impl MarkdownEditor {
         }
     }
 
+    pub(super) fn append(&mut self, suffix: &str) {
+        let widget = self.widget.get_mut();
+        widget.cancel_selection();
+        widget.move_cursor(CursorMove::Bottom);
+        widget.move_cursor(CursorMove::End);
+        widget.insert_str(suffix);
+        self.invalidate();
+    }
+
     pub(super) fn inserting(&self) -> bool {
         self.vim.inserting()
     }

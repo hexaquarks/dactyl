@@ -534,6 +534,88 @@ fn held_notebook_lock_retries_a_paper_note_capture_without_rewriting_the_note() 
 }
 
 #[test]
+fn notebook_vim_returns_to_insert_after_footer_preview_and_cited_page() {
+    let profile = Profile::new();
+    let project = profile.create_notebook_project();
+    let paper = profile.paper(1);
+    let path = profile.notebook_path(project);
+    let markdown = "Draft\n\n[Source](dactyl://arxiv/astro-ph%2F0601001/v1?p=2)";
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, markdown).unwrap();
+
+    let mut workspace = profile.workspace();
+    open_notebook(&mut workspace);
+    wait_for_text(&mut workspace, "Draft");
+    press(&mut workspace, KeyCode::Char('e'));
+    change_notes_mode(&mut workspace, KeyCode::Right);
+    assert!(screen(&workspace).contains("VIM NORMAL"));
+
+    type_text(&mut workspace, "vl");
+    assert!(screen(&workspace).contains("VIM VISUAL"));
+    press(&mut workspace, KeyCode::Esc);
+    type_text(&mut workspace, "0i");
+    assert!(workspace.vim_insert_cursor());
+    type_text(&mut workspace, "q?opg ");
+    press_control(&mut workspace, 's');
+    type_text(&mut workspace, "more ");
+
+    press_control(&mut workspace, 'g');
+    assert!(!workspace.vim_insert_cursor());
+    press(&mut workspace, KeyCode::Right);
+    press(&mut workspace, KeyCode::Enter);
+    assert!(!workspace.vim_insert_cursor());
+    assert!(screen(&workspace).contains("Ctrl-l  Edit"));
+    press(&mut workspace, KeyCode::Esc);
+    assert!(workspace.vim_insert_cursor());
+
+    press_control(&mut workspace, 't');
+    assert!(!workspace.vim_insert_cursor());
+    press(&mut workspace, KeyCode::Enter);
+    wait_for_document(&mut workspace, &paper.id);
+    assert_eq!(workspace.active_document().unwrap().2.page, 2);
+
+    press(&mut workspace, KeyCode::Esc);
+    wait_for_text(&mut workspace, "astro-ph/0601001v1  p. 2");
+    press(&mut workspace, KeyCode::Esc);
+    assert!(screen(&workspace).contains("q?opg more Draft"));
+    assert!(workspace.vim_insert_cursor());
+    type_text(&mut workspace, "text ");
+    press(&mut workspace, KeyCode::Esc);
+    assert!(screen(&workspace).contains("VIM NORMAL"));
+    press(&mut workspace, KeyCode::Esc);
+    wait_for_text(&mut workspace, "e  Edit");
+    assert_eq!(
+        fs::read_to_string(path).unwrap(),
+        format!("q?opg more text {markdown}")
+    );
+}
+
+#[test]
+fn notebook_preview_saves_the_draft_before_following_a_link() {
+    let profile = Profile::new();
+    let project = profile.create_notebook_project();
+    let paper = profile.paper(1);
+    let path = profile.notebook_path(project);
+    let mut workspace = profile.workspace();
+    open_notebook(&mut workspace);
+    wait_for_text(&mut workspace, "Write first note");
+    press(&mut workspace, KeyCode::Enter);
+
+    let markdown = "[Finding](dactyl://arxiv/astro-ph%2F0601001/v1?p=2)";
+    assert!(workspace.handle_paste(markdown.into()));
+    press_control(&mut workspace, 'l');
+    click_label_at(&mut workspace, "Finding", Rect::new(0, 0, 58, 18));
+    wait_for_document(&mut workspace, &paper.id);
+    assert_eq!(fs::read_to_string(path).unwrap(), markdown);
+
+    press(&mut workspace, KeyCode::Esc);
+    wait_for_text(&mut workspace, "Ctrl-l  Edit");
+    press(&mut workspace, KeyCode::Esc);
+    assert!(workspace.handle_paste(" continued".into()));
+    assert!(screen(&workspace).contains("continued"));
+}
+
+#[test]
 fn compact_notebook_source_links_open_on_click_and_return_to_the_preview() {
     let profile = Profile::new();
     let project = profile.create_notebook_project();

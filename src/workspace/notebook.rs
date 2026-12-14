@@ -13,7 +13,6 @@ use ratatui::{
     text::{Line, Span},
     widgets::{Paragraph, Wrap},
 };
-use ratatui_textarea::{CursorMove, TextArea};
 use uuid::Uuid;
 
 use crate::paper::PaperId;
@@ -23,18 +22,16 @@ use crate::theme;
 use crate::workspace::view::{draw_footer_rule, shortcut_rows};
 
 use super::{
+    EditorInputMode,
     input::{is_list_navigation, move_list_selection},
     keybindings::{
         EDITOR_ACTIONS_KEY, EDITOR_PREVIEW_HINT, EDITOR_PREVIEW_KEY, EDITOR_RECOVERY_HINT,
-        EDITOR_RECOVERY_KEY,
+        EDITOR_RECOVERY_KEY, EDITOR_SAVE_HINT, NOTEBOOK_SOURCES_HINT, NOTEBOOK_SOURCES_KEY,
     },
     notebook_capture::{Capture, Target},
     notebook_sources::{self, SourceLink},
     notebook_store as store,
-    notes::{
-        AUTOSAVE_DELAY, Preview, clipboard_markdown, draw_editor, editor_widget, feedback_rows,
-        markdown_editor_key,
-    },
+    notes::{AUTOSAVE_DELAY, MarkdownEditor, Paste, Preview, feedback_rows},
     research::ResearchStore,
     sidebar::project_heading,
     text::truncate,
@@ -59,7 +56,8 @@ pub(super) struct Document {
     target: Target,
     path: PathBuf,
     baseline: Option<String>,
-    edit: Option<RefCell<TextArea<'static>>>,
+    edit: Option<MarkdownEditor>,
+    input_mode: EditorInputMode,
     edit_preview: bool,
     typing: bool,
     selected_control: usize,
@@ -71,6 +69,7 @@ pub(super) struct Document {
     autosave_at: Option<Instant>,
     preview: RefCell<Preview>,
     sources: Option<Sources>,
+    open_after_save: Option<SourceLink>,
 }
 
 struct Sources {
@@ -93,6 +92,7 @@ enum Control {
     Preview,
     Save,
     Recover,
+    Sources,
 }
 
 struct Job {
@@ -103,7 +103,7 @@ struct Job {
 enum JobKind {
     Load,
     Blocking,
-    Autosave { next: Option<SaveIntent> },
+    BackgroundSave { next: Option<SaveIntent> },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -153,24 +153,6 @@ pub(super) enum Navigation {
     CloseSources,
 }
 
-fn scroll_editor(editor: &mut TextArea<'_>, mouse: MouseEvent) {
-    if mouse.kind == MouseEventKind::ScrollDown {
-        // TextArea normally clamps the viewport on draw. While batching, the next
-        // screen row maps to the same text position once we reach the last wrap.
-        let top = usize::from(editor.scroll_offset().0);
-        if editor.screen_to_data(top, 0) == editor.screen_to_data(top + 1, 0) {
-            return;
-        }
-    }
-
-    if matches!(
-        mouse.kind,
-        MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
-    ) {
-        editor.input(mouse);
-    }
-}
-
 impl Notebook {
     pub(super) fn in_profile(library: PathBuf) -> Self {
         Self {
@@ -209,6 +191,7 @@ impl Notebook {
             target,
             baseline: None,
             edit: None,
+            input_mode: EditorInputMode::Standard,
             edit_preview: false,
             typing: false,
             selected_control: 0,
@@ -222,6 +205,7 @@ impl Notebook {
                 SourceLink::parse_destination(link).is_some()
             })),
             sources: None,
+            open_after_save: None,
         });
         self.visible = true;
         self.load();
@@ -254,7 +238,7 @@ impl Notebook {
             .document
             .as_mut()
             .expect("only an open notebook can load");
-        debug_assert!(doc.edit.is_none());
+        debug_assert!(!doc.dirty());
         doc.loaded = false;
         doc.feedback = None;
         let path = doc.path.clone();
@@ -262,14 +246,18 @@ impl Notebook {
     }
 
     fn editor_blocked(&self) -> bool {
-        self.job
-            .as_ref()
-            .is_some_and(|job| !matches!(job.kind, JobKind::Autosave { .. }))
+        self.job.as_ref().is_some_and(|job| {
+            !matches!(job.kind, JobKind::BackgroundSave { .. })
+                || self
+                    .document
+                    .as_ref()
+                    .is_some_and(|doc| doc.open_after_save.is_some())
+        })
     }
 
     pub(super) fn suspend(&mut self) -> Document {
-        // Returning reloads the saved text. Close a clean editor so it cannot retain old bytes.
-        self.close();
+        // Keep cursor and undo history until the reload can compare saved bytes.
+        self.visible = false;
         self.document
             .take()
             .expect("the notebook opened the source")
@@ -287,8 +275,17 @@ impl Notebook {
             return Navigation::Stay;
         }
 
+        if let Some(doc) = self
+            .document
+            .as_mut()
+            .filter(|doc| doc.loaded && doc.sources.is_some())
+        {
+            return doc.source_key(key);
+        }
+
         if key.modifiers == KeyModifiers::CONTROL && self.is_editing() {
             match key.code {
+                KeyCode::Char(NOTEBOOK_SOURCES_KEY) => return self.run_control(Control::Sources),
                 KeyCode::Char(EDITOR_PREVIEW_KEY) => {
                     self.toggle_preview();
                     return Navigation::Stay;
@@ -307,19 +304,27 @@ impl Notebook {
 
         if key.modifiers == KeyModifiers::CONTROL && key.code == KeyCode::Char('s') {
             if doc.loaded {
-                self.save(SaveIntent::Save);
+                return self.run_control(Control::Save);
             } else if self.job.is_none() {
                 self.load();
             }
 
             return Navigation::Stay;
         }
-        if doc.loaded && doc.sources.is_some() {
-            return doc.source_key(key);
-        }
+
         if key.code == KeyCode::Esc && key.modifiers == KeyModifiers::NONE {
-            if doc.edit.is_some() {
-                self.save(SaveIntent::Exit);
+            if let Some(editor) = &mut doc.edit {
+                if doc.edit_preview {
+                    self.toggle_preview();
+                } else if let Some(changed) = editor.escape() {
+                    doc.typing = true;
+                    if changed {
+                        doc.record_edit();
+                    }
+                } else {
+                    self.save(SaveIntent::Exit);
+                }
+
                 return Navigation::Stay;
             }
             if !doc.loaded && self.capture.is_none() {
@@ -332,7 +337,8 @@ impl Notebook {
         if let Some(editor) = &mut doc.edit {
             let focus_controls = (key.code, key.modifiers)
                 == (KeyCode::Char(EDITOR_ACTIONS_KEY), KeyModifiers::CONTROL);
-            let navigate_with_tab = (!doc.typing || doc.edit_preview)
+            let writing = doc.input_mode == EditorInputMode::Standard || editor.inserting();
+            let navigate_with_tab = (!doc.typing || doc.edit_preview || !writing)
                 && matches!(key.code, KeyCode::Tab | KeyCode::BackTab);
 
             if focus_controls || navigate_with_tab {
@@ -357,7 +363,7 @@ impl Notebook {
                 }
             } else if doc.edit_preview {
                 doc.preview.get_mut().handle_key(key);
-            } else if doc.typing && markdown_editor_key(editor.get_mut(), key) {
+            } else if doc.typing && editor.handle_key(key, doc.input_mode) {
                 doc.record_edit();
             }
 
@@ -392,27 +398,48 @@ impl Notebook {
         let Some(doc) = self
             .document
             .as_mut()
-            .filter(|doc| doc.typing && !doc.edit_preview)
+            .filter(|doc| doc.typing && !doc.edit_preview && doc.sources.is_none())
         else {
             return false;
         };
         let Some(editor) = &mut doc.edit else {
             return false;
         };
-        if editor.get_mut().insert_str(clipboard_markdown(text)) {
-            doc.record_edit();
-            return true;
+        match editor.paste(text, doc.input_mode) {
+            Paste::Ignored => false,
+            Paste::Search => true,
+            Paste::Edited => {
+                doc.record_edit();
+                true
+            }
         }
-
-        false
     }
 
     pub(super) fn is_editing(&self) -> bool {
         self.visible && self.document.as_ref().is_some_and(|doc| doc.edit.is_some())
     }
 
-    pub(super) fn editing_from_list(&self) -> bool {
-        self.document.as_ref().is_some_and(|doc| doc.edit_from_list)
+    pub(super) fn set_input_mode(&mut self, mode: EditorInputMode) {
+        let Some(doc) = self.document.as_mut().filter(|doc| doc.input_mode != mode) else {
+            return;
+        };
+
+        doc.input_mode = mode;
+        if let Some(editor) = &mut doc.edit
+            && editor.reset_input_mode()
+        {
+            doc.record_edit();
+        }
+    }
+
+    pub(super) fn vim_inserting(&self) -> bool {
+        !self.editor_blocked()
+            && self.document.as_ref().is_some_and(|doc| {
+                doc.typing
+                    && !doc.edit_preview
+                    && doc.sources.is_none()
+                    && doc.edit.as_ref().is_some_and(MarkdownEditor::inserting)
+            })
     }
 
     pub(super) fn sources_open(&self) -> bool {
@@ -449,6 +476,27 @@ impl Notebook {
         self.start(JobKind::Blocking, move || {
             Outcome::Recovered(store::recover(&path, &text))
         });
+    }
+
+    pub(super) fn save_before_opening_source(&mut self, source: &SourceLink) -> bool {
+        let Some(doc) = self.document.as_mut().filter(|doc| doc.edit.is_some()) else {
+            return false;
+        };
+        if self.job.is_none() && !doc.dirty() {
+            return false;
+        }
+
+        // Both the preview and the Sources list can open a citation before autosave.
+        doc.open_after_save = Some(source.clone());
+        self.save(SaveIntent::Save);
+        true
+    }
+
+    pub(super) fn take_saved_source(&mut self) -> Option<SourceLink> {
+        if self.job.is_some() {
+            return None;
+        }
+        self.document.as_mut()?.open_after_save.take()
     }
 
     pub(super) fn ready_to_leave(&mut self) -> bool {
@@ -499,8 +547,8 @@ impl Notebook {
 
     fn save(&mut self, intent: SaveIntent) {
         if let Some(job) = &mut self.job {
-            // Apply explicit saves or Back to the latest draft after the autosave snapshot lands.
-            if let JobKind::Autosave { next } = &mut job.kind
+            // Apply explicit saves or Back to the latest draft after the current write finishes.
+            if let JobKind::BackgroundSave { next } = &mut job.kind
                 && *next != Some(SaveIntent::Exit)
                 && intent != SaveIntent::Autosave
             {
@@ -528,8 +576,8 @@ impl Notebook {
         let baseline = doc.baseline.clone();
         let text = doc.text();
         let path = doc.path.clone();
-        let kind = if intent == SaveIntent::Autosave {
-            JobKind::Autosave { next: None }
+        let kind = if !exit && doc.open_after_save.is_none() {
+            JobKind::BackgroundSave { next: None }
         } else {
             JobKind::Blocking
         };
@@ -621,7 +669,7 @@ impl Notebook {
         let job = self.job.take().expect("the worker reported an outcome");
         let saved = matches!(outcome, Outcome::Saved { result: Ok(()), .. });
         self.apply(outcome);
-        if saved && let JobKind::Autosave { next: Some(intent) } = job.kind {
+        if saved && let JobKind::BackgroundSave { next: Some(intent) } = job.kind {
             self.save(intent);
         }
         true
@@ -671,16 +719,11 @@ impl Notebook {
             .filter(|doc| doc.target.id == target.id)
         {
             if let Some(editor) = &mut doc.edit {
-                let editor = editor.get_mut();
-                let current = editor.lines().join("\n");
-                let suffix = suffix.as_deref().or_else(|| text.strip_prefix(&current));
-                if let Some(suffix) = suffix {
-                    editor.cancel_selection();
-                    editor.move_cursor(CursorMove::Bottom);
-                    editor.move_cursor(CursorMove::End);
-                    editor.insert_str(suffix);
+                let current = editor.source();
+                if let Some(suffix) = suffix.as_deref().or_else(|| text.strip_prefix(&current)) {
+                    editor.append(suffix);
                 } else {
-                    *editor = editor_widget(&text);
+                    *editor = MarkdownEditor::new(&text);
                 }
             }
 
@@ -739,8 +782,7 @@ impl Notebook {
         let pending = self.editor_blocked();
         let buttons = doc.buttons(pending);
         let min_body = 1 + u16::from(doc.loaded && doc.feedback.is_some());
-        let reading = doc.loaded && doc.edit.is_none() && !pending;
-        let gap = if reading {
+        let gap = if doc.loaded && !doc.failed && !pending {
             reading_control_gap(&buttons, body.width)
         } else {
             Some(CONTROL_GAP)
@@ -759,8 +801,18 @@ impl Notebook {
         if wrap {
             // Pair Back with the preceding action on the last row.
             let pairs = buttons.rchunks(2).rev();
+            let mut start = 0;
             for (row, actions) in footer.rows().zip(pairs) {
-                draw_controls(frame, row, actions, &mut controls, None, CONTROL_GAP);
+                let selected_in_row = selected.and_then(|index| index.checked_sub(start));
+                draw_controls(
+                    frame,
+                    row,
+                    actions,
+                    &mut controls,
+                    selected_in_row,
+                    CONTROL_GAP,
+                );
+                start += actions.len();
             }
         } else {
             draw_controls(
@@ -798,21 +850,7 @@ impl Notebook {
         if !doc.loaded || body.is_empty() {
             return;
         }
-        if let Some(editor) = &doc.edit
-            && !doc.edit_preview
-        {
-            let mut editor = editor.borrow_mut();
-            let editing = focused && doc.typing;
-            if doc.edit_from_list && editing {
-                editor.set_line_number_style(theme::muted());
-            } else {
-                editor.remove_line_number();
-            }
-
-            draw_editor(frame, body, &mut editor, editing);
-        } else {
-            doc.preview.borrow_mut().draw(frame, body, focused);
-        }
+        doc.draw_writing(frame, body, focused && !pending);
     }
 
     pub(super) fn mouse(&mut self, mouse: MouseEvent) -> Navigation {
@@ -850,7 +888,12 @@ impl Notebook {
         if let Some(editor) = &mut doc.edit
             && !doc.edit_preview
         {
-            scroll_editor(editor.get_mut(), mouse);
+            if matches!(
+                mouse.kind,
+                MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
+            ) {
+                editor.scroll(mouse, doc.input_mode);
+            }
         } else {
             let preview = doc.preview.get_mut();
             if mouse.kind == MouseEventKind::Down(MouseButton::Left)
@@ -902,8 +945,18 @@ impl Notebook {
         match control {
             Control::Key(key) => return self.keyboard(key.into()),
             Control::Preview => self.toggle_preview(),
-            Control::Save => self.save(SaveIntent::Save),
+            Control::Save => {
+                if let Some(doc) = self.document.as_mut().filter(|doc| doc.edit.is_some()) {
+                    doc.typing = true;
+                }
+                self.save(SaveIntent::Save);
+            }
             Control::Recover => self.recover(),
+            Control::Sources => {
+                if let Some(doc) = &mut self.document {
+                    doc.open_sources();
+                }
+            }
         }
 
         Navigation::Stay
@@ -911,10 +964,26 @@ impl Notebook {
 }
 
 impl Document {
+    fn draw_writing(&self, frame: &mut Frame, body: Rect, focused: bool) {
+        if let Some(editor) = &self.edit
+            && !self.edit_preview
+        {
+            editor.draw(
+                frame,
+                body,
+                focused && self.typing,
+                self.input_mode,
+                self.edit_from_list,
+            );
+        } else {
+            self.preview.borrow_mut().draw(frame, body, focused);
+        }
+    }
+
     fn text(&self) -> String {
         self.edit.as_ref().map_or_else(
             || self.baseline.clone().unwrap_or_default(),
-            |editor| editor.borrow().lines().join("\n"),
+            MarkdownEditor::source,
         )
     }
 
@@ -931,12 +1000,16 @@ impl Document {
     }
 
     fn begin_edit(&mut self) {
-        self.edit = Some(RefCell::new(editor_widget(&self.text())));
+        self.edit = Some(MarkdownEditor::new(&self.text()));
         self.typing = true;
         self.recovered = false;
     }
 
     fn record_edit(&mut self) {
+        if let Some(editor) = &mut self.edit {
+            editor.invalidate();
+        }
+
         if self.recovered {
             self.feedback = None;
             self.recovered = false;
@@ -946,6 +1019,7 @@ impl Document {
 
     fn finish_edit(&mut self) {
         self.edit = None;
+        self.open_after_save = None;
         self.edit_from_list = false;
         self.edit_preview = false;
         self.typing = false;
@@ -963,6 +1037,7 @@ impl Document {
     }
 
     fn open_sources(&mut self) {
+        self.typing = self.edit.is_some();
         self.sources = Some(Sources {
             entries: notebook_sources::extract(&self.text()),
             state: RefCell::default(),
@@ -1035,7 +1110,7 @@ impl Document {
                 ("Esc", "Back", Control::Key(KeyCode::Esc)),
             ];
         }
-        if self.edit.is_some() {
+        if let Some(editor) = &self.edit {
             if self.failed {
                 return vec![
                     ("", "Retry", Control::Save),
@@ -1043,12 +1118,18 @@ impl Document {
                 ];
             }
 
-            let preview = if self.edit_preview { "Edit" } else { "Preview" };
-            return vec![
-                ("Esc", "Back", Control::Key(KeyCode::Esc)),
-                (EDITOR_PREVIEW_HINT, preview, Control::Preview),
-                ("^S", "Save", Control::Save),
-            ];
+            let mut buttons = Vec::new();
+            if self.edit_preview {
+                buttons.push((EDITOR_PREVIEW_HINT, "Edit", Control::Preview));
+            } else {
+                let escape = editor.escape_label().unwrap_or("Back");
+                buttons.push(("Esc", escape, Control::Key(KeyCode::Esc)));
+                buttons.push((EDITOR_PREVIEW_HINT, "Preview", Control::Preview));
+            }
+
+            buttons.push((EDITOR_SAVE_HINT, "Save", Control::Save));
+            buttons.push((NOTEBOOK_SOURCES_HINT, "Sources", Control::Sources));
+            return buttons;
         }
 
         let empty = self.is_empty();
@@ -1067,6 +1148,8 @@ impl Document {
     }
 
     fn fail(&mut self, message: String) {
+        self.sources = None;
+        self.open_after_save = None;
         self.feedback = Some(message);
         self.failed = true;
         self.autosave_at = None;
@@ -1079,17 +1162,25 @@ impl Document {
     fn apply(&mut self, outcome: Outcome) {
         match outcome {
             Outcome::Loaded(Ok(text)) => {
+                if self.edit.is_some() && self.baseline != text {
+                    self.finish_edit();
+                }
                 self.baseline = text;
                 self.loaded = true;
                 self.failed = false;
                 self.feedback = None;
                 self.sync_preview();
-                if self.edit_from_list {
+                if self.edit_from_list && self.edit.is_none() {
                     self.begin_edit();
                 }
                 self.refresh_sources();
             }
-            Outcome::Loaded(Err(error)) => self.fail(format!("Could not load notebook. {error}")),
+            Outcome::Loaded(Err(error)) => {
+                if self.edit.is_some() {
+                    self.finish_edit();
+                }
+                self.fail(format!("Could not load notebook. {error}"));
+            }
             Outcome::Saved {
                 text,
                 result: Ok(()),
@@ -1154,19 +1245,18 @@ impl Sources {
 
         let mut state = self.state.borrow_mut();
         let mut controls = Vec::new();
-        draw_controls(
-            frame,
-            footer,
-            &[
-                ("Enter", "Open", Control::Key(KeyCode::Enter)),
-                ("Esc", "Back", Control::Key(KeyCode::Esc)),
-            ],
-            &mut controls,
-            None,
-            CONTROL_GAP,
-        );
-        state.open = controls.first().map_or(Rect::default(), |(area, _)| *area);
-        state.back = controls.get(1).map_or(Rect::default(), |(area, _)| *area);
+        let buttons = [
+            ("Enter", "Open", Control::Key(KeyCode::Enter)),
+            ("Esc", "Back", Control::Key(KeyCode::Esc)),
+        ];
+        let actions = if self.entries.is_empty() {
+            &buttons[1..]
+        } else {
+            &buttons[..]
+        };
+        draw_controls(frame, footer, actions, &mut controls, None, CONTROL_GAP);
+        state.back = controls.pop().map_or(Rect::default(), |(area, _)| area);
+        state.open = controls.pop().map_or(Rect::default(), |(area, _)| area);
         state.hits.clear();
         state.scroll.clear_geometry();
         if self.entries.is_empty() {
@@ -1336,15 +1426,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn wheel_reverses_from_the_last_wrapped_editor_row_before_redraw() {
+    fn wheel_reverses_from_the_last_wrapped_editor_line_before_redraw() {
         use ratatui::{Terminal, backend::TestBackend};
 
-        let mut editor = editor_widget("alpha beta gamma delta");
+        let mode = EditorInputMode::Standard;
+        let mut editor = MarkdownEditor::new("a\nalpha beta gamma delta\nc");
         let mut terminal = Terminal::new(TestBackend::new(7, 2)).unwrap();
         terminal
-            .draw(|frame| {
-                draw_editor(frame, frame.area(), &mut editor, true);
-            })
+            .draw(|frame| editor.draw(frame, frame.area(), true, mode, false))
             .unwrap();
 
         let mut wheel = MouseEvent {
@@ -1354,13 +1443,13 @@ mod tests {
             modifiers: KeyModifiers::NONE,
         };
         for _ in 0..10 {
-            scroll_editor(&mut editor, wheel);
+            editor.scroll(wheel, mode);
         }
-        assert_eq!(editor.scroll_offset().0, 3);
 
         wheel.kind = MouseEventKind::ScrollUp;
-        scroll_editor(&mut editor, wheel);
-        assert_eq!(editor.scroll_offset().0, 2);
+        editor.scroll(wheel, mode);
+        editor.handle_key(KeyCode::Char('x').into(), mode);
+        assert_eq!(editor.source(), "a\nalpha beta gamma xdelta\nc");
     }
 
     #[test]
