@@ -148,6 +148,19 @@ impl PageGraphics {
         self.displayed.as_ref().map(|view| view.position)
     }
 
+    /// A cold turn can leave the previous page visible until its replacement is ready.
+    pub(crate) fn visible_page_for(&self, requested: ReadingPosition) -> Option<usize> {
+        if self.occluded || self.displayed_area.is_empty() {
+            return None;
+        }
+
+        self.displayed
+            .as_ref()
+            .filter(|view| view.requested_position == requested)
+            .and_then(|view| view.slices.iter().max_by_key(|slice| slice.rows))
+            .map(|slice| slice.key.page)
+    }
+
     pub(crate) fn displayed_resume_position(&self) -> Option<ReadingPosition> {
         self.displayed.as_ref().map(Viewport::resume_position)
     }

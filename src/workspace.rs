@@ -24,6 +24,7 @@ pub mod questions;
 mod queue;
 mod queue_worker;
 mod reader;
+mod reading_progress;
 pub mod research;
 mod settings;
 mod shortcut_help;
@@ -96,6 +97,8 @@ pub struct Workspace {
     discovery: discovery::Discovery,
     inbox: inbox::session::Inbox,
     reader: Option<reader::Reader>,
+    terminal_focused: bool,
+    page_visit: Option<reading_progress::PageVisit>,
     pdf_loads: Option<PdfLoads>,
     pdf_loading: pdf_loading::PdfLoading,
     graphics: RefCell<PageGraphics>,
@@ -142,6 +145,8 @@ impl Default for Workspace {
             discovery: discovery::Discovery::default(),
             inbox: inbox::session::Inbox::default(),
             reader: None,
+            terminal_focused: true,
+            page_visit: None,
             pdf_loads: None,
             pdf_loading: pdf_loading::PdfLoading::default(),
             graphics: RefCell::default(),
@@ -304,6 +309,7 @@ impl Workspace {
     }
 
     fn start_reader_instance(&mut self, mut reader: reader::Reader, origin: ReaderOrigin) {
+        self.page_visit = None;
         self.reader_origin = Some(origin);
         self.zoom = None;
         self.assistant.select_paper(None);
@@ -393,6 +399,8 @@ impl Workspace {
     /// Apply completed background work and report whether the terminal needs to redraw.
     pub fn poll(&mut self) -> bool {
         let now = Instant::now();
+        self.poll_reading_progress(now);
+
         let dashboard_changed = self.poll_library();
         if dashboard_changed {
             self.poll_projects();

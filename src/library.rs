@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::io::{self, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -37,6 +37,14 @@ impl Default for ReadingPosition {
 pub struct SavedPaper {
     pub paper: Paper,
     pub position: ReadingPosition,
+    #[serde(default)]
+    pub(crate) progress: ReadingProgress,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub(crate) struct ReadingProgress {
+    pub page_count: usize,
+    pub viewed: BTreeSet<usize>,
 }
 
 #[derive(Default)]
@@ -75,6 +83,13 @@ impl SavedPapers {
             .iter()
             .find(|entry| entry.paper.id == *id)
             .map(|entry| entry.position)
+    }
+
+    pub(crate) fn progress_mut(&mut self, id: &PaperId) -> Option<&mut ReadingProgress> {
+        self.entries
+            .iter_mut()
+            .find(|entry| entry.paper.id == *id)
+            .map(|entry| &mut entry.progress)
     }
 
     pub(crate) fn insert(&mut self, record: SavedPaper) {
@@ -225,6 +240,7 @@ impl Library {
         let existing = read_optional_record(&path)?;
         let created = existing.is_none();
 
+        let mut progress = ReadingProgress::default();
         if let Some(existing) = existing {
             if mode == SaveMode::Ensure {
                 return Ok(SaveOutcome {
@@ -233,6 +249,7 @@ impl Library {
                 });
             }
 
+            progress = existing.progress;
             paper.categories.extend(existing.paper.categories);
             paper.published_at = paper.published_at.or(existing.paper.published_at);
         }
@@ -242,7 +259,11 @@ impl Library {
             .categories
             .retain(|category| unique.insert(category.clone()));
 
-        let record = SavedPaper { paper, position };
+        let record = SavedPaper {
+            paper,
+            position,
+            progress,
+        };
         self.write_record(&path, &record)?;
 
         Ok(SaveOutcome { record, created })
@@ -269,6 +290,27 @@ impl Library {
 
         fs::rename(path, journal)?;
         Ok(true)
+    }
+
+    /// Merge with any pages read in another session without changing its resume position.
+    pub(crate) fn record_page(
+        &self,
+        id: &PaperId,
+        page: usize,
+        page_count: usize,
+    ) -> io::Result<Option<ReadingProgress>> {
+        let path = self.path(id)?;
+        let _lock = self.lock_writes()?;
+        let Some(mut record) = read_optional_record(&path)? else {
+            return Ok(None);
+        };
+
+        if record.progress.viewed.insert(page) {
+            record.progress.page_count = page_count;
+            self.write_record(&path, &record)?;
+        }
+
+        Ok(Some(record.progress))
     }
 
     pub fn update_position(&self, id: &PaperId, position: ReadingPosition) -> io::Result<()> {
@@ -306,7 +348,10 @@ impl Library {
             return Ok(None);
         };
 
-        if expected.is_some_and(|expected| *expected != record) {
+        // Progress writes are independent of the initial save and its pending resume update.
+        if let Some(expected) = expected
+            && (expected.paper != record.paper || expected.position != record.position)
+        {
             return Ok(Some(record));
         }
 

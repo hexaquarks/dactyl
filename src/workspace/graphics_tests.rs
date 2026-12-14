@@ -31,6 +31,55 @@ const WAIT_FOR_WORKER: Duration = Duration::from_secs(5);
 const WORKER_POLL_INTERVAL: Duration = Duration::from_millis(5);
 
 #[test]
+fn reading_progress_requires_one_continuous_foreground_visit() {
+    let (profile, mut workspace, id) = open_graphics_fixture();
+    wait_for_pdf(&mut workspace);
+    let mut now = Instant::now();
+    let mut advance = |workspace: &mut Workspace, seconds: u64| {
+        workspace.poll_reading_progress(now);
+        for _ in 0..seconds {
+            now += Duration::from_secs(1);
+            workspace.poll_reading_progress(now);
+        }
+    };
+
+    advance(&mut workspace, 7);
+    workspace
+        .dashboard
+        .save(test_paper(id.clone()), ReadingPosition::default());
+    wait_for_frame(&mut workspace, |frame| frame.contains("✓ Saved"));
+
+    advance(&mut workspace, 4);
+    workspace.focus_pane(super::Focus::Assistant);
+    advance(&mut workspace, 10);
+    workspace.focus_pane(super::Focus::Content);
+    advance(&mut workspace, 4);
+
+    workspace.set_terminal_focus(false);
+    advance(&mut workspace, 10);
+    workspace.set_terminal_focus(true);
+    advance(&mut workspace, 4);
+
+    press(&mut workspace, KeyCode::Char('a'));
+    assert!(render(&workspace).contains("Actions"));
+    advance(&mut workspace, 10);
+    press(&mut workspace, KeyCode::Esc);
+    wait_for_pdf(&mut workspace);
+    advance(&mut workspace, 4);
+
+    press(&mut workspace, KeyCode::Right);
+    wait_for_frame(&mut workspace, |frame| frame.contains("Page 2 / 2"));
+    advance(&mut workspace, 6);
+    drop(workspace);
+
+    let library = Library::new(profile.path().join("library"));
+    let saved = library.load().unwrap();
+    let progress = &saved.entries()[0].progress;
+    assert_eq!(progress.page_count, 2);
+    assert_eq!(progress.viewed, [2].into());
+}
+
+#[test]
 fn discovery_opens_pdf_graphics_and_restores_the_selected_result() {
     let (_profile, mut workspace, id) = open_graphics_fixture();
     let first = wait_for_pdf(&mut workspace);
