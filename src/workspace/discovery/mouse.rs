@@ -63,10 +63,6 @@ impl HitAreas {
     }
 
     pub(super) fn hover_actions(&self, frame: &mut ratatui::Frame, hover: &crate::theme::Hover) {
-        if let Some(split) = self.subject_split {
-            hover.paint_row(frame, split.handle);
-        }
-
         let controls = [
             self.pane_toggle,
             self.search,

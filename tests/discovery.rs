@@ -2140,12 +2140,19 @@ fn browse_subject_drag_and_prefix_share_limits_across_terminal_sizes() {
 
     let initial = handle(&workspace, &mut wide);
     let screen = wide.backend().buffer().area;
+    let divider = wide.backend().buffer()[initial].clone();
+
+    send_mouse(&mut workspace, screen, initial, MouseEventKind::Moved);
+    assert_eq!(handle(&workspace, &mut wide), initial);
+    assert_eq!(wide.backend().buffer()[initial], divider);
+
     let drag = MouseEventKind::Drag(MouseButton::Left);
     let release = MouseEventKind::Up(MouseButton::Left);
     let wider = Position::new(initial.x + 10, initial.y);
     assert!(send_mouse(&mut workspace, screen, initial, LEFT_CLICK));
     assert!(send_mouse(&mut workspace, screen, wider, drag));
     assert_eq!(handle(&workspace, &mut wide), wider);
+    assert_eq!(wide.backend().buffer()[wider], divider);
     assert!(send_mouse(&mut workspace, screen, wider, release));
     assert!(wide.backend().to_string().contains("Preview"));
 
