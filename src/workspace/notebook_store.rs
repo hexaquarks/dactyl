@@ -11,8 +11,8 @@ use crate::projects::ProjectId;
 
 const NOTEBOOK_FILE: &str = "notebook.md";
 const WRITE_LOCK_FILE: &str = ".notebook.lock";
-const RECOVERY_FILE_PREFIX: &str = ".dactyl-notebook-";
-const TRANSFER_MARKER_PREFIX: &str = "<!-- dactyl-transfer:";
+const RECOVERY_FILE_PREFIX: &str = ".didakt-notebook-";
+const TRANSFER_MARKER_PREFIX: &str = "<!-- didakt-transfer:";
 const TRANSFER_MARKER_SUFFIX: &str = " -->";
 
 pub(super) fn path(library_dir: &Path, project: ProjectId) -> PathBuf {
@@ -279,7 +279,7 @@ mod tests {
         fs::write(&notebook, open_fence).unwrap();
 
         let transfer = Uuid::new_v4();
-        let destination = "dactyl://arxiv/2611.34934/v1?p=7";
+        let destination = "didakt://arxiv/2611.34934/v1?p=7";
         let excerpt = format!("## Evidence\n\n[Paper, p. 7]({destination})");
         let error = append(&notebook, transfer, &excerpt).unwrap_err();
 
@@ -306,7 +306,7 @@ mod tests {
         let open_comment = "# β Findings\r\n\r\n<!-- Unfinished comment\r\n";
         fs::write(&notebook, open_comment).unwrap();
 
-        let excerpt = "## Evidence\n\n[Paper, p. 2](dactyl://arxiv/2611.34934/v1?p=2)";
+        let excerpt = "## Evidence\n\n[Paper, p. 2](didakt://arxiv/2611.34934/v1?p=2)";
         let error = append(&notebook, Uuid::new_v4(), excerpt).unwrap_err();
 
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
@@ -331,10 +331,10 @@ mod tests {
     #[test]
     fn recognizes_only_standalone_transfer_comments_as_markers() {
         let transfer = Uuid::new_v4();
-        let marker = format!("<!-- dactyl-transfer:{transfer} -->");
+        let marker = format!("<!-- didakt-transfer:{transfer} -->");
 
         assert!(is_transfer_marker(&marker));
-        assert!(!is_transfer_marker("<!-- dactyl-transfer:example -->"));
+        assert!(!is_transfer_marker("<!-- didakt-transfer:example -->"));
         assert!(!is_transfer_marker(&format!("Note about {marker}")));
     }
 

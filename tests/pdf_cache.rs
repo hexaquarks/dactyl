@@ -5,8 +5,8 @@ use std::num::NonZeroU32;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use dactyl::paper::PaperId;
-use dactyl::pdf::PdfCache;
+use didakt::paper::PaperId;
+use didakt::pdf::PdfCache;
 use tempfile::tempdir;
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);

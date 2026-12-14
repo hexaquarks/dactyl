@@ -212,7 +212,7 @@ if __name__ == "__main__":
     body = "Neighboring galaxies trace local density and reveal how the populations cluster. " * 32
     feed = feed.replace(summary, f"{summary} {body}Fixture conclusion.")
 
-    with tempfile.TemporaryDirectory(prefix="dactyl-vim-", dir="/tmp") as temporary:
+    with tempfile.TemporaryDirectory(prefix="didakt-vim-", dir="/tmp") as temporary:
         directory = Path(temporary)
         binary = build_fixture_runner(directory, discovery_feed=feed)
         for label, size in LAYOUTS.items():

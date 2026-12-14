@@ -5,12 +5,12 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
-use dactyl::assistant::{
+use didakt::assistant::{
     Answer, AnswerFuture, AssistantError, AssistantPrompt, AssistantTransport, Passage,
 };
-use dactyl::library::{Library, ReadingPosition};
-use dactyl::paper::{Paper, PaperId};
-use dactyl::workspace::Workspace;
+use didakt::library::{Library, ReadingPosition};
+use didakt::paper::{Paper, PaperId};
+use didakt::workspace::Workspace;
 use ratatui::{Terminal, backend::TestBackend, layout::Rect, text::Line};
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -200,7 +200,7 @@ fn assistant_shortcuts_use_the_loaded_pdf_and_all_five_skills() {
 
     let quit = KeyEvent::new(KeyCode::Char('q'), KeyModifiers::CONTROL);
     assert_eq!(workspace.handle_key(quit), ControlFlow::Continue(()));
-    assert!(render(&workspace, 40).contains("Quit Dactyl?"));
+    assert!(render(&workspace, 40).contains("Quit Didakt?"));
     press(&mut workspace, KeyCode::Right);
     assert_eq!(
         workspace.handle_key(KeyEvent::from(KeyCode::Enter)),

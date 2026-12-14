@@ -142,7 +142,7 @@ impl Confirmation {
 
     fn labels(&self) -> (&'static str, &'static str) {
         match self.action {
-            ConfirmedAction::Quit => (" Quit Dactyl? ", "Quit & discard"),
+            ConfirmedAction::Quit => (" Quit Didakt? ", "Quit & discard"),
             ConfirmedAction::Remove(..) => (" Remove from Library? ", "Remove"),
         }
     }

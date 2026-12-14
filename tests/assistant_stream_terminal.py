@@ -317,7 +317,7 @@ if __name__ == "__main__":
     if args.capture_dir is not None:
         args.capture_dir.mkdir(parents=True, exist_ok=True)
 
-    with tempfile.TemporaryDirectory(prefix="dactyl-stream-", dir="/tmp") as temporary:
+    with tempfile.TemporaryDirectory(prefix="didakt-stream-", dir="/tmp") as temporary:
         directory = Path(temporary)
         binary = build_fixture_runner(directory)
         stream_in_terminal(binary, directory, args.capture_dir)

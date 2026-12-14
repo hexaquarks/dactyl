@@ -1,6 +1,6 @@
 use std::fs::{self, File};
 
-use dactyl::{
+use didakt::{
     arxiv::{CoverageCompletion, CoverageResult, parse_feed},
     workspace::inbox::{InboxState, RefreshStatus},
 };
@@ -61,7 +61,7 @@ fn a_delayed_first_check_uses_the_original_follow_second_and_deduplicates_by_bas
     papers[1].published_at = Some(timestamp("2025-01-03T12:30:31Z"));
     let mut next_version = papers[1].clone();
     next_version.id =
-        dactyl::paper::PaperId::new(next_version.id.arxiv_id(), 3.try_into().unwrap());
+        didakt::paper::PaperId::new(next_version.id.arxiv_id(), 3.try_into().unwrap());
 
     let request = inbox.refresh_request("astro-ph.GA", checked_at).unwrap();
     let completion = CoverageCompletion {
@@ -316,7 +316,7 @@ fn a_pre_follow_submission_first_indexed_after_the_complete_baseline_is_unread()
     assert!(!inbox.events()["2501.01234"].is_read());
 }
 
-fn fixture_papers() -> Vec<dactyl::paper::Paper> {
+fn fixture_papers() -> Vec<didakt::paper::Paper> {
     parse_feed(include_str!("fixtures/arxiv/papers.xml")).unwrap()
 }
 
@@ -331,8 +331,8 @@ fn locked_inbox_updates_merge_coverage_with_a_read_from_another_session() {
     let pdf = profile.path().join("pdf");
     fs::create_dir(&pdf).unwrap();
 
-    let first = dactyl::workspace::inbox::store::InboxStore::new(&library);
-    let second = dactyl::workspace::inbox::store::InboxStore::new(&library);
+    let first = didakt::workspace::inbox::store::InboxStore::new(&library);
+    let second = didakt::workspace::inbox::store::InboxStore::new(&library);
     let followed = timestamp("2025-01-03T12:00:00Z");
     let baseline_at = timestamp("2025-01-03T13:00:00Z");
     let updated_at = timestamp("2025-01-03T14:00:00Z");
@@ -362,7 +362,7 @@ fn locked_inbox_updates_merge_coverage_with_a_read_from_another_session() {
         .unwrap()
         .refresh_request("astro-ph.GA", updated_at)
         .unwrap();
-    let id = dactyl::workspace::inbox::EventId::NewPaper("2501.01234".into());
+    let id = didakt::workspace::inbox::EventId::NewPaper("2501.01234".into());
     second.update(|state| state.set_read(&id, true)).unwrap();
     first
         .update(|state| {

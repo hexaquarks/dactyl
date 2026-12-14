@@ -10,7 +10,7 @@ use time::Month;
 use crate::markdown;
 use crate::paper::PaperId;
 
-const SOURCE_PREFIX: &str = "dactyl://arxiv/";
+const SOURCE_PREFIX: &str = "didakt://arxiv/";
 const PAGE_QUERY_PREFIX: &str = "?p=";
 // A validated identifier needs only its legacy archive slash escaped.
 const ID_PATH_ENCODING: &AsciiSet = &CONTROLS.add(b'/');
@@ -206,55 +206,55 @@ mod tests {
                 "2611.34934",
                 1,
                 Some(6),
-                "[arXiv 2611.34934v1, p. 6](dactyl://arxiv/2611.34934/v1?p=6)",
+                "[arXiv 2611.34934v1, p. 6](didakt://arxiv/2611.34934/v1?p=6)",
             ),
             (
                 "2611.34934",
                 2,
                 None,
-                "[arXiv 2611.34934v2](dactyl://arxiv/2611.34934/v2)",
+                "[arXiv 2611.34934v2](didakt://arxiv/2611.34934/v2)",
             ),
             (
                 "hep-th/9901001",
                 3,
                 Some(9),
-                "[arXiv hep-th/9901001v3, p. 9](dactyl://arxiv/hep-th%2F9901001/v3?p=9)",
+                "[arXiv hep-th/9901001v3, p. 9](didakt://arxiv/hep-th%2F9901001/v3?p=9)",
             ),
             (
                 "math.GT/0309136",
                 1,
                 None,
-                "[arXiv math.GT/0309136v1](dactyl://arxiv/math.GT%2F0309136/v1)",
+                "[arXiv math.GT/0309136v1](didakt://arxiv/math.GT%2F0309136/v1)",
             ),
             (
                 "0706.0001",
                 2,
                 Some(1),
-                "[arXiv 0706.0001v2, p. 1](dactyl://arxiv/0706.0001/v2?p=1)",
+                "[arXiv 0706.0001v2, p. 1](didakt://arxiv/0706.0001/v2?p=1)",
             ),
             (
                 "hep-th/0703001",
                 1,
                 None,
-                "[arXiv hep-th/0703001v1](dactyl://arxiv/hep-th%2F0703001/v1)",
+                "[arXiv hep-th/0703001v1](didakt://arxiv/hep-th%2F0703001/v1)",
             ),
             (
                 "0704.0001",
                 1,
                 None,
-                "[arXiv 0704.0001v1](dactyl://arxiv/0704.0001/v1)",
+                "[arXiv 0704.0001v1](didakt://arxiv/0704.0001/v1)",
             ),
             (
                 "1412.0001",
                 1,
                 None,
-                "[arXiv 1412.0001v1](dactyl://arxiv/1412.0001/v1)",
+                "[arXiv 1412.0001v1](didakt://arxiv/1412.0001/v1)",
             ),
             (
                 "1501.00001",
                 1,
                 None,
-                "[arXiv 1501.00001v1](dactyl://arxiv/1501.00001/v1)",
+                "[arXiv 1501.00001v1](didakt://arxiv/1501.00001/v1)",
             ),
         ];
 
@@ -271,17 +271,17 @@ mod tests {
     fn finds_notebook_citations_in_first_appearance_order() {
         let markdown = r#"
 [Older answer, p. 7][previous]
-[Older answer, p. 2](dactyl://arxiv/2610.90001/v1?p=2)
-[Same target and a different label](dactyl://arxiv/2610.90001/v1?p=7)
+[Older answer, p. 2](didakt://arxiv/2610.90001/v1?p=2)
+[Same target and a different label](didakt://arxiv/2610.90001/v1?p=7)
 
 | Finding |
 | ------- |
-| [A revised edition, p. 7](dactyl://arxiv/2610.90001/v2?p=7) |
+| [A revised edition, p. 7](didakt://arxiv/2610.90001/v2?p=7) |
 
-[Uncited answer](dactyl://arxiv/2610.90001/v1)
-<dactyl://arxiv/hep-th%2F9901001/v1?p=9>
+[Uncited answer](didakt://arxiv/2610.90001/v1)
+<didakt://arxiv/hep-th%2F9901001/v1?p=9>
 
-[previous]: dactyl://arxiv/2610.90001/v1?p=7 "Older answer"
+[previous]: didakt://arxiv/2610.90001/v1?p=7 "Older answer"
 "#;
 
         assert_eq!(
@@ -300,20 +300,20 @@ mod tests {
     fn ignores_markdown_that_does_not_create_a_source_link() {
         let markdown = r#"
 Plain [p. 9] and [PDF p. 9]
-dactyl://arxiv/2611.34934/v1?p=9
-`[inline code](dactyl://arxiv/2611.34934/v1?p=9)`
-\[escaped](dactyl://arxiv/2611.34934/v1?p=9)
-$[math](dactyl://arxiv/2611.34934/v1?p=9)$
-![image](dactyl://arxiv/2611.34934/v1?p=9)
-![image [alt text](dactyl://arxiv/2611.34934/v1?p=9)](picture.png)
-<a href="dactyl://arxiv/2611.34934/v1?p=9">raw HTML</a>
+didakt://arxiv/2611.34934/v1?p=9
+`[inline code](didakt://arxiv/2611.34934/v1?p=9)`
+\[escaped](didakt://arxiv/2611.34934/v1?p=9)
+$[math](didakt://arxiv/2611.34934/v1?p=9)$
+![image](didakt://arxiv/2611.34934/v1?p=9)
+![image [alt text](didakt://arxiv/2611.34934/v1?p=9)](picture.png)
+<a href="didakt://arxiv/2611.34934/v1?p=9">raw HTML</a>
 [Missing definition][missing]
 
 ```md
-[fenced code](dactyl://arxiv/2611.34934/v1?p=9)
+[fenced code](didakt://arxiv/2611.34934/v1?p=9)
 ```
 
-[Real link](dactyl://arxiv/2611.34934/v1?p=1)
+[Real link](didakt://arxiv/2611.34934/v1?p=1)
 "#;
 
         assert_eq!(extract(markdown), [source("2611.34934", 1, Some(1))]);
@@ -323,38 +323,38 @@ $[math](dactyl://arxiv/2611.34934/v1?p=9)$
     fn rejects_invalid_notebook_destinations_written_by_external_editors() {
         let invalid = [
             "https://arxiv.org/abs/2611.34934v1",
-            "dactyl://example/2611.34934/v1",
-            "dactyl://arxiv.evil/2611.34934/v1",
-            "dactyl://arxiv@evil/2611.34934/v1",
-            "dactyl://arxiv:443/2611.34934/v1",
-            "dactyl://arxiv/2611.34934",
-            "dactyl://arxiv/2611.34934/v0",
-            "dactyl://arxiv/2611.34934/v4294967296",
-            "dactyl://arxiv/2611.34934/v01",
-            "dactyl://arxiv/2611.34934/v1?p=0",
-            "dactyl://arxiv/2611.34934/v1?p=-2",
-            "dactyl://arxiv/2611.34934/v1?p=18446744073709551616",
-            "dactyl://arxiv/2611.34934/v1?p=2&p=7",
-            "dactyl://arxiv/2611.34934/v1?p=2&extra=7",
-            "dactyl://arxiv/2611.34934/v1?p=",
-            "dactyl://arxiv/2611.34934/v1?",
-            "dactyl://arxiv/2611.34934/v1#p=2",
-            "dactyl://arxiv/2611.34934/v1?p=2#fragment",
-            "dactyl://arxiv/hep-th/9901001/v1",
-            "dactyl://arxiv/hep-th%252F9901001/v1",
-            "dactyl://arxiv/%2E%2E%2F2611.34934/v1",
-            "dactyl://arxiv/hep-th%5C9901001/v1",
-            "dactyl://arxiv/hep-th%ZZ9901001/v1",
-            "dactyl://arxiv/hep-th%2F9901001%2Fextra/v1",
-            "dactyl://arxiv/%FF/v1",
-            "dactyl://arxiv/hep-th%2F9901001%00/v1",
-            "dactyl://arxiv/2613.34934/v1",
-            "dactyl://arxiv/0703.0001/v1",
-            "dactyl://arxiv/0706.00001/v1",
-            "dactyl://arxiv/1501.0001/v1",
-            "dactyl://arxiv/hep-th%2F9106001/v1",
-            "dactyl://arxiv/hep-th%2F0704001/v1",
-            "dactyl://arxiv/some-paper/v1",
+            "didakt://example/2611.34934/v1",
+            "didakt://arxiv.evil/2611.34934/v1",
+            "didakt://arxiv@evil/2611.34934/v1",
+            "didakt://arxiv:443/2611.34934/v1",
+            "didakt://arxiv/2611.34934",
+            "didakt://arxiv/2611.34934/v0",
+            "didakt://arxiv/2611.34934/v4294967296",
+            "didakt://arxiv/2611.34934/v01",
+            "didakt://arxiv/2611.34934/v1?p=0",
+            "didakt://arxiv/2611.34934/v1?p=-2",
+            "didakt://arxiv/2611.34934/v1?p=18446744073709551616",
+            "didakt://arxiv/2611.34934/v1?p=2&p=7",
+            "didakt://arxiv/2611.34934/v1?p=2&extra=7",
+            "didakt://arxiv/2611.34934/v1?p=",
+            "didakt://arxiv/2611.34934/v1?",
+            "didakt://arxiv/2611.34934/v1#p=2",
+            "didakt://arxiv/2611.34934/v1?p=2#fragment",
+            "didakt://arxiv/hep-th/9901001/v1",
+            "didakt://arxiv/hep-th%252F9901001/v1",
+            "didakt://arxiv/%2E%2E%2F2611.34934/v1",
+            "didakt://arxiv/hep-th%5C9901001/v1",
+            "didakt://arxiv/hep-th%ZZ9901001/v1",
+            "didakt://arxiv/hep-th%2F9901001%2Fextra/v1",
+            "didakt://arxiv/%FF/v1",
+            "didakt://arxiv/hep-th%2F9901001%00/v1",
+            "didakt://arxiv/2613.34934/v1",
+            "didakt://arxiv/0703.0001/v1",
+            "didakt://arxiv/0706.00001/v1",
+            "didakt://arxiv/1501.0001/v1",
+            "didakt://arxiv/hep-th%2F9106001/v1",
+            "didakt://arxiv/hep-th%2F0704001/v1",
+            "didakt://arxiv/some-paper/v1",
         ];
 
         for destination in invalid {

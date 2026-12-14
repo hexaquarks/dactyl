@@ -6,7 +6,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
-use dactyl::{
+use didakt::{
     library::Library,
     paper::{Paper, PaperId},
     theme,
@@ -145,7 +145,7 @@ fn reopening_the_paper_preserves_its_notes_chat_draft_and_split() {
         let mut workspace = offline_workspace(profile.path());
         let (paper, _, _) = workspace.active_document().unwrap();
         let paper = paper.clone();
-        let note = dactyl::paper_notes::PaperNotes::new(&profile.path().join("library"))
+        let note = didakt::paper_notes::PaperNotes::new(&profile.path().join("library"))
             .path(&paper.id)
             .unwrap();
         draw(&workspace, width, height);
@@ -327,7 +327,7 @@ fn assert_same_notes_viewport(actual: &Buffer, expected: &Buffer, header: (u16, 
 }
 
 fn assert_mode_header(screen: &Buffer, active: &str) -> (u16, u16) {
-    use dactyl::theme::{BACKGROUND, MUTED, TEXT};
+    use didakt::theme::{BACKGROUND, MUTED, TEXT};
 
     let title = "AI Chat  |  Notes";
     let screenshot = text(screen);
@@ -436,12 +436,12 @@ fn prefix_selects_adjacent_panes_and_zooms_only_the_work_area() {
     prefix(&mut workspace, 'l');
     assert_eq!(
         draw(&workspace, COLUMNS, ROWS)[(SIDEBAR_WIDTH, 0)].fg,
-        dactyl::theme::ACCENT
+        didakt::theme::ACCENT
     );
     prefix(&mut workspace, 'l');
     assert_eq!(
         draw(&workspace, COLUMNS, ROWS)[(CHAT_LEFT, 0)].fg,
-        dactyl::theme::ACCENT
+        didakt::theme::ACCENT
     );
 
     prefix(&mut workspace, 'z');
@@ -560,7 +560,7 @@ fn resize_moves_the_adjacent_divider_in_normal_and_compact_workspaces() {
     prefix(&mut workspace, 'c');
     prefix(&mut workspace, 'p');
     let focused = draw(&workspace, COMPACT_COLUMNS, ROWS);
-    assert_eq!(focused[(0, 0)].fg, dactyl::theme::ACCENT);
+    assert_eq!(focused[(0, 0)].fg, didakt::theme::ACCENT);
     assert!(text(&focused).contains("Parity fixture"));
 }
 
@@ -746,7 +746,7 @@ fn armed_prefix_adds_a_highlight_at_the_left_of_the_existing_status() {
         if width == COLUMNS {
             assert!(status.contains("Ctrl-x t  Hide tree"), "{status}");
         }
-        assert_eq!(armed[(1, ROWS - 1)].bg, dactyl::theme::ACCENT);
+        assert_eq!(armed[(1, ROWS - 1)].bg, didakt::theme::ACCENT);
 
         press(&mut workspace, KeyCode::Esc);
         assert_eq!(draw(&workspace, width, ROWS), idle);
@@ -781,7 +781,7 @@ fn prefix_feedback_and_searchable_help_keep_the_workspace_underneath() {
     press(&mut workspace, KeyCode::Char('?'));
     let help = text(&draw(&workspace, COLUMNS, ROWS));
     assert!(help.contains("Keybindings"));
-    assert!(help.contains("dactyl"));
+    assert!(help.contains("didakt"));
 
     press(&mut workspace, KeyCode::Char('/'));
     for letter in "resize".chars() {
@@ -1190,7 +1190,7 @@ fn quit_warns_before_discarding_a_chat_draft() {
     }
     let quit = KeyEvent::new(KeyCode::Char('q'), KeyModifiers::CONTROL);
     assert_eq!(workspace.handle_key(quit), ControlFlow::Continue(()));
-    assert!(text(&draw(&workspace, COLUMNS, ROWS)).contains("Quit Dactyl?"));
+    assert!(text(&draw(&workspace, COLUMNS, ROWS)).contains("Quit Didakt?"));
     press(&mut workspace, KeyCode::Enter);
     assert!(text(&draw(&workspace, COLUMNS, ROWS)).contains("draft"));
 
@@ -1223,14 +1223,14 @@ fn nested_confirmation_dims_help_and_workspace_once_across_resize() {
     let quit = KeyEvent::new(KeyCode::Char('q'), KeyModifiers::CONTROL);
     assert_eq!(workspace.handle_key(quit), ControlFlow::Continue(()));
     let nested = draw(&workspace, COLUMNS, ROWS);
-    let confirmation = label_location(&nested, "Quit Dactyl?");
+    let confirmation = label_location(&nested, "Quit Didakt?");
     assert_eq!(nested[confirmation].fg, theme::TEXT);
     assert_eq!(nested[title].symbol(), help[title].symbol());
     assert_ne!(nested[title].fg, help[title].fg);
     assert_eq!(nested[status], help[status]);
 
     let compact = draw(&workspace, COMPACT_COLUMNS, ROWS);
-    let compact_confirmation = label_location(&compact, "Quit Dactyl?");
+    let compact_confirmation = label_location(&compact, "Quit Didakt?");
     assert_eq!(compact[compact_confirmation].fg, theme::TEXT);
 
     press(&mut workspace, KeyCode::Esc);
@@ -1346,7 +1346,7 @@ fn mouse_focus_divider_and_browse_routing_follow_the_rendered_workspace() {
         screen,
     );
     let chat = draw(&workspace, COLUMNS, ROWS);
-    assert_eq!(chat[(CHAT_LEFT, 0)].fg, dactyl::theme::ACCENT);
+    assert_eq!(chat[(CHAT_LEFT, 0)].fg, didakt::theme::ACCENT);
 
     workspace.handle_mouse(
         click(MouseEventKind::Down(MouseButton::Left), CHAT_LEFT, 8),
@@ -1489,10 +1489,10 @@ fn sidebar_focus_moves_without_activating_another_saved_destination() {
     assert_eq!(moved[active].symbol(), "▏");
     for row in queue.y..queue.y + 2 {
         assert_eq!(moved[(active.x, row)].symbol(), "▏");
-        assert_eq!(moved[(active.x, row)].fg, dactyl::theme::FOCUS);
+        assert_eq!(moved[(active.x, row)].fg, didakt::theme::FOCUS);
     }
-    assert_eq!(moved[active].fg, dactyl::theme::MUTED);
-    assert_eq!(moved[active].bg, dactyl::theme::SELECTION);
-    assert_eq!(moved[queue].bg, dactyl::theme::SELECTION);
+    assert_eq!(moved[active].fg, didakt::theme::MUTED);
+    assert_eq!(moved[active].bg, didakt::theme::SELECTION);
+    assert_eq!(moved[queue].bg, didakt::theme::SELECTION);
     assert!(text(&moved).contains("No saved papers"));
 }

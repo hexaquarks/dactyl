@@ -510,45 +510,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "dactyl"
-version = "0.1.0"
-dependencies = [
- "blake3",
- "codex-mermaid",
- "crossterm",
- "directories",
- "eventsource-stream",
- "flate2",
- "futures-util",
- "image",
- "keyring",
- "kitty-graphics-protocol",
- "lru",
- "nix 0.31.4",
- "percent-encoding",
- "pulldown-cmark",
- "rand 0.10.4",
- "ratatui",
- "ratatui-image",
- "ratatui-textarea",
- "reqwest",
- "roxmltree",
- "rustix 1.1.6",
- "secrecy",
- "security-framework 3.7.0",
- "serde",
- "serde_json",
- "signal-hook",
- "tempfile",
- "textwrap",
- "time",
- "tokio",
- "unicode-segmentation",
- "uuid",
- "zeroize",
-]
-
-[[package]]
 name = "darling"
 version = "0.24.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -640,6 +601,45 @@ dependencies = [
  "quote",
  "rustc_version",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "didakt"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "codex-mermaid",
+ "crossterm",
+ "directories",
+ "eventsource-stream",
+ "flate2",
+ "futures-util",
+ "image",
+ "keyring",
+ "kitty-graphics-protocol",
+ "lru",
+ "nix 0.31.4",
+ "percent-encoding",
+ "pulldown-cmark",
+ "rand 0.10.4",
+ "ratatui",
+ "ratatui-image",
+ "ratatui-textarea",
+ "reqwest",
+ "roxmltree",
+ "rustix 1.1.6",
+ "secrecy",
+ "security-framework 3.7.0",
+ "serde",
+ "serde_json",
+ "signal-hook",
+ "tempfile",
+ "textwrap",
+ "time",
+ "tokio",
+ "unicode-segmentation",
+ "uuid",
+ "zeroize",
 ]
 
 [[package]]

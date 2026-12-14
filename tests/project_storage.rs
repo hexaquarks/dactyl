@@ -1,6 +1,6 @@
 use std::{fs, num::NonZeroU32, sync::Barrier, thread};
 
-use dactyl::{
+use didakt::{
     library::{Library, ReadingPosition},
     paper::{Paper, PaperId},
     projects::ProjectCommand,

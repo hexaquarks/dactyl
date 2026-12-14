@@ -6,15 +6,15 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
-use dactyl::assistant::{
+use didakt::assistant::{
     Answer, AnswerFuture, AnswerProgress, AssistantError, AssistantPrompt, AssistantTransport,
     Passage,
 };
-use dactyl::conversation_storage::{CompletedTurn, ConversationStorage};
-use dactyl::library::{Library, ReadingPosition};
-use dactyl::paper::{Paper, PaperId};
-use dactyl::projects::ProjectCommand;
-use dactyl::workspace::{Workspace, research::ResearchStore};
+use didakt::conversation_storage::{CompletedTurn, ConversationStorage};
+use didakt::library::{Library, ReadingPosition};
+use didakt::paper::{Paper, PaperId};
+use didakt::projects::ProjectCommand;
+use didakt::workspace::{Workspace, research::ResearchStore};
 use ratatui::{Terminal, backend::TestBackend, layout::Rect, text::Line};
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -83,7 +83,7 @@ fn notebook_copies_the_chosen_answer_and_opens_its_exact_physical_pages() {
     assert!(markdown.contains("Evidence limit"));
     assert!(!markdown.contains("generalize"));
     for page in [2, 7] {
-        assert!(markdown.contains(&format!("dactyl://arxiv/2610.90002/v1?p={page}")));
+        assert!(markdown.contains(&format!("didakt://arxiv/2610.90002/v1?p={page}")));
     }
 
     start_notebook_capture(&mut workspace);
@@ -93,8 +93,8 @@ fn notebook_copies_the_chosen_answer_and_opens_its_exact_physical_pages() {
     });
     wait_for_screen(&mut workspace, "Open notebook");
     let markdown = fs::read_to_string(&path).unwrap();
-    assert_eq!(markdown.matches("<!-- dactyl-transfer:").count(), 2);
-    assert!(markdown.contains("](dactyl://arxiv/2610.90002/v1)"));
+    assert_eq!(markdown.matches("<!-- didakt-transfer:").count(), 2);
+    assert!(markdown.contains("](didakt://arxiv/2610.90002/v1)"));
 
     press(&mut workspace, KeyCode::Char('o'), KeyModifiers::CONTROL);
     wait_for_screen(&mut workspace, "Agent evaluations / Notebook");

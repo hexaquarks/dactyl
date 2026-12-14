@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use dactyl::taxonomy::{Kind, Taxonomy};
+use didakt::taxonomy::{Kind, Taxonomy};
 
 #[test]
 fn snapshot_contains_all_official_groups_archives_and_subjects() {

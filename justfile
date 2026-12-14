@@ -2,10 +2,10 @@
 default:
     @just --list
 
-# Start Dactyl with the normal local profile.
+# Start Didakt with the normal local profile.
 [group('Development')]
 run:
-    cargo run --locked --bin dactyl
+    cargo run --locked --bin didakt
 
 # Format Rust sources.
 [group('Development')]

@@ -30,7 +30,7 @@ def exercise(binary, directory, capture_directory):
     create_profile(profile)
     codex_fixture(directory)
     socket = directory / "terminal.sock"
-    app_pid = directory / "dactyl.pid"
+    app_pid = directory / "didakt.pid"
     prompt = directory / "prompt"
     transcript = profile / "library" / "conversations" / f"{PAPER_ID}.json"
 
@@ -168,7 +168,7 @@ if __name__ == "__main__":
     if args.capture_dir is not None:
         args.capture_dir.mkdir(parents=True, exist_ok=True)
 
-    with tempfile.TemporaryDirectory(prefix="dactyl-paste-", dir="/tmp") as temporary:
+    with tempfile.TemporaryDirectory(prefix="didakt-paste-", dir="/tmp") as temporary:
         directory = Path(temporary)
         exercise(build_fixture_runner(directory), directory, args.capture_dir)
 

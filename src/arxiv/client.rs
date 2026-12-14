@@ -384,7 +384,7 @@ fn announcement_url(endpoint: &Url, category: &str) -> Url {
 fn build_http() -> Result<HttpClient, reqwest::Error> {
     HttpClient::builder()
         .timeout(REQUEST_TIMEOUT)
-        .user_agent(concat!("dactyl/", env!("CARGO_PKG_VERSION")))
+        .user_agent(concat!("didakt/", env!("CARGO_PKG_VERSION")))
         .redirect(Policy::none())
         .retry(retry::never())
         .pool_max_idle_per_host(0)

@@ -14,7 +14,7 @@ use crossterm::{
     },
     execute,
 };
-use dactyl::{
+use didakt::{
     arxiv::{Client, Completion, CoverageCompletion, CoverageResult},
     workspace::Workspace,
 };

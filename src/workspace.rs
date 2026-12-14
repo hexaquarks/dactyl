@@ -161,8 +161,8 @@ impl Default for Workspace {
 
 impl Workspace {
     pub fn local() -> io::Result<Self> {
-        let directories = ProjectDirs::from("", "", "dactyl")
-            .ok_or_else(|| io::Error::other("Could not locate Dactyl's local data directories"))?;
+        let directories = ProjectDirs::from("", "", "didakt")
+            .ok_or_else(|| io::Error::other("Could not locate Didakt's local data directories"))?;
 
         Self::with_profile(
             directories.data_local_dir().join("library"),

@@ -1,6 +1,6 @@
 """Exercise Browse and the visible PDF through a private Herdr inside tmux.
 
-Set DACTYL_GHOSTTY_SURFACE to the local windowless Ghostty harness to check
+Set DIDAKT_GHOSTTY_SURFACE to the local windowless Ghostty harness to check
 rendered PNG frames with FFmpeg. The default run checks tmux's composed cells.
 """
 
@@ -174,7 +174,7 @@ def test_nested_herdr_retains_visible_pdf_pixels(directory):
     shutil.copyfile(ROOT / "tests/fixtures/graphics-pages.pdf", cache / f"{PAPER_ID}.pdf")
 
     env = private_environment(directory)
-    ghostty = os.environ.get("DACTYL_GHOSTTY_SURFACE")
+    ghostty = os.environ.get("DIDAKT_GHOSTTY_SURFACE")
     tmux = [shutil.which("tmux"), "-S", str(directory / "t.sock"), "-f", "/dev/null"]
     herdr_binary = shutil.which("herdr")
 

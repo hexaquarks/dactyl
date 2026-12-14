@@ -112,7 +112,7 @@ def turn_reply(turn):
 
 
 def main():
-    respond(read_request("initialize"), userAgent="dactyl-fixture")
+    respond(read_request("initialize"), userAgent="didakt-fixture")
     read_request("initialized")
     respond(read_request("account/read"), account={"type": "chatgpt"})
     respond(read_request("config/read"), config={"mcp_servers": {"fixture-mcp": {"enabled": True}}})

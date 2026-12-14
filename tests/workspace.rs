@@ -3,7 +3,7 @@ use std::ops::ControlFlow;
 use crossterm::event::{
     KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
-use dactyl::{theme, workspace::Workspace};
+use didakt::{theme, workspace::Workspace};
 use ratatui::{
     Terminal,
     backend::TestBackend,
@@ -21,7 +21,7 @@ fn launch_displays_the_library_and_dashboard_without_chat() {
 
     let screen = render(&workspace, WIDE_COLUMNS, WIDE_ROWS);
 
-    assert!(screen.contains("dactyl"));
+    assert!(screen.contains("didakt"));
     assert!(screen.contains("LIBRARY"));
     assert!(screen.contains("Browse arXiv"));
     assert!(screen.contains("Saved papers"));
