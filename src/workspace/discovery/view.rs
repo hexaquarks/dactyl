@@ -124,7 +124,8 @@ pub(in crate::workspace) fn draw(
 
     let pane = discovery.visible_pane();
     let layout = FormLayout::new(area, framed, footer_rows);
-    let [categories, papers] = layout.content_areas(pane);
+    let subject_split = layout.subject_split(discovery.subject_width);
+    let [categories, papers] = layout.content_areas(pane, subject_split);
     let split = !categories.is_empty() && !papers.is_empty();
     let browsing = discovery.input.is_none() && discovery.abstract_scroll.get().is_none();
     let needs_toggle =
@@ -163,6 +164,15 @@ pub(in crate::workspace) fn draw(
             hits.hover_actions(frame, &workspace.hover.borrow());
         }
         return;
+    }
+
+    hits.subject_split = subject_split;
+    if let Some(split) = subject_split {
+        let handle = split.handle;
+        let divider = Block::default()
+            .borders(Borders::LEFT)
+            .border_style(theme::muted());
+        frame.render_widget(divider, handle);
     }
 
     let results_column = ResultsColumn {
@@ -749,6 +759,10 @@ fn draw_results(
             focused,
             needs_list_gap,
         );
+        if details_fit {
+            hits.preview_column = thumbnail.map(|area| area.x);
+        }
+
         return DrawnResults {
             thumbnail,
             column_rows,
@@ -1629,12 +1643,15 @@ pub(in crate::workspace) fn footer_controls(workspace: &Workspace, footer: &mut 
         None
     };
 
-    if discovery.pane == Pane::Papers && discovery.selected_paper().is_some() {
+    let paper_selected = discovery.pane == Pane::Papers && discovery.selected_paper().is_some();
+    let preview_column = discovery.hits.borrow().preview_column;
+    if paper_selected {
         footer.browse_paper_controls(
             dismiss,
             escape_available,
             workspace.action_target().is_some(),
             workspace.queue_shortcut_target().is_some(),
+            preview_column.is_some(),
         );
     } else {
         if let Some(label) = dismiss {
@@ -1667,6 +1684,10 @@ pub(in crate::workspace) fn footer_controls(workspace: &Workspace, footer: &mut 
 
     if dismiss.is_none() && workspace.browse_can_go_back() {
         footer.shortcut(escape, "Esc", "Back");
+    }
+
+    if paper_selected && let Some(column) = preview_column {
+        footer.preview_findings(column);
     }
 }
 

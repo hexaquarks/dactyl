@@ -124,9 +124,20 @@ impl Workspace {
     }
 
     pub(super) fn resize_directional_pane(&mut self, direction: char, area: Rect) {
+        let horizontal = matches!(direction, 'H' | 'L');
+        let forward = matches!(direction, 'L' | 'J');
+        let movement = if forward {
+            PANE_RESIZE_CELLS
+        } else {
+            -PANE_RESIZE_CELLS
+        };
+
+        if horizontal && self.discovery_has_focus() && self.discovery.resize_subjects(movement) {
+            return;
+        }
+
         self.zoom = None;
         let layout = self.workspace_layout(area);
-        let horizontal = matches!(direction, 'H' | 'L');
         let current = layout.pane(self.focus.get());
 
         // As in Texo, move the right/bottom divider first, or the opposite edge at the outside.
@@ -135,12 +146,6 @@ impl Workspace {
             .filter(|split| current == split.before || current == split.after)
             .min_by_key(|split| split.before != current);
         if let Some(split) = split {
-            let forward = matches!(direction, 'L' | 'J');
-            let movement = if forward {
-                PANE_RESIZE_CELLS
-            } else {
-                -PANE_RESIZE_CELLS
-            };
             self.resize_split(split, movement);
             self.dashboard.remember_pane_sizes(self.pane_sizes);
         }
@@ -184,6 +189,7 @@ impl Workspace {
     }
 
     pub(super) fn reset_pane_sizes(&mut self) {
+        self.discovery.subject_width = None;
         self.pane_sizes = PaneSizes::default();
         self.dashboard.remember_pane_sizes(self.pane_sizes);
     }

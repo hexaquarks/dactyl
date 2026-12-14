@@ -4,7 +4,10 @@ use ratatui::{
     text::Line,
 };
 
-use crate::{theme, workspace::sidebar::Destination};
+use crate::{
+    theme,
+    workspace::{pane_navigation::clamp_split_size, sidebar::Destination},
+};
 
 use super::{
     Pane,
@@ -12,10 +15,13 @@ use super::{
     view::{MIN_DETAILS_COLUMNS, MIN_FINDINGS_COLUMNS, MIN_INLINE_PREVIEW_COLUMNS},
 };
 
-const LIST_WIDTH: u16 = 28;
+const MIN_SUBJECT_COLUMNS: u16 = 28;
 pub(super) const SUBJECT_SCROLLBAR_COLUMNS: u16 = 1;
-const SPLIT_GAP: u16 = 3;
+const HANDLE_COLUMNS: u16 = 2;
+const MIN_SUBJECT_WIDTH: u16 = MIN_SUBJECT_COLUMNS + SUBJECT_SCROLLBAR_COLUMNS;
 const MIN_SPLIT_WIDTH: u16 = 68;
+// Leave Papers the same space it had at the narrowest two-pane layout.
+const MIN_PAPERS_WIDTH: u16 = MIN_SPLIT_WIDTH - MIN_SUBJECT_WIDTH - HANDLE_COLUMNS;
 const MIN_SPLIT_HEIGHT: u16 = 8;
 const MIN_SPACED_HEADING_HEIGHT: u16 = 12;
 const SHORTCUT_AND_RULE_ROWS: u16 = 2;
@@ -29,6 +35,26 @@ pub(super) enum SearchControl {
     Hidden,
     Shortcut,
     Applied,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct SubjectSplit {
+    pub(super) subjects: Rect,
+    pub(super) handle: Rect,
+    pub(super) papers: Rect,
+}
+
+impl SubjectSplit {
+    pub(super) fn moved(self, columns: i32) -> u16 {
+        subject_width(
+            i32::from(self.subjects.width) + columns,
+            self.subjects.width + self.papers.width,
+        )
+    }
+}
+
+fn subject_width(requested: i32, available: u16) -> u16 {
+    clamp_split_size(requested, available, MIN_SUBJECT_WIDTH, MIN_PAPERS_WIDTH)
 }
 
 pub(super) struct FormLayout {
@@ -62,15 +88,30 @@ impl FormLayout {
         Self { body, heading }
     }
 
-    pub(super) fn content_areas(&self, pane: Pane) -> [Rect; 2] {
-        if self.body.width >= MIN_SPLIT_WIDTH && self.body.height >= MIN_SPLIT_HEIGHT {
-            let [subjects, _, papers] = Layout::horizontal([
-                Constraint::Length(LIST_WIDTH + SUBJECT_SCROLLBAR_COLUMNS),
-                Constraint::Length(SPLIT_GAP - SUBJECT_SCROLLBAR_COLUMNS),
-                Constraint::Fill(1),
-            ])
-            .areas(self.body);
-            return [subjects, papers];
+    pub(super) fn subject_split(&self, requested: Option<u16>) -> Option<SubjectSplit> {
+        if self.body.width < MIN_SPLIT_WIDTH || self.body.height < MIN_SPLIT_HEIGHT {
+            return None;
+        }
+
+        let requested = requested.unwrap_or(MIN_SUBJECT_WIDTH);
+        let width = subject_width(i32::from(requested), self.body.width - HANDLE_COLUMNS);
+        let [subjects, handle, papers] = Layout::horizontal([
+            Constraint::Length(width),
+            Constraint::Length(HANDLE_COLUMNS),
+            Constraint::Fill(1),
+        ])
+        .areas(self.body);
+
+        Some(SubjectSplit {
+            subjects,
+            handle,
+            papers,
+        })
+    }
+
+    pub(super) fn content_areas(&self, pane: Pane, split: Option<SubjectSplit>) -> [Rect; 2] {
+        if let Some(split) = split {
+            return [split.subjects, split.papers];
         }
 
         match pane {
@@ -151,7 +192,7 @@ fn framed_inset(area: Rect) -> Margin {
 
     // Keep the richest layout that already fits beside the subject column.
     let subjects_width = if area.width >= MIN_SPLIT_WIDTH {
-        LIST_WIDTH + SPLIT_GAP
+        MIN_SUBJECT_WIDTH + HANDLE_COLUMNS
     } else {
         0
     };

@@ -23,6 +23,8 @@ use crate::workspace::{
 };
 
 const CONTROL_GAP: usize = 2;
+const FINDINGS_CONTROL: (StatusCommand, &str, &str) =
+    (StatusCommand::Key(KeyCode::Char('i')), "i", "Findings");
 const COMPACT_FOOTER_COLUMNS: usize = 36;
 const MIN_PANE_ROWS: u16 = 2;
 const SAVED_SCOPE_ROWS: u16 = 3;
@@ -252,22 +254,41 @@ impl PaneFooter {
         escape_available: bool,
         actions: bool,
         queued: bool,
+        has_preview_column: bool,
     ) {
-        let findings = match dismiss {
-            Some(label) => (StatusCommand::Key(KeyCode::Esc), "Esc", label),
-            None => (StatusCommand::Key(KeyCode::Char('i')), "i", "Findings"),
-        };
-        let abstract_control = (
+        let mut controls = Vec::new();
+        if let Some(label) = dismiss {
+            controls.push((StatusCommand::Key(KeyCode::Esc), "Esc", label));
+        } else if !has_preview_column {
+            controls.push(FINDINGS_CONTROL);
+        }
+
+        controls.push((
             StatusCommand::Key(KeyCode::Char(ABSTRACT_KEY)),
             ABSTRACT_HINT,
             "Abstract",
-        );
-        let mut controls = vec![findings, abstract_control];
+        ));
         if actions {
             controls.push((StatusCommand::Actions, ACTIONS_HINT, "Actions"));
         }
 
         self.paper_controls("Open", controls, queued, escape_available);
+    }
+
+    pub(in crate::workspace) fn preview_findings(&mut self, column: u16) {
+        let (command, key, label) = FINDINGS_CONTROL;
+        let shortcut = theme::shortcuts(&[(key, label)]);
+        let start = usize::from(column.saturating_sub(self.area.x));
+        if let Some(row) = self.lines.last_mut()
+            && start + shortcut.width() <= self.width
+            && start >= row.width() + self.gap
+        {
+            // Leave the normal inter-control gap for push so only the shortcut is clickable.
+            let padding = start - row.width() - self.gap;
+            row.push_span(" ".repeat(padding));
+        }
+
+        self.shortcut(command, key, label);
     }
 
     fn paper_controls(
@@ -558,7 +579,7 @@ fn browse_footer(workspace: &Workspace, layout: &WorkspaceLayout, content: Rect)
     footer.dock(area);
     footer.max_rows = usize::from(area.height);
     footer.new_row();
-    super::discovery::view::footer_controls(workspace, &mut footer);
+    // Populate the shortcuts after Browse has measured the visible Preview column.
     footer
 }
 

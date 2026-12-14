@@ -6,7 +6,7 @@ use crate::{
     scrollbar::{ListScroll, Scroll},
 };
 
-use super::{Pane, findings_view::Viewport, tree::CategoryList};
+use super::{Pane, findings_view::Viewport, form::SubjectSplit, tree::CategoryList};
 
 pub(super) enum Target {
     TogglePane,
@@ -23,6 +23,9 @@ pub(super) enum Target {
 #[derive(Default)]
 pub(super) struct HitAreas {
     screen: Rect,
+    pub(super) preview_column: Option<u16>,
+    pub(super) subject_split: Option<SubjectSplit>,
+    subject_drag: Option<(SubjectSplit, u16)>,
     pub(super) search: Rect,
     pub(super) categories: Panel,
     pub(super) category_tabs: [(Rect, CategoryList); 2],
@@ -40,10 +43,13 @@ pub(super) struct HitAreas {
 impl HitAreas {
     pub(super) fn reset(&mut self, screen: Rect) {
         if self.screen != screen {
+            self.subject_drag = None;
             self.findings.end_drag();
             self.preview_abstract.cancel_drag();
         }
         self.screen = screen;
+        self.preview_column = None;
+        self.subject_split = None;
         self.search = Rect::default();
         self.pane_toggle = Rect::default();
         self.clear_query = Rect::default();
@@ -137,7 +143,47 @@ impl HitAreas {
             })
     }
 
+    pub(super) fn drag_subjects(
+        &mut self,
+        mouse: MouseEvent,
+        screen: Rect,
+        width: &mut Option<u16>,
+    ) -> bool {
+        if self.screen != screen {
+            self.subject_drag = None;
+            return false;
+        }
+
+        if mouse.kind == MouseEventKind::Down(MouseButton::Left) {
+            self.cancel_drag();
+            let point = Position::new(mouse.column, mouse.row);
+            let Some(split) = self
+                .subject_split
+                .filter(|split| split.handle.contains(point))
+            else {
+                return false;
+            };
+
+            self.subject_drag = Some((split, mouse.column));
+            return true;
+        }
+
+        let Some((split, start)) = self.subject_drag.take() else {
+            return false;
+        };
+        match mouse.kind {
+            MouseEventKind::Drag(MouseButton::Left) => self.subject_drag = Some((split, start)),
+            MouseEventKind::Up(MouseButton::Left) => {}
+            _ => return false,
+        }
+
+        let movement = i32::from(mouse.column) - i32::from(start);
+        *width = Some(split.moved(movement));
+        true
+    }
+
     pub(super) fn cancel_drag(&mut self) {
+        self.subject_drag = None;
         self.categories.scroll.cancel_drag();
         self.papers.scroll.cancel_drag();
         self.findings.end_drag();

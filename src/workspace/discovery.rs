@@ -44,6 +44,7 @@ pub(super) struct Discovery {
     scope: Option<&'static str>,
     hidden_scopes: VecDeque<Origin>,
     tree: SubjectTree,
+    pub(super) subject_width: Option<u16>,
     pane: Pane,
     subject: Option<usize>,
     manually_chosen_unfollowed_subject: bool,
@@ -574,6 +575,21 @@ impl Discovery {
             self.hits.get_mut().categories.scroll = ListScroll::default();
         }
         self.tree.show_list(list);
+    }
+
+    pub(super) fn resize_subjects(&mut self, columns: i32) -> bool {
+        let Some(split) = self.hits.get_mut().subject_split else {
+            return false;
+        };
+
+        self.subject_width = Some(split.moved(columns));
+        true
+    }
+
+    pub(super) fn drag_subjects(&mut self, mouse: MouseEvent, screen: Rect) -> bool {
+        self.hits
+            .get_mut()
+            .drag_subjects(mouse, screen, &mut self.subject_width)
     }
 
     pub(super) fn cancel_drag(&mut self) {

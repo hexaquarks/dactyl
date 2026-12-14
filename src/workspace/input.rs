@@ -582,6 +582,11 @@ impl Workspace {
             return true;
         }
 
+        if self.browse.is_some() && self.discovery.drag_subjects(mouse, screen) {
+            self.focus_pane(Focus::Content);
+            return true;
+        }
+
         // Browse can route wheel reports from the last frame's hit areas. Rebuilding
         // the pane layout and favorites for each tick delays queued reversals.
         if self.browse.is_some() && is_wheel(mouse) && self.pane_drag.is_none() {
@@ -595,7 +600,7 @@ impl Workspace {
             return true;
         }
 
-        let layout = self.workspace_layout(screen);
+        let mut layout = self.workspace_layout(screen);
         if (!filter_focused || is_wheel(mouse)) && self.handle_list_mouse(mouse, screen, &layout) {
             return true;
         }
@@ -606,7 +611,7 @@ impl Workspace {
         let point = Position::new(mouse.column, mouse.row);
         if self.screen.get() == screen
             && mouse.kind == MouseEventKind::Down(MouseButton::Left)
-            && self.handle_status_click(&layout, point, screen)
+            && self.handle_status_click(&mut layout, point, screen)
         {
             return true;
         }
@@ -817,7 +822,7 @@ impl Workspace {
 
     fn handle_status_click(
         &mut self,
-        layout: &view::WorkspaceLayout,
+        layout: &mut view::WorkspaceLayout,
         point: Position,
         screen: Rect,
     ) -> bool {
