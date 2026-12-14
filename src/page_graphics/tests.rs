@@ -510,6 +510,150 @@ fn cold_target_keeps_the_last_view_until_ready_and_switching_clears_it() {
 }
 
 #[test]
+fn visible_pages_can_start_during_cancellation_without_queuing_every_turn() {
+    let pdf = load_pdf(RETENTION_FIXTURE);
+    let mut graphics = PageGraphics::for_test();
+    let mut terminal = new_terminal();
+    let home = ReadingPosition {
+        page: 3,
+        ..ReadingPosition::default()
+    };
+
+    wait_for_frame(&mut terminal, &mut graphics, &pdf.document, home);
+    let displayed = graphics.displayed_position().unwrap();
+    assert_eq!(graphics.jobs[0].key.page, 4);
+
+    // Withhold polling to keep completions outstanding regardless of MuPDF speed.
+    let seam = graphics.scroll(home, -1);
+    schedule_without_polling(&mut graphics, &pdf.document, seam);
+    assert!(graphics.jobs[0].is_cancelled());
+    assert_eq!(graphics.jobs[1].key.page, 2);
+    assert!(!graphics.jobs[1].is_cancelled());
+
+    schedule_without_polling(&mut graphics, &pdf.document, seam);
+    assert_eq!(graphics.jobs.len(), 2);
+    assert!(!graphics.jobs[1].is_cancelled());
+
+    for page in [7, 5, 8] {
+        schedule_without_polling(
+            &mut graphics,
+            &pdf.document,
+            ReadingPosition { page, ..home },
+        );
+        assert_eq!(graphics.jobs.len(), 2);
+        assert!(graphics.jobs.iter().all(super::RasterJob::is_cancelled));
+        assert_eq!(graphics.displayed_position(), Some(displayed));
+    }
+
+    let latest = ReadingPosition { page: 8, ..home };
+    settle_viewport(
+        &mut terminal,
+        &mut graphics,
+        &pdf.document,
+        VIEWPORT,
+        latest,
+    );
+    assert_eq!(graphics.displayed_position().unwrap().page, latest.page);
+    assert!(graphics.failed.is_empty());
+    assert!(!graphics.rasters.contains_key(&2));
+    assert!(!graphics.rasters.contains_key(&4));
+
+    graphics.shutdown(&mut Vec::new()).unwrap();
+    assert!(!graphics.is_pending());
+}
+
+#[test]
+fn cached_page_turns_do_not_restart_the_same_prefetch() {
+    let pdf = load_pdf(RETENTION_FIXTURE);
+    let mut graphics = PageGraphics::for_test();
+    let mut terminal = new_terminal();
+    let first = ReadingPosition::default();
+    let second = ReadingPosition { page: 2, ..first };
+
+    settle_viewport(&mut terminal, &mut graphics, &pdf.document, VIEWPORT, first);
+
+    // Page three leaves the neighbor list on each trip back to page one.
+    for position in [second, first, second, first] {
+        schedule_without_polling(&mut graphics, &pdf.document, position);
+
+        assert_eq!(graphics.jobs.len(), 1);
+        assert_eq!(graphics.jobs[0].key.page, 3);
+        assert!(!graphics.jobs[0].is_cancelled());
+    }
+}
+
+#[test]
+fn preparing_another_width_does_not_block_a_missing_seam_page() {
+    let pdf = load_pdf(RETENTION_FIXTURE);
+    let mut graphics = PageGraphics::for_test();
+    let mut terminal = new_terminal();
+    let home = ReadingPosition {
+        page: 4,
+        ..ReadingPosition::default()
+    };
+    settle_viewport(&mut terminal, &mut graphics, &pdf.document, VIEWPORT, home);
+
+    // Page three is ready at the original width. Page two has never been seen.
+    let third = ReadingPosition { page: 3, ..home };
+    let seam = graphics.scroll(third, -1);
+    let narrower = Rect {
+        width: VIEWPORT.width - 1,
+        ..VIEWPORT
+    };
+    graphics.update_layout(narrower, &pdf.document, third.page);
+    schedule_without_polling(&mut graphics, &pdf.document, third);
+    assert_eq!(graphics.jobs[0].key.page, 3);
+
+    graphics.update_layout(VIEWPORT, &pdf.document, seam.page);
+    schedule_without_polling(&mut graphics, &pdf.document, seam);
+    assert!(graphics.jobs[0].is_cancelled());
+    assert_eq!(graphics.jobs[1].key.page, 2);
+    assert!(!graphics.jobs[1].is_cancelled());
+}
+
+#[test]
+fn returning_to_the_last_frame_prefetches_in_the_reversed_direction() {
+    let pdf = load_pdf(RETENTION_FIXTURE);
+    let mut graphics = PageGraphics::for_test();
+    let mut terminal = new_terminal();
+    let home = ReadingPosition {
+        page: 3,
+        ..ReadingPosition::default()
+    };
+
+    wait_for_frame(&mut terminal, &mut graphics, &pdf.document, home);
+
+    // The skipped page is still a neighbor after reversing, but it must not
+    // delay preparation of the previous page when both neighbors are cold.
+    let next = ReadingPosition { page: 4, ..home };
+    schedule_without_polling(&mut graphics, &pdf.document, next);
+    schedule_without_polling(&mut graphics, &pdf.document, home);
+    assert!(graphics.jobs.iter().all(super::RasterJob::is_cancelled));
+
+    let deadline = Instant::now() + WAIT_FOR_RASTER;
+    while graphics.is_pending() {
+        assert!(Instant::now() < deadline, "Cancelled jobs did not finish");
+        graphics.poll();
+        thread::sleep(POLL_INTERVAL);
+    }
+
+    schedule_without_polling(&mut graphics, &pdf.document, home);
+    assert_eq!(graphics.jobs.len(), 1);
+    assert_eq!(graphics.jobs[0].key.page, 2);
+    assert_eq!(graphics.displayed_position().unwrap().page, home.page);
+}
+
+fn schedule_without_polling(
+    graphics: &mut PageGraphics,
+    document: &PdfDocument,
+    position: ReadingPosition,
+) {
+    let desired = graphics.layout.as_ref().unwrap().viewport(position);
+    let candidates = graphics.candidate_pages(&desired);
+    graphics.start_job(document, &desired, &candidates);
+}
+
+#[test]
 fn failed_scroll_target_keeps_the_last_complete_frame() {
     let pdf = load_fixture();
     let mut terminal = new_terminal();
@@ -711,7 +855,7 @@ fn settle_viewport(
 
         let layout = graphics.layout.as_ref().unwrap();
         let desired = layout.viewport(position);
-        let candidates = graphics.candidate_pages(layout, &desired);
+        let candidates = graphics.candidate_pages(&desired);
         if candidates.iter().all(|key| graphics.prepared.contains(key)) {
             return;
         }

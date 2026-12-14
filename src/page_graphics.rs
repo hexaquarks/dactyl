@@ -31,6 +31,8 @@ use worker::RasterJob;
 
 // Retain a few recent prepared pages in addition to the pinned viewport and neighbors.
 const PREPARED_HISTORY_PAGES: usize = 2;
+// One visible render can start while a cancelled worker finishes and reaps its child.
+const MAX_RASTER_JOBS: usize = 2;
 const PAN_STEP_COLUMNS: i32 = 4;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -60,7 +62,9 @@ pub struct PageGraphics {
     prepared: LruCache<PageKey, PreparedPage>,
     failed: HashSet<PageKey>,
     can_retry: bool,
-    job: Option<RasterJob>,
+    jobs: Vec<RasterJob>,
+    last_requested: ReadingPosition,
+    prefetch_previous: bool,
     staged_upload: Option<PageKey>,
     retired: Vec<NonZeroU32>,
     herdr_screen: Size,
@@ -100,7 +104,9 @@ impl PageGraphics {
             prepared: LruCache::unbounded(),
             failed: HashSet::new(),
             can_retry: false,
-            job: None,
+            jobs: Vec::new(),
+            last_requested: ReadingPosition::default(),
+            prefetch_previous: false,
             staged_upload: None,
             retired: Vec::new(),
             herdr_screen: Size::ZERO,
@@ -250,7 +256,7 @@ impl PageGraphics {
     }
 
     pub fn is_pending(&self) -> bool {
-        self.job.is_some()
+        !self.jobs.is_empty()
             || (self.staged_upload.is_some() && !self.occluded && !self.displayed_area.is_empty())
     }
 
@@ -278,7 +284,10 @@ impl PageGraphics {
         self.retry();
         self.rasters.clear();
 
-        if let Some(job) = &self.job {
+        self.last_requested = ReadingPosition::default();
+        self.prefetch_previous = false;
+
+        for job in &self.jobs {
             job.cancel();
         }
 
@@ -346,7 +355,7 @@ impl PageGraphics {
 
         let layout = self.layout.as_ref().expect("layout for the visible pane");
         let desired = layout.viewport(position);
-        let candidates = self.candidate_pages(layout, &desired);
+        let candidates = self.candidate_pages(&desired);
         self.start_job(document, &desired, &candidates);
 
         self.can_retry = desired
@@ -464,16 +473,23 @@ impl PageGraphics {
         self.layout = Some(layout);
     }
 
-    fn candidate_pages(&self, layout: &DocumentLayout, desired: &Viewport) -> Vec<PageKey> {
-        let mut keys: Vec<_> = desired.slices.iter().map(|slice| slice.key).collect();
+    fn candidate_pages(&mut self, desired: &Viewport) -> Vec<PageKey> {
+        // A fast swipe can return to the displayed frame without ever painting
+        // the far page. Remember the last motion across worker completion redraws.
+        let last = self.last_requested;
+        let previous_position = (last.page, last.pdf_scroll_row);
+        let requested_position = (desired.position.page, desired.position.pdf_scroll_row);
 
+        if requested_position != previous_position {
+            self.prefetch_previous = requested_position < previous_position;
+            self.last_requested = desired.position;
+        }
+
+        let layout = self.layout.as_ref().expect("layout for the visible pane");
+        let mut keys: Vec<_> = desired.slices.iter().map(|slice| slice.key).collect();
         let previous = layout.key(desired.position.page - 1);
         let next = keys.last().and_then(|last| layout.key(last.page + 1));
-        let moving_back = self.displayed_position().is_some_and(|displayed| {
-            (displayed.page, displayed.pdf_scroll_row)
-                > (desired.position.page, desired.position.pdf_scroll_row)
-        });
-        let neighbors = if moving_back {
+        let neighbors = if self.prefetch_previous {
             [previous, next]
         } else {
             [next, previous]
@@ -516,15 +532,16 @@ impl PageGraphics {
     }
 
     pub fn poll(&mut self) -> bool {
-        let Some(job) = self.job.as_ref() else {
-            return false;
-        };
-        let Some(output) = job.try_finish() else {
-            return false;
-        };
-        let job = self.job.take().expect("completed raster job");
+        let outstanding = self.jobs.len();
+        self.jobs.retain(|job| {
+            let Some(output) = job.try_finish() else {
+                return true;
+            };
 
-        if !job.is_cancelled() {
+            if job.is_cancelled() {
+                return false;
+            }
+
             match output {
                 Ok((raster, prepared)) => {
                     self.rasters.insert(job.key.page, raster);
@@ -534,35 +551,49 @@ impl PageGraphics {
                     self.failed.insert(job.key);
                 }
             }
-        }
 
-        true
+            false
+        });
+
+        self.jobs.len() != outstanding
     }
 
     fn start_job(&mut self, document: &PdfDocument, desired: &Viewport, candidates: &[PageKey]) {
         let needs_page = |key: &PageKey| !self.prepared.contains(key) && !self.failed.contains(key);
+        let Some(&key) = candidates.iter().find(|key| needs_page(key)) else {
+            // A brief return to fully cached pages should not restart prefetch
+            // when the reader crosses the same seam again.
+            return;
+        };
 
-        if let Some(job) = &self.job {
-            let mut visible = desired.slices.iter().map(|slice| &slice.key);
-            let waiting_for_pixels = visible.clone().any(needs_page);
-            let job_is_visible = visible.any(|key| key.page == job.key.page);
+        let waiting_for_pixels = desired.slices.iter().any(|slice| needs_page(&slice.key));
+        if let Some(job) = self.jobs.iter().find(|job| !job.is_cancelled()) {
+            // Across widths, only wait for a source raster we still need.
+            let missing_source = !self.rasters.contains_key(&job.key.page);
+            let helps_viewport = desired.slices.iter().any(|slice| {
+                slice.key == job.key
+                    || (missing_source && slice.key.page == job.key.page && needs_page(&slice.key))
+            });
 
-            // Let speculative work finish while the requested viewport is warm.
-            // A cold viewport takes precedence over a job for an off-screen page.
-            if waiting_for_pixels && !job_is_visible {
-                job.cancel();
+            // When both neighbors are cold, a reversal changes which one comes first.
+            if helps_viewport || job.key == key {
+                return;
             }
 
+            job.cancel();
+        }
+
+        // Only visible work can overlap cancellation. When both slots are busy,
+        // poll triggers a redraw for the latest request as soon as either is free.
+        if self.jobs.len() >= MAX_RASTER_JOBS || (!waiting_for_pixels && !self.jobs.is_empty()) {
             return;
         }
 
-        if let Some(&key) = candidates.iter().find(|key| needs_page(key)) {
-            let raster = self.rasters.get(&key.page).cloned();
-            match RasterJob::start(document, key, self.backend.clone(), raster) {
-                Ok(job) => self.job = Some(job),
-                Err(_) => {
-                    self.failed.insert(key);
-                }
+        let raster = self.rasters.get(&key.page).cloned();
+        match RasterJob::start(document, key, self.backend.clone(), raster) {
+            Ok(job) => self.jobs.push(job),
+            Err(_) => {
+                self.failed.insert(key);
             }
         }
     }
@@ -688,7 +719,7 @@ impl PageGraphics {
 
     pub fn shutdown(&mut self, writer: &mut impl Write) -> io::Result<()> {
         self.clear();
-        self.job = None;
+        self.jobs.clear();
         self.flush(writer)
     }
 }
