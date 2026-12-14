@@ -452,16 +452,22 @@ impl AllNotes {
         );
         let body = rows.body(area);
         let window = scroll.visible(&rows, Some(self.selected));
+
+        // Inset the interactive row without moving the text or right-aligned date.
+        let left = paper_list_heading(body).x;
+        let row_height = height.min(MIN_LIST_ROWS);
         for (offset, index) in window.clone().enumerate() {
-            let slot = Rect::new(body.x, body.y + offset as u16 * height, body.width, height);
-            let bounds = Rect {
-                height: height.min(MIN_LIST_ROWS),
-                ..slot
-            };
+            let y = body.y + offset as u16 * height;
+            let bounds = Rect::new(left, y, body.right() - left, row_height);
             self.hits.borrow_mut().push((bounds, index));
+
             let selection = row::Selection::new(index == self.selected, focused);
+            selection.draw(frame, bounds);
+
             let entry = &self.catalog.notes[self.results[index]];
-            entry.draw(frame, bounds, selection);
+            let content = Rect::new(body.x, y, body.width, row_height);
+            entry.draw(frame, content, selection);
+
             if !workspace.overlay_open() {
                 workspace.hover.borrow().paint_row(frame, bounds);
             }
@@ -497,7 +503,6 @@ impl PreviewLayout {
 
 impl Entry {
     fn draw(&self, frame: &mut Frame, area: Rect, selection: row::Selection) {
-        selection.draw(frame, area);
         let inset = row::CONTENT_INSET.min(area.width.saturating_sub(1));
         let width = usize::from((area.width - inset).saturating_sub(theme::PANEL_PADDING));
         let mut lines = area.rows().map(|line| Rect {
