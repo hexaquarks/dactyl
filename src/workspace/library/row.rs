@@ -40,15 +40,20 @@ pub(in crate::workspace) fn progress_line(
     }
 
     let columns = width.saturating_sub(PERCENT_COLUMNS).min(BAR_COLUMNS);
-    if viewed == 0 || total == 0 || columns < MIN_BAR_COLUMNS {
+    if columns < MIN_BAR_COLUMNS {
         return Line::default();
     }
 
-    // Keep partial progress distinguishable from both untouched and finished.
-    let ratio = viewed as f64 / total as f64;
-    let filled = (ratio * columns as f64).round() as usize;
-    let filled = filled.clamp(1, columns - 1);
-    let percent = (ratio * 100.0).round().clamp(1.0, 99.0);
+    let (filled, percent) = if viewed == 0 || total == 0 {
+        (0, 0.0)
+    } else {
+        // Keep partial progress distinguishable from both untouched and finished.
+        let ratio = viewed as f64 / total as f64;
+        let filled = (ratio * columns as f64).round() as usize;
+        let percent = (ratio * 100.0).round().clamp(1.0, 99.0);
+
+        (filled.clamp(1, columns - 1), percent)
+    };
 
     Line::from(vec![
         Span::styled(THICK_HORIZONTAL.repeat(filled), mint),
@@ -295,9 +300,17 @@ mod progress_tests {
     #[test]
     fn progress_adapts_to_the_card_and_manual_completion_takes_precedence() {
         let mut progress = ReadingProgress::default();
-        assert_eq!(progress_line(&progress, false, 80).width(), 0);
+        let untouched = progress_line(&progress, false, 80);
+        assert_eq!(untouched.width(), BAR_COLUMNS + PERCENT_COLUMNS);
+        assert!(untouched.to_string().ends_with("  0%"));
+
+        let track = &untouched.spans[1];
+        assert_eq!(track.width(), BAR_COLUMNS);
+        assert_eq!(track.style.fg, Some(theme::READING_TRACK));
 
         progress.page_count = 8;
+        assert_eq!(progress_line(&progress, false, 80), untouched);
+
         progress.viewed.insert(6);
         progress.viewed.insert(2);
 

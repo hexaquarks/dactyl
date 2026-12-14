@@ -1787,7 +1787,7 @@ fn blank_library_note_hides_the_cached_excerpt_for_that_edition() {
 }
 
 #[test]
-fn compact_saved_cards_keep_the_edition_and_note_without_inferring_progress() {
+fn compact_saved_cards_show_zero_progress_alongside_the_edition_and_note() {
     let profile = TestProfile::new();
     let paper = profile.paper("Field survey", 1);
     let id = paper.id.clone();
@@ -1807,10 +1807,11 @@ fn compact_saved_cards_keep_the_edition_and_note_without_inferring_progress() {
 
     let compact = render_at(&workspace, 42, 12);
     assert!(compact.contains("2501.01234v1 | Notes"), "{compact}");
-    assert!(!compact.contains("━"), "{compact}");
+    assert!(compact.contains("━   0%"), "{compact}");
 
     let narrow = render_at(&workspace, 34, 12);
     assert!(narrow.contains("2501.01234v1"), "{narrow}");
+    assert!(narrow.contains("━   0%"), "{narrow}");
 }
 
 #[test]

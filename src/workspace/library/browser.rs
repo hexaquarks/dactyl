@@ -572,13 +572,23 @@ fn paper_metadata(
         edition_width
     };
 
-    let mut status = match progress {
-        Some(progress) => {
-            row::progress_line(progress, dashboard.queue.is_finished(id), status_width)
-        }
-        None => project_reading_status(dashboard, id, status_width),
-    };
     let mut lines = Vec::new();
+    let mut status = if let Some(progress) = progress {
+        let finished = dashboard.queue.is_finished(id);
+        let status = row::progress_line(progress, finished, status_width);
+
+        // Give progress its own row if the edition and note leave too little room.
+        if status.width() == 0 && status_width < width {
+            let separate = row::progress_line(progress, finished, width);
+            if separate.width() > 0 {
+                lines.push(separate);
+            }
+        }
+
+        status
+    } else {
+        project_reading_status(dashboard, id, status_width)
+    };
 
     if let Some(edition) = edition {
         let fits =

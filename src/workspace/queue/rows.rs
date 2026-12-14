@@ -427,11 +427,13 @@ fn paper_lines(
         if status.width() > 0 {
             status.push_span(Span::styled(separator, theme::muted()));
             status.push_span(Span::styled(availability, theme::muted()));
-        } else if layout.reading && !record.progress.viewed.is_empty() {
-            status = row::progress_line(&record.progress, false, width);
         } else {
-            status = Line::styled(availability, theme::muted());
+            status = row::progress_line(&record.progress, false, width);
+            if status.width() == 0 {
+                status = Line::styled(availability, theme::muted());
+            }
         }
+
         lines.push(status);
     }
     if let Some(note) = note

@@ -208,6 +208,7 @@ fn queue_highlights_the_current_paper_and_keeps_actions_in_one_footer() {
     assert!(queue.contains("▌"), "{queue}");
     assert!(queue.contains("Distant Galaxies"), "{queue}");
     assert!(!queue.contains("Page 9"), "{queue}");
+    assert_eq!(queue.matches("━   0%").count(), 1, "{queue}");
     assert!(queue.contains("Note  Compare the estimates"), "{queue}");
     assert_numbered_row(&queue, "01", "First follow-up");
     assert_numbered_row(&queue, "02", "Second follow-up");
@@ -237,6 +238,7 @@ fn queue_highlights_the_current_paper_and_keeps_actions_in_one_footer() {
     let short = wait_at(&mut workspace, "Measuring Long-Range", 55, 10);
     assert!(short.contains("Enter  Resume p. 9"), "{short}");
     assert!(short.contains("PDF on disk"), "{short}");
+    assert!(short.contains("━   0%"), "{short}");
 
     key(&mut workspace, KeyCode::Down);
     let queue = wait(&mut workspace, "x  Remove");
