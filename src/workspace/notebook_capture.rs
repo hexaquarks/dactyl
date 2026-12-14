@@ -541,6 +541,13 @@ impl Capture {
         }
 
         let layout = self.dialog_layout(frame.area());
+        let count = self.choice_count();
+        if count > 0 {
+            let body = ListRows::single_lines(count, layout.body.height).body(layout.body);
+            let visible = self.view.borrow().visible.len();
+            hover.paint_rows(frame, body.rows().take(visible));
+        }
+
         hover.paint_all(
             frame,
             self.button_areas(layout.buttons)

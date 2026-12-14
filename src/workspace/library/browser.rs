@@ -50,6 +50,8 @@ const MAX_SUBJECT_ROWS: usize = 2;
 const MIN_ROWS_FOR_STACKED_METADATA: usize = 3;
 const MIN_ROWS_FOR_SUBJECT_AND_NOTE: usize = 2;
 const COMPACT_METADATA_SEPARATOR: &str = " | ";
+const NOTE_INDICATOR: &str = "Notes";
+const FINISHED_LABEL: &str = "Finished";
 const MIN_PREVIEW_BODY_HEIGHT: u16 = 2 * COMPACT_CARD_HEIGHT + 1;
 
 pub(in crate::workspace) struct CardPresentation<'a> {
@@ -552,17 +554,32 @@ fn paper_metadata(
 ) -> Vec<Line<'static>> {
     let id = &paper.id;
     let note = dashboard.note_excerpts.get(id);
-    let mut status = reading_status(dashboard, id, width);
+
+    // In a short card, leave a row for subjects and fit the edition and note beside progress.
+    let compact = remaining < MIN_ROWS_FOR_STACKED_METADATA;
+    let edition_width = if compact && note.is_some() {
+        width.saturating_sub(COMPACT_METADATA_SEPARATOR.len() + NOTE_INDICATOR.len())
+    } else {
+        width
+    };
+    let status_width = if compact && edition.is_some() {
+        edition_width.saturating_sub(COMPACT_METADATA_SEPARATOR.len() + id.to_string().len())
+    } else {
+        edition_width
+    };
+
+    let mut status = reading_status(dashboard, id, status_width);
     let mut lines = Vec::new();
 
     if let Some(edition) = edition {
-        let fits = status.width() + COMPACT_METADATA_SEPARATOR.len() + edition.len() <= width;
-        if !fits && status.width() > 0 && remaining >= MIN_ROWS_FOR_STACKED_METADATA {
+        let fits =
+            status.width() + COMPACT_METADATA_SEPARATOR.len() + edition.len() <= edition_width;
+        if !fits && status.width() > 0 && !compact {
             lines.push(status);
             status = Line::default();
         }
 
-        let fits_alone = status.width() == 0 && edition.len() <= width;
+        let fits_alone = status.width() == 0 && edition.len() <= edition_width;
         let label = if fits || fits_alone {
             edition
         } else {
@@ -585,7 +602,11 @@ fn paper_metadata(
             return lines;
         }
 
-        append_status(&mut status, Span::styled("Notes", theme::muted()), width);
+        append_status(
+            &mut status,
+            Span::styled(NOTE_INDICATOR, theme::muted()),
+            width,
+        );
     }
 
     if status.width() > 0 {
@@ -597,9 +618,9 @@ fn paper_metadata(
 
 fn reading_status(dashboard: &Dashboard, id: &PaperId, width: usize) -> Line<'static> {
     let mut status = Line::default();
-    if dashboard.queue.is_finished(id) {
+    if dashboard.queue.is_finished(id) && FINISHED_LABEL.len() <= width {
         status.push_span(Span::styled(
-            "Finished",
+            FINISHED_LABEL,
             Style::new().fg(theme::GREEN).bold(),
         ));
     }
@@ -617,7 +638,9 @@ fn reading_status(dashboard: &Dashboard, id: &PaperId, width: usize) -> Line<'st
             format!("p. {page}")
         };
         let style = Style::new().fg(theme::METADATA);
-        append_status(&mut status, Span::styled(label, style), width);
+        if label.len() <= width {
+            append_status(&mut status, Span::styled(label, style), width);
+        }
     }
 
     status

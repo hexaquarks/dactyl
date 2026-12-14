@@ -303,6 +303,11 @@ impl Picker {
         *self.scroll.get_mut() = ListScroll::default();
     }
 
+    pub fn hover_actions(&self, frame: &mut Frame, hover: &theme::Hover) {
+        let (list, _) = self.hit_area.get();
+        hover.paint_rows(frame, list.rows());
+    }
+
     pub fn draw(&self, frame: &mut Frame) {
         let height = u16::try_from(self.entries.len())
             .unwrap_or(u16::MAX)
@@ -387,10 +392,10 @@ impl Picker {
         for (row, index) in window.clone().enumerate() {
             let bounds = Rect::new(body.x, body.y + row as u16, body.width, 1);
             let entry = &self.entries[self.matches[index]];
-            let style = match (index == self.selected, self.focus) {
-                (true, Focus::Search) => theme::dialog().bg(theme::SELECTION),
-                (true, _) => theme::active_tab(true),
-                (false, _) => theme::dialog(),
+            let style = if index == self.selected {
+                theme::title(self.focus == Focus::List).bg(theme::SELECTION)
+            } else {
+                theme::dialog()
             };
             frame.render_widget(Paragraph::new(entry.line()).style(style), bounds);
         }
@@ -570,6 +575,8 @@ mod tests {
         let (list, _) = picker.hit_area.get();
         let track_x = list.right();
         assert_eq!(initial[(track_x, list.y)].symbol(), "▐");
+        assert_eq!(initial[(list.x, list.y)].fg, theme::METADATA);
+        assert_eq!(initial[(list.x, list.y)].bg, theme::SELECTION);
 
         for _ in 0..list.height {
             assert!(matches!(

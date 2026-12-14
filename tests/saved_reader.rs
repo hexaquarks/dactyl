@@ -103,9 +103,9 @@ fn vim_library_keys_filter_and_clear_unstarred_saved_subjects() {
     press(&mut workspace, KeyCode::Char(' '));
     press(&mut workspace, KeyCode::Enter);
     let filtered = render_at(&workspace, screen.width, screen.height);
-    let clipped_subject = "Cosmology…";
+    let compact_subject = "astro-ph.CO";
     assert!(
-        filtered.contains(&format!("f  {clipped_subject}")),
+        filtered.contains(&format!("f  {compact_subject}")),
         "{filtered}"
     );
     assert!(filtered.contains("Galaxy paper"), "{filtered}");
@@ -116,7 +116,7 @@ fn vim_library_keys_filter_and_clear_unstarred_saved_subjects() {
     let scope = wide.lines().find(|line| line.contains("1 of 1")).unwrap();
     assert!(!scope.contains(subject), "{wide}");
 
-    let control = dashboard_label(&workspace, screen, clipped_subject);
+    let control = dashboard_label(&workspace, screen, compact_subject);
     click(&mut workspace, screen, control);
     let reopened = render_at(&workspace, screen.width, screen.height);
     assert!(reopened.contains("Filter saved papers"), "{reopened}");
@@ -1787,6 +1787,32 @@ fn blank_library_note_hides_the_cached_excerpt_for_that_edition() {
 }
 
 #[test]
+fn compact_saved_cards_keep_the_edition_and_note_beside_short_progress() {
+    let profile = TestProfile::new();
+    let paper = profile.paper("Field survey", 1);
+    let id = paper.id.clone();
+    let position = ReadingPosition {
+        page: 2,
+        ..ReadingPosition::default()
+    };
+    Library::new(profile.library_dir())
+        .save(paper, position)
+        .unwrap();
+
+    let note = profile.cache_dir().join(format!("{id}.notes.md"));
+    fs::write(note, "Compare estimates").unwrap();
+    let mut workspace = profile.workspace();
+    press(&mut workspace, KeyCode::Tab);
+    wait_for_screen(&mut workspace, "Compare estimates");
+
+    let compact = render_at(&workspace, 42, 12);
+    assert!(compact.contains("p. 2 | 2501.01234v1 | Notes"), "{compact}");
+
+    let narrow = render_at(&workspace, 34, 12);
+    assert!(narrow.contains("2501.01234v1"), "{narrow}");
+}
+
+#[test]
 fn saved_cards_show_page_completion_and_first_note_line() {
     use dactyl::workspace::research::{QueueCommand, ResearchStore};
 
@@ -2006,7 +2032,7 @@ fn cross_listed_subjects_keep_names_and_click_targets_in_a_compact_library() {
     press(&mut workspace, KeyCode::Enter);
 
     let filtered = render_at(&workspace, compact.width, compact.height);
-    assert!(filtered.contains("f  Comput…"), "{filtered}");
+    assert!(filtered.contains("f  cs.CE"), "{filtered}");
     assert_eq!(
         filtered.matches("Cross-listed paper").count(),
         1,
