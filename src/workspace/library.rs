@@ -16,7 +16,9 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent};
 use ratatui::layout::{Position, Rect};
 
 use crate::conversation_storage::{CompletedTurn, ConversationStorage};
-use crate::library::{Library, ReadingPosition, SaveOutcome, SavedPaper, SavedPapers};
+use crate::library::{
+    Library, ReadingPosition, ReadingProgress, SaveOutcome, SavedPaper, SavedPapers,
+};
 use crate::paper::{Paper, PaperId};
 use crate::pdf::PdfCache;
 
@@ -105,6 +107,7 @@ struct PendingSave {
 enum WriteError {
     Save(String),
     Position(String),
+    Progress(String),
     NoteMembership(Option<ReadingPosition>),
 }
 
@@ -465,6 +468,7 @@ impl Dashboard {
                     self.removal_error = Some(format!("Could not remove {id}: {error}"));
                     self.reconcile_load(saved);
                 }
+                Reply::ProgressUpdated(id, result) => self.finish_progress_update(id, result),
                 Reply::PositionUpdated(id, result) => self.finish_position_update(id, result),
                 Reply::PositionAdvanced(id, record) => self.finish_position_advance(id, record),
                 Reply::ChatLoaded(id, result) => {
@@ -1024,6 +1028,43 @@ impl Dashboard {
         self.submit_position_update(id, position, request);
     }
 
+    pub(super) fn record_page(&mut self, id: &PaperId, page: usize, page_count: usize) {
+        let Some(progress) = self.saved.progress_mut(id) else {
+            return;
+        };
+        if progress.viewed.contains(&page) || self.queue.is_finished(id) {
+            return;
+        }
+
+        let request = Request::RecordPage {
+            id: id.clone(),
+            page,
+            page_count,
+        };
+        if !self.send(request) {
+            let error = io::Error::other(WORKER_UNAVAILABLE);
+            self.finish_progress_update(id.clone(), Err(error));
+        }
+    }
+
+    fn finish_progress_update(&mut self, id: PaperId, result: io::Result<Option<ReadingProgress>>) {
+        match result {
+            Ok(Some(progress)) => {
+                if let Some(current) = self.saved.progress_mut(&id) {
+                    *current = progress;
+                }
+                if matches!(self.write_errors.get(&id), Some(WriteError::Progress(_))) {
+                    self.write_errors.remove(&id);
+                }
+            }
+            Ok(None) => self.forget_membership(&id),
+            Err(error) => {
+                let message = format!("Could not save reading progress: {error}");
+                self.write_errors.insert(id, WriteError::Progress(message));
+            }
+        }
+    }
+
     fn submit_position_update(
         &mut self,
         id: &PaperId,
@@ -1130,8 +1171,11 @@ impl Dashboard {
         if self.note_membership_failed(id) {
             return Some(NOTE_MEMBERSHIP_ERROR);
         }
-        if let Some(WriteError::Save(message) | WriteError::Position(message)) =
-            self.write_errors.get(id)
+        if let Some(
+            WriteError::Save(message)
+            | WriteError::Position(message)
+            | WriteError::Progress(message),
+        ) = self.write_errors.get(id)
         {
             return Some(message);
         }
@@ -1167,6 +1211,36 @@ mod tests {
     use crate::arxiv::parse_feed;
     use std::fs;
     use std::time::Duration;
+
+    #[test]
+    fn unique_pages_survive_resume_writes_and_never_recreate_removed_editions() {
+        let directory = tempfile::tempdir().unwrap();
+        let library = Library::new(directory.path().to_owned());
+        let other_session = Library::new(directory.path().to_owned());
+        let feed = include_str!("../../tests/fixtures/arxiv/papers.xml");
+        let paper = parse_feed(feed).unwrap().remove(0);
+        let id = paper.id.clone();
+        let first = library.ensure_saved(paper.clone()).unwrap();
+        let resume = ReadingPosition {
+            page: 9,
+            ..ReadingPosition::default()
+        };
+
+        library.record_page(&id, 2, 10).unwrap();
+        other_session.advance_position_from(&first, resume).unwrap();
+        other_session.record_page(&id, 7, 10).unwrap();
+        library.record_page(&id, 2, 10).unwrap();
+
+        let saved = library.load().unwrap();
+        assert_eq!(saved.position(&id), Some(resume));
+        let updated = library.save(paper, ReadingPosition::default()).unwrap();
+        assert_eq!(updated.progress.page_count, 10);
+        assert_eq!(updated.progress.viewed, [2, 7].into());
+
+        library.remove(&id).unwrap();
+        assert_eq!(other_session.record_page(&id, 1, 10).unwrap(), None);
+        assert!(library.load().unwrap().entries().is_empty());
+    }
 
     #[test]
     fn a_library_read_preserves_position_updates_queued_behind_it() {

@@ -121,6 +121,16 @@ fn scroll_keeps_source_position_on_resize_and_reverses_across_the_seam() {
     assert_eq!((seam.slices[1].top, seam.slices[1].rows), (4, 2));
     assert!(seam.hit(VIEWPORT, Position::new(0, 3)).is_none());
 
+    let mut graphics = PageGraphics::for_test();
+    graphics.displayed_area = VIEWPORT;
+    graphics.displayed = Some(seam);
+    assert_eq!(graphics.visible_page_for(position), Some(1));
+
+    let lower = layout.scroll(position, 2);
+    assert_eq!(graphics.visible_page_for(lower), None);
+    graphics.displayed = Some(layout.viewport(lower));
+    assert_eq!(graphics.visible_page_for(lower), Some(2));
+
     let next = layout.scroll(position, 3);
     assert_eq!(next.page, 2);
     assert_eq!(next.pdf_scroll_row, 0);

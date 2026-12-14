@@ -176,14 +176,15 @@ fn run_events(
                     break;
                 }
             }
+            Event::FocusGained => workspace.set_terminal_focus(true),
             Event::FocusLost => {
+                workspace.set_terminal_focus(false);
                 workspace.cancel_pending_input();
                 redraw = true;
             }
             Event::Paste(mut text) if discard_buffered_paste => text.zeroize(),
             Event::Paste(text) => redraw |= workspace.handle_paste(text),
             Event::Resize(_, _) => redraw = true,
-            _ => {}
         }
     }
 

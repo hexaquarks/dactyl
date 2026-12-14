@@ -568,6 +568,7 @@ impl Workspace {
             self.graphics.get_mut().restore_viewport(viewport);
         }
 
+        self.page_visit = None;
         self.reader = Some(interrupted.reader);
         self.reader_origin = interrupted.origin;
         self.notes = interrupted.notes;

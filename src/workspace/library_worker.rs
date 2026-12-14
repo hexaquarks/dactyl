@@ -6,7 +6,9 @@ use std::thread::{self, JoinHandle};
 use super::questions::{QuestionMutation, QuestionWriteError};
 use super::research::ProjectUpdate;
 use crate::conversation_storage::{CompletedTurn, ConversationStorage};
-use crate::library::{Library, ReadingPosition, SaveOutcome, SavedPaper, SavedPapers};
+use crate::library::{
+    Library, ReadingPosition, ReadingProgress, SaveOutcome, SavedPaper, SavedPapers,
+};
 use crate::paper::{Paper, PaperId};
 use crate::pdf::PdfCache;
 use crate::projects::{ProjectCommand, ProjectId, Projects};
@@ -41,6 +43,11 @@ pub(super) enum Request {
     EnsureSavedAt(Paper, ReadingPosition),
     Remove(PaperId, SavedMemberships),
     CheckCachedPdf(PaperId, PathBuf),
+    RecordPage {
+        id: PaperId,
+        page: usize,
+        page_count: usize,
+    },
     UpdatePosition(PaperId, ReadingPosition),
     AdvancePosition(SavedPaper, ReadingPosition),
     LoadChat(PaperId, usize),
@@ -63,6 +70,7 @@ pub(super) enum Reply {
     Removed(PaperId),
     RemovalFailed(PaperId, io::Error, io::Result<SavedPapers>),
     Missing(PaperId),
+    ProgressUpdated(PaperId, io::Result<Option<ReadingProgress>>),
     PositionUpdated(PaperId, io::Result<()>),
     PositionAdvanced(PaperId, SavedPaper),
     ChatLoaded(PaperId, io::Result<Vec<CompletedTurn>>),
@@ -207,6 +215,14 @@ fn run(
                 queue_reply(job, &library, &research, &cache, &mut queue_pdf_checks)
             }
             Request::CheckCachedPdf(id, path) => Reply::CachedPdfChecked(id, path.is_file()),
+            Request::RecordPage {
+                id,
+                page,
+                page_count,
+            } => {
+                let result = library.record_page(&id, page, page_count);
+                Reply::ProgressUpdated(id, result)
+            }
             Request::UpdatePosition(id, position) => {
                 match library.update_position_if_saved(&id, position) {
                     Ok(false) => Reply::Missing(id),

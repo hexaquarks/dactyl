@@ -1787,7 +1787,7 @@ fn blank_library_note_hides_the_cached_excerpt_for_that_edition() {
 }
 
 #[test]
-fn compact_saved_cards_keep_the_edition_and_note_beside_short_progress() {
+fn compact_saved_cards_show_zero_progress_alongside_the_edition_and_note() {
     let profile = TestProfile::new();
     let paper = profile.paper("Field survey", 1);
     let id = paper.id.clone();
@@ -1806,10 +1806,12 @@ fn compact_saved_cards_keep_the_edition_and_note_beside_short_progress() {
     wait_for_screen(&mut workspace, "Compare estimates");
 
     let compact = render_at(&workspace, 42, 12);
-    assert!(compact.contains("p. 2 | 2501.01234v1 | Notes"), "{compact}");
+    assert!(compact.contains("2501.01234v1 | Notes"), "{compact}");
+    assert!(compact.contains("━   0%"), "{compact}");
 
     let narrow = render_at(&workspace, 34, 12);
     assert!(narrow.contains("2501.01234v1"), "{narrow}");
+    assert!(narrow.contains("━   0%"), "{narrow}");
 }
 
 #[test]
@@ -1851,10 +1853,9 @@ fn saved_cards_show_page_completion_and_first_note_line() {
     let mut terminal = Terminal::new(TestBackend::new(area.width, area.height)).unwrap();
     terminal.draw(|frame| workspace.draw(frame)).unwrap();
     let buffer = terminal.backend().buffer();
-    let finished = dashboard_label(&workspace, area, "Finished");
-    let progress = dashboard_label(&workspace, area, "Last read p. 2");
-    assert_eq!(buffer[finished].fg, theme::GREEN);
-    assert_eq!(buffer[progress].fg, theme::METADATA);
+    let finished = dashboard_label(&workspace, area, "✓ Finished");
+    assert_eq!(buffer[finished].fg, theme::READING_FILL);
+    assert!(!render(&workspace).contains("Last read"));
 
     let note = dashboard_label(&workspace, area, "Compare estimates");
     assert_eq!(buffer[note].fg, theme::MUTED);

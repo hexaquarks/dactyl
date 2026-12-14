@@ -8,6 +8,7 @@ use ratatui::{
 };
 
 use crate::{
+    library::SavedPaper,
     math::render_prose,
     paper::Paper,
     scrollbar::ListRows,
@@ -187,7 +188,7 @@ impl QueueView {
             let lines = paper_lines(
                 layout,
                 usize::from(text.width),
-                &record.paper,
+                record,
                 selection.title(),
                 page,
                 details,
@@ -382,12 +383,13 @@ fn draw_preview(
 fn paper_lines(
     layout: RowLayout,
     width: usize,
-    paper: &Paper,
+    record: &SavedPaper,
     title_style: Style,
     page: usize,
     details: Option<&QueueDetails>,
 ) -> Vec<Line<'static>> {
     let top = u16::from(layout.preview) * PREVIEW_PADDING;
+    let paper = &record.paper;
     let height = layout.height - top;
     let note = details.and_then(|details| details.latest_note.as_deref());
     let title_budget = if layout.reading && height >= TITLE_ROWS + BYLINE_ROWS + STATUS_ROWS {
@@ -414,10 +416,25 @@ fn paper_lines(
             Some(QueuePdfStatus::Missing) => "PDF downloads on open",
             Some(QueuePdfStatus::Unavailable) | None => "Cached PDF unavailable",
         };
-        lines.push(Line::from(vec![
-            Span::styled(format!("Page {page}"), Style::new().fg(theme::METADATA)),
-            Span::styled(format!("  |  {availability}"), theme::muted()),
-        ]));
+        let separator = "  |  ";
+        let available = width.saturating_sub(separator.len() + availability.len());
+        let mut status = if layout.reading {
+            row::progress_line(&record.progress, false, available)
+        } else {
+            Line::styled(format!("Page {page}"), Style::new().fg(theme::METADATA))
+        };
+
+        if status.width() > 0 {
+            status.push_span(Span::styled(separator, theme::muted()));
+            status.push_span(Span::styled(availability, theme::muted()));
+        } else {
+            status = row::progress_line(&record.progress, false, width);
+            if status.width() == 0 {
+                status = Line::styled(availability, theme::muted());
+            }
+        }
+
+        lines.push(status);
     }
     if let Some(note) = note
         && lines.len() < usize::from(height)

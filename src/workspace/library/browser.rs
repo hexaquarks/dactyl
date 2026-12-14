@@ -16,7 +16,7 @@ use ratatui::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    library::{SavedPapers, UNCATEGORIZED},
+    library::{ReadingProgress, SavedPapers, UNCATEGORIZED},
     math::render_prose,
     paper::{Paper, PaperId},
     scrollbar::{ListPosition, ListRows, ListScroll, Scroll, clamp_selection},
@@ -56,6 +56,7 @@ const MIN_PREVIEW_BODY_HEIGHT: u16 = 2 * COMPACT_CARD_HEIGHT + 1;
 
 pub(in crate::workspace) struct CardPresentation<'a> {
     pub focused: bool,
+    pub show_progress: bool,
     pub workspace_visible: bool,
     pub hover: &'a theme::Hover,
     pub loading: &'a PdfLoading,
@@ -373,6 +374,7 @@ impl Browser {
                 frame,
                 row::Slice::new(row, card_height, start..end),
                 &entry.paper,
+                presentation.show_progress.then_some(&entry.progress),
                 dashboard,
                 row::Selection::new(index == self.selected, presentation.focused),
             );
@@ -463,6 +465,7 @@ fn draw_paper_card(
     frame: &mut Frame,
     slice: row::Slice,
     paper: &Paper,
+    progress: Option<&ReadingProgress>,
     dashboard: &Dashboard,
     selection: row::Selection,
 ) -> Option<(Rect, Range<u16>)> {
@@ -514,7 +517,7 @@ fn draw_paper_card(
     lines.push(byline);
 
     let remaining = usize::from(slice.height - top) - lines.len();
-    let metadata = paper_metadata(paper, dashboard, width, remaining, edition);
+    let metadata = paper_metadata(paper, progress, dashboard, width, remaining, edition);
     let subject_rows = remaining
         .saturating_sub(metadata.len())
         .min(MAX_SUBJECT_ROWS);
@@ -547,6 +550,7 @@ fn draw_paper_card(
 
 fn paper_metadata(
     paper: &Paper,
+    progress: Option<&ReadingProgress>,
     dashboard: &Dashboard,
     width: usize,
     remaining: usize,
@@ -568,8 +572,23 @@ fn paper_metadata(
         edition_width
     };
 
-    let mut status = reading_status(dashboard, id, status_width);
     let mut lines = Vec::new();
+    let mut status = if let Some(progress) = progress {
+        let finished = dashboard.queue.is_finished(id);
+        let status = row::progress_line(progress, finished, status_width);
+
+        // Give progress its own row if the edition and note leave too little room.
+        if status.width() == 0 && status_width < width {
+            let separate = row::progress_line(progress, finished, width);
+            if separate.width() > 0 {
+                lines.push(separate);
+            }
+        }
+
+        status
+    } else {
+        project_reading_status(dashboard, id, status_width)
+    };
 
     if let Some(edition) = edition {
         let fits =
@@ -616,7 +635,7 @@ fn paper_metadata(
     lines
 }
 
-fn reading_status(dashboard: &Dashboard, id: &PaperId, width: usize) -> Line<'static> {
+fn project_reading_status(dashboard: &Dashboard, id: &PaperId, width: usize) -> Line<'static> {
     let mut status = Line::default();
     if dashboard.queue.is_finished(id) && FINISHED_LABEL.len() <= width {
         status.push_span(Span::styled(

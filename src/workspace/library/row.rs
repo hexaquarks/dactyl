@@ -4,17 +4,66 @@ use ratatui::{
     Frame,
     layout::Rect,
     style::Style,
+    symbols::line::THICK_HORIZONTAL,
     text::{Line, Span},
     widgets::Paragraph,
 };
 
-use crate::{paper::Paper, theme, workspace::text::truncate};
+use crate::{library::ReadingProgress, paper::Paper, theme, workspace::text::truncate};
 
 pub(in crate::workspace) const CONTENT_INSET: u16 = 4;
 const PAPER_SELECTION_BAR: &str = "▌";
 const METADATA_GAP: usize = 2;
 const DATE_RIGHT_INSET: usize = 1;
 const MIN_AUTHOR_COLUMNS_WITH_DATE: usize = 4;
+
+const BAR_COLUMNS: usize = 40;
+const PERCENT_COLUMNS: usize = "  99%".len();
+const MIN_BAR_COLUMNS: usize = 2;
+
+pub(in crate::workspace) fn progress_line(
+    progress: &ReadingProgress,
+    finished: bool,
+    width: usize,
+) -> Line<'static> {
+    let viewed = progress.viewed.len();
+    let total = progress.page_count;
+    let mint = Style::new().fg(theme::READING_FILL);
+
+    if finished || (total > 0 && viewed >= total) {
+        let label = Line::styled("✓ Finished", mint);
+        return if label.width() <= width {
+            label
+        } else {
+            Line::default()
+        };
+    }
+
+    let columns = width.saturating_sub(PERCENT_COLUMNS).min(BAR_COLUMNS);
+    if columns < MIN_BAR_COLUMNS {
+        return Line::default();
+    }
+
+    let (filled, percent) = if viewed == 0 || total == 0 {
+        (0, 0.0)
+    } else {
+        // Keep partial progress distinguishable from both untouched and finished.
+        let ratio = viewed as f64 / total as f64;
+        let filled = (ratio * columns as f64).round() as usize;
+        let percent = (ratio * 100.0).round().clamp(1.0, 99.0);
+
+        (filled.clamp(1, columns - 1), percent)
+    };
+
+    Line::from(vec![
+        Span::styled(THICK_HORIZONTAL.repeat(filled), mint),
+        Span::styled(
+            THICK_HORIZONTAL.repeat(columns - filled),
+            Style::new().fg(theme::READING_TRACK),
+        ),
+        Span::styled(format!("  {percent:2.0}%"), theme::muted()),
+    ])
+}
 
 pub(in crate::workspace) struct Slice {
     pub(in crate::workspace) area: Rect,
@@ -242,4 +291,39 @@ pub(in crate::workspace) fn note_excerpt(
         Span::styled(label, Style::new().fg(theme::METADATA)),
         Span::styled(text.to_owned(), theme::muted()),
     ])
+}
+
+#[cfg(test)]
+mod progress_tests {
+    use super::*;
+
+    #[test]
+    fn progress_adapts_to_the_card_and_manual_completion_takes_precedence() {
+        let mut progress = ReadingProgress::default();
+        let untouched = progress_line(&progress, false, 80);
+        assert_eq!(untouched.width(), BAR_COLUMNS + PERCENT_COLUMNS);
+        assert!(untouched.to_string().ends_with("  0%"));
+
+        let track = &untouched.spans[1];
+        assert_eq!(track.width(), BAR_COLUMNS);
+        assert_eq!(track.style.fg, Some(theme::READING_TRACK));
+
+        progress.page_count = 8;
+        assert_eq!(progress_line(&progress, false, 80), untouched);
+
+        progress.viewed.insert(6);
+        progress.viewed.insert(2);
+
+        for width in [20, 45, 80] {
+            let line = progress_line(&progress, false, width);
+            assert_eq!(line.width(), width.min(BAR_COLUMNS + PERCENT_COLUMNS));
+            assert!(line.to_string().ends_with("25%"));
+        }
+
+        let finished = progress_line(&progress, true, 80);
+        assert_eq!(finished.to_string(), "✓ Finished");
+
+        progress.viewed.extend(1..=8);
+        assert_eq!(progress_line(&progress, false, 80), finished);
+    }
 }

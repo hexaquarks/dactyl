@@ -275,6 +275,7 @@ impl Workspace {
                 body,
                 &self.dashboard,
                 crate::workspace::library::browser::CardPresentation {
+                    show_progress: false,
                     focused,
                     workspace_visible: !self.overlay_open(),
                     hover: &hover,

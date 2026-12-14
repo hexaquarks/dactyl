@@ -148,6 +148,40 @@ fn both_started_papers_have_matching_cards_and_plain_note_excerpts() {
 }
 
 #[test]
+fn only_continue_reading_shows_coverage_while_resume_uses_the_saved_position() {
+    let profile = Profile::new();
+    let current = profile.save_and_queue("2611.34934", "Reading paper", 9, true);
+    let upcoming = profile.save_and_queue("2611.34935", "Next paper", 1, false);
+
+    for paper in [&current, &upcoming] {
+        let path = profile.library().join(format!("{}.json", paper.id));
+        let mut record: serde_json::Value =
+            serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        record["progress"] = serde_json::json!({
+            "page_count": 9,
+            "viewed": [2, 7, 8],
+        });
+        fs::write(path, serde_json::to_vec(&record).unwrap()).unwrap();
+    }
+
+    ResearchStore::new(profile.library())
+        .apply_queue(QueueCommand::Opened {
+            id: current.id,
+            at: OffsetDateTime::UNIX_EPOCH,
+        })
+        .unwrap();
+
+    let mut workspace = profile.workspace();
+    enter_queue(&mut workspace);
+    for (width, height) in [(120, 28), (43, 28), (55, 13)] {
+        let queue = wait_at(&mut workspace, "Continue reading", width, height);
+        assert_eq!(queue.matches("33%").count(), 1, "{queue}");
+        assert!(queue.contains("━"), "{queue}");
+        assert!(queue.contains("Resume p. 9"), "{queue}");
+    }
+}
+
+#[test]
 fn queue_highlights_the_current_paper_and_keeps_actions_in_one_footer() {
     let profile = Profile::new();
     let current = profile.save_and_queue(
@@ -173,7 +207,8 @@ fn queue_highlights_the_current_paper_and_keeps_actions_in_one_footer() {
     let queue = wait(&mut workspace, "Continue reading");
     assert!(queue.contains("▌"), "{queue}");
     assert!(queue.contains("Distant Galaxies"), "{queue}");
-    assert!(queue.contains("Page 9"), "{queue}");
+    assert!(!queue.contains("Page 9"), "{queue}");
+    assert_eq!(queue.matches("━   0%").count(), 1, "{queue}");
     assert!(queue.contains("Note  Compare the estimates"), "{queue}");
     assert_numbered_row(&queue, "01", "First follow-up");
     assert_numbered_row(&queue, "02", "Second follow-up");
@@ -202,7 +237,8 @@ fn queue_highlights_the_current_paper_and_keeps_actions_in_one_footer() {
     key(&mut workspace, KeyCode::Up);
     let short = wait_at(&mut workspace, "Measuring Long-Range", 55, 10);
     assert!(short.contains("Enter  Resume p. 9"), "{short}");
-    assert!(short.contains("Page 9"), "{short}");
+    assert!(short.contains("PDF on disk"), "{short}");
+    assert!(short.contains("━   0%"), "{short}");
 
     key(&mut workspace, KeyCode::Down);
     let queue = wait(&mut workspace, "x  Remove");
@@ -479,7 +515,7 @@ fn queue_reopens_at_saved_position_and_restores_finish_through_undo() {
     key(&mut workspace, KeyCode::Char('u'));
     let restored = wait(&mut workspace, "Continue reading");
     assert!(restored.contains("Reading sequence"));
-    assert!(restored.contains("Page 9"));
+    assert!(restored.contains("Resume p. 9"));
 
     key(&mut workspace, KeyCode::Char('F'));
     wait(&mut workspace, "Browse saved papers");
