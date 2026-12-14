@@ -160,22 +160,29 @@ def open_notebook(screen):
     screen.expect("Survey / Notebook", "e  Edit")
 
 
-def project_notebook(runner, directory):
+def project_notebook(runner, directory, *, vim):
     screen = Screen(runner, directory, rows=30)
     screen.note = create_notebook(screen)
 
     with screen:
         open_notebook(screen)
         screen.keys("e")
-        screen.expect(PARENT, "Preview")
-        edited = edit_markdown(screen, vim=False)
+        screen.expect(PARENT, "Preview", "Ctrl-t")
+        if vim:
+            screen.enable_vim()
+
+        edited = edit_markdown(screen, vim=vim)
 
         # The footer still works from the keyboard while Tab edits Markdown.
         screen.keys("C-g", "Right", "Enter")
-        screen.expect("Ctrl+L", "Edit")
+        screen.expect("Ctrl-l", "Edit")
         screen.keys("C-l")
         screen.expect("Preview")
         screen.keys("Escape")
+        if vim:
+            screen.expect("VIM NORMAL")
+            screen.keys("Escape")
+
         screen.expect("e  Edit", "Sources")
         screen.expect_note(edited)
         screen.exit_dactyl()
@@ -184,19 +191,19 @@ def project_notebook(runner, directory):
         open_notebook(screen)
         screen.keys("e")
         screen.expect(PARENT)
+        if vim:
+            screen.expect("VIM NORMAL")
+
         screen.expect_note(edited)
         screen.exit_dactyl()
 
 
 def run(runner, directory):
-    for editor in (reader_notes, detached_notes):
+    for editor in (reader_notes, detached_notes, project_notebook):
         for vim in (False, True):
             scenario = f"{editor.__name__}_{'vim' if vim else 'standard'}"
             editor(runner, directory / scenario, vim=vim)
             print(f"{scenario} passed", flush=True)
-
-    project_notebook(runner, directory / "project_notebook")
-    print("project_notebook passed", flush=True)
 
 
 if __name__ == "__main__":

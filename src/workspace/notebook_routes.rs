@@ -160,10 +160,14 @@ impl Workspace {
         }
     }
 
-    fn open_notebook_source(&mut self, source: SourceLink) {
+    pub(super) fn open_notebook_source(&mut self, source: SourceLink) {
         let Destination::ProjectNotebook(project) = self.destination else {
             return;
         };
+        if self.notebook.save_before_opening_source(&source) {
+            return;
+        }
+
         let id = source.paper_id();
         let paper = self
             .notebook_paper(id)

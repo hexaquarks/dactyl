@@ -76,17 +76,27 @@ type PreviewRow = (Line<'static>, Vec<RowLink>);
 struct Draft {
     store: PaperNotes,
     paper: Paper,
-    editor: io::Result<Editor>,
+    editor: io::Result<PaperEditor>,
     save: SaveState,
     nonempty_write: bool,
 }
 
-struct Editor {
-    widget: RefCell<TextArea<'static>>,
+struct PaperEditor {
+    markdown: MarkdownEditor,
     saved_text: Option<String>,
     conflict: bool,
+}
+
+pub(super) struct MarkdownEditor {
+    widget: RefCell<TextArea<'static>>,
     hybrid: RefCell<Hybrid>,
     vim: vim::Vim,
+}
+
+pub(super) enum Paste {
+    Ignored,
+    Search,
+    Edited,
 }
 
 enum SaveState {
@@ -147,7 +157,7 @@ impl Notes {
         self.draft
             .as_ref()
             .and_then(|draft| draft.editor.as_ref().ok())
-            .is_some_and(|editor| editor.vim.inserting())
+            .is_some_and(|editor| editor.markdown.inserting())
     }
 
     pub(super) fn vim_escape_label(&self) -> Option<&'static str> {
@@ -156,14 +166,14 @@ impl Notes {
             .editor
             .as_ref()
             .ok()?
-            .vim
+            .markdown
             .escape_label()
     }
 
     pub(super) fn reset_input_mode(&mut self) {
         if let Some(draft) = &mut self.draft
             && let Ok(editor) = &mut draft.editor
-            && editor.vim.reset(editor.widget.get_mut())
+            && editor.markdown.reset_input_mode()
         {
             draft.mark_changed();
         }
@@ -177,7 +187,7 @@ impl Notes {
             return false;
         };
 
-        let Some(changed) = editor.vim.escape(editor.widget.get_mut()) else {
+        let Some(changed) = editor.markdown.escape() else {
             return false;
         };
         if changed {
@@ -195,29 +205,14 @@ impl Notes {
             return false;
         };
 
-        let markdown = clipboard_markdown(text);
-        if markdown.is_empty() {
-            return false;
-        }
-
-        let widget = editor.widget.get_mut();
-        let changed = match mode {
-            EditorInputMode::Standard => widget.insert_str(markdown),
-            EditorInputMode::Vim => {
-                if editor.vim.paste_query(&markdown) {
-                    return true;
-                }
-
-                editor.vim.paste(widget, markdown)
+        match editor.markdown.paste(text, mode) {
+            Paste::Ignored => false,
+            Paste::Search => true,
+            Paste::Edited => {
+                draft.mark_changed();
+                true
             }
-        };
-
-        if changed {
-            draft.mark_changed();
-            return true;
         }
-
-        false
     }
 
     pub(super) fn selection(&self) -> String {
@@ -228,6 +223,7 @@ impl Notes {
         else {
             return String::new();
         };
+        let editor = &editor.markdown;
         let widget = editor.widget.borrow();
         if let Some(text) = editor.vim.selection_text(&widget) {
             return text;
@@ -278,7 +274,7 @@ impl Notes {
                 draft.save_now();
             }
         } else if let Ok(editor) = &mut draft.editor
-            && editor.handle_key(key, mode)
+            && editor.markdown.handle_key(key, mode)
         {
             draft.mark_changed();
         }
@@ -290,18 +286,7 @@ impl Notes {
         if let Some(draft) = &mut self.draft
             && let Ok(editor) = &mut draft.editor
         {
-            let down = mouse.kind == MouseEventKind::ScrollDown;
-            if mode == EditorInputMode::Vim {
-                editor.vim.scroll(editor.widget.get_mut(), down);
-                return true;
-            }
-
-            let movement = if down {
-                CursorMove::Down
-            } else {
-                CursorMove::Up
-            };
-            editor.widget.get_mut().move_cursor(movement);
+            editor.markdown.scroll(mouse, mode);
             return true;
         }
 
@@ -429,41 +414,9 @@ impl Notes {
         let Ok(editor) = &draft.editor else {
             return;
         };
-        if body.is_empty() {
-            return;
-        }
-
-        if mode == EditorInputMode::Vim
-            && body.height > 1
-            && let Some(label) = vim_mode_label(&editor.vim, body.width)
-        {
-            let status = Rect::new(body.x, body.bottom() - 1, body.width, 1);
-            frame.render_widget(label, status);
-            body.height -= 1;
-        }
-
-        let widget = editor.widget.borrow();
-        let selection = editor.vim.selection(&widget);
-        let vim = mode == EditorInputMode::Vim;
-        let cursor = if !focused {
-            Cursor::Hidden
-        } else if vim && editor.vim.inserting() {
-            Cursor::Insert
-        } else {
-            Cursor::Block
-        };
-
-        let numbers = match (from_all_notes, focused, vim) {
-            (true, false, _) => LineNumbers::Hidden,
-            (_, _, true) => LineNumbers::Vim,
-            (true, true, false) => LineNumbers::Muted,
-            _ => LineNumbers::Hidden,
-        };
-
         editor
-            .hybrid
-            .borrow_mut()
-            .draw(frame, body, &widget, cursor, numbers, selection.as_ref());
+            .markdown
+            .draw(frame, body, focused, mode, from_all_notes);
     }
 }
 
@@ -627,8 +580,127 @@ fn preview_rows(
         .collect()
 }
 
-impl Editor {
-    fn handle_key(&mut self, key: KeyEvent, mode: EditorInputMode) -> bool {
+impl MarkdownEditor {
+    pub(super) fn new(text: &str) -> Self {
+        let mut widget = editor_widget(text);
+        widget.set_max_histories(vim::HISTORY_EDITS);
+
+        Self {
+            widget: RefCell::new(widget),
+            hybrid: RefCell::default(),
+            vim: vim::Vim::default(),
+        }
+    }
+
+    pub(super) fn append(&mut self, suffix: &str) {
+        let widget = self.widget.get_mut();
+        widget.cancel_selection();
+        widget.move_cursor(CursorMove::Bottom);
+        widget.move_cursor(CursorMove::End);
+        widget.insert_str(suffix);
+        self.invalidate();
+    }
+
+    pub(super) fn inserting(&self) -> bool {
+        self.vim.inserting()
+    }
+
+    pub(super) fn escape_label(&self) -> Option<&'static str> {
+        self.vim.escape_label()
+    }
+
+    pub(super) fn reset_input_mode(&mut self) -> bool {
+        self.vim.reset(self.widget.get_mut())
+    }
+
+    pub(super) fn escape(&mut self) -> Option<bool> {
+        self.vim.escape(self.widget.get_mut())
+    }
+
+    pub(super) fn invalidate(&mut self) {
+        self.hybrid.get_mut().invalidate();
+    }
+
+    pub(super) fn draw(
+        &self,
+        frame: &mut Frame,
+        mut body: Rect,
+        focused: bool,
+        mode: EditorInputMode,
+        from_all_notes: bool,
+    ) {
+        if body.is_empty() {
+            return;
+        }
+
+        if mode == EditorInputMode::Vim
+            && body.height > 1
+            && let Some(label) = vim_mode_label(&self.vim, body.width)
+        {
+            let status = Rect::new(body.x, body.bottom() - 1, body.width, 1);
+            frame.render_widget(label, status);
+            body.height -= 1;
+        }
+
+        let widget = self.widget.borrow();
+        let selection = self.vim.selection(&widget);
+        let vim = mode == EditorInputMode::Vim;
+        let cursor = if !focused {
+            Cursor::Hidden
+        } else if vim && self.vim.inserting() {
+            Cursor::Insert
+        } else {
+            Cursor::Block
+        };
+
+        let numbers = match (from_all_notes, focused, vim) {
+            (true, false, _) => LineNumbers::Hidden,
+            (_, _, true) => LineNumbers::Vim,
+            (true, true, false) => LineNumbers::Muted,
+            _ => LineNumbers::Hidden,
+        };
+
+        self.hybrid
+            .borrow_mut()
+            .draw(frame, body, &widget, cursor, numbers, selection.as_ref());
+    }
+
+    // A Vim search accepts pasted text without changing the document.
+    pub(super) fn paste(&mut self, text: &str, mode: EditorInputMode) -> Paste {
+        let markdown = clipboard_markdown(text);
+        if markdown.is_empty() {
+            return Paste::Ignored;
+        }
+
+        let widget = self.widget.get_mut();
+        let changed = match mode {
+            EditorInputMode::Standard => widget.insert_str(markdown),
+            EditorInputMode::Vim if self.vim.paste_query(&markdown) => return Paste::Search,
+            EditorInputMode::Vim => self.vim.paste(widget, markdown),
+        };
+        if changed {
+            Paste::Edited
+        } else {
+            Paste::Ignored
+        }
+    }
+
+    pub(super) fn scroll(&mut self, mouse: MouseEvent, mode: EditorInputMode) {
+        let down = mouse.kind == MouseEventKind::ScrollDown;
+        if mode == EditorInputMode::Vim {
+            self.vim.scroll(self.widget.get_mut(), down);
+            return;
+        }
+
+        let movement = if down {
+            CursorMove::Down
+        } else {
+            CursorMove::Up
+        };
+        self.widget.get_mut().move_cursor(movement);
+    }
+
+    pub(super) fn handle_key(&mut self, key: KeyEvent, mode: EditorInputMode) -> bool {
         let widget = self.widget.get_mut();
         let hybrid = self.hybrid.get_mut();
         if mode == EditorInputMode::Vim {
@@ -645,7 +717,7 @@ impl Editor {
         markdown_editor_key(widget, key)
     }
 
-    fn source(&self) -> String {
+    pub(super) fn source(&self) -> String {
         self.widget.borrow().lines().join("\n")
     }
 }
@@ -653,7 +725,7 @@ impl Editor {
 impl Draft {
     fn mark_changed(&mut self) {
         if let Ok(editor) = &mut self.editor {
-            editor.hybrid.get_mut().invalidate();
+            editor.markdown.invalidate();
         }
 
         self.save = SaveState::Pending(Instant::now() + AUTOSAVE_DELAY);
@@ -684,7 +756,7 @@ impl Draft {
             .editor
             .as_mut()
             .expect("only a loaded editor can be dirty");
-        let text = editor.source();
+        let text = editor.markdown.source();
         let saved_text = editor.saved_text.as_deref();
         if text == saved_text.unwrap_or_default() {
             self.save = SaveState::Clean;
@@ -712,7 +784,7 @@ impl Draft {
             .editor
             .as_ref()
             .expect("only a loaded editor can be dirty");
-        let text = editor.source();
+        let text = editor.markdown.source();
         let mut builder = Builder::new();
         builder.prefix(RECOVERY_FILE_PREFIX).suffix(".md");
 
@@ -749,20 +821,15 @@ pub(super) fn clipboard_markdown(text: &str) -> String {
     markdown
 }
 
-fn read_editor(store: &PaperNotes, paper: &Paper) -> io::Result<Editor> {
+fn read_editor(store: &PaperNotes, paper: &Paper) -> io::Result<PaperEditor> {
     let saved_text = store.read(&paper.id)?;
     let conflict = store.conflict(&paper.id)?;
 
     let text = saved_text.as_deref().unwrap_or_default();
-    let mut widget = editor_widget(text);
-    widget.set_max_histories(vim::HISTORY_EDITS);
-
-    Ok(Editor {
-        widget: RefCell::new(widget),
+    Ok(PaperEditor {
+        markdown: MarkdownEditor::new(text),
         saved_text,
         conflict,
-        hybrid: RefCell::default(),
-        vim: vim::Vim::default(),
     })
 }
 

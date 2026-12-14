@@ -30,6 +30,12 @@ impl Workspace {
     }
 
     pub fn vim_insert_cursor(&self) -> bool {
+        if self.notebook_screen() {
+            return self.focus.get() == Focus::Content
+                && !self.overlay_open()
+                && self.notebook.vim_inserting();
+        }
+
         if self.notes_focused() {
             return self.all_notes.editor.vim_inserting();
         }
