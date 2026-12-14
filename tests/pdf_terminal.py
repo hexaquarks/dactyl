@@ -28,6 +28,8 @@ TIMEOUT = 10
 PTY_SHUTDOWN_GRACE_SECONDS = 1
 PTY_GROUP_RETRY_SECONDS = 0.02
 SCROLL_STEPS = 8
+# Saved papers can finish drawing its 12-column thumbnail while the reader opens.
+MIN_READER_COLUMNS = 20
 PROBE = b"\x1b[5n"
 KITTY_REPLY = b"\x1b_Gi=31;OK\x1b\\\x1b_Gi=32;OK\x1b\\\x1b[6;24;14t\x1b[0n"
 STATUS_REPLY = b"\x1b[0n"
@@ -193,8 +195,35 @@ class Terminal:
         tail = bytes(output[-2000:])
         raise AssertionError(f"Expected terminal output was missing. Capture ends with {tail!r}")
 
+    def wait_frame(self, match):
+        # A read can end halfway through a redraw, after an earlier frame's terminator.
+        start = 0
+        matched = None
+
+        def complete_frame(data):
+            nonlocal start, matched
+            while (end := data.find(FRAME_END, start)) >= 0:
+                end += len(FRAME_END)
+                frame = bytes(data[start:end])
+                start = end
+
+                if match(frame):
+                    matched = frame
+                    return True
+
+            return False
+
+        self.wait(complete_frame)
+        return matched
+
+    def reader_frame(self):
+        def has_reader_upload(frame):
+            return any(int(header[b"c"]) >= MIN_READER_COLUMNS for header, _ in graphics(frame))
+
+        return self.wait_frame(has_reader_upload)
+
     def image(self):
-        return graphic(self.wait(graphic))
+        return graphic(self.reader_frame())
 
     def quit(self):
         self.send(b"q")
@@ -227,7 +256,11 @@ def launch(binary, profile, rows=17, columns=108, herdr=False, shim=None, reply=
         start = terminal.wait(lambda data: b"Saved papers" in data and FRAME_END in data)
         assert PROBE not in start
 
-        terminal.send(FOCUS_PDF + b"\r")
+        # The sidebar can appear before the library finishes loading. Enter
+        # only opens the selected paper once its footer action is available.
+        terminal.send(FOCUS_PDF)
+        terminal.wait_frame(lambda frame: b"Open" in frame or b"Resume" in frame)
+        terminal.send(b"\r")
 
         yield terminal
         assert process.wait(timeout=TIMEOUT) == 0
@@ -336,6 +369,10 @@ def kitty_row(row):
     return KITTY_PLACEHOLDER + (KITTY_COORDINATES[row] + KITTY_COORDINATES[0]).encode()
 
 
+def starts_at_row(frame, row):
+    return frame.startswith(kitty_row(row), frame.index(KITTY_PLACEHOLDER))
+
+
 def viewport_frame(data):
     return data.count(KITTY_PLACEHOLDER) > 20 and FRAME_END in data
 
@@ -346,7 +383,8 @@ def test_resume(binary, profile):
         original = terminal.image()
         for row in range(1, SCROLL_STEPS + 1):
             terminal.send(DOWN)
-            frame = terminal.wait(lambda data: kitty_row(row) in data and viewport_frame(data))
+            frame = terminal.wait_frame(viewport_frame)
+            assert starts_at_row(frame, row)
             assert graphic(frame) is None, "A warm scroll uploaded a replacement image"
         terminal.send(b"s")
         terminal.wait(FRAME_END)
@@ -357,7 +395,8 @@ def test_resume(binary, profile):
     assert position["pdf_scroll_page_rows"] > SCROLL_STEPS
 
     with launch(binary, profile) as terminal:
-        frame = terminal.wait(lambda data: kitty_row(SCROLL_STEPS) in data and graphic(data))
+        frame = terminal.reader_frame()
+        assert starts_at_row(frame, SCROLL_STEPS)
         assert graphic(frame) == original
         terminal.quit()
 
@@ -366,12 +405,12 @@ def test_zoom_pan_and_resume_use_the_same_physical_page(binary, profile):
     record = create_profile(profile, source="continuous-pages.pdf", scroll_row=SCROLL_STEPS)
 
     with launch(binary, profile) as terminal:
-        original, _ = next(graphics(terminal.wait(graphic)))
+        original, _ = next(graphics(terminal.reader_frame()))
         pane_columns = int(original[b"c"])
         original_rows = int(original[b"r"])
 
         terminal.send(b"+")
-        zoomed, _ = next(graphics(terminal.wait(graphic)))
+        zoomed, _ = next(graphics(terminal.reader_frame()))
         page_columns = int(zoomed[b"c"])
         page_rows = int(zoomed[b"r"])
         assert page_columns == round(pane_columns * 1.2)
@@ -385,12 +424,23 @@ def test_zoom_pan_and_resume_use_the_same_physical_page(binary, profile):
         ).encode()
 
         terminal.send(b"]" * right_edge)
-        right = terminal.wait(lambda data: right_origin in data and viewport_frame(data))
+        right = terminal.wait_frame(lambda frame: right_origin in frame and viewport_frame(frame))
         assert graphic(right) is None
 
         terminal.send(b"[" * right_edge)
-        left = terminal.wait(lambda data: kitty_row(source_row) in data and viewport_frame(data))
+        left = terminal.wait_frame(lambda frame: kitty_row(source_row) in frame and viewport_frame(frame))
         assert graphic(left) is None
+
+        # SGR mouse reports for a horizontal drag on the zoomed page.
+        press_left = b"\x1b[<0;50;10M"
+        drag_left = b"\x1b[<32;46;10M"
+        release_left = b"\x1b[<0;46;10m"
+        terminal.send(press_left + drag_left + release_left)
+
+        dragged_columns = 4
+        origin = KITTY_COORDINATES[source_row] + KITTY_COORDINATES[dragged_columns]
+        dragged = KITTY_PLACEHOLDER + origin.encode()
+        terminal.wait_frame(lambda frame: dragged in frame and viewport_frame(frame))
 
         terminal.send(b"s")
         terminal.wait(FRAME_END)
@@ -399,15 +449,45 @@ def test_zoom_pan_and_resume_use_the_same_physical_page(binary, profile):
     position = json.loads(record.read_text())["position"]
     assert position == {
         "page": 1,
-        "pdf_scroll_row": source_row,
-        "pdf_scroll_page_rows": page_rows,
+        "pdf_scroll_row": SCROLL_STEPS,
+        "pdf_scroll_page_rows": original_rows,
     }
 
     with launch(binary, profile) as terminal:
-        restored_row = source_row * original_rows // page_rows
-        frame = terminal.wait(lambda data: graphic(data) and kitty_row(restored_row) in data)
+        frame = terminal.reader_frame()
+        assert starts_at_row(frame, SCROLL_STEPS)
         restored, _ = next(graphics(frame))
         assert int(restored[b"c"]) == pane_columns
+        terminal.quit()
+
+
+def test_zoom_reversal_keeps_the_original_row_on_reopen(binary, profile):
+    record = create_profile(profile, source="continuous-pages.pdf", scroll_row=SCROLL_STEPS)
+    with launch(binary, profile) as terminal:
+        original, pixels = next(graphics(terminal.reader_frame()))
+        original_rows = int(original[b"r"])
+
+        terminal.send(b"+")
+        zoomed, _ = next(graphics(terminal.reader_frame()))
+        zoomed_row = SCROLL_STEPS * int(zoomed[b"r"]) // original_rows
+
+        terminal.send(DOWN)
+        down = terminal.wait_frame(viewport_frame)
+        assert starts_at_row(down, zoomed_row + 1)
+
+        terminal.send(WHEEL_UP_PAPER)
+        up = terminal.wait_frame(viewport_frame)
+        assert starts_at_row(up, zoomed_row)
+        terminal.quit()
+
+    position = json.loads(record.read_text())["position"]
+    assert position["pdf_scroll_row"] == SCROLL_STEPS, position
+    assert position["pdf_scroll_page_rows"] == original_rows, position
+
+    with launch(binary, profile) as terminal:
+        frame = terminal.reader_frame()
+        assert starts_at_row(frame, SCROLL_STEPS)
+        assert graphic(frame) == pixels
         terminal.quit()
 
 
@@ -526,7 +606,7 @@ def test_native_seam_contains_both_image_only_pages(binary, profile):
     # A 108-column compact paper pane fits page 1 into 83 rows at this font size.
     create_profile(profile, source="continuous-pages.pdf", scroll_row=SEAM_ROW)
     with launch(binary, profile) as terminal:
-        frame = terminal.wait(lambda data: len(list(graphics(data))) == 2)
+        frame = terminal.reader_frame()
         (_, red), (_, green) = graphics(frame)
         assert kitty_row(SEAM_ROW) in frame and kitty_row(0) in frame
 
@@ -543,13 +623,15 @@ def test_native_seam_contains_both_image_only_pages(binary, profile):
             for row in forward_rows:
                 time.sleep(slow_tick_seconds)
                 terminal.send(down)
-                moved = terminal.wait(lambda data: kitty_row(row) in data and viewport_frame(data))
+                moved = terminal.wait_frame(viewport_frame)
+                assert starts_at_row(moved, row)
                 assert graphic(moved) is None, "Forward scroll should reuse uploaded pages"
 
             for row in range(FIRST_PAGE_ROWS - 1, SEAM_ROW - 1, -1):
                 time.sleep(slow_tick_seconds)
                 terminal.send(up)
-                moved = terminal.wait(lambda data: kitty_row(row) in data and viewport_frame(data))
+                moved = terminal.wait_frame(viewport_frame)
+                assert starts_at_row(moved, row)
                 assert kitty_row(0) in moved, "Reverse scroll should show both pages at the seam"
                 assert graphic(moved) is None, "Reverse scroll should reuse uploaded pages"
 
@@ -577,11 +659,11 @@ def test_wheel_burst_reverses_across_the_seam_before_the_next_key(binary, profil
     start = FIRST_PAGE_ROWS - 2
     record = create_profile(profile, source="continuous-pages.pdf", scroll_row=start)
     with launch(binary, profile) as terminal:
-        terminal.wait(lambda data: len(list(graphics(data))) == 2)
+        assert len(list(graphics(terminal.reader_frame()))) == 2
 
         # Cross onto page two, return to page one, then move down one row by keyboard.
         terminal.send(WHEEL_DOWN_PAPER * 3 + WHEEL_UP_PAPER * 3 + DOWN)
-        moved = terminal.wait(lambda data: kitty_row(start + 1) in data and viewport_frame(data))
+        moved = terminal.wait_frame(lambda frame: viewport_frame(frame) and starts_at_row(frame, start + 1))
         assert kitty_row(0) in moved
         assert graphic(moved) is None
 
@@ -1033,7 +1115,6 @@ def test_ghostty_tmux_replays_the_same_raster_after_output_is_discarded(binary, 
 
 def test_ghostty_tmux_retains_the_previous_view_until_a_seam_upload_settles(binary, profile):
     scroll_steps = 15
-    min_reader_columns = 20
     record = create_profile(profile, source="continuous-pages.pdf", scroll_row=SEAM_ROW - scroll_steps)
     counter, shim = tmux_discard_counter(profile)
 
@@ -1044,7 +1125,7 @@ def test_ghostty_tmux_retains_the_previous_view_until_a_seam_upload_settles(bina
         return [
             (header, pixels)
             for header, pixels in graphics(data, frame_end=b"")
-            if int(header[b"c"]) >= min_reader_columns
+            if int(header[b"c"]) >= MIN_READER_COLUMNS
         ]
 
     with ghostty_tmux_session(binary, profile, extra_path=shim) as (terminal, base, _):
@@ -1116,12 +1197,9 @@ def test_ghostty_tmux_replays_a_retained_page_after_a_failed_turn(binary, profil
         'exec "$mutool" "$@"\n',
     )
 
-    # The reader image is wider than the Dashboard's 12-column thumbnail.
-    min_reader_columns = 20
-
     def reader_upload(data):
         for header, pixels in graphics(data, frame_end=b""):
-            if int(header[b"c"]) >= min_reader_columns:
+            if int(header[b"c"]) >= MIN_READER_COLUMNS:
                 return header, pixels
 
         return None
@@ -1274,6 +1352,7 @@ if __name__ == "__main__":
             test_missing_mutool_offers_retry,
             test_resume,
             test_zoom_pan_and_resume_use_the_same_physical_page,
+            test_zoom_reversal_keeps_the_original_row_on_reopen,
             test_resume_tracks_the_presented_page_during_a_pending_turn,
             test_question_capture_keeps_the_presented_page_during_a_pending_turn,
             test_native_seam_contains_both_image_only_pages,

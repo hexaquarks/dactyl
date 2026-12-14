@@ -138,9 +138,9 @@ impl PageGraphics {
         self.can_retry = false;
     }
 
-    pub(crate) fn scroll(&self, position: ReadingPosition, rows: i32) -> ReadingPosition {
+    pub(crate) fn scroll(&mut self, position: ReadingPosition, rows: i32) -> ReadingPosition {
         self.layout
-            .as_ref()
+            .as_mut()
             .map_or(position, |layout| layout.scroll(position, rows))
     }
 
@@ -148,14 +148,18 @@ impl PageGraphics {
         self.displayed.as_ref().map(|view| view.position)
     }
 
-    pub(crate) fn displayed_position_for(
+    pub(crate) fn displayed_resume_position(&self) -> Option<ReadingPosition> {
+        self.displayed.as_ref().map(Viewport::resume_position)
+    }
+
+    pub(crate) fn displayed_resume_position_for(
         &self,
         requested: ReadingPosition,
     ) -> Option<ReadingPosition> {
         self.displayed
             .as_ref()
             .filter(|view| view.requested_position == requested)
-            .map(|view| view.position)
+            .map(Viewport::resume_position)
     }
 
     pub(crate) fn displayed_percent(&self) -> Option<u16> {
@@ -175,7 +179,7 @@ impl PageGraphics {
         // Older positions contain only a row. Give it a reference height
         // before changing scale so it continues to point at the same content.
         let anchor = if position.pdf_scroll_page_rows == 0 {
-            layout.scroll(position, 0)
+            layout.position(position)
         } else {
             position
         };
@@ -224,7 +228,18 @@ impl PageGraphics {
     }
 
     pub(crate) fn drag_to(&mut self, point: Position) -> Option<ReadingPosition> {
-        self.layout.as_mut()?.drag_to(self.drag.as_mut()?, point)
+        let layout = self.layout.as_mut()?;
+        let position = layout.drag_to(self.drag.as_mut()?, point)?;
+
+        // A horizontal drag should keep the same source row as keyboard pan,
+        // even when the displayed frame was rounded to a different grid.
+        if let Some(view) = &self.displayed
+            && layout.position(view.resume_position()) == position
+        {
+            return Some(view.resume_position());
+        }
+
+        Some(position)
     }
 
     pub(crate) fn end_drag(&mut self) {

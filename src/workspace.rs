@@ -268,7 +268,11 @@ impl Workspace {
         }
 
         // During a cold turn the graphics can still show the last requested page.
-        let Some(displayed) = self.graphics.get_mut().displayed_position_for(requested) else {
+        let Some(displayed) = self
+            .graphics
+            .get_mut()
+            .displayed_resume_position_for(requested)
+        else {
             return;
         };
         reader.last_presented_request = requested;
@@ -657,12 +661,7 @@ impl Workspace {
             .reader
             .as_ref()
             .filter(|reader| self.browse.is_none() && reader.paper.id == paper.id)
-            .map(|reader| {
-                self.graphics
-                    .get_mut()
-                    .displayed_position()
-                    .unwrap_or(reader.position)
-            });
+            .and_then(|_| self.graphics.get_mut().displayed_resume_position());
 
         if from_note {
             self.dashboard
@@ -727,7 +726,7 @@ impl Workspace {
                     let position = self
                         .graphics
                         .get_mut()
-                        .displayed_position()
+                        .displayed_resume_position()
                         .unwrap_or_else(|| self.dashboard.position(&id));
                     self.dashboard.save(reader.paper.clone(), position);
 
