@@ -21,6 +21,73 @@ const DEADLINE: Duration = Duration::from_secs(8);
 const PDF: &[u8] = include_bytes!("fixtures/raster-retention.pdf");
 
 #[test]
+fn up_next_stays_visible_until_the_two_sections_meet() {
+    let profile = Profile::new();
+    let store = ResearchStore::new(profile.library());
+    for number in 1..=8 {
+        let paper = profile.save_and_queue(
+            &format!("2611.1000{number}"),
+            &format!("Started {number} with a long title that wraps in narrow panes"),
+            number,
+            false,
+        );
+        store
+            .apply_queue(QueueCommand::Opened {
+                id: paper.id,
+                at: OffsetDateTime::UNIX_EPOCH,
+            })
+            .unwrap();
+    }
+
+    profile.save_and_queue("2611.20001", "First upcoming", 1, false);
+    let second = profile.save_and_queue("2611.20002", "Second upcoming", 1, false);
+    let note = profile.notes().join(format!("{}.notes.md", second.id));
+    fs::write(note, "Read the appendix").unwrap();
+    profile.save_and_queue("2611.20003", "Last upcoming", 1, false);
+
+    let mut workspace = profile.workspace();
+    enter_queue(&mut workspace);
+    let start = wait_at(&mut workspace, "Started 1", 120, 36);
+    assert!(start.contains("Note  Read the appendix"), "{start}");
+    assert!(!start.contains("Last upcoming"), "{start}");
+
+    let compact = wait_at(&mut workspace, "Started 1", 58, 18);
+    assert!(compact.contains("Up next  3"), "{compact}");
+    assert_numbered_row(&compact, "01", "First upcoming");
+    assert_numbered_row(&compact, "02", "Second upcoming");
+
+    click(&mut workspace, &compact, "First upcoming", 58, 18);
+    let selected = wait_at(&mut workspace, "First upcoming", 58, 18);
+    assert!(selected.contains("Started 1"), "{selected}");
+    assert!(
+        selected
+            .lines()
+            .any(|line| line.contains('▌') && line.contains("First upcoming"))
+    );
+
+    key(&mut workspace, KeyCode::Up);
+    let previous = wait_at(&mut workspace, "Started 8", 58, 18);
+    assert!(previous.contains("Resume p. 8"), "{previous}");
+
+    key(&mut workspace, KeyCode::End);
+    let end = wait_at(&mut workspace, "Last upcoming", 120, 36);
+    for label in [
+        "Up next",
+        "First upcoming",
+        "Second upcoming",
+        "Last upcoming",
+    ] {
+        assert_eq!(end.matches(label).count(), 1, "{end}");
+    }
+
+    key(&mut workspace, KeyCode::Home);
+    for height in 7..=18 {
+        let screen = wait_at(&mut workspace, "Started 1", 58, height);
+        assert!(!screen.contains("Last upcoming"), "{screen}");
+    }
+}
+
+#[test]
 fn both_started_papers_have_matching_cards_and_plain_note_excerpts() {
     let profile = Profile::new();
     let first = profile.save_and_queue("2611.34934", "First started paper", 9, false);

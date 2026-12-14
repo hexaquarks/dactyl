@@ -22,6 +22,7 @@ use crate::{
 
 use super::{Geometry, HEADING_ROWS, QueueView};
 
+const UP_NEXT_PREVIEW_COUNT: usize = 2;
 const TITLE_ROWS: u16 = 2;
 const BYLINE_ROWS: u16 = 1;
 const STATUS_ROWS: u16 = 1;
@@ -111,25 +112,30 @@ impl QueueView {
             return;
         }
 
-        let layouts = self.row_layouts(area);
+        let mut layouts = self.row_layouts(area);
+        let preview = self.fit_up_next(&mut layouts, area.height);
         let number_columns = self.number_columns();
-        let heights = ListRows::new(
+        let mut heights = ListRows::new(
             layouts.iter().map(|layout| layout.height_with_heading()),
             area.height,
         )
         .with_clipped_records();
         let body = heights.body(area);
-        let window = geometry
-            .scroll
-            .visible_with_partial_tail(&heights, Some(self.selected));
+        let (window, pinned) =
+            geometry
+                .scroll
+                .visible_with_bottom_preview(&mut heights, self.selected, preview);
+        let first = window.start;
+        geometry.pinned_count = pinned.len();
+
         let show_workspace = !workspace.overlay_open();
         let mut previews = show_workspace.then(|| workspace.dashboard.thumbnails.borrow_mut());
         let hover = show_workspace.then(|| workspace.hover.borrow());
 
-        for index in window.clone() {
+        for index in window.chain(pinned.clone()) {
             let (area, visible) = geometry
                 .scroll
-                .clip_record(&heights, body, window.start, index);
+                .clip_with_preview(&heights, body, first, index, &pinned);
             let layout = layouts[index];
 
             let mut visible = visible.start as u16..visible.end as u16;
@@ -204,9 +210,49 @@ impl QueueView {
             }
         }
 
-        geometry
-            .scroll
-            .draw(frame, area, heights, window.start, focused);
+        geometry.scroll.draw(frame, area, heights, first, focused);
+    }
+
+    fn fit_up_next(&self, layouts: &mut [RowLayout], height: u16) -> Range<usize> {
+        let (reading, upcoming) = layouts.split_at_mut(self.reading_count);
+        if reading.is_empty() || upcoming.is_empty() || height < MIN_HEADED_ROWS {
+            return 0..0;
+        }
+
+        let heading_rows = reading[0].heading_height() + upcoming[0].heading_height();
+        let content_rows = height.saturating_sub(heading_rows);
+
+        // Always retain a complete cover card or the current title, byline and status.
+        let minimum_reading = if reading[0].preview {
+            PREVIEW_CARD_ROWS
+        } else {
+            1 + BYLINE_ROWS + STATUS_ROWS
+        };
+        let available = content_rows.saturating_sub(minimum_reading);
+        if available == 0 {
+            return 0..0;
+        }
+
+        let count = upcoming
+            .len()
+            .min(UP_NEXT_PREVIEW_COUNT)
+            .min(usize::from(available));
+        let upcoming_rows: u16 = upcoming[..count].iter().map(|row| row.height).sum();
+
+        // Compact metadata uniformly so the list doesn't change height as it scrolls.
+        if reading[0].height + upcoming_rows > content_rows {
+            let per_paper = (available / count as u16).min(UP_NEXT_ROWS);
+            for row in upcoming {
+                row.height = row.height.min(per_paper);
+            }
+
+            let remaining = content_rows - per_paper * count as u16;
+            for row in reading {
+                row.height = row.height.min(remaining);
+            }
+        }
+
+        self.reading_count..self.reading_count + count
     }
 
     fn row_layouts(&self, area: Rect) -> Vec<RowLayout> {

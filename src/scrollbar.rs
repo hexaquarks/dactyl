@@ -19,6 +19,7 @@ pub(crate) struct ListRows {
     trailing_gap: usize,
     last_start: usize,
     clip_records: bool,
+    has_preview: bool,
 }
 
 impl ListRows {
@@ -50,6 +51,7 @@ impl ListRows {
             trailing_gap,
             last_start,
             clip_records: false,
+            has_preview: false,
         }
     }
 
@@ -57,6 +59,10 @@ impl ListRows {
     pub(crate) fn with_clipped_records(mut self) -> Self {
         self.clip_records = true;
         self
+    }
+
+    fn range_height(&self, records: &Range<usize>) -> usize {
+        self.starts[records.end] - self.starts[records.start]
     }
 
     pub(crate) fn single_lines(count: usize, height: u16) -> Self {
@@ -353,11 +359,83 @@ impl ListScroll {
         rows.clipped_window(rows.starts[first])
     }
 
+    /// The preview shares the list's scroll offset. Once it reaches the bottom
+    /// naturally, the two ranges join and the remaining records scroll into view.
+    pub(crate) fn visible_with_bottom_preview(
+        &mut self,
+        rows: &mut ListRows,
+        selected: usize,
+        preview: Range<usize>,
+    ) -> (Range<usize>, Range<usize>) {
+        rows.has_preview = !preview.is_empty();
+        if preview.is_empty() {
+            let window = self.visible_with_partial_tail(rows, Some(selected));
+            return (window, 0..0);
+        }
+
+        let mut top = self.clipped_top(rows);
+        let preview_height = rows.range_height(&preview);
+        let preview_end = rows.starts[preview.end];
+
+        if !self.detached {
+            let available = if selected < preview.start {
+                rows.height - preview_height
+            } else {
+                rows.height
+            };
+            let pinned_selection = preview.contains(&selected) && top + rows.height < preview_end;
+
+            if !pinned_selection {
+                let first = rows.starts[selected + 1].saturating_sub(available);
+                top = top.max(first).min(rows.starts[selected]);
+            }
+        }
+
+        self.start = rows.record_at(top);
+        self.skipped_lines = top - rows.starts[self.start];
+
+        if top + rows.height < preview_end {
+            let bottom = top + rows.height - preview_height;
+            let end = rows.starts.partition_point(|&row| row < bottom);
+            return (self.start..end, preview);
+        }
+
+        (rows.clipped_window(top), 0..0)
+    }
+
+    fn uses_line_offsets(&self, rows: &ListRows) -> bool {
+        rows.clip_records && (self.detached || rows.has_preview)
+    }
+
     fn clipped_top(&self, rows: &ListRows) -> usize {
         let start = self.start.min(rows.starts.len().saturating_sub(2));
         let record_height = rows.starts[start + 1] - rows.starts[start];
         let skipped = self.skipped_lines.min(record_height.saturating_sub(1));
         (rows.starts[start] + skipped).min(rows.last_top())
+    }
+
+    pub(crate) fn clip_with_preview(
+        &self,
+        rows: &ListRows,
+        mut body: Rect,
+        first: usize,
+        index: usize,
+        pinned: &Range<usize>,
+    ) -> (Rect, Range<usize>) {
+        if pinned.contains(&index) {
+            let offset = rows.starts[pinned.end] - rows.starts[index];
+            let height = rows.starts[index + 1] - rows.starts[index];
+            let area = Rect::new(
+                body.x,
+                body.bottom() - offset as u16,
+                body.width,
+                height as u16,
+            );
+            return (area, 0..height);
+        }
+
+        body.height -= rows.range_height(pinned) as u16;
+        self.clip_record(rows, body, first, index)
     }
 
     /// Return the visible rectangle and the local line range for a displayed record.
@@ -368,14 +446,15 @@ impl ListScroll {
         first: usize,
         index: usize,
     ) -> (Rect, Range<usize>) {
-        let top = if self.detached && rows.clip_records && rows.overflows() {
+        let top = if self.uses_line_offsets(rows) && rows.overflows() {
             self.clipped_top(rows)
         } else {
             rows.starts[first]
         };
+        let bottom = top + usize::from(body.height);
         let record_top = rows.starts[index];
         let visible_top = record_top.max(top);
-        let visible_bottom = rows.starts[index + 1].min(top + usize::from(body.height));
+        let visible_bottom = rows.starts[index + 1].min(bottom);
         let lines = visible_top - record_top..visible_bottom - record_top;
         let area = Rect::new(
             body.x,
@@ -388,7 +467,19 @@ impl ListScroll {
 
     pub(crate) fn reveal_selection(&mut self) {
         self.detached = false;
-        self.skipped_lines = 0;
+
+        // A pinned section can be selected without moving the partially visible card above it.
+        if self.bar.as_ref().is_none_or(|bar| !bar.rows.has_preview) {
+            self.skipped_lines = 0;
+        }
+    }
+
+    pub(crate) fn reveal_end(&mut self) {
+        self.reveal_selection();
+        if let Some(bar) = &self.bar {
+            self.start = bar.rows.last_start;
+            self.skipped_lines = 0;
+        }
     }
 
     pub(crate) fn keep_viewport(&mut self) {
@@ -411,7 +502,7 @@ impl ListScroll {
 
         let rows = &bar.rows;
         if rows.clip_records {
-            let top = if self.detached {
+            let top = if self.uses_line_offsets(rows) {
                 self.clipped_top(rows)
             } else {
                 rows.starts[self.start]
@@ -458,8 +549,8 @@ impl ListScroll {
         focused: bool,
     ) {
         self.area = area;
-        let clipped_top = (self.detached && rows.clip_records && rows.overflows())
-            .then(|| self.clipped_top(&rows));
+        let clipped_top =
+            (self.uses_line_offsets(&rows) && rows.overflows()).then(|| self.clipped_top(&rows));
         self.skipped_lines = clipped_top.map_or(0, |top| top - rows.starts[start]);
         self.start = start;
 
@@ -494,7 +585,7 @@ impl ListScroll {
             return None;
         };
 
-        let clipped = self.detached && bar.rows.clip_records;
+        let clipped = self.uses_line_offsets(&bar.rows);
         let mut initial_top = None;
         let window = match mouse.kind {
             MouseEventKind::Down(MouseButton::Left) => {
@@ -534,6 +625,7 @@ impl ListScroll {
         };
 
         if clipped {
+            self.detached = true;
             let top = initial_top
                 .map(|top| top.min(bar.rows.last_top()))
                 .unwrap_or_else(|| bar.clipped_top_at(mouse.row, window));
@@ -577,6 +669,54 @@ mod tests {
     use super::*;
     use crossterm::event::KeyModifiers;
     use ratatui::{Terminal, backend::TestBackend};
+
+    #[test]
+    fn pinned_records_join_the_scrolling_list_without_a_gap_or_overlap() {
+        let area = Rect::new(0, 0, 20, 12);
+        let rows = || ListRows::new([6, 5, 5, 4, 2, 3], area.height).with_clipped_records();
+        let mut terminal = Terminal::new(TestBackend::new(area.width, area.height)).unwrap();
+        let mut scroll = ListScroll::default();
+        let mut mouse = MouseEvent {
+            kind: MouseEventKind::ScrollDown,
+            column: area.right() - 1,
+            row: area.y,
+            modifiers: KeyModifiers::NONE,
+        };
+
+        let last = rows().last_top();
+        for top in (0..=last).chain((0..last).rev()) {
+            let mut list = rows();
+            let (window, pinned) = scroll.visible_with_bottom_preview(&mut list, 0, 3..5);
+            assert_eq!(scroll.clipped_top(&list), top);
+            assert!(pinned.is_empty() || window.end <= pinned.start);
+
+            let first = window.start;
+            let mut next_line = area.y;
+            for index in window.chain(pinned.clone()) {
+                let (bounds, lines) = scroll.clip_with_preview(&list, area, first, index, &pinned);
+                assert_eq!(bounds.y, next_line);
+                assert!(!lines.is_empty());
+                next_line = bounds.bottom();
+            }
+            assert_eq!(next_line, area.bottom());
+
+            terminal
+                .draw(|frame| scroll.draw(frame, area, list, first, true))
+                .unwrap();
+            if top == last {
+                mouse.kind = MouseEventKind::ScrollUp;
+            }
+            assert!(scroll.wheel(mouse));
+        }
+
+        mouse.kind = MouseEventKind::Down(MouseButton::Left);
+        assert!(matches!(scroll.mouse(mouse), Some(Scroll::Consumed)));
+
+        mouse.kind = MouseEventKind::Drag(MouseButton::Left);
+        mouse.row = area.bottom() - 1;
+        assert!(matches!(scroll.mouse(mouse), Some(Scroll::Consumed)));
+        assert_eq!(scroll.clipped_top(&rows()), last);
+    }
 
     #[test]
     fn wheel_down_at_the_last_keyboard_record_never_reveals_earlier_rows() {
