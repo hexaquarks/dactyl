@@ -182,7 +182,7 @@ impl Workspace {
         let inbox = inbox::session::Inbox::with_profile(&library_dir)?;
         let dashboard =
             library::Dashboard::new(library_dir, sizes_path, pane_sizes, cache.clone())?;
-        dashboard.refresh_note_ids();
+        dashboard.refresh_note_excerpts();
         dashboard.request_projects();
         Ok(Self {
             all_notes,
@@ -349,7 +349,7 @@ impl Workspace {
         if self.notes.flush().is_ok() {
             self.ensure_noted_paper();
             if self.reader.is_some() {
-                self.dashboard.refresh_note_ids();
+                self.dashboard.refresh_note_excerpts();
             }
             return true;
         }

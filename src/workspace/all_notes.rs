@@ -261,7 +261,10 @@ impl Workspace {
             Destination::ProjectPapers(_) => self.selected_project_paper(),
             _ => None,
         }?;
-        self.dashboard.noted.contains(&paper.id).then_some(paper)
+        self.dashboard
+            .note_excerpts
+            .contains_key(&paper.id)
+            .then_some(paper)
     }
 
     pub(super) fn edit_paper_note(&mut self, paper: Paper) {
@@ -292,7 +295,7 @@ impl Workspace {
         self.all_notes.editor.detach();
         self.all_notes.mode = Mode::List;
         self.destination = origin;
-        self.dashboard.refresh_note_ids();
+        self.dashboard.refresh_note_excerpts();
         if origin == Destination::AllNotes {
             self.reload_notes();
         }

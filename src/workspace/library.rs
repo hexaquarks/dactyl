@@ -48,7 +48,7 @@ const PDF_AVAILABILITY_INTERVAL: Duration = Duration::from_secs(2);
 #[derive(Default)]
 pub(super) struct Dashboard {
     worker: Option<LibraryWorker>,
-    pub(super) noted: HashSet<PaperId>,
+    pub(super) note_excerpts: HashMap<PaperId, String>,
     saved: SavedPapers,
     pub(super) queue: QueueView,
     project_replies: Vec<ProjectReply>,
@@ -433,9 +433,9 @@ impl Dashboard {
                 Reply::Project(reply) => self.project_replies.push(reply),
                 Reply::SavedListWritten => continue,
                 Reply::PaneSizesSaved(result) => self.pane_save_failed = result.is_err(),
-                Reply::NoteIds(result) => {
-                    if let Ok(ids) = result {
-                        self.noted = ids;
+                Reply::NoteExcerpts(result) => {
+                    if let Ok(excerpts) = result {
+                        self.note_excerpts = excerpts;
                     }
                 }
                 Reply::Loaded(result) => self.finish_load(result),
@@ -585,8 +585,8 @@ impl Dashboard {
         }
     }
 
-    pub(super) fn refresh_note_ids(&self) {
-        self.send(Request::NoteIds);
+    pub(super) fn refresh_note_excerpts(&self) {
+        self.send(Request::NoteExcerpts);
     }
 
     pub(super) fn request_notes(

@@ -150,27 +150,30 @@ pub(super) fn day_line(
 ) -> Line<'static> {
     let arrow = if open { "▼" } else { "▶" };
     let heading = format!("{arrow} {}", date_label(date, year));
-    let total_label = if total == 1 {
-        "1 paper".to_owned()
-    } else {
-        format!("{total} papers")
-    };
-    let counts = match unread {
-        0 => total_label,
-        unread if unread == total => format!("{unread} unread"),
-        unread => format!("{unread} unread / {total_label}"),
-    };
-    if Span::raw(&heading).width() + counts.len() + 2 > width {
-        return Line::styled(
-            truncate(&format!("{heading}  {counts}"), width),
-            theme::title(true),
-        );
+    let heading = Span::styled(truncate(&heading, width), theme::title(true));
+    let mut line = Line::from(heading);
+    let mut remaining = width - line.width();
+    let neutral = theme::muted().fg(theme::METADATA);
+
+    if unread > 0 {
+        let count = truncate(&format!("  {unread} unread"), remaining);
+        line.push_span(Span::styled(count, theme::attention(true)));
+        remaining = width - line.width();
     }
 
-    Line::from(vec![
-        Span::styled(heading, theme::title(true)),
-        Span::styled(format!("  {counts}"), theme::muted().fg(theme::METADATA)),
-    ])
+    if unread < total {
+        let total_label = if total == 1 {
+            "1 paper".to_owned()
+        } else {
+            format!("{total} papers")
+        };
+
+        let separator = if unread == 0 { "  " } else { " / " };
+        let count = truncate(&format!("{separator}{total_label}"), remaining);
+        line.push_span(Span::styled(count, neutral));
+    }
+
+    line
 }
 
 pub(super) fn paper_lines(
@@ -215,6 +218,7 @@ pub(super) fn paper_lines(
             Some(date),
             "Authors unavailable",
             columns,
+            theme::LAVENDER,
         );
 
         metadata.spans.insert(0, Span::raw(" ".repeat(indent)));
@@ -249,5 +253,24 @@ pub(super) fn draw_more_line(remaining: usize, selected: bool, focused: bool) ->
         theme::keycap_action(key, &label, theme::primary_action())
     } else {
         theme::shortcuts(&[(key, &label)])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_positive_unread_counts_use_attention() {
+        let date = time::OffsetDateTime::UNIX_EPOCH.date();
+        let mixed = day_line(date, true, 3, 1, date.year(), 60);
+        assert_eq!(mixed.spans[1].content, "  1 unread");
+        assert_eq!(mixed.spans[1].style.fg, Some(theme::ATTENTION));
+        assert_eq!(mixed.spans[2].content, " / 3 papers");
+        assert_eq!(mixed.spans[2].style.fg, Some(theme::METADATA));
+
+        let read = day_line(date, false, 3, 0, date.year(), 60);
+        assert_eq!(read.spans[1].content, "  3 papers");
+        assert_eq!(read.spans[1].style.fg, Some(theme::METADATA));
     }
 }

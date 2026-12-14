@@ -3,7 +3,7 @@ use std::ops::Range;
 use ratatui::{
     Frame,
     layout::Rect,
-    style::Style,
+    style::{Color, Style},
     text::{Line, Span},
     widgets::Paragraph,
 };
@@ -109,10 +109,18 @@ impl Selection {
 }
 
 pub(in crate::workspace) fn publication_line(paper: &Paper, width: usize) -> Line<'static> {
+    publication_line_with_color(paper, width, theme::ACCENT)
+}
+
+pub(in crate::workspace) fn publication_line_with_color(
+    paper: &Paper,
+    width: usize,
+    author_color: Color,
+) -> Line<'static> {
     let date = paper
         .published_at
         .map(|published| published.date().to_string());
-    metadata_line(paper, None, date, "Unknown author", width)
+    metadata_line(paper, None, date, "Unknown author", width, author_color)
 }
 
 pub(in crate::workspace) fn metadata_line(
@@ -121,6 +129,7 @@ pub(in crate::workspace) fn metadata_line(
     date: Option<String>,
     unavailable: &str,
     width: usize,
+    author_color: Color,
 ) -> Line<'static> {
     let authors = author_label(paper, unavailable);
     let author_columns = Span::raw(&authors)
@@ -157,7 +166,7 @@ pub(in crate::workspace) fn metadata_line(
     let color = if paper.authors.is_empty() {
         theme::REFERENCE_TEXT
     } else {
-        theme::ACCENT
+        author_color
     };
     spans.push(Span::styled(
         truncate(&authors, columns),

@@ -1771,6 +1771,68 @@ fn saved_and_reading_queue_headings_share_the_pane_style() {
 }
 
 #[test]
+fn blank_library_note_hides_the_cached_excerpt_for_that_edition() {
+    let profile = TestProfile::new();
+    let store =
+        dactyl::paper_notes::PaperNotes::with_profile(&profile.library_dir(), &profile.cache_dir());
+
+    let paper = profile.paper("Field survey", 1);
+    let path = store.path(&paper.id).unwrap();
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, "  \n").unwrap();
+
+    let cached = profile.cache_dir().join(format!("{}.notes.md", paper.id));
+    fs::write(cached, "Older copy").unwrap();
+    assert!(!store.ids().unwrap().contains(&paper.id));
+}
+
+#[test]
+fn saved_cards_show_page_completion_and_first_note_line() {
+    use dactyl::workspace::research::{QueueCommand, ResearchStore};
+
+    let profile = TestProfile::new();
+    let paper = profile.paper("Field survey", 1);
+    let id = paper.id.clone();
+    let position = ReadingPosition {
+        page: 2,
+        ..ReadingPosition::default()
+    };
+    Library::new(profile.library_dir())
+        .save(paper, position)
+        .unwrap();
+
+    let research = ResearchStore::new(profile.library_dir());
+    research
+        .apply_queue(QueueCommand::Add {
+            id: id.clone(),
+            queued_at: OffsetDateTime::UNIX_EPOCH,
+            opened_at: None,
+        })
+        .unwrap();
+    research
+        .apply_queue(QueueCommand::Finish(id.clone()))
+        .unwrap();
+
+    let note = profile.cache_dir().join(format!("{id}.notes.md"));
+    fs::write(note, "\n> Compare estimates\nSecond line").unwrap();
+    let mut workspace = profile.workspace();
+    press(&mut workspace, KeyCode::Tab);
+    wait_until_screen(&mut workspace, |screen| {
+        screen.contains("Compare estimates") && screen.contains("Finished")
+    });
+
+    let area = Rect::new(0, 0, 120, 28);
+    let mut terminal = Terminal::new(TestBackend::new(area.width, area.height)).unwrap();
+    terminal.draw(|frame| workspace.draw(frame)).unwrap();
+    let buffer = terminal.backend().buffer();
+    let finished = dashboard_label(&workspace, area, "Finished");
+    let progress = dashboard_label(&workspace, area, "Last read p. 2");
+    assert_eq!(buffer[finished].fg, theme::GREEN);
+    assert_eq!(buffer[progress].fg, theme::ACCENT);
+    assert!(!render(&workspace).contains("Second line"));
+}
+
+#[test]
 fn dashboard_insets_card_text_and_draws_the_selection_rail_at_full_height() {
     let profile = TestProfile::new();
     let workspace = saved_dashboard(&profile, &["Atlas", "Binary stars"]);
@@ -1788,7 +1850,7 @@ fn dashboard_insets_card_text_and_draws_the_selection_rail_at_full_height() {
     let published = dashboard_label(&workspace, wide, "1970-01-01");
     assert_eq!(author, Position::new(first_title.x, first_title.y + 1));
     assert_eq!(published.y, author.y);
-    assert_eq!(buffer[author].fg, dactyl::theme::ACCENT);
+    assert_eq!(buffer[author].fg, dactyl::theme::LAVENDER);
     assert_eq!(buffer[published].fg, dactyl::theme::METADATA);
 
     for y in rail.y..second_title.y - 1 {

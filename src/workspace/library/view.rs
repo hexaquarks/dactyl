@@ -465,7 +465,13 @@ pub(super) fn subject_excerpt(
     rows: usize,
     style: Style,
 ) -> Vec<Line<'static>> {
-    let lines = wrapped_excerpt(text, width, rows);
+    let mut lines = wrapped_excerpt(text, width, rows);
+    if let Some(last) = lines.last_mut()
+        && let Some(subject) = last.strip_suffix("|…")
+    {
+        *last = format!("{}…", subject.trim_end());
+    }
+
     if code_ranges.is_empty() {
         return lines
             .into_iter()
@@ -506,4 +512,17 @@ pub(super) fn subject_excerpt(
             line
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clipped_subjects_drop_the_separator_before_the_ellipsis() {
+        let subjects = "Astrophysics of Galaxies  |  Cosmology and Nongalactic Astrophysics";
+        let lines = subject_excerpt(subjects, &[], 36, 1, theme::muted());
+
+        assert_eq!(lines[0].to_string(), "Astrophysics of Galaxies…");
+    }
 }

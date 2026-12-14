@@ -28,7 +28,7 @@ pub(super) struct LibraryWorker {
 
 pub(super) enum Request {
     Load,
-    NoteIds,
+    NoteExcerpts,
     Notes(Sender<super::all_notes::Catalog>),
     LoadProjects,
     WriteProject(ProjectWrite),
@@ -52,7 +52,7 @@ pub(super) enum Request {
 }
 
 pub(super) enum Reply {
-    NoteIds(io::Result<std::collections::HashSet<PaperId>>),
+    NoteExcerpts(io::Result<std::collections::HashMap<PaperId, String>>),
     Loaded(io::Result<SavedPapers>),
     Project(ProjectReply),
     PaneSizesSaved(io::Result<()>),
@@ -162,7 +162,7 @@ fn run(
     for request in requests {
         let reply = match request {
             Request::Load => Reply::Loaded(library.load()),
-            Request::NoteIds => Reply::NoteIds(notes.ids()),
+            Request::NoteExcerpts => Reply::NoteExcerpts(notes.excerpts()),
             Request::Notes(results) => {
                 let catalog =
                     super::all_notes::Catalog::load(library.directory(), &notes, &research);
