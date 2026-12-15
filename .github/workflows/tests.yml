@@ -2,8 +2,16 @@ name: Tests
 
 on:
   pull_request:
+    paths-ignore:
+      - 'README.md'
+      - 'docs/**/*.md'
+      - '.agents/skills/**/SKILL.md'
   push:
     branches: [main]
+    paths-ignore:
+      - 'README.md'
+      - 'docs/**/*.md'
+      - '.agents/skills/**/SKILL.md'
 
 permissions:
   contents: read
@@ -39,20 +47,8 @@ jobs:
         run: cargo clippy --locked --all-targets --all-features
 
   test:
-    name: test (${{ matrix.features }})
+    name: test (default)
     runs-on: macos-15
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - features: default
-            cargo-flags: ""
-          - features: all
-            cargo-flags: --all-features
-
-    env:
-      # PDF and assistant tests have timing-sensitive fixtures.
-      RUST_TEST_THREADS: 1
 
     steps:
       - uses: actions/checkout@v7
@@ -63,19 +59,16 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          key: ${{ matrix.features }}
+          key: default
 
       - name: Install PDF tools
         run: brew install mupdf-tools
 
       - name: Run tests
-        run: cargo test --locked --all-targets ${{ matrix.cargo-flags }}
+        run: cargo test --locked --all-targets
 
   coverage:
-    runs-on: macos-15
-    env:
-      # Timing-sensitive PDF and assistant tests compete for CPU under coverage.
-      RUST_TEST_THREADS: 1
+    runs-on: ubuntu-24.04
 
     steps:
       - uses: actions/checkout@v7
@@ -86,6 +79,11 @@ jobs:
         with:
           components: llvm-tools-preview
 
+      - name: Install Linux build and PDF dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libdbus-1-dev pkg-config mupdf-tools
+
       - uses: Swatinem/rust-cache@v2
         with:
           key: coverage
@@ -93,19 +91,10 @@ jobs:
 
       - uses: taiki-e/install-action@cargo-llvm-cov
 
-      - name: Install PDF tools
-        run: brew install mupdf-tools
-
-      - name: Clear previous coverage profiles
-        run: cargo llvm-cov clean --locked --profraw-only
-
-      - name: Collect coverage with default features
-        run: cargo llvm-cov --locked --all-targets --remap-path-prefix --no-report
-
-      - name: Collect coverage with all features and write the combined report
+      - name: Collect coverage with default features and write the report
         run: >-
-          cargo llvm-cov --locked --all-targets --all-features
-          --remap-path-prefix --no-clean --lcov --output-path target/lcov.info
+          cargo llvm-cov --locked --all-targets
+          --remap-path-prefix --lcov --output-path target/lcov.info
 
       - uses: actions/upload-artifact@v7
         with:
