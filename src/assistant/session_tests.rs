@@ -117,7 +117,7 @@ fn a_pending_delta_renders_before_completion_and_disappears_on_switch() {
 
     let later = Instant::now() + Duration::from_secs(26);
     assert!(assistant.advance_progress(later));
-    let seconds = assistant.pending_reply().unwrap().elapsed_seconds();
+    let seconds = assistant.pending_reply().unwrap().reply.elapsed_seconds();
     assert!(seconds >= 26);
 
     let progress = held.progress.unwrap();
@@ -141,11 +141,11 @@ fn a_pending_delta_renders_before_completion_and_disappears_on_switch() {
     let screen = terminal.backend().to_string();
     assert!(screen.contains("A telescope saw 10 photons"), "{screen}");
     assert!(
-        screen.contains(&format!("Working ({seconds}s)")),
+        screen.contains(&format!("Writing {seconds}s  Context from 1 page")),
         "{screen}"
     );
     assert!(!screen.contains("Esc"), "{screen}");
-    assert!(!screen.contains("Streaming"), "{screen}");
+    assert!(!screen.contains("Waiting"), "{screen}");
     assert!(assistant.turns().is_empty());
 
     assert!(!assistant.advance_progress(later));
@@ -165,7 +165,7 @@ fn a_pending_delta_renders_before_completion_and_disappears_on_switch() {
         .unwrap();
     let unfocused = terminal.backend().to_string();
     assert!(
-        unfocused.contains(&format!("Working ({}s)", seconds + 1)),
+        unfocused.contains(&format!("Writing {}s", seconds + 1)),
         "{unfocused}"
     );
     assert!(!unfocused.contains("Esc"), "{unfocused}");
@@ -873,7 +873,11 @@ fn a_submitted_question_appears_in_history_and_cancel_restores_the_draft() {
     let pending = terminal.backend().to_string();
     assert!(pending.contains("> q"));
     assert!(!pending.contains("› q"));
-    assert!(pending.contains("Working (0s)"));
+    assert!(pending.contains("Waiting 0s  Context from 1 page"));
+
+    let activity = assistant.pending_reply().unwrap();
+    assert_eq!(activity.activity_label(20), "⠋ Waiting 0s");
+    assert_eq!(activity.activity_label(8), "0s");
 
     key(&mut assistant, paper, KeyCode::Esc, KeyModifiers::NONE);
     terminal
@@ -883,7 +887,7 @@ fn a_submitted_question_appears_in_history_and_cancel_restores_the_draft() {
         .unwrap();
 
     let cancelled = terminal.backend().to_string();
-    assert!(!cancelled.contains("(0s)"));
+    assert!(!cancelled.contains("Waiting"));
     assert!(cancelled.contains("› q"));
     assert!(cancelled.contains("Request cancelled."));
 }
