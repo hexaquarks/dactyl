@@ -1510,13 +1510,18 @@ fn compact_browse_aligns_the_heading_and_subjects_with_the_footer() {
 
     for width in [40, 41, 42, 64] {
         let browse = draw(&workspace, width, 19);
-        let (footer, _) = label_location(&browse, "Enter");
-        let (title, _) = label_location(&browse, "Browse arXiv");
-        let (subjects, _) = label_location(&browse, "Computer Science");
+        let (enter, _) = label_location(&browse, "Enter");
+        let (subjects, _) = label_location(&browse, "+ Computer Science");
+        let (title, row) = label_location(&browse, "Browse arXiv");
 
-        // Both labels follow a single-cell glyph and a space. Enter has one cell of padding.
-        assert_eq!(title, footer + 1, "width {width}");
-        assert_eq!(subjects, title, "width {width}");
+        // The heading can drop its icon. Find its first visible cell inside the frame.
+        let heading = (1..=title)
+            .find(|&column| browse[(column, row)].symbol() != " ")
+            .unwrap();
+        let keycap = enter - 1;
+
+        assert_eq!(heading, keycap, "width {width}");
+        assert_eq!(subjects, keycap, "width {width}");
     }
 }
 
