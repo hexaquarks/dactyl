@@ -8,11 +8,58 @@ on:
 permissions:
   contents: read
 
+env:
+  CARGO_BUILD_JOBS: 2
+  CARGO_INCREMENTAL: 0
+
 jobs:
+  lint:
+    runs-on: macos-15
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Run Clippy
+        run: cargo clippy --locked --all-targets --all-features
+
   test:
     runs-on: macos-15
     env:
-      CARGO_BUILD_JOBS: 2
+      # PDF and assistant tests have timing-sensitive fixtures.
+      RUST_TEST_THREADS: 1
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install PDF tools
+        run: brew install mupdf-tools
+
+      - name: Test default features
+        run: cargo test --locked --all-targets
+
+      - name: Test all features
+        run: cargo test --locked --all-targets --all-features
+
+  coverage:
+    runs-on: macos-15
+    env:
       # Timing-sensitive PDF and assistant tests compete for CPU under coverage.
       RUST_TEST_THREADS: 1
 
@@ -25,15 +72,23 @@ jobs:
         with:
           components: llvm-tools-preview
 
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: coverage
+          workspaces: . -> target/llvm-cov-target
+
       - uses: taiki-e/install-action@cargo-llvm-cov
 
       - name: Install PDF tools
         run: brew install mupdf-tools
 
-      - name: Test default features
+      - name: Clear previous coverage profiles
+        run: cargo llvm-cov clean --locked --profraw-only
+
+      - name: Collect coverage with default features
         run: cargo llvm-cov --locked --all-targets --remap-path-prefix --no-report
 
-      - name: Test all features and combine coverage
+      - name: Collect coverage with all features and write the combined report
         run: >-
           cargo llvm-cov --locked --all-targets --all-features
           --remap-path-prefix --no-clean --lcov --output-path target/lcov.info
@@ -45,7 +100,7 @@ jobs:
           if-no-files-found: error
 
   codecov:
-    needs: test
+    needs: coverage
     if: >-
       github.event_name == 'push' ||
       (github.event.pull_request.head.repo.full_name == github.repository &&
