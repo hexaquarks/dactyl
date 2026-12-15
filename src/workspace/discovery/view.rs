@@ -99,6 +99,7 @@ const ABSTRACT_TITLE_ROWS: u16 = 3;
 pub(super) const MIN_DRAFT_COLUMNS: u16 = 6;
 const PROMPT_GAP: &str = "  ";
 const MAX_BROWSE_SCOPE_ROWS: u16 = 2;
+const POPULAR_SOURCE: &str = "Hugging Face monthly picks by votes";
 const MIN_SCOPE_NAME_COLUMNS: u16 = 12;
 const SCOPE_COUNT_GAP: u16 = 2;
 const FEED_CONTROL_GAP: u16 = 2;
@@ -595,8 +596,8 @@ fn draw_results(
 
     let show_scope = discovery.active_query.is_some() && body.height > 3 && has_findings_room;
     let show_announcement_scope = announcements && body.height > 1;
-    let scope = (show_scope || show_announcement_scope)
-        .then(|| scope_line(discovery, announcements, false));
+    let scope =
+        (show_scope || show_announcement_scope).then(|| scope_line(discovery, announcements));
 
     // Use the same heading width as papers load and their position appears.
     let capacity = match &discovery.results {
@@ -713,7 +714,7 @@ fn draw_results(
     let mut position_area = fallback_position;
     if let Some(scope) = scope {
         let heading_width = heading_width_at(scope_width);
-        let scope_area = Rect {
+        let mut scope_area = Rect {
             width: heading_width,
             height: scope_rows,
             y: scope_top,
@@ -730,16 +731,27 @@ fn draw_results(
             scope
         };
         let mut paragraph = scope_text_paragraph(scope);
-        if discovery.feed == Feed::Popular
-            && !announcements
-            && paragraph.line_count(heading_width) > usize::from(scope_rows)
-        {
-            paragraph = scope_text_paragraph(scope_line(discovery, announcements, true));
+        if discovery.feed == Feed::Popular && !announcements && scope_rows == 2 {
+            // The position only occupies the first row. Give the source and limit the full second row.
+            let subject = Span::styled(name, theme::title(true));
+            let attribution = popular_attribution(scope_width);
+
+            if subject.width() <= usize::from(heading_width)
+                && attribution.width() <= usize::from(scope_width)
+            {
+                scope_area.width = scope_width;
+                paragraph = Paragraph::new(vec![Line::from(subject), Line::from(attribution)]);
+            } else {
+                let compact = Line::from(vec![subject, Span::raw(" / "), attribution]);
+                paragraph = scope_text_paragraph(compact);
+            }
         }
+
         frame.render_widget(paragraph, scope_area);
+
         if has_scope_heading && heading_width < scope_width {
             position_area = Rect::new(
-                scope_area.right(),
+                scope_area.x + heading_width,
                 scope_top,
                 scope_width - heading_width,
                 1,
@@ -1098,14 +1110,24 @@ fn scope_label(discovery: &Discovery) -> Cow<'static, str> {
     )
 }
 
-fn scope_line(discovery: &Discovery, announcements: bool, compact: bool) -> Line<'static> {
+fn popular_attribution(width: u16) -> Span<'static> {
+    let full = format!("{POPULAR_SOURCE} (max {RANKING_SAMPLE_SIZE})");
+    let label = if full.len() <= usize::from(width) {
+        full
+    } else {
+        format!("Hugging Face monthly votes (max {RANKING_SAMPLE_SIZE})")
+    };
+
+    Span::styled(label, theme::muted())
+}
+
+fn scope_line(discovery: &Discovery, announcements: bool) -> Line<'static> {
     let scope = scope_label(discovery);
     let heading_style = theme::title(true);
     let heading = Span::styled(scope, heading_style);
     let ranking = match discovery.feed {
         Feed::Recent => None,
-        Feed::Popular if compact => Some("Hugging Face monthly votes"),
-        Feed::Popular => Some("Hugging Face monthly picks by votes"),
+        Feed::Popular => Some(POPULAR_SOURCE),
         Feed::Hot => Some("Hugging Face weekly picks by votes/day"),
     };
     let mut line = Line::from(heading);

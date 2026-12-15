@@ -3563,6 +3563,32 @@ fn a_stalled_preview_does_not_delay_the_next_cached_paper() {
 }
 
 #[test]
+fn popular_limit_stays_visible_with_and_without_the_tree_as_results_load() {
+    let mut workspace = Workspace::default();
+    browse_galaxies(&mut workspace);
+    press(&mut workspace, KeyCode::Char('s'));
+    let popular = workspace.take_discovery_update().expect("Popular request");
+
+    let check_limit = |workspace: &Workspace, expected: &str| {
+        for (width, height, tree_action) in [
+            (76, 23, "Show tree"),
+            (100, 23, "Hide tree"),
+            (141, 23, "Hide tree"),
+            (141, 35, "Hide tree"),
+        ] {
+            let screen = render(workspace, width, height);
+            assert!(screen.contains(tree_action), "{screen}");
+            assert!(screen.contains(expected), "{screen}");
+            assert!(screen.contains("(max 100)"), "{screen}");
+        }
+    };
+
+    check_limit(&workspace, "Loading papers");
+    complete(&mut workspace, popular, PAPERS);
+    check_limit(&workspace, "(1/2)");
+}
+
+#[test]
 fn feed_and_date_controls_preserve_scope_and_ignore_superseded_results() {
     let mut workspace = Workspace::default();
     let recent = browse_galaxies(&mut workspace);
