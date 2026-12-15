@@ -23,7 +23,7 @@ const DATE_RIGHT_INSET: usize = 1;
 const MIN_AUTHOR_COLUMNS_WITH_DATE: usize = 4;
 
 const BAR_COLUMNS: usize = 40;
-const PERCENT_COLUMNS: usize = "  99%".len();
+const PERCENT_COLUMNS: usize = " 100%".len();
 const MIN_BAR_COLUMNS: usize = 2;
 
 pub(in crate::workspace) fn progress_line(
@@ -31,11 +31,9 @@ pub(in crate::workspace) fn progress_line(
     finished: bool,
     width: usize,
 ) -> Line<'static> {
-    let viewed = progress.viewed.len();
-    let total = progress.page_count;
-    let mint = Style::new().fg(theme::READING_FILL);
-
-    if finished || (total > 0 && viewed >= total) {
+    let fully_viewed = progress.page_count > 0 && progress.viewed.len() >= progress.page_count;
+    if finished || fully_viewed {
+        let mint = Style::new().fg(theme::READING_FILL);
         let label = Line::styled("✓ Finished", mint);
         return if label.width() <= width {
             label
@@ -44,6 +42,17 @@ pub(in crate::workspace) fn progress_line(
         };
     }
 
+    progress_bar(progress, width)
+}
+
+// Continue reading tracks page coverage independently of the queue's Finish action.
+pub(in crate::workspace) fn progress_bar(
+    progress: &ReadingProgress,
+    width: usize,
+) -> Line<'static> {
+    let viewed = progress.viewed.len();
+    let total = progress.page_count;
+    let mint = Style::new().fg(theme::READING_FILL);
     let columns = width.saturating_sub(PERCENT_COLUMNS).min(BAR_COLUMNS);
     if columns < MIN_BAR_COLUMNS {
         return Line::default();
@@ -51,6 +60,8 @@ pub(in crate::workspace) fn progress_line(
 
     let (filled, percent) = if viewed == 0 || total == 0 {
         (0, 0.0)
+    } else if viewed >= total {
+        (columns, 100.0)
     } else {
         // Keep partial progress distinguishable from both untouched and finished.
         let ratio = viewed as f64 / total as f64;
@@ -66,7 +77,7 @@ pub(in crate::workspace) fn progress_line(
             THICK_HORIZONTAL.repeat(columns - filled),
             Style::new().fg(theme::READING_TRACK),
         ),
-        Span::styled(format!("  {percent:2.0}%"), theme::muted()),
+        Span::styled(format!(" {percent:3.0}%"), theme::muted()),
     ])
 }
 
@@ -386,5 +397,10 @@ mod progress_tests {
 
         progress.viewed.extend(1..=8);
         assert_eq!(progress_line(&progress, false, 80), finished);
+
+        let narrow = MIN_BAR_COLUMNS + PERCENT_COLUMNS;
+        let complete = progress_bar(&progress, narrow);
+        assert_eq!(complete.width(), narrow);
+        assert!(complete.to_string().ends_with(" 100%"));
     }
 }

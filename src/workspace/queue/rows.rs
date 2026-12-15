@@ -478,7 +478,7 @@ fn status_line(
     let mut status = if let Some(page) = page_label {
         Line::styled(page, Style::new().fg(theme::METADATA))
     } else {
-        row::progress_line(&record.progress, false, available)
+        row::progress_bar(&record.progress, available)
     };
 
     let Some(availability) = availability else {
@@ -489,7 +489,7 @@ fn status_line(
         status.push_span(Span::styled(separator, theme::muted()));
         status.push_span(Span::styled(availability, theme::muted()));
     } else if reading {
-        status = row::progress_line(&record.progress, false, width);
+        status = row::progress_bar(&record.progress, width);
         if status.width() == 0 {
             status = Line::styled(availability, theme::muted());
         }
