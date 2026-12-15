@@ -14,7 +14,7 @@ env:
 
 jobs:
   lint:
-    runs-on: macos-15
+    runs-on: ubuntu-24.04
 
     steps:
       - uses: actions/checkout@v7
@@ -28,13 +28,28 @@ jobs:
       - name: Check formatting
         run: cargo fmt --all -- --check
 
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libdbus-1-dev pkg-config
+
       - uses: Swatinem/rust-cache@v2
 
       - name: Run Clippy
         run: cargo clippy --locked --all-targets --all-features
 
   test:
+    name: test (${{ matrix.features }})
     runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - features: default
+            cargo-flags: ""
+          - features: all
+            cargo-flags: --all-features
+
     env:
       # PDF and assistant tests have timing-sensitive fixtures.
       RUST_TEST_THREADS: 1
@@ -47,15 +62,14 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.features }}
 
       - name: Install PDF tools
         run: brew install mupdf-tools
 
-      - name: Test default features
-        run: cargo test --locked --all-targets
-
-      - name: Test all features
-        run: cargo test --locked --all-targets --all-features
+      - name: Run tests
+        run: cargo test --locked --all-targets ${{ matrix.cargo-flags }}
 
   coverage:
     runs-on: macos-15
