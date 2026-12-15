@@ -414,8 +414,11 @@ pub(super) fn findings_rows(
     width: usize,
 ) -> Vec<Line<'static>> {
     match cited_pages {
-        Some(pages) => completed_answer_rows(text, pages, width),
-        None => answer_rows(Reply::Partial(text), width),
+        Some(pages) => completed_answer_rows(text, pages, width, AnswerView::Findings),
+        None => {
+            let markdown = markdown::Markdown::parse_partial(text, width);
+            protect_citation_text(text, markdown).rows(width)
+        }
     }
 }
 
@@ -480,19 +483,30 @@ fn with_marker<'a>(
     })
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AnswerView {
+    Chat,
+    Findings,
+}
+
 fn answer_rows(reply: Reply<'_>, width: usize) -> Vec<Line<'static>> {
     match reply {
-        Reply::Complete(turn) => completed_answer_rows(&turn.answer, &turn.cited_pages, width),
+        Reply::Complete(turn) => {
+            completed_answer_rows(&turn.answer, &turn.cited_pages, width, AnswerView::Chat)
+        }
         Reply::Partial(source) => {
-            let mut rows = Vec::new();
-            let markdown = markdown::Markdown::parse_partial(source, width);
-            append_markdown_rows(&mut rows, source, markdown, width);
-            rows
+            let markdown = markdown::Markdown::parse_chat(source, width);
+            protect_citation_text(source, markdown).chat_rows(width)
         }
     }
 }
 
-fn completed_answer_rows(source: &str, cited_pages: &[usize], width: usize) -> Vec<Line<'static>> {
+fn completed_answer_rows(
+    source: &str,
+    cited_pages: &[usize],
+    width: usize,
+    view: AnswerView,
+) -> Vec<Line<'static>> {
     let mut rows = Vec::new();
     // Didakt appends physical page citations after validation. Keep these rows outside
     // Markdown so a provider's open fence or reference definitions cannot absorb them.
@@ -505,16 +519,23 @@ fn completed_answer_rows(source: &str, cited_pages: &[usize], width: usize) -> V
 
         if is_validated_citation_row(content, cited_pages) {
             let passage = source[passage_start..line_start].trim_end_matches('\n');
-            append_completed_markdown(&mut rows, passage, width);
+            append_completed_markdown(&mut rows, passage, width, view);
+
             let style = Style::new().fg(theme::REFERENCE_TEXT);
-            rows.extend(styled_plain_rows(content, width, style));
+            // Keep the reserved PDF prefix so unvalidated text cannot mimic a citation.
+            let citation = match view {
+                AnswerView::Chat => content.replace("] [PDF p. ", ", "),
+                AnswerView::Findings => content.to_owned(),
+            };
+            rows.extend(styled_plain_rows(&citation, width, style));
+
             passage_start = line_end;
         }
 
         line_start = line_end;
     }
 
-    append_answer_tail(&mut rows, &source[passage_start..], width);
+    append_answer_tail(&mut rows, &source[passage_start..], width, view);
     rows
 }
 
@@ -542,13 +563,13 @@ fn is_validated_citation_row(mut line: &str, cited_pages: &[usize]) -> bool {
     false
 }
 
-fn append_answer_tail(rows: &mut Vec<Line<'static>>, tail: &str, width: usize) {
+fn append_answer_tail(rows: &mut Vec<Line<'static>>, tail: &str, width: usize, view: AnswerView) {
     let body = tail
         .trim_start_matches('\n')
         .strip_prefix(EVIDENCE_LIMIT_HEADING)
         .and_then(|rest| rest.strip_prefix('\n'));
     let Some(body) = body else {
-        append_completed_markdown(rows, tail, width);
+        append_completed_markdown(rows, tail, width, view);
         return;
     };
 
@@ -558,7 +579,11 @@ fn append_answer_tail(rows: &mut Vec<Line<'static>>, tail: &str, width: usize) {
 
     let style = theme::muted().add_modifier(Modifier::BOLD);
     rows.extend(styled_plain_rows(EVIDENCE_LIMIT_HEADING, width, style));
-    append_completed_markdown(rows, body, width);
+    if view == AnswerView::Chat {
+        rows.push(Line::default());
+    }
+
+    append_completed_markdown(rows, body, width, view);
 }
 
 fn styled_plain_rows(text: &str, width: usize, style: Style) -> Vec<Line<'static>> {
@@ -569,31 +594,29 @@ fn styled_plain_rows(text: &str, width: usize, style: Style) -> Vec<Line<'static
     wrap_text(text, width, &[span], &[])
 }
 
-fn append_completed_markdown(rows: &mut Vec<Line<'static>>, source: &str, width: usize) {
-    append_markdown_rows(
-        rows,
-        source,
-        markdown::Markdown::parse(source, width),
-        width,
-    );
-}
-
-fn append_markdown_rows(
+fn append_completed_markdown(
     rows: &mut Vec<Line<'static>>,
     source: &str,
-    markdown: markdown::Markdown,
     width: usize,
+    view: AnswerView,
 ) {
-    let leading_gap = !rows.is_empty() && source.starts_with('\n');
+    let markdown = match view {
+        AnswerView::Chat => markdown::Markdown::parse_chat(source, width),
+        AnswerView::Findings => markdown::Markdown::parse(source, width),
+    };
     let markdown = protect_citation_text(source, markdown);
     if markdown.text.is_empty() {
         return;
     }
 
-    if leading_gap {
+    if !rows.is_empty() && source.starts_with('\n') {
         rows.push(Line::default());
     }
-    rows.extend(markdown.rows(width));
+
+    rows.extend(match view {
+        AnswerView::Chat => markdown.chat_rows(width),
+        AnswerView::Findings => markdown.rows(width),
+    });
 }
 
 fn protect_citation_text(source: &str, markdown: markdown::Markdown) -> markdown::Markdown {

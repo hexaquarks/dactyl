@@ -15,6 +15,7 @@ use unicode_segmentation::UnicodeSegmentation;
 
 const TAB_SPACES: &str = "    ";
 const LIST_INDENT: &str = "  ";
+const WIDE_GRAPHEME_CELLS: usize = 2;
 const QUOTE_INDENT: &str = "│ ";
 const BLOCK_BREAKS: usize = 2;
 
@@ -24,12 +25,21 @@ const TITLE_BACKGROUND: Color = Color::Indexed(63);
 const SECTION_TEXT: Color = Color::Indexed(39);
 const MINOR_HEADING_TEXT: Color = Color::Indexed(35);
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Presentation {
+    #[default]
+    Document,
+    Partial,
+    Chat,
+}
+
 #[derive(Clone)]
 pub(crate) struct Markdown {
     pub(crate) text: String,
     styles: Vec<StyledText>,
     /// Byte offsets in `text` where a fitted display math row begins.
     fitted_row_starts: Vec<usize>,
+    chat_prefixes: Vec<Range<usize>>,
     links: Vec<RenderedLink>,
 }
 
@@ -74,16 +84,109 @@ impl Markdown {
         wrap_text(&self.text, width, &self.styles, &self.fitted_row_starts)
     }
 
+    pub(crate) fn chat_rows(&self, width: usize) -> Vec<Line<'static>> {
+        // Greedy wrapping keeps earlier lines in place as new words arrive.
+        let options = textwrap::Options::new(width)
+            .word_splitter(textwrap::WordSplitter::NoHyphenation)
+            .wrap_algorithm(textwrap::WrapAlgorithm::FirstFit)
+            .break_words(false);
+
+        let mut rows = Vec::new();
+        let mut prefixes = self.chat_prefixes.iter().peekable();
+        let mut next_line = 0;
+
+        for physical_line in self.text.split_inclusive('\n') {
+            let line_start = next_line;
+            next_line += physical_line.len();
+
+            let end = line_start + physical_line.trim_end_matches('\n').len();
+            let prefix = prefixes.next_if(|range| range.start == line_start);
+            if self.fitted_row_starts.binary_search(&line_start).is_ok() {
+                rows.push(styled_row(&self.text, &self.styles, line_start, end, width));
+                continue;
+            }
+
+            let prefix_end = prefix.map_or(line_start, |range| range.end);
+            self.wrap_chat_line(&mut rows, line_start..end, prefix_end, &options);
+        }
+
+        rows
+    }
+
+    fn wrap_chat_line(
+        &self,
+        rows: &mut Vec<Line<'static>>,
+        line: Range<usize>,
+        prefix_end: usize,
+        options: &textwrap::Options<'_>,
+    ) {
+        // Only hang prefixes emitted by the parser. Marker-like code stays literal.
+        let prefix = &self.text[line.start..prefix_end];
+        let prefix_width = usize::from(prefix.cell_width());
+
+        // A hanging indent must leave room for a full-width character.
+        let available = options.width.saturating_sub(prefix_width);
+        let body = if available >= WIDE_GRAPHEME_CELLS {
+            prefix_end
+        } else {
+            line.start
+        };
+
+        let mut wrapping = options.clone();
+        if body > line.start {
+            wrapping.width = available;
+        }
+
+        let ranges = paragraph_rows(&self.text[body..line.end], &wrapping);
+        for (index, range) in ranges.into_iter().enumerate() {
+            let start = if index == 0 {
+                line.start
+            } else {
+                body + range.start
+            };
+            let end = body + range.end;
+            let mut row = styled_row(&self.text, &self.styles, start, end, options.width);
+
+            if index > 0 && body > line.start {
+                let indent = prefix.trim_start_matches(QUOTE_INDENT);
+                let rules_end = body - indent.len();
+                let mut continuation = styled_row(
+                    &self.text,
+                    &self.styles,
+                    line.start,
+                    rules_end,
+                    options.width,
+                );
+
+                if !indent.is_empty() {
+                    let padding = " ".repeat(usize::from(indent.cell_width()));
+                    continuation.push_span(Span::raw(padding));
+                }
+
+                continuation.spans.append(&mut row.spans);
+                row = continuation;
+            }
+
+            rows.push(row);
+        }
+    }
+
     pub(crate) fn parse(source: &str, width: usize) -> Self {
-        Self::parse_with_options(source, width, false, None, |_| None)
+        Self::parse_with_options(source, width, Presentation::Document, None, |_| None)
     }
 
     pub(crate) fn parse_partial(source: &str, width: usize) -> Self {
-        Self::parse_with_options(source, width, true, None, |_| None)
+        Self::parse_with_options(source, width, Presentation::Partial, None, |_| None)
+    }
+
+    pub(crate) fn parse_chat(source: &str, width: usize) -> Self {
+        Self::parse_with_options(source, width, Presentation::Chat, None, |_| None)
     }
 
     pub(crate) fn parse_linked(source: &str, width: usize, follow: fn(&str) -> bool) -> Self {
-        Self::parse_with_options(source, width, false, Some(follow), |_| None)
+        Self::parse_with_options(source, width, Presentation::Document, Some(follow), |_| {
+            None
+        })
     }
 
     #[cfg(test)]
@@ -220,14 +323,14 @@ impl Markdown {
         width: usize,
         label: impl Fn(&str) -> Option<String>,
     ) -> Vec<(Line<'static>, Vec<RowLink>)> {
-        let markdown = Self::parse_with_options(source, width, false, None, label);
+        let markdown = Self::parse_with_options(source, width, Presentation::Document, None, label);
         markdown.linked_rows_with_labels(width, !markdown.links.is_empty())
     }
 
     fn parse_with_options(
         source: &str,
         width: usize,
-        show_code_fences: bool,
+        presentation: Presentation,
         follow: Option<fn(&str) -> bool>,
         label: impl Fn(&str) -> Option<String>,
     ) -> Self {
@@ -236,7 +339,7 @@ impl Markdown {
         let mut renderer = Renderer {
             source,
             width,
-            show_code_fences,
+            presentation,
             follow,
             ..Renderer::default()
         };
@@ -450,21 +553,27 @@ fn tex_delimiter_at_text_start(source: &str, offset: usize) -> Option<(usize, &s
 struct Renderer<'a> {
     source: &'a str,
     width: usize,
-    show_code_fences: bool,
+    presentation: Presentation,
     keep_source_lines: bool,
     text: String,
     styles: Vec<StyledText>,
     fitted_row_starts: Vec<usize>,
+    chat_prefixes: Vec<Range<usize>>,
     style_stack: Vec<Style>,
     destinations: Vec<Destination<'a>>,
     links: Vec<RenderedLink>,
     follow: Option<fn(&str) -> bool>,
-    lists: Vec<Option<u64>>,
+    lists: Vec<ListLevel>,
     quote_colors: Vec<Color>,
     pending_breaks: usize,
     pending_heading: Option<HeadingLevel>,
     table_cells: usize,
     visible_fence: Option<VisibleFence<'a>>,
+}
+
+struct ListLevel {
+    next_number: Option<u64>,
+    indent: usize,
 }
 
 struct Destination<'a> {
@@ -542,7 +651,10 @@ impl<'a> Renderer<'a> {
                 if !self.lists.is_empty() && !self.text.is_empty() {
                     self.pending_breaks = 1;
                 }
-                self.lists.push(first);
+                self.lists.push(ListLevel {
+                    next_number: first,
+                    indent: LIST_INDENT.len(),
+                });
             }
             Tag::Item => self.start_item(),
             Tag::Emphasis => self.push_style(Style::new().add_modifier(Modifier::ITALIC)),
@@ -603,6 +715,15 @@ impl<'a> Renderer<'a> {
     }
 
     fn start_heading(&mut self, level: HeadingLevel) {
+        if self.presentation == Presentation::Chat {
+            let color = match level {
+                HeadingLevel::H1 | HeadingLevel::H2 => theme::ACCENT,
+                _ => theme::REFERENCE_TEXT,
+            };
+            self.push_style(Style::new().fg(color).bold());
+            return;
+        }
+
         if level == HeadingLevel::H1 {
             self.push_style(Style::new().fg(TITLE_TEXT).bg(TITLE_BACKGROUND).bold());
             self.write(" ");
@@ -647,9 +768,9 @@ impl<'a> Renderer<'a> {
             return;
         };
         let block = &self.source[range.clone()];
-        // Keep the source fence visible for diagrams and while a reply is growing.
+        // Chat keeps the same fence rows during streaming and after validation.
         let is_mermaid = info.split_whitespace().next() == Some("mermaid");
-        if self.keep_source_lines || (!is_mermaid && !self.show_code_fences) {
+        if self.keep_source_lines || (!is_mermaid && self.presentation == Presentation::Document) {
             return;
         }
 
@@ -697,19 +818,36 @@ impl<'a> Renderer<'a> {
 
     fn start_item(&mut self) {
         self.flush_breaks();
-        let indent = LIST_INDENT.repeat(self.lists.len().saturating_sub(1));
-        self.write_quote_prefix();
-        self.append(&indent);
+        let start = self.text.len();
+        let Some((current, ancestors)) = self.lists.split_last_mut() else {
+            return;
+        };
 
-        let marker = match self.lists.last_mut() {
-            Some(Some(number)) => {
+        let indent = " ".repeat(ancestors.iter().map(|level| level.indent).sum());
+        let marker = match &mut current.next_number {
+            Some(number) => {
                 let marker = format!("{number}. ");
                 *number = number.saturating_add(1);
                 marker
             }
-            _ => "• ".into(),
+            None => "• ".into(),
         };
-        self.append(&marker);
+
+        if self.presentation == Presentation::Chat {
+            current.indent = usize::from(marker.as_str().cell_width());
+        }
+
+        self.write_quote_prefix();
+        self.append(&indent);
+
+        if self.presentation == Presentation::Chat {
+            self.push_style(Style::new().fg(theme::REFERENCE_TEXT));
+            self.append(&marker);
+            self.style_stack.pop();
+            self.chat_prefixes.push(start..self.text.len());
+        } else {
+            self.append(&marker);
+        }
     }
 
     fn write_link(&mut self, label: &str, destination: String) {
@@ -800,9 +938,14 @@ impl<'a> Renderer<'a> {
 
     fn write_prefix(&mut self) {
         if self.text.is_empty() || self.text.ends_with('\n') {
+            let start = self.text.len();
             self.write_quote_prefix();
-            let indent = LIST_INDENT.repeat(self.lists.len());
+            let indent = " ".repeat(self.list_indent());
             self.append(&indent);
+
+            if self.presentation == Presentation::Chat && self.text.len() > start {
+                self.chat_prefixes.push(start..self.text.len());
+            }
         }
     }
 
@@ -880,10 +1023,13 @@ impl<'a> Renderer<'a> {
         self.space_after_block();
     }
 
+    fn list_indent(&self) -> usize {
+        self.lists.iter().map(|level| level.indent).sum()
+    }
+
     fn block_width(&self) -> usize {
         let quotes = self.quote_colors.len() * usize::from(QUOTE_INDENT.cell_width());
-        let indentation = self.lists.len() * LIST_INDENT.len();
-        self.width.saturating_sub(quotes + indentation)
+        self.width.saturating_sub(quotes + self.list_indent())
     }
 
     fn write(&mut self, text: &str) {
@@ -958,6 +1104,7 @@ impl<'a> Renderer<'a> {
             text: self.text,
             styles: self.styles,
             fitted_row_starts: self.fitted_row_starts,
+            chat_prefixes: self.chat_prefixes,
             links: self.links,
         }
     }
