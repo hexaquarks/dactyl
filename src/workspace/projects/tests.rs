@@ -1,6 +1,8 @@
 use std::num::NonZeroU32;
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use crossterm::event::{
+    KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
 use ratatui::{Terminal, backend::TestBackend};
 
 use super::{ProjectAction, ProjectOption, ProjectUi};
@@ -60,18 +62,35 @@ fn picker_can_filter_multiple_editions_without_losing_a_checked_row() {
     ui.replace(projects);
 
     ui.show_add(project);
+    for (width, height, label) in [(58, 18, "Space  Toggle"), (40, 12, "Space")] {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        draw_dialog(&ui, &saved, &mut terminal);
+        let picker = terminal.backend().to_string();
+        assert!(picker.contains(label), "{picker}");
+    }
+
     ui.key(key(KeyCode::Char(' ')), &saved);
     ui.key(key(KeyCode::Tab), &saved);
     assert!(ui.paste("Replication"));
-    ui.key(key(KeyCode::Down), &saved);
+    assert!(ui.key(key(KeyCode::Enter), &saved).is_none());
     ui.key(key(KeyCode::Char(' ')), &saved);
 
-    assert!(matches!(
-        ui.key(key(KeyCode::Enter), &saved),
-        Some(ProjectAction::Submit(write))
-            if matches!(&write.command, ProjectCommand::Add { id, papers }
-                if *id == project && papers == &[first.id, second.id])
-    ));
+    ui.key(key(KeyCode::Tab), &saved);
+    assert!(ui.paste("-no-matches"));
+    let repeat = KeyEvent::new_with_kind(KeyCode::Enter, KeyModifiers::NONE, KeyEventKind::Repeat);
+    assert!(ui.key(key(KeyCode::Enter), &saved).is_none());
+    assert!(ui.key(repeat, &saved).is_none());
+    assert!(ui.has_dialog());
+
+    let Some(ProjectAction::Submit(write)) = ui.key(key(KeyCode::Enter), &saved) else {
+        panic!("Enter on the paper list should submit the checked papers");
+    };
+    let ProjectCommand::Add { id, papers } = &write.command else {
+        panic!("Expected an Add command");
+    };
+
+    assert_eq!(*id, project);
+    assert_eq!(papers, &[first.id, second.id]);
 }
 
 #[test]
@@ -294,7 +313,9 @@ fn add_picker_drops_editions_that_disappear_from_saved() {
 
     let mut terminal = Terminal::new(TestBackend::new(55, 13)).unwrap();
     draw_dialog(&ui, &saved, &mut terminal);
-    assert!(terminal.backend().to_string().contains("Add selected (0)"));
+    let picker = terminal.backend().to_string();
+    assert!(picker.contains("Add selected (0)"));
+    assert!(!picker.contains("Space  Toggle"), "{picker}");
 }
 
 #[test]

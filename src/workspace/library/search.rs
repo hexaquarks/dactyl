@@ -56,12 +56,8 @@ impl<T> Search<T> {
     }
 
     pub(in crate::workspace) fn paste(&mut self, text: &str) {
-        let printable: String = text
-            .chars()
-            .filter(|character| !character.is_control() || character.is_whitespace())
-            .collect();
-        let single_line = printable.split_whitespace().collect::<Vec<_>>().join(" ");
-        self.field.get_mut().insert_str(single_line);
+        let query = crate::workspace::text::search_paste(text);
+        self.field.get_mut().insert_str(query);
     }
 
     pub(in crate::workspace) fn draw(&self, frame: &mut Frame, area: Rect, focused: bool) {

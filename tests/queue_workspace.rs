@@ -556,6 +556,40 @@ fn narrow_up_next_counts_the_full_note_without_clipping_digits() {
 }
 
 #[test]
+fn full_page_coverage_stays_active_after_undoing_finish() {
+    let profile = Profile::new();
+    let paper = profile.save_and_queue("2611.34934", "One page", 1, false);
+    let path = profile.library().join(format!("{}.json", paper.id));
+    let mut record: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    record["progress"] = serde_json::json!({
+        "page_count": 1,
+        "viewed": [1],
+    });
+    fs::write(path, serde_json::to_vec(&record).unwrap()).unwrap();
+
+    ResearchStore::new(profile.library())
+        .apply_queue(QueueCommand::Opened {
+            id: paper.id,
+            at: OffsetDateTime::UNIX_EPOCH,
+        })
+        .unwrap();
+
+    let mut workspace = profile.workspace();
+    enter_queue(&mut workspace);
+    let active = wait(&mut workspace, "100%");
+    assert!(active.contains("Continue reading"), "{active}");
+    assert!(!active.contains("Finished"), "{active}");
+
+    key(&mut workspace, KeyCode::Char('F'));
+    wait(&mut workspace, "Browse saved papers");
+    key(&mut workspace, KeyCode::Char('u'));
+
+    let restored = wait_at(&mut workspace, "100%", 58, 18);
+    assert!(restored.contains("Continue reading"), "{restored}");
+    assert!(!restored.contains("Finished"), "{restored}");
+}
+
+#[test]
 fn queue_reopens_at_saved_position_and_restores_finish_through_undo() {
     let profile = Profile::new();
     let edition = profile.save_and_queue("2611.34934", "Reading sequence", 9, true);

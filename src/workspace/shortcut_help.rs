@@ -240,6 +240,17 @@ impl ShortcutHelp {
         self.scrollbar.get_mut().cancel_drag();
     }
 
+    pub(super) fn paste(&mut self, text: &str) -> bool {
+        if !self.searching {
+            return false;
+        }
+
+        self.cancel_drag();
+        self.query.push_str(&super::text::search_paste(text));
+        self.scroll = 0;
+        true
+    }
+
     fn shortcut_lines(&self, width: u16) -> Vec<Line<'static>> {
         let query = self.query.to_lowercase();
         let key_width = KEY_COLUMN_WIDTH.min(usize::from(width / 2));

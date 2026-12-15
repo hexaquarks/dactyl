@@ -4207,6 +4207,10 @@ fn discover_favorites_survive_restart_and_open_the_saved_subject() {
     let favorites = render(&workspace, 36, 15);
     assert_galaxies_favorite(&favorites);
     assert!(!favorites.contains("Computer Science"), "{favorites}");
+
+    let wide = render(&workspace, 141, 35);
+    assert!(wide.contains("Astrophysics of Galaxies"), "{wide}");
+
     press(&mut workspace, KeyCode::Enter);
     let request = workspace.take_discovery_update().unwrap();
     assert_eq!(parameter(&request, "search_query"), "cat:astro-ph.GA");

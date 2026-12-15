@@ -112,6 +112,10 @@ impl<K: Clone + Eq> Cursor<K> {
         self.selected.clone()
     }
 
+    pub(super) fn has_visible_rows(&self) -> bool {
+        !self.hits.borrow().is_empty()
+    }
+
     pub(super) fn hover_rows(&self, frame: &mut Frame, hover: &theme::Hover) {
         let hits = self.hits.borrow();
         hover.paint_rows(frame, hits.iter().map(|(area, _)| *area));
