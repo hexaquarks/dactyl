@@ -16,7 +16,6 @@ use crate::{
         question_routes::visible_open_question_count,
         sidebar::{Destination, paper_count},
         text::truncate,
-        view::below_header,
     },
 };
 
@@ -24,7 +23,6 @@ use super::{ProjectUi, list::RowLayout};
 
 const CONTROL_GAP: u16 = 2;
 const PROJECT_ROWS: RowLayout = RowLayout { height: 2, gap: 1 };
-const PROJECT_LIST_TOP_PADDING: u16 = 1;
 
 impl ProjectUi {
     pub(in crate::workspace) fn hover_manager_action(
@@ -85,7 +83,8 @@ impl ProjectUi {
     pub(super) fn draw_manager(&self, frame: &mut Frame, area: Rect, focused: bool) {
         let rows = self.manager_projects();
         let header = paper_list_heading(area);
-        let mut body = self.draw_manager_header(frame, header, focused, rows.len());
+        let body = self.draw_manager_header(frame, header, focused, rows.len());
+
         if rows.is_empty() {
             let empty = match (self.loaded, self.show_archived) {
                 (false, _) if self.load_error.is_some() => "Could not load projects",
@@ -94,8 +93,6 @@ impl ProjectUi {
                 (true, false) => "No active projects",
             };
             frame.render_widget(Line::styled(empty, theme::muted()), body);
-        } else if body.height >= PROJECT_ROWS.height + PROJECT_LIST_TOP_PADDING {
-            body = below_header(body, PROJECT_LIST_TOP_PADDING);
         }
 
         self.manager_cursor().draw_rows(
