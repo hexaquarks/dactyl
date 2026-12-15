@@ -8,11 +8,72 @@ on:
 permissions:
   contents: read
 
+env:
+  CARGO_BUILD_JOBS: 2
+  CARGO_INCREMENTAL: 0
+
 jobs:
+  lint:
+    runs-on: ubuntu-24.04
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libdbus-1-dev pkg-config
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Run Clippy
+        run: cargo clippy --locked --all-targets --all-features
+
   test:
+    name: test (${{ matrix.features }})
+    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - features: default
+            cargo-flags: ""
+          - features: all
+            cargo-flags: --all-features
+
+    env:
+      # PDF and assistant tests have timing-sensitive fixtures.
+      RUST_TEST_THREADS: 1
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.features }}
+
+      - name: Install PDF tools
+        run: brew install mupdf-tools
+
+      - name: Run tests
+        run: cargo test --locked --all-targets ${{ matrix.cargo-flags }}
+
+  coverage:
     runs-on: macos-15
     env:
-      CARGO_BUILD_JOBS: 2
       # Timing-sensitive PDF and assistant tests compete for CPU under coverage.
       RUST_TEST_THREADS: 1
 
@@ -25,15 +86,23 @@ jobs:
         with:
           components: llvm-tools-preview
 
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: coverage
+          workspaces: . -> target/llvm-cov-target
+
       - uses: taiki-e/install-action@cargo-llvm-cov
 
       - name: Install PDF tools
         run: brew install mupdf-tools
 
-      - name: Test default features
+      - name: Clear previous coverage profiles
+        run: cargo llvm-cov clean --locked --profraw-only
+
+      - name: Collect coverage with default features
         run: cargo llvm-cov --locked --all-targets --remap-path-prefix --no-report
 
-      - name: Test all features and combine coverage
+      - name: Collect coverage with all features and write the combined report
         run: >-
           cargo llvm-cov --locked --all-targets --all-features
           --remap-path-prefix --no-clean --lcov --output-path target/lcov.info
@@ -45,7 +114,7 @@ jobs:
           if-no-files-found: error
 
   codecov:
-    needs: test
+    needs: coverage
     if: >-
       github.event_name == 'push' ||
       (github.event.pull_request.head.repo.full_name == github.repository &&
