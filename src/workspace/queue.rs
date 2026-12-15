@@ -399,6 +399,17 @@ impl QueueView {
         true
     }
 
+    fn visible_notice(&self) -> Option<&str> {
+        // Returning from the reader can fail a refresh before the next draw.
+        // Match Retry, which records pending opens ahead of a refresh.
+        let refresh_failed = matches!(self.retry, Some(QueueJob::Refresh));
+        if !self.open_retries.is_empty() && (self.notice.is_none() || refresh_failed) {
+            return Some("Could not record successful open");
+        }
+
+        self.notice.as_deref()
+    }
+
     pub(super) fn draw(&self, frame: &mut Frame, area: Rect, workspace: &Workspace, focused: bool) {
         let mut geometry = self.geometry.borrow_mut();
         geometry.hits.clear();
@@ -416,11 +427,7 @@ impl QueueView {
         };
         let content = below_header(area, heading_rows);
         let notice = self
-            .notice
-            .as_deref()
-            .or_else(|| {
-                (!self.open_retries.is_empty()).then_some("Could not record successful open")
-            })
+            .visible_notice()
             .or_else(|| workspace.project_ui.feedback());
         let notice_rows = u16::from(notice.is_some() && content.height >= 2);
         let list = Rect {
@@ -602,5 +609,44 @@ impl Workspace {
             Some(Action::Work(job)) => self.dashboard.queue_job(job),
             None => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{io, num::NonZeroU32};
+
+    use ratatui::{Terminal, backend::TestBackend};
+
+    use super::*;
+
+    #[test]
+    fn late_refresh_failure_keeps_the_open_retry_visible_on_the_first_draw() {
+        let mut queue = QueueView::default();
+        let id = PaperId::new("2601.12345", NonZeroU32::MIN);
+        let opened = QueueJob::Opened(id.clone(), OffsetDateTime::UNIX_EPOCH);
+
+        for job in [opened, QueueJob::Refresh] {
+            assert!(queue.begin(&job));
+            queue.finish(QueueReply {
+                job,
+                saved: None,
+                result: Err(io::Error::other("invalid queue")),
+            });
+        }
+
+        let workspace = Workspace::default();
+        let mut terminal = Terminal::new(TestBackend::new(80, 12)).unwrap();
+        terminal
+            .draw(|frame| queue.draw(frame, frame.area(), &workspace, true))
+            .unwrap();
+
+        let screen = terminal.backend().to_string();
+        assert!(
+            screen.contains("Could not record successful open"),
+            "{screen}"
+        );
+        assert!(matches!(queue.retry(), Some(QueueJob::Opened(paper, _)) if paper == id));
+        assert!(matches!(queue.retry, Some(QueueJob::Refresh)));
     }
 }
