@@ -44,6 +44,7 @@ pub(super) struct Reader {
     pub paper: Paper,
     pub position: ReadingPosition,
     pub last_presented_request: ReadingPosition,
+    pub(super) focus_notes_on_open: bool,
     pub(super) opened_at: Option<time::OffsetDateTime>,
     state: LoadState,
     purpose: ReaderPurpose,
@@ -83,6 +84,7 @@ impl Reader {
             position: ReadingPosition::default(),
             last_presented_request: ReadingPosition::default(),
             opened_at: None,
+            focus_notes_on_open: false,
         }
     }
 

@@ -10,6 +10,7 @@ use crate::library::{
     Library, ReadingPosition, ReadingProgress, SaveOutcome, SavedPaper, SavedPapers,
 };
 use crate::paper::{Paper, PaperId};
+use crate::paper_notes::NoteSummary;
 use crate::pdf::PdfCache;
 use crate::projects::{ProjectCommand, ProjectId, Projects};
 use uuid::Uuid;
@@ -30,7 +31,7 @@ pub(super) struct LibraryWorker {
 
 pub(super) enum Request {
     Load,
-    NoteExcerpts,
+    NoteSummaries,
     Notes(Sender<super::all_notes::Catalog>),
     LoadProjects,
     WriteProject(ProjectWrite),
@@ -59,7 +60,7 @@ pub(super) enum Request {
 }
 
 pub(super) enum Reply {
-    NoteExcerpts(io::Result<std::collections::HashMap<PaperId, String>>),
+    NoteSummaries(io::Result<std::collections::HashMap<PaperId, NoteSummary>>),
     Loaded(io::Result<SavedPapers>),
     Project(ProjectReply),
     PaneSizesSaved(io::Result<()>),
@@ -170,7 +171,7 @@ fn run(
     for request in requests {
         let reply = match request {
             Request::Load => Reply::Loaded(library.load()),
-            Request::NoteExcerpts => Reply::NoteExcerpts(notes.excerpts()),
+            Request::NoteSummaries => Reply::NoteSummaries(notes.summaries()),
             Request::Notes(results) => {
                 let catalog =
                     super::all_notes::Catalog::load(library.directory(), &notes, &research);

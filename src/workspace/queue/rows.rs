@@ -27,6 +27,7 @@ const UP_NEXT_PREVIEW_COUNT: usize = 2;
 const TITLE_ROWS: u16 = 2;
 const BYLINE_ROWS: u16 = 1;
 const STATUS_ROWS: u16 = 1;
+const NOTE_GAP: usize = 2;
 const UP_NEXT_ROWS: u16 = 1 + BYLINE_ROWS + STATUS_ROWS;
 const PREVIEW_PADDING: u16 = 1;
 const PREVIEW_GAP: u16 = 2;
@@ -182,23 +183,25 @@ impl QueueView {
                 content
             };
 
-            let page = workspace.dashboard.position(id).page;
-            let details = self.details.get(id);
-            let top = u16::from(layout.preview) * PREVIEW_PADDING;
-            let lines = paper_lines(
+            let note_hit = draw_paper_text(
+                frame,
+                &slice,
+                text,
                 layout,
-                usize::from(text.width),
                 record,
                 selection.title(),
-                page,
-                details,
+                workspace,
             );
-            slice.draw_lines(frame, text, top, lines);
-            geometry.hits.push((row_area, index));
-
+            let hit = row::Hit {
+                area: row_area,
+                index,
+                notes: note_hit,
+            };
             if let Some(hover) = &hover {
-                hover.paint_row(frame, row_area);
+                hit.paint_hover(frame, hover);
             }
+            geometry.hits.push(hit);
+
             if layout.preview {
                 draw_preview(
                     frame,
@@ -260,30 +263,22 @@ impl QueueView {
         let show_headings = area.height >= MIN_HEADED_ROWS;
         let show_status = area.height >= UP_NEXT_ROWS;
         let show_rules = area.height >= MIN_ROWS_WITH_SECTION_RULES;
-        let show_notes = area.height > MIN_HEADED_ROWS;
-        let has_note = |id| {
-            self.details
-                .get(id)
-                .is_some_and(|details| details.latest_note.is_some())
-        };
+        let wrap_titles = area.height > MIN_HEADED_ROWS;
 
         // Budget for two reading cards and the first Up next entry. Longer queues can scroll.
         let reading_heading_rows = HEADING_ROWS + u16::from(show_rules);
         let mut preview_rows = self.reading_count.min(PREVIEW_CARDS_BEFORE_SCROLL) as u16
             * PREVIEW_CARD_ROWS
             + reading_heading_rows;
-        if let Some(first_up_next) = self.paper_ids.get(self.reading_count) {
+        if self.paper_ids.len() > self.reading_count {
             let up_next_heading_rows = reading_heading_rows + u16::from(show_rules);
-            let up_next_rows = UP_NEXT_ROWS + u16::from(show_notes && has_note(first_up_next));
-            preview_rows += up_next_heading_rows + up_next_rows;
+            preview_rows += up_next_heading_rows + UP_NEXT_ROWS;
         }
         let show_preview = area.height >= preview_rows && area.width > MIN_PREVIEW_COLUMNS;
         let up_next_count = self.paper_ids.len() - self.reading_count;
 
-        self.paper_ids
-            .iter()
-            .enumerate()
-            .map(|(index, id)| {
+        (0..self.paper_ids.len())
+            .map(|index| {
                 let reading = index < self.reading_count;
                 let preview = reading && show_preview;
                 let first_up_next = index == self.reading_count;
@@ -307,9 +302,9 @@ impl QueueView {
                 let height = if preview {
                     PREVIEW_CARD_ROWS
                 } else {
-                    let title_rows = 1 + u16::from(reading && show_notes);
+                    let title_rows = 1 + u16::from(reading && wrap_titles);
                     let details = u16::from(show_status) * STATUS_ROWS;
-                    title_rows + BYLINE_ROWS + details + u16::from(show_notes && has_note(id))
+                    title_rows + BYLINE_ROWS + details
                 };
                 let heading_height = heading.map_or(0, Heading::height);
                 let height = height.min(area.height - heading_height);
@@ -380,19 +375,22 @@ fn draw_preview(
     }
 }
 
-fn paper_lines(
+fn draw_paper_text(
+    frame: &mut Frame,
+    slice: &row::Slice,
+    text: Rect,
     layout: RowLayout,
-    width: usize,
     record: &SavedPaper,
     title_style: Style,
-    page: usize,
-    details: Option<&QueueDetails>,
-) -> Vec<Line<'static>> {
-    let top = u16::from(layout.preview) * PREVIEW_PADDING;
+    workspace: &Workspace,
+) -> Option<Rect> {
     let paper = &record.paper;
+    let width = usize::from(text.width);
+    let top = u16::from(layout.preview) * PREVIEW_PADDING;
     let height = layout.height - top;
-    let note = details.and_then(|details| details.latest_note.as_deref());
-    let title_budget = if layout.reading && height >= TITLE_ROWS + BYLINE_ROWS + STATUS_ROWS {
+    let note = workspace.dashboard.note_summaries.get(&paper.id);
+    let metadata_rows = BYLINE_ROWS + STATUS_ROWS + u16::from(note.is_some());
+    let title_budget = if layout.reading && height >= TITLE_ROWS + metadata_rows {
         TITLE_ROWS
     } else {
         1
@@ -406,41 +404,96 @@ fn paper_lines(
     .map(|line| Line::styled(line, title_style))
     .collect();
 
-    if height > 1 {
+    let byline_row = top + lines.len() as u16;
+    let status_row = byline_row + BYLINE_ROWS;
+    if status_row >= layout.height {
         lines.push(row::publication_line(paper, width));
+        slice.draw_lines(frame, text, top, lines);
+        return None;
     }
 
-    if height >= 1 + BYLINE_ROWS + STATUS_ROWS {
-        let availability = match details.map(|details| details.pdf_status) {
-            Some(QueuePdfStatus::Ready) => "PDF on disk",
-            Some(QueuePdfStatus::Missing) => "PDF downloads on open",
-            Some(QueuePdfStatus::Unavailable) | None => "Cached PDF unavailable",
-        };
-        let separator = "  |  ";
-        let available = width.saturating_sub(separator.len() + availability.len());
-        let mut status = if layout.reading {
-            row::progress_line(&record.progress, false, available)
-        } else {
-            Line::styled(format!("Page {page}"), Style::new().fg(theme::METADATA))
-        };
+    let details = workspace.dashboard.queue.details.get(&paper.id);
+    let page_label = if layout.reading {
+        None
+    } else {
+        let page = workspace.dashboard.position(&paper.id).page;
+        Some(format!("Page {page}"))
+    };
+    let label_width = page_label
+        .as_ref()
+        .map_or(width, |page| width.saturating_sub(page.len() + NOTE_GAP));
+    let label = note.map(|note| row::note_link(note.words, label_width));
+    let note_space = label.as_ref().map_or(0, |label| label.width() + NOTE_GAP);
+    let mut note_columns = text;
+    let note_row;
 
-        if status.width() > 0 {
-            status.push_span(Span::styled(separator, theme::muted()));
-            status.push_span(Span::styled(availability, theme::muted()));
-        } else {
-            status = row::progress_line(&record.progress, false, width);
-            if status.width() == 0 {
-                status = Line::styled(availability, theme::muted());
-            }
+    if layout.reading && label.is_some() && status_row + STATUS_ROWS == layout.height {
+        // Three-row cards share the line above progress with the byline.
+        let mut byline = row::publication_line(paper, width.saturating_sub(note_space));
+        byline.spans.insert(0, Span::raw(" ".repeat(note_space)));
+        lines.push(byline);
+        lines.push(status_line(width, record, None, details));
+        note_row = byline_row;
+    } else if layout.reading {
+        lines.push(row::publication_line(paper, width));
+        note_row = status_row;
+        if label.is_some() {
+            lines.push(Line::default());
         }
+        lines.push(status_line(width, record, None, details));
+    } else {
+        // Up next has no bar. Put the link beside the page status.
+        let available = width.saturating_sub(note_space);
+        let status = status_line(available, record, page_label, details);
+        let offset = (status.width() + NOTE_GAP).min(width) as u16;
+        note_columns.x += offset;
+        note_columns.width -= offset;
+        note_row = status_row;
 
+        lines.push(row::publication_line(paper, width));
         lines.push(status);
     }
-    if let Some(note) = note
-        && lines.len() < usize::from(height)
-    {
-        lines.push(row::note_excerpt("Note  ", note, width));
+
+    slice.draw_lines(frame, text, top, lines);
+    slice.draw_note_link(frame, note_columns, note_row, label?)
+}
+
+fn status_line(
+    width: usize,
+    record: &SavedPaper,
+    page_label: Option<String>,
+    details: Option<&QueueDetails>,
+) -> Line<'static> {
+    let availability = match details.map(|details| details.pdf_status) {
+        Some(QueuePdfStatus::Ready) => None,
+        Some(QueuePdfStatus::Missing) => Some("PDF downloads on open"),
+        Some(QueuePdfStatus::Unavailable) | None => Some("Cached PDF unavailable"),
+    };
+    let separator = "  |  ";
+    let available = availability.map_or(width, |message| {
+        width.saturating_sub(separator.len() + message.len())
+    });
+
+    let reading = page_label.is_none();
+    let mut status = if let Some(page) = page_label {
+        Line::styled(page, Style::new().fg(theme::METADATA))
+    } else {
+        row::progress_line(&record.progress, false, available)
+    };
+
+    let Some(availability) = availability else {
+        return status;
+    };
+
+    if status.width() > 0 && status.width() <= available {
+        status.push_span(Span::styled(separator, theme::muted()));
+        status.push_span(Span::styled(availability, theme::muted()));
+    } else if reading {
+        status = row::progress_line(&record.progress, false, width);
+        if status.width() == 0 {
+            status = Line::styled(availability, theme::muted());
+        }
     }
 
-    lines
+    status
 }

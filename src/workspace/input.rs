@@ -257,6 +257,15 @@ impl Workspace {
         }
     }
 
+    fn note_shortcut_target(&self) -> Option<&Paper> {
+        match self.destination {
+            Destination::Saved | Destination::ReadingQueue if self.reader.is_none() => {
+                self.action_target().map(|(paper, _)| paper)
+            }
+            _ => self.paper_row_note(),
+        }
+    }
+
     fn handle_pane_key(&mut self, key: KeyEvent) {
         let tab = matches!(key.code, KeyCode::Tab | KeyCode::BackTab);
         if self.notes_focused()
@@ -269,7 +278,7 @@ impl Workspace {
         }
         if self.focus.get() == Focus::Content
             && (key.code, key.modifiers) == (KeyCode::Char(NOTE_KEY), KeyModifiers::NONE)
-            && let Some(paper) = self.paper_row_note().cloned()
+            && let Some(paper) = self.note_shortcut_target().cloned()
         {
             self.edit_paper_note(paper);
             return;
@@ -674,7 +683,8 @@ impl Workspace {
         if mouse.kind != MouseEventKind::Down(MouseButton::Left) {
             return false;
         }
-        self.dashboard.click(point);
+        let action = self.dashboard.click(point);
+        self.apply_library_action(action);
         true
     }
 
@@ -883,7 +893,9 @@ impl Workspace {
             Focus::Content => {
                 let Some(reader) = &self.reader else {
                     if self.on_reading_queue() {
-                        self.dashboard.queue.click(point);
+                        if self.dashboard.queue.click(point) {
+                            self.open_selected_paper_notes();
+                        }
                     } else {
                         let action = self.dashboard.click(point);
                         self.apply_library_action(action);

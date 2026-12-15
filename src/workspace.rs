@@ -187,7 +187,7 @@ impl Workspace {
         let inbox = inbox::session::Inbox::with_profile(&library_dir)?;
         let dashboard =
             library::Dashboard::new(library_dir, sizes_path, pane_sizes, cache.clone())?;
-        dashboard.refresh_note_excerpts();
+        dashboard.refresh_note_summaries();
         dashboard.request_projects();
         Ok(Self {
             all_notes,
@@ -355,7 +355,7 @@ impl Workspace {
         if self.notes.flush().is_ok() {
             self.ensure_noted_paper();
             if self.reader.is_some() {
-                self.dashboard.refresh_note_excerpts();
+                self.dashboard.refresh_note_summaries();
             }
             return true;
         }
@@ -589,14 +589,16 @@ impl Workspace {
                     ready_at,
                 ));
             }
+            let focus_notes = reader.focus_notes_on_open;
             self.attach_notes();
 
-            // Short terminals show only the focused reader pane. Open the note there.
-            if matches!(self.reader_origin, Some(ReaderOrigin::AllNotes))
+            // All Notes only needs to switch panes when the note would otherwise be hidden.
+            let hidden_note = matches!(self.reader_origin, Some(ReaderOrigin::AllNotes))
+                && self.workspace_layout(self.screen.get()).chat.is_empty();
+            if (focus_notes || hidden_note)
                 && self.notes.visible
                 && self.browse.is_none()
                 && self.focus.get() == Focus::Content
-                && self.workspace_layout(self.screen.get()).chat.is_empty()
             {
                 self.focus_pane(Focus::Assistant);
             }
@@ -774,9 +776,19 @@ impl Workspace {
         self.apply_library_action(action);
     }
 
+    fn open_selected_paper_notes(&mut self) {
+        self.handle_content_key(KeyCode::Enter);
+        if let Some(reader) = &mut self.reader {
+            // The side pane can only take focus once its document has loaded.
+            reader.focus_notes_on_open = true;
+            self.notes.visible = true;
+        }
+    }
+
     fn apply_library_action(&mut self, action: Option<library::Action>) {
         match action {
             Some(library::Action::OpenPaper(paper)) => self.open(paper),
+            Some(library::Action::OpenNotes) => self.open_selected_paper_notes(),
             Some(library::Action::Browse) => self.show_discovery(),
             None => {}
         }

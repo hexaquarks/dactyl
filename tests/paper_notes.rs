@@ -2105,6 +2105,130 @@ fn all_notes_opens_the_exact_cached_source_and_returns_to_search() {
     assert!(screen(&workspace).contains("“exact”"));
 }
 
+fn paper_lists_with_notes(profile: &Profile, queue: bool) -> Workspace {
+    use didakt::workspace::research::QueueCommand;
+
+    let library = Library::new(profile.library_dir());
+    let research = ResearchStore::new(profile.library_dir());
+    for version in [1, 2] {
+        let mut paper = profile.paper(version);
+        paper.title = format!("Edition {version}");
+
+        library
+            .save(paper.clone(), ReadingPosition::default())
+            .unwrap();
+        research
+            .apply_queue(QueueCommand::Add {
+                id: paper.id,
+                queued_at: OffsetDateTime::UNIX_EPOCH,
+                opened_at: None,
+            })
+            .unwrap();
+    }
+
+    fs::write(profile.notes_path(1), "  \n\t ").unwrap();
+    fs::write(profile.notes_path(2), "Private observation").unwrap();
+
+    let mut workspace = profile.workspace();
+    press(&mut workspace, KeyCode::Tab);
+    wait_for_text(&mut workspace, "Edition 1");
+
+    if queue {
+        click_label(&mut workspace, "Reading queue");
+        wait_for_text(&mut workspace, "Up next");
+    }
+
+    click_label(&mut workspace, "Edition 1");
+    workspace
+}
+
+#[test]
+fn note_icon_and_label_open_the_unselected_edition_with_editor_focus() {
+    for queue in [false, true] {
+        for click_icon in [false, true] {
+            let profile = Profile::new();
+            let mut workspace = paper_lists_with_notes(&profile, queue);
+            let area = Rect::new(0, 0, 120, 28);
+            wait_for(&mut workspace, |app| screen(app).contains(" Notes"));
+
+            let mut terminal = Terminal::new(TestBackend::new(area.width, area.height)).unwrap();
+            terminal.draw(|frame| workspace.draw(frame)).unwrap();
+            let buffer = terminal.backend().buffer();
+
+            let links: Vec<_> = area
+                .rows()
+                .filter_map(|row| {
+                    let text: String = row
+                        .positions()
+                        .map(|point| buffer[point].symbol())
+                        .collect();
+                    let (prefix, _) = text.split_once(" Notes")?;
+                    Some((prefix.chars().count() as u16 + 1, row.y))
+                })
+                .collect();
+            let &[(column, row)] = links.as_slice() else {
+                panic!("Expected one Notes link in {}", terminal.backend());
+            };
+
+            assert!(!screen(&workspace).contains("Private observation"));
+            let icon_and_space = 2;
+            let icon = column - icon_and_space;
+            assert_ne!(buffer[(icon, row)].symbol(), " ");
+            assert_eq!(buffer[(column, row)].symbol(), "N");
+            let normal = buffer[(column, row)].fg;
+
+            let mut mouse = MouseEvent {
+                kind: MouseEventKind::Moved,
+                row,
+                column: if click_icon { icon } else { column },
+                modifiers: KeyModifiers::NONE,
+            };
+
+            workspace.handle_mouse(mouse, area);
+            terminal.draw(|frame| workspace.draw(frame)).unwrap();
+            assert_ne!(terminal.backend().buffer()[(column, row)].fg, normal);
+
+            mouse.kind = MouseEventKind::Down(MouseButton::Left);
+            workspace.handle_mouse(mouse, area);
+            let expected = PaperId::new("astro-ph/0601001", 2.try_into().unwrap());
+            wait_for_document(&mut workspace, &expected);
+
+            type_text(&mut workspace, "My ");
+            assert!(screen(&workspace).contains("My Private observation"));
+        }
+    }
+}
+
+#[test]
+fn note_shortcut_creates_a_note_on_a_blank_saved_or_queued_edition() {
+    for queue in [false, true] {
+        let profile = Profile::new();
+        let mut workspace = paper_lists_with_notes(&profile, queue);
+
+        let paper_rows = |app: &Workspace| {
+            screen(app)
+                .lines()
+                .enumerate()
+                .filter(|(_, line)| line.contains("Edition "))
+                .map(|(row, line)| (row, line.find("Edition ").unwrap()))
+                .collect::<Vec<_>>()
+        };
+        let before = paper_rows(&workspace);
+        assert_eq!(before.len(), 2);
+
+        press(&mut workspace, KeyCode::Char('n'));
+        type_text(&mut workspace, "Observation");
+        press(&mut workspace, KeyCode::Esc);
+
+        wait_for_text(&mut workspace, "Notes  1 word");
+        assert!(screen(&workspace).contains("Notes  2 words"));
+        assert_eq!(paper_rows(&workspace), before);
+
+        let saved = fs::read_to_string(profile.notes_path(1)).unwrap();
+        assert_eq!(saved.trim(), "Observation");
+    }
+}
+
 #[test]
 fn saved_note_shortcut_switches_drafts_safely_after_sidebar_filter_navigation() {
     let profile = Profile::new();

@@ -1803,19 +1803,26 @@ fn compact_saved_cards_show_zero_progress_alongside_the_edition_and_note() {
     fs::write(note, "Compare estimates").unwrap();
     let mut workspace = profile.workspace();
     press(&mut workspace, KeyCode::Tab);
-    wait_for_screen(&mut workspace, "Compare estimates");
+    wait_for_screen(&mut workspace, " Notes");
 
-    let compact = render_at(&workspace, 42, 12);
-    assert!(compact.contains("2501.01234v1 | Notes"), "{compact}");
-    assert!(compact.contains("━   0%"), "{compact}");
+    for columns in [30, 34, 42] {
+        let narrow = render_at(&workspace, columns, 12);
+        assert!(narrow.contains("2501.01234v1"), "{narrow}");
+        assert!(narrow.contains("━   0%"), "{narrow}");
 
-    let narrow = render_at(&workspace, 34, 12);
-    assert!(narrow.contains("2501.01234v1"), "{narrow}");
-    assert!(narrow.contains("━   0%"), "{narrow}");
+        let mut rows = narrow.lines();
+        let notes = rows.find(|row| row.contains("Notes  2 words")).unwrap();
+        let progress = rows.next().unwrap();
+        assert!(progress.contains("0%"), "{narrow}");
+        assert_eq!(
+            progress.find('━'),
+            notes.find('').or_else(|| notes.find('▤'))
+        );
+    }
 }
 
 #[test]
-fn saved_cards_show_page_completion_and_first_note_line() {
+fn saved_cards_show_note_word_count_above_completion() {
     use didakt::workspace::research::{QueueCommand, ResearchStore};
 
     let profile = TestProfile::new();
@@ -1846,7 +1853,7 @@ fn saved_cards_show_page_completion_and_first_note_line() {
     let mut workspace = profile.workspace();
     press(&mut workspace, KeyCode::Tab);
     wait_until_screen(&mut workspace, |screen| {
-        screen.contains("Compare estimates") && screen.contains("Finished")
+        screen.contains(" Notes") && screen.contains("Finished")
     });
 
     let area = Rect::new(0, 0, 120, 28);
@@ -1857,8 +1864,11 @@ fn saved_cards_show_page_completion_and_first_note_line() {
     assert_eq!(buffer[finished].fg, theme::READING_FILL);
     assert!(!render(&workspace).contains("Last read"));
 
-    let note = dashboard_label(&workspace, area, "Compare estimates");
-    assert_eq!(buffer[note].fg, theme::MUTED);
+    let note = dashboard_label(&workspace, area, "Notes  4 words");
+    assert_eq!(note.y + 1, finished.y);
+    assert_eq!(note.x, finished.x + 2);
+    assert_eq!(buffer[note].fg, theme::METADATA);
+    assert!(!render(&workspace).contains("Compare estimates"));
     assert!(!render(&workspace).contains("Second line"));
 }
 

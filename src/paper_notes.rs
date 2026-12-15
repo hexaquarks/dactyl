@@ -7,12 +7,18 @@ use std::path::{Path, PathBuf};
 
 use tempfile::NamedTempFile;
 use time::OffsetDateTime;
+use unicode_segmentation::UnicodeSegmentation;
 
 use crate::paper::{Paper, PaperId};
 use crate::paper_files;
 
 const MAX_EXCERPT_CHARS: usize = 160;
 const SUFFIX: &str = ".notes.md";
+
+pub(crate) struct NoteSummary {
+    pub excerpt: String,
+    pub words: usize,
+}
 
 #[derive(Clone, Debug)]
 pub struct PaperNote {
@@ -65,25 +71,12 @@ impl PaperNotes {
         read_markdown(&self.path(id)?)
     }
 
-    /// The queue can show an excerpt before Notes has been opened.
-    pub(crate) fn excerpt_path(&self, id: &PaperId) -> io::Result<PathBuf> {
-        let path = self.path(id)?;
-        if !path.try_exists()?
-            && let Some(source) = self.pending_source()?
-        {
-            return Ok(source.join(filename(id)?));
-        }
-
-        Ok(path)
-    }
-
     /// Indicators must not trigger a transfer or load the full text of every note.
     pub fn ids(&self) -> io::Result<HashSet<PaperId>> {
-        Ok(self.excerpts()?.into_keys().collect())
+        Ok(self.summaries()?.into_keys().collect())
     }
 
-    /// Reuse the indicator scan, which already reads through the first nonblank line.
-    pub(crate) fn excerpts(&self) -> io::Result<HashMap<PaperId, String>> {
+    pub(crate) fn summaries(&self) -> io::Result<HashMap<PaperId, NoteSummary>> {
         let mut paths: HashMap<_, _> = editions(&self.directory)?.into_iter().collect();
         if let Some(source) = self.pending_source()? {
             // A blank library note also takes precedence over an older cached copy.
@@ -92,14 +85,14 @@ impl PaperNotes {
             }
         }
 
-        let mut excerpts = HashMap::new();
+        let mut summaries = HashMap::new();
         for (id, path) in paths {
-            if let Ok(Some(line)) = first_excerpt(&path) {
-                excerpts.insert(id, line);
+            if let Ok(Some(summary)) = note_summary(&path) {
+                summaries.insert(id, summary);
             }
         }
 
-        Ok(excerpts)
+        Ok(summaries)
     }
 
     pub fn list(&self) -> io::Result<Vec<PaperNote>> {
@@ -236,9 +229,12 @@ fn editions(directory: &Path) -> io::Result<Vec<(PaperId, PathBuf)>> {
     Ok(files)
 }
 
-fn first_excerpt(path: &Path) -> io::Result<Option<String>> {
+/// Count the entire note while retaining only the first nonblank line for project cards.
+fn note_summary(path: &Path) -> io::Result<Option<NoteSummary>> {
     use std::io::{BufRead, BufReader};
 
+    let mut excerpt = None;
+    let mut words = 0;
     for line in BufReader::new(fs::File::open(path)?).lines() {
         let line = line?;
         let text = line.trim();
@@ -246,16 +242,18 @@ fn first_excerpt(path: &Path) -> io::Result<Option<String>> {
             continue;
         }
 
-        let mut chars = text.chars().filter(|ch| !ch.is_control());
-        let mut excerpt: String = chars.by_ref().take(MAX_EXCERPT_CHARS).collect();
-        if chars.next().is_some() {
-            excerpt.push('…');
+        words += text.unicode_words().count();
+        if excerpt.is_none() {
+            let mut chars = text.chars().filter(|ch| !ch.is_control());
+            let mut first: String = chars.by_ref().take(MAX_EXCERPT_CHARS).collect();
+            if chars.next().is_some() {
+                first.push('…');
+            }
+            excerpt = Some(first);
         }
-
-        return Ok(Some(excerpt));
     }
 
-    Ok(None)
+    Ok(excerpt.map(|excerpt| NoteSummary { excerpt, words }))
 }
 
 fn publish(staged: NamedTempFile, path: &Path) -> io::Result<()> {
