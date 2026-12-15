@@ -1,5 +1,4 @@
 # Intermediate
 
-Connect the method, evidence, and assumptions as an argument. Identify the claim, each important step that links the
-observations to it, and the assumption that makes that step reasonable. Interpret the reported measure or comparison
-where available. Explain what would no longer follow if a key assumption failed.
+Connect method, evidence, and assumptions. Explain how the reported measure, comparison or argument supports the
+claim. Focus on the assumption that matters most and what would no longer follow if it failed.

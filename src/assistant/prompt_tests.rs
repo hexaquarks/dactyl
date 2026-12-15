@@ -111,6 +111,8 @@ fn explanation_skills_supply_five_distinct_teaching_tasks() {
 
         assert!(instructions.contains(marker), "skill for {}", level.label());
         assert!(instructions.contains("physical PDF"));
+        assert!(instructions.contains("current page's main point"));
+        assert!(instructions.contains("narrow terminal pane"));
         assert_eq!(input["task"], "explain_current_page");
         assert!(instructions_seen.insert(instructions));
     }
@@ -138,6 +140,7 @@ fn quick_findings_quote_wrapped_results_with_physical_pages() {
     assert!(prepared.prompt.supplied_pages.contains(&3));
 
     let instructions = prepared.prompt.instructions;
+    assert!(!instructions.contains("narrow terminal pane"));
     assert!(instructions.contains("everyday language"));
     assert!(instructions.contains("what the researchers wanted"));
     assert!(instructions.contains("main finding"));
