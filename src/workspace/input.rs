@@ -915,7 +915,13 @@ impl Workspace {
                 let heading = view::paper_side_heading(self, area);
                 if let Some(mode) = paper_side::mode_at(heading, point) {
                     self.select_paper_side(mode);
-                } else if !self.notes.visible && self.active_document().is_some() {
+                } else if self.notes.visible {
+                    if let Some(link) = self.notes.page_link_at(point)
+                        && let Some(page) = link.page()
+                    {
+                        self.follow_page_link(link.paper_id(), page);
+                    }
+                } else if self.active_document().is_some() {
                     let inner = view::chat_pane_content(self, area);
                     self.assistant.place_draft_caret(inner, point);
                 }

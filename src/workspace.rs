@@ -430,7 +430,9 @@ impl Workspace {
         }
         let assistant_changed = self.poll_assistant();
         let detached_changed = self.all_notes.editor.poll(now);
-        let catalog_changed = self.all_notes.poll();
+        // The catalog can arrive before the saved titles needed for imported notes.
+        let catalog_changed =
+            !self.dashboard.is_loading() && self.all_notes.poll(self.dashboard.saved());
         let notes_changed = self.notes.poll(now);
         let notebook_changed = self.notebook.poll(now);
         if notebook_changed && let Some(source) = self.notebook.take_saved_source() {
@@ -592,9 +594,14 @@ impl Workspace {
             let focus_notes = reader.focus_notes_on_open;
             self.attach_notes();
 
-            // All Notes only needs to switch panes when the note would otherwise be hidden.
+            // In compact mode, following a citation should leave the PDF visible.
             let hidden_note = matches!(self.reader_origin, Some(ReaderOrigin::AllNotes))
-                && self.workspace_layout(self.screen.get()).chat.is_empty();
+                && self.workspace_layout(self.screen.get()).chat.is_empty()
+                && self
+                    .reader
+                    .as_ref()
+                    .is_some_and(reader::Reader::tracks_reading_position);
+
             if (focus_notes || hidden_note)
                 && self.notes.visible
                 && self.browse.is_none()
@@ -656,9 +663,10 @@ impl Workspace {
 
     fn attach_notes(&mut self) {
         if let Some(reader) = &self.reader
-            && reader.document().is_some()
+            && let Some(document) = reader.document()
         {
-            self.notes.attach(&reader.paper);
+            self.notes
+                .attach(&reader.paper, Some(document.page_count()));
         }
     }
 

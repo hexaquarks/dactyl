@@ -8,6 +8,7 @@ use pulldown_cmark::{
     BlockQuoteKind, CodeBlockKind, CowStr, Event, HeadingLevel, Options, Parser, Tag, TagEnd,
 };
 use ratatui::buffer::CellWidth;
+use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use unicode_segmentation::UnicodeSegmentation;
@@ -38,9 +39,28 @@ struct RenderedLink {
     destination: String,
 }
 
+pub(crate) struct SourceLine {
+    pub(crate) rows: Vec<(Line<'static>, Vec<RowLink>)>,
+    pub(crate) links: Vec<SourceLabel>,
+}
+
+pub(crate) struct SourceLabel {
+    pub(crate) bytes: Range<usize>,
+    pub(crate) label: String,
+    pub(crate) destination: String,
+}
+
 pub(crate) struct RowLink {
     pub(crate) columns: Range<usize>,
     pub(crate) destination: String,
+}
+
+impl RowLink {
+    pub(crate) fn bounds(&self, row: Rect) -> Rect {
+        let start = self.columns.start.min(usize::from(row.width)) as u16;
+        let end = self.columns.end.min(usize::from(row.width)) as u16;
+        Rect::new(row.x + start, row.y, end - start, 1)
+    }
 }
 
 #[derive(Clone)]
@@ -55,22 +75,35 @@ impl Markdown {
     }
 
     pub(crate) fn parse(source: &str, width: usize) -> Self {
-        Self::parse_with_options(source, width, false, None)
+        Self::parse_with_options(source, width, false, None, |_| None)
     }
 
     pub(crate) fn parse_partial(source: &str, width: usize) -> Self {
-        Self::parse_with_options(source, width, true, None)
+        Self::parse_with_options(source, width, true, None, |_| None)
     }
 
     pub(crate) fn parse_linked(source: &str, width: usize, follow: fn(&str) -> bool) -> Self {
-        Self::parse_with_options(source, width, false, Some(follow))
+        Self::parse_with_options(source, width, false, Some(follow), |_| None)
     }
 
-    pub(crate) fn rows_by_source_line(
+    #[cfg(test)]
+    fn rows_by_source_line(
         source: &str,
         width: usize,
         lines: Range<usize>,
     ) -> Vec<Vec<Line<'static>>> {
+        Self::linked_source_rows(source, width, lines, |_| None)
+            .into_iter()
+            .map(|line| line.rows.into_iter().map(|(row, _)| row).collect())
+            .collect()
+    }
+
+    pub(crate) fn linked_source_rows(
+        source: &str,
+        width: usize,
+        lines: Range<usize>,
+        label: impl Fn(&str) -> Option<String>,
+    ) -> Vec<SourceLine> {
         let mut source_lines = SourceLines::new(source);
         let start = source_lines.starts[lines.start];
         let end = source_lines
@@ -92,6 +125,7 @@ impl Markdown {
         // blocks so a window starting inside a list or fence inherits its context.
         let mut depth = 0;
         let mut include_block = false;
+        let mut replacing_label = false;
         for (event, range) in Parser::new_ext(&parser_source, options).into_offset_iter() {
             if depth == 0 {
                 if range.start >= end {
@@ -106,41 +140,88 @@ impl Markdown {
                 _ => {}
             }
 
-            if include_block {
-                source_lines.render(&mut renderer, event, range);
+            if !include_block {
+                continue;
             }
+
+            // Keep the original byte range for editing. Only the rendered label changes.
+            if replacing_label {
+                if matches!(event, Event::End(TagEnd::Link)) {
+                    replacing_label = false;
+                }
+                continue;
+            }
+
+            if let Event::Start(Tag::Link { dest_url, .. }) = &event
+                && renderer.destinations.is_empty()
+                && !source[range.clone()].contains('\n')
+                && let Some(label) = label(dest_url)
+            {
+                source_lines.move_to(range.start, renderer.text.len());
+                let line = source_lines.current;
+                let start = source_lines.starts[line];
+                renderer.write_link(&label, dest_url.to_string());
+                source_lines.labels[line].push(SourceLabel {
+                    bytes: range.start - start..range.end - start,
+                    label,
+                    destination: dest_url.to_string(),
+                });
+                replacing_label = true;
+                continue;
+            }
+
+            source_lines.render(&mut renderer, event, range);
         }
 
         source_lines.rows(renderer.finish(), width, lines)
     }
 
     pub(crate) fn linked_rows(&self, width: usize) -> Vec<(Line<'static>, Vec<RowLink>)> {
-        wrapped_ranges(&self.text, width, &self.fitted_row_starts)
+        self.linked_rows_with_labels(width, false)
+    }
+
+    fn linked_rows_with_labels(
+        &self,
+        width: usize,
+        fit_labels: bool,
+    ) -> Vec<(Line<'static>, Vec<RowLink>)> {
+        wrapped_ranges(&self.text, width, &self.fitted_row_starts, fit_labels)
             .into_iter()
-            .map(|row| {
-                let line = styled_row(&self.text, &self.styles, row.start, row.end, width);
-                let links = self
-                    .links
-                    .iter()
-                    .filter_map(|link| {
-                        let start = link.bytes.start.max(row.start);
-                        let end = link.bytes.end.min(row.end);
-                        if start >= end {
-                            return None;
-                        }
-
-                        let start_column = math::display_width(&self.text[row.start..start]);
-                        let end_column = math::display_width(&self.text[row.start..end]);
-                        Some(RowLink {
-                            columns: start_column..end_column,
-                            destination: link.destination.clone(),
-                        })
-                    })
-                    .collect();
-
-                (line, links)
-            })
+            .map(|row| self.linked_row(row, width))
             .collect()
+    }
+
+    fn linked_row(&self, row: Range<usize>, width: usize) -> (Line<'static>, Vec<RowLink>) {
+        let line = styled_row(&self.text, &self.styles, row.start, row.end, width);
+        let links = self
+            .links
+            .iter()
+            .filter_map(|link| {
+                let start = link.bytes.start.max(row.start);
+                let end = link.bytes.end.min(row.end);
+                if start >= end {
+                    return None;
+                }
+
+                let start_column = math::display_width(&self.text[row.start..start]);
+                let end_column = math::display_width(&self.text[row.start..end]);
+                Some(RowLink {
+                    columns: start_column..end_column,
+                    destination: link.destination.clone(),
+                })
+            })
+            .collect();
+
+        (line, links)
+    }
+
+    pub(crate) fn labeled_rows(
+        source: &str,
+        width: usize,
+        label: impl Fn(&str) -> Option<String>,
+    ) -> Vec<(Line<'static>, Vec<RowLink>)> {
+        let markdown = Self::parse_with_options(source, width, false, None, label);
+        markdown.linked_rows_with_labels(width, !markdown.links.is_empty())
     }
 
     fn parse_with_options(
@@ -148,6 +229,7 @@ impl Markdown {
         width: usize,
         show_code_fences: bool,
         follow: Option<fn(&str) -> bool>,
+        label: impl Fn(&str) -> Option<String>,
     ) -> Self {
         let options = parser_options();
         let parser_source = normalize_tex_delimiters(source, options);
@@ -159,7 +241,17 @@ impl Markdown {
             ..Renderer::default()
         };
 
-        for (event, range) in Parser::new_ext(&parser_source, options).into_offset_iter() {
+        let mut events = Parser::new_ext(&parser_source, options).into_offset_iter();
+        while let Some((event, range)) = events.next() {
+            if let Event::Start(Tag::Link { dest_url, .. }) = &event
+                && renderer.destinations.is_empty()
+                && let Some(label) = label(dest_url)
+            {
+                renderer.write_link(&label, dest_url.to_string());
+                events.find(|(event, _)| matches!(event, Event::End(TagEnd::Link)));
+                continue;
+            }
+
             renderer.render(event, range);
         }
 
@@ -176,6 +268,7 @@ impl Markdown {
 struct SourceLines {
     starts: Vec<usize>,
     rendered: Vec<Range<usize>>,
+    labels: Vec<Vec<SourceLabel>>,
     current: usize,
 }
 
@@ -187,6 +280,7 @@ impl SourceLines {
         let rendered = vec![0..0; starts.len()];
 
         Self {
+            labels: (0..starts.len()).map(|_| Vec::new()).collect(),
             starts,
             rendered,
             current: 0,
@@ -229,20 +323,20 @@ impl SourceLines {
         }
     }
 
-    fn rows(
-        mut self,
-        markdown: Markdown,
-        width: usize,
-        lines: Range<usize>,
-    ) -> Vec<Vec<Line<'static>>> {
+    fn rows(mut self, markdown: Markdown, width: usize, lines: Range<usize>) -> Vec<SourceLine> {
         self.rendered[self.current].end = markdown.text.len();
-        self.rendered[lines]
+        self.rendered[lines.clone()]
             .iter()
-            .map(|range| {
+            .zip(&mut self.labels[lines])
+            .map(|(range, labels)| {
+                let links = std::mem::take(labels);
                 let slice = &markdown.text[range.clone()];
                 let text = slice.trim_matches('\n');
                 if text.is_empty() {
-                    return vec![Line::default()];
+                    return SourceLine {
+                        rows: vec![(Line::default(), Vec::new())],
+                        links,
+                    };
                 }
 
                 let start = range.start + slice.len() - slice.trim_start_matches('\n').len();
@@ -255,18 +349,12 @@ impl SourceLines {
                     .map(|offset| offset - start)
                     .collect();
 
-                wrapped_ranges(text, width, &fitted_rows)
+                let rows = wrapped_ranges(text, width, &fitted_rows, !links.is_empty())
                     .into_iter()
-                    .map(|row| {
-                        styled_row(
-                            &markdown.text,
-                            &markdown.styles,
-                            start + row.start,
-                            start + row.end,
-                            width,
-                        )
-                    })
-                    .collect()
+                    .map(|row| markdown.linked_row(start + row.start..start + row.end, width))
+                    .collect();
+
+                SourceLine { rows, links }
             })
             .collect()
     }
@@ -624,6 +712,17 @@ impl<'a> Renderer<'a> {
         self.append(&marker);
     }
 
+    fn write_link(&mut self, label: &str, destination: String) {
+        self.flush_breaks();
+        self.write_prefix();
+        let start = self.text.len();
+        self.write_styled(label, Style::new().fg(theme::ACCENT).underlined());
+        self.links.push(RenderedLink {
+            bytes: start..self.text.len(),
+            destination,
+        });
+    }
+
     fn start_destination(&mut self, text: CowStr<'a>, clickable: bool) {
         self.flush_breaks();
         self.write_prefix();
@@ -892,18 +991,31 @@ pub(crate) fn wrap_text(
     styles: &[StyledText],
     fitted_row_starts: &[usize],
 ) -> Vec<Line<'static>> {
-    wrapped_ranges(text, width, fitted_row_starts)
+    wrapped_ranges(text, width, fitted_row_starts, false)
         .into_iter()
         .map(|bytes| styled_row(text, styles, bytes.start, bytes.end, width))
         .collect()
 }
 
-fn wrapped_ranges(text: &str, width: usize, fitted_row_starts: &[usize]) -> Vec<Range<usize>> {
+fn wrapped_ranges(
+    text: &str,
+    width: usize,
+    fitted_row_starts: &[usize],
+    fit_labels: bool,
+) -> Vec<Range<usize>> {
     let mut rows = Vec::new();
     let mut line_start = 0;
     let options = textwrap::Options::new(width)
         .word_splitter(textwrap::WordSplitter::NoHyphenation)
         .break_words(false);
+
+    // Balanced wrapping may move a page number onto the next line even when the
+    // entire label fits. Fill the row first when labels were sized for this pane.
+    let options = if fit_labels {
+        options.wrap_algorithm(textwrap::WrapAlgorithm::FirstFit)
+    } else {
+        options
+    };
 
     for physical_line in text.split_inclusive('\n') {
         let paragraph = physical_line.trim_end_matches('\n');

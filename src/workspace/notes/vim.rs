@@ -339,6 +339,10 @@ impl Vim {
         self.normal_key(widget, key, page_rows)
     }
 
+    pub(super) fn searching(&self) -> bool {
+        self.prompt.is_some()
+    }
+
     pub(super) fn paste_query(&mut self, text: &str) -> bool {
         let Some(prompt) = &mut self.prompt else {
             return false;

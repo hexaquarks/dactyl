@@ -1102,6 +1102,194 @@ fn hybrid_notes_edit_the_active_source_line_and_preserve_blank_lines() {
     assert!(screen(&workspace).contains("VIM NORMAL"));
 }
 
+fn run_note_action(workspace: &mut Workspace, label: &str) {
+    press_control(workspace, 'g');
+    let menu = screen(workspace);
+    let selected = menu.find("❯ ").expect("selected action");
+    let target = menu
+        .find(label)
+        .unwrap_or_else(|| panic!("{label}\n{menu}"));
+
+    for _ in 0..menu[selected..target].matches('\n').count() {
+        press(workspace, KeyCode::Down);
+    }
+
+    assert!(screen(workspace).contains(&format!("❯ {label}")));
+    press(workspace, KeyCode::Enter);
+}
+
+#[test]
+fn page_link_follows_the_displayed_edition_without_moving_the_note_caret() {
+    let profile = Profile::new();
+    let mut workspace = profile.workspace();
+    open(&mut workspace, profile.paper(2));
+    wait_for_text(&mut workspace, "Page 1 / 3");
+
+    toggle_notes(&mut workspace);
+    let before = "Observation λ\n".repeat(40);
+    assert!(workspace.handle_paste(format!("{before}β tail")));
+    press(&mut workspace, KeyCode::Home);
+    press(&mut workspace, KeyCode::Right);
+    run_note_action(&mut workspace, "Insert link to PDF page 1");
+
+    prefix(&mut workspace, 'p');
+    press(&mut workspace, KeyCode::Right);
+    wait_for_text(&mut workspace, "Page 2 / 3");
+    press_control(&mut workspace, 'j');
+    let visible_rows = screen(&workspace).matches("Observation λ").count();
+    assert!(visible_rows > 0);
+    run_note_action(&mut workspace, "Go to PDF page 1");
+    wait_for_text(&mut workspace, "Page 1 / 3");
+
+    assert_eq!(
+        screen(&workspace).matches("Observation λ").count(),
+        visible_rows
+    );
+    type_text(&mut workspace, "!");
+    press_control(&mut workspace, 's');
+    let link = "[arXiv astro-ph/0601001v2, p. 1](didakt://arxiv/astro-ph%2F0601001/v2?p=1)";
+    let path = profile.notes_path(2);
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        format!("{before}β{link}! tail")
+    );
+
+    press_control(&mut workspace, 'u');
+    press_control(&mut workspace, 'u');
+    press_control(&mut workspace, 's');
+    assert_eq!(fs::read_to_string(path).unwrap(), format!("{before}β tail"));
+}
+
+#[test]
+fn page_link_preserves_vim_mode_and_undo() {
+    let profile = Profile::new();
+    let path = profile.notes_path(1);
+    fs::write(&path, "tail").unwrap();
+
+    let mut workspace = profile.workspace();
+    open(&mut workspace, profile.paper(1));
+    press(&mut workspace, KeyCode::Right);
+    wait_for_text(&mut workspace, "Page 2 / 3");
+    toggle_notes(&mut workspace);
+    change_notes_mode(&mut workspace, KeyCode::Right);
+
+    run_note_action(&mut workspace, "Insert link to PDF page 2");
+    let normal = screen(&workspace);
+    assert!(normal.contains("VIM NORMAL"));
+    assert!(normal.contains("Cached reading paper, p. 2"), "{normal}");
+    assert!(!normal.contains("didakt://"));
+
+    prefix(&mut workspace, 'p');
+    press(&mut workspace, KeyCode::Left);
+    wait_for_text(&mut workspace, "Page 1 / 3");
+    press_control(&mut workspace, 'j');
+    run_note_action(&mut workspace, "Go to PDF page 2");
+    wait_for_text(&mut workspace, "Page 2 / 3");
+
+    type_text(&mut workspace, "u");
+    press_control(&mut workspace, 's');
+    assert_eq!(fs::read_to_string(path).unwrap(), "tail");
+
+    type_text(&mut workspace, "iImportant!");
+    run_note_action(&mut workspace, "Insert link to PDF page 2");
+    assert!(screen(&workspace).contains("VIM INSERT"));
+    run_note_action(&mut workspace, "Go to PDF page 2");
+    press_control(&mut workspace, 's');
+    assert!(
+        fs::read_to_string(profile.notes_path(1))
+            .unwrap()
+            .starts_with("Important! [arXiv")
+    );
+}
+
+#[test]
+fn click_page_links_on_the_editing_line_and_rendered_lines_without_moving_the_caret() {
+    let profile = Profile::new();
+    let mut workspace = profile.workspace();
+    open(&mut workspace, profile.paper(1));
+    toggle_notes(&mut workspace);
+
+    let text = concat!(
+        "**First** [one](didakt://arxiv/astro-ph%2F0601001/v1?p=1)\n",
+        "Next [two](didakt://arxiv/astro-ph%2F0601001/v1?p=2) tail"
+    );
+    assert!(workspace.handle_paste(text.to_owned()));
+    let notes = screen(&workspace);
+    assert!(notes.contains("Cached reading paper, p. 1"), "{notes}");
+    assert!(notes.contains("Cached reading paper, p. 2"), "{notes}");
+    assert!(!notes.contains("didakt://"));
+
+    click_label(&mut workspace, "p. 2");
+    wait_for_text(&mut workspace, "Page 2 / 3");
+    click_label(&mut workspace, "p. 1");
+    wait_for_text(&mut workspace, "Page 1 / 3");
+
+    type_text(&mut workspace, "!");
+    press_control(&mut workspace, 's');
+    assert_eq!(
+        fs::read_to_string(profile.notes_path(1)).unwrap(),
+        format!("{text}!")
+    );
+}
+
+#[test]
+fn compact_page_link_click_reveals_the_pdf_and_preserves_a_vim_insert() {
+    let profile = Profile::new();
+    let mut paper = profile.paper(1);
+    paper.title = "Calibration of deep sky observations across three instruments".into();
+    let mut workspace = profile.workspace();
+    open(&mut workspace, paper);
+    toggle_notes(&mut workspace);
+    change_notes_mode(&mut workspace, KeyCode::Right);
+
+    type_text(&mut workspace, "i");
+    let text = "Compare with the first survey [two](didakt://arxiv/astro-ph%2F0601001/v1?p=2)";
+    assert!(workspace.handle_paste(text.to_owned()));
+    let compact = Rect::new(0, 0, 58, 18);
+    let notes = screen_at(&workspace, compact.width, compact.height);
+    assert!(notes.contains("…"), "{notes}");
+    assert!(!notes.contains("didakt://"));
+
+    click_label_at(&mut workspace, "p. 2", compact);
+    wait_for(&mut workspace, |app| {
+        screen_at(app, compact.width, compact.height).contains("Page 2 / 3")
+    });
+
+    press_control(&mut workspace, 'j');
+    assert!(screen_at(&workspace, compact.width, compact.height).contains("VIM INSERT"));
+    type_text(&mut workspace, "!");
+    press_control(&mut workspace, 's');
+    assert_eq!(
+        fs::read_to_string(profile.notes_path(1)).unwrap(),
+        format!("{text}!")
+    );
+}
+
+#[test]
+fn page_link_actions_ignore_invalid_or_unavailable_targets() {
+    let profile = Profile::new();
+    let mut workspace = profile.workspace();
+    open(&mut workspace, profile.paper(1));
+    toggle_notes(&mut workspace);
+
+    for text in [
+        "[missing page](didakt://arxiv/astro-ph%2F0601001/v1)",
+        "[wrong edition](didakt://arxiv/astro-ph%2F0601001/v2?p=2)",
+        "[outside](didakt://arxiv/astro-ph%2F0601001/v1?p=99)",
+        "[invalid](didakt://arxiv/astro-ph%2F0601001/v1?p=0)",
+        "`[code](didakt://arxiv/astro-ph%2F0601001/v1?p=2)`",
+    ] {
+        assert!(workspace.handle_paste(format!("\n{text}")));
+        press(&mut workspace, KeyCode::Left);
+        press_control(&mut workspace, 'g');
+        let menu = screen(&workspace);
+        assert!(menu.contains("Insert link to PDF page 1"));
+        assert!(!menu.contains("Go to PDF page"), "{text}");
+        press(&mut workspace, KeyCode::Esc);
+        press(&mut workspace, KeyCode::End);
+    }
+}
+
 #[test]
 fn hybrid_notes_refresh_after_scrolling_pasting_and_undoing_outside_the_first_window() {
     const EDIT_ROW: usize = 80;
@@ -1731,6 +1919,8 @@ fn all_notes_edits_unbookmarked_writing_without_a_pdf_or_new_membership() {
     assert!(screen(&workspace).contains(&paper.title));
     press(&mut workspace, KeyCode::Enter);
     assert!(screen(&workspace).contains("Orphaned evidence"));
+    press_control(&mut workspace, 'g');
+    assert!(!screen(&workspace).contains("Insert link to PDF page"));
     type_text(&mut workspace, "query? ");
     press(&mut workspace, KeyCode::Esc);
 
@@ -2588,4 +2778,158 @@ fn type_text(workspace: &mut Workspace, text: &str) {
         };
         press(workspace, key);
     }
+}
+
+#[test]
+fn all_notes_renders_short_page_links_and_opens_the_clicked_page() {
+    let profile = Profile::new();
+    let paper = profile.paper(1);
+    Library::new(profile.library_dir())
+        .save(paper.clone(), ReadingPosition::default())
+        .unwrap();
+
+    let text = concat!(
+        "## Findings\n\n",
+        "[arXiv astro-ph/0601001v1, p. 3](didakt://arxiv/astro-ph%2F0601001/v1?p=3)tail\n",
+        "[Other](didakt://arxiv/astro-ph%2F0601001/v1?p=2) next"
+    );
+    let path = profile.notes_path(1);
+    fs::write(path, text).unwrap();
+
+    let mut workspace = profile.workspace();
+    open_all_notes(&mut workspace);
+    for (area, page) in [(Rect::new(0, 0, 124, 28), 3), (Rect::new(0, 0, 58, 18), 2)] {
+        let preview = screen_at(&workspace, area.width, area.height);
+        if area.width == 124 {
+            assert!(
+                preview.contains("Cached reading paper, p. 3tail"),
+                "{preview}"
+            );
+        } else {
+            assert!(preview.contains("…, p. 2"), "{preview}");
+        }
+        assert!(!preview.contains("didakt://"), "{preview}");
+
+        click_label_at(&mut workspace, &format!("p. {page}"), area);
+        wait_for_document(&mut workspace, &paper.id);
+        assert_eq!(workspace.active_document().unwrap().2.page, page);
+        wait_for(&mut workspace, |app| {
+            screen_at(app, area.width, area.height).contains(&format!("Page {page} / 3"))
+        });
+
+        press(&mut workspace, KeyCode::Esc);
+        wait_for_text(&mut workspace, "Findings");
+    }
+    assert_eq!(fs::read_to_string(profile.notes_path(1)).unwrap(), text);
+}
+
+#[test]
+fn detached_note_links_carry_the_caret_and_undo_history_into_the_reader() {
+    let profile = Profile::new();
+    let paper = profile.paper(1);
+    Library::new(profile.library_dir())
+        .save(paper.clone(), ReadingPosition::default())
+        .unwrap();
+
+    let text = "tail\n[Reference](didakt://arxiv/astro-ph%2F0601001/v1?p=2)";
+    let path = profile.notes_path(1);
+    fs::write(&path, text).unwrap();
+    let mut workspace = profile.workspace();
+    open_all_notes(&mut workspace);
+    press(&mut workspace, KeyCode::Enter);
+    type_text(&mut workspace, "a");
+    assert!(!screen(&workspace).contains("didakt://"));
+
+    click_label(&mut workspace, "p. 2");
+    wait_for_document(&mut workspace, &paper.id);
+    assert_eq!(workspace.active_document().unwrap().2.page, 2);
+
+    press_control(&mut workspace, 'j');
+    type_text(&mut workspace, "b");
+    press_control(&mut workspace, 's');
+    assert_eq!(fs::read_to_string(&path).unwrap(), format!("ab{text}"));
+
+    press_control(&mut workspace, 'u');
+    press_control(&mut workspace, 'u');
+    press_control(&mut workspace, 's');
+    assert_eq!(fs::read_to_string(path).unwrap(), text);
+}
+
+#[test]
+fn all_notes_notebook_preview_keeps_the_citation_label_and_target() {
+    let profile = Profile::new();
+    let paper = profile.paper(1);
+    let path = profile.notebook_path(profile.create_notebook_project());
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(
+        path,
+        "Evidence\n\n[Read two](didakt://arxiv/astro-ph%2F0601001/v1?p=2)",
+    )
+    .unwrap();
+
+    let mut workspace = profile.workspace();
+    open_all_notes(&mut workspace);
+    assert!(!screen(&workspace).contains("didakt://"));
+
+    click_label(&mut workspace, "Read two");
+    wait_for_document(&mut workspace, &paper.id);
+    assert_eq!(workspace.active_document().unwrap().2.page, 2);
+}
+
+#[test]
+fn note_page_actions_open_the_selected_page_without_bookmarking_detached_edits() {
+    let profile = Profile::new();
+    let paper = profile.paper(1);
+    let text = concat!(
+        "Intro\n[One](didakt://arxiv/astro-ph%2F0601001/v1?p=1)\n",
+        "[Two](didakt://arxiv/astro-ph%2F0601001/v1?p=2)"
+    );
+    fs::write(profile.notes_path(1), text).unwrap();
+
+    let mut workspace = profile.workspace();
+    open_all_notes(&mut workspace);
+    press(&mut workspace, KeyCode::Char('a'));
+    press(&mut workspace, KeyCode::Down);
+    assert!(screen(&workspace).contains("❯ Go to PDF page 2"));
+    press(&mut workspace, KeyCode::Enter);
+    wait_for_document(&mut workspace, &paper.id);
+    assert_eq!(workspace.active_document().unwrap().2.page, 2);
+
+    press(&mut workspace, KeyCode::Esc);
+    wait_for_text(&mut workspace, "Intro");
+    press(&mut workspace, KeyCode::Enter);
+    type_text(&mut workspace, "New ");
+    press(&mut workspace, KeyCode::Down);
+    run_note_action(&mut workspace, "Go to PDF page 1");
+    wait_for_document(&mut workspace, &paper.id);
+    assert_eq!(workspace.active_document().unwrap().2.page, 1);
+    press(&mut workspace, KeyCode::Esc);
+    wait_for_text(&mut workspace, "New Intro");
+    drop(workspace);
+
+    let library = Library::new(profile.library_dir());
+    assert!(library.load().unwrap().entries().is_empty());
+}
+
+#[test]
+fn saved_note_link_returns_to_saved_and_keeps_the_excerpt_short() {
+    let profile = Profile::new();
+    let paper = profile.paper(1);
+    Library::new(profile.library_dir())
+        .save(paper.clone(), ReadingPosition::default())
+        .unwrap();
+    let text = "[arXiv astro-ph/0601001v1, p. 2](didakt://arxiv/astro-ph%2F0601001/v1?p=2)";
+    fs::write(profile.notes_path(1), text).unwrap();
+
+    let mut workspace = profile.workspace();
+    press(&mut workspace, KeyCode::Tab);
+    wait_for_text(&mut workspace, "n  Notes");
+    assert!(!screen(&workspace).contains("didakt://"));
+
+    press(&mut workspace, KeyCode::Char('n'));
+    click_label(&mut workspace, "p. 2");
+    wait_for_document(&mut workspace, &paper.id);
+    assert_eq!(workspace.active_document().unwrap().2.page, 2);
+    press(&mut workspace, KeyCode::Esc);
+    wait_for_text(&mut workspace, "n  Notes");
 }

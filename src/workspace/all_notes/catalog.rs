@@ -112,6 +112,28 @@ impl Entry {
 }
 
 impl Catalog {
+    // Imported notes may have no metadata sidecar. Only use the exact saved edition.
+    pub(super) fn resolve_paper_titles(&mut self, saved: &crate::library::SavedPapers) {
+        let papers: std::collections::HashMap<_, _> = saved
+            .entries()
+            .iter()
+            .map(|entry| (&entry.paper.id, &entry.paper))
+            .collect();
+
+        for entry in &mut self.notes {
+            if let Source::Paper(paper) = &mut entry.source
+                && paper.title == paper.id.to_string()
+                && let Some(saved) = papers.get(&paper.id)
+            {
+                paper.as_mut().clone_from(*saved);
+                entry.title.clone_from(&paper.title);
+                entry
+                    .searchable
+                    .push_str(&format!("\n{}", paper.title.to_lowercase()));
+            }
+        }
+    }
+
     pub(in crate::workspace) fn load(
         library: &Path,
         papers: &PaperNotes,

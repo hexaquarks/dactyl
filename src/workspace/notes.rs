@@ -20,15 +20,16 @@ use ratatui_textarea::{CursorMove, DataCursor, TextArea, WrapMode};
 use tempfile::{Builder, NamedTempFile};
 
 use crate::markdown::{Markdown, RowLink};
-use crate::paper::Paper;
+use crate::paper::{Paper, PaperId};
 use crate::paper_notes::{PaperNotes, read_markdown};
 use crate::scrollbar::{ListRows, ListScroll, Scroll};
 use crate::theme;
-use hybrid::{Cursor, Hybrid, LineNumbers};
+use hybrid::{Cursor, Hybrid, LineNumbers, LinkedPaper};
 
 use super::{
     EditorInputMode,
     keybindings::{EDITOR_RECOVERY_HINT, EDITOR_RECOVERY_KEY},
+    notebook_sources::{self, SourceLink},
     view::draw_empty_state,
 };
 
@@ -37,6 +38,43 @@ const WRITE_LOCK_FILE: &str = ".notes.lock";
 const RECOVERY_FILE_PREFIX: &str = ".didakt-notes-";
 const MAX_ERROR_ROWS: u16 = 3;
 pub(super) const MIN_FEEDBACK_ROWS: u16 = 3;
+
+pub(super) fn display_excerpt(text: &str, paper: Option<&Paper>, width: usize) -> String {
+    if !text.contains("didakt://") {
+        return text.to_owned();
+    }
+
+    let paper = paper.map(|paper| LinkedPaper::new(paper, None));
+    let mut excerpt = String::new();
+    let mut start = 0;
+    for (range, link) in notebook_sources::links(text) {
+        excerpt.push_str(&text[start..range.start]);
+        if let Some(label) = paper.as_ref().and_then(|paper| paper.label(&link, width)) {
+            excerpt.push_str(&label);
+        } else {
+            excerpt.push_str(&format!("arXiv {}", link.paper_id()));
+            if let Some(page) = link.page() {
+                excerpt.push_str(&format!(", p. {page}"));
+            }
+        }
+        start = range.end;
+    }
+
+    // A truncated excerpt may end in the middle of a destination.
+    let tail = &text[start..];
+    if tail.ends_with('…')
+        && let Some((label, destination)) = tail.rsplit_once("](didakt://")
+        && !destination.contains(')')
+        && let Some((before, _)) = label.rsplit_once('[')
+    {
+        excerpt.push_str(before);
+        excerpt.push('…');
+    } else {
+        excerpt.push_str(tail);
+    }
+
+    excerpt
+}
 
 #[derive(Default)]
 pub(super) struct Notes {
@@ -55,6 +93,7 @@ pub(super) struct Preview {
     scroll_limit: usize,
     height: u16,
     scroll: ListScroll,
+    paper: Option<LinkedPaper>,
     follow_link: Option<fn(&str) -> bool>,
     link_hits: Vec<(Rect, String)>,
 }
@@ -64,6 +103,7 @@ type PreviewRow = (Line<'static>, Vec<RowLink>);
 struct Draft {
     store: PaperNotes,
     paper: Paper,
+    page_count: Option<usize>,
     editor: io::Result<PaperEditor>,
     save: SaveState,
     nonempty_write: bool,
@@ -111,7 +151,18 @@ impl Notes {
         notes
     }
 
-    pub(super) fn attach(&mut self, paper: &Paper) {
+    pub(super) fn attach(&mut self, paper: &Paper, page_count: Option<usize>) {
+        // An editor opened from the library travels with the note into the reader.
+        if let Some(draft) = &mut self.draft
+            && draft.paper.id == paper.id
+            && draft.page_count.is_none()
+            && let Some(count) = page_count
+            && let Ok(editor) = &mut draft.editor
+        {
+            draft.page_count = Some(count);
+            editor.markdown.hybrid.get_mut().set_page_count(count);
+        }
+
         if !self.visible || self.draft.is_some() {
             return;
         }
@@ -122,7 +173,8 @@ impl Notes {
         self.draft = Some(Draft {
             store: store.clone(),
             paper: paper.clone(),
-            editor: read_editor(store, paper),
+            page_count,
+            editor: read_editor(store, paper, page_count),
             save: SaveState::Clean,
             nonempty_write: false,
         });
@@ -183,6 +235,93 @@ impl Notes {
         }
 
         true
+    }
+
+    fn page_editor(&self, paper: &PaperId) -> Option<&MarkdownEditor> {
+        let draft = self.draft.as_ref()?;
+        let editor = draft.editor.as_ref().ok()?;
+        if !self.visible || &draft.paper.id != paper || editor.markdown.vim.searching() {
+            return None;
+        }
+
+        Some(&editor.markdown)
+    }
+
+    pub(super) fn can_link_page(&self, paper: &PaperId) -> bool {
+        self.page_editor(paper).is_some()
+    }
+
+    pub(super) fn insert_page_link(&mut self, source: &SourceLink, mode: EditorInputMode) {
+        let Some(editor) = self.page_editor(source.paper_id()) else {
+            return;
+        };
+
+        let mut markdown = source.markdown_link();
+        if editor.needs_link_separator() {
+            markdown.insert(0, ' ');
+        }
+
+        let return_to_normal = mode == EditorInputMode::Vim && !editor.vim.inserting();
+        if self.handle_paste(&markdown, mode) && return_to_normal {
+            self.escape_vim();
+        }
+    }
+
+    pub(super) fn link_paper(&self) -> Option<&Paper> {
+        let paper = &self.draft.as_ref()?.paper;
+        self.can_link_page(&paper.id).then_some(paper)
+    }
+
+    pub(super) fn page_link_at(&self, point: Position) -> Option<SourceLink> {
+        let editor = self.draft.as_ref()?.editor.as_ref().ok()?;
+        let hybrid = editor.markdown.hybrid.borrow();
+        let (_, destination) = hybrid
+            .link_hits
+            .iter()
+            .find(|(area, _)| area.contains(point))?;
+        SourceLink::parse_destination(destination)
+    }
+
+    pub(super) fn hover_page_links(&self, frame: &mut Frame, hover: &theme::Hover) {
+        if let Some(draft) = &self.draft
+            && let Ok(editor) = &draft.editor
+        {
+            let hybrid = editor.markdown.hybrid.borrow();
+            hover.paint_all(frame, hybrid.link_hits.iter().map(|(area, _)| *area));
+        }
+    }
+
+    pub(super) fn link_at_cursor(&self) -> Option<SourceLink> {
+        let editor = &self.draft.as_ref()?.editor.as_ref().ok()?.markdown;
+        let widget = editor.widget.borrow();
+        let DataCursor(row, column) = widget.cursor();
+
+        // TextArea counts characters per line. Markdown spans count bytes in the whole draft.
+        let line_start: usize = widget.lines()[..row]
+            .iter()
+            .map(|line| line.len() + 1)
+            .sum();
+        let prefix = widget.lines()[row]
+            .chars()
+            .take(column)
+            .map(char::len_utf8)
+            .sum::<usize>();
+        let offset = line_start + prefix;
+
+        let markdown = editor.source();
+        let mut preceding = None;
+        for (range, link) in notebook_sources::links(&markdown) {
+            if range.contains(&offset) {
+                return Some(link);
+            }
+
+            // The caret sits just after a newly inserted link. Prefer a link starting here.
+            if range.end == offset {
+                preceding = Some(link);
+            }
+        }
+
+        preceding
     }
 
     pub(super) fn handle_paste(&mut self, text: &str, mode: EditorInputMode) -> bool {
@@ -257,7 +396,7 @@ impl Notes {
         };
         if (key.code, key.modifiers) == (KeyCode::Char('s'), KeyModifiers::CONTROL) {
             if draft.editor.is_err() {
-                draft.editor = read_editor(&draft.store, &draft.paper);
+                draft.editor = read_editor(&draft.store, &draft.paper, draft.page_count);
             } else {
                 draft.save_now();
             }
@@ -449,6 +588,17 @@ fn error_message(error: String, area: Rect, reserved: u16) -> (Paragraph<'static
 }
 
 impl Preview {
+    pub(super) fn for_paper(paper: &Paper) -> Self {
+        Self {
+            paper: Some(LinkedPaper::new(paper, None)),
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn hover_links(&self, frame: &mut Frame, hover: &theme::Hover) {
+        hover.paint_all(frame, self.link_hits.iter().map(|(area, _)| *area));
+    }
+
     pub(super) fn with_links(follow_link: fn(&str) -> bool) -> Self {
         Self {
             follow_link: Some(follow_link),
@@ -503,14 +653,25 @@ impl Preview {
         self.link_hits.clear();
         if self.width != area.width {
             self.width = area.width;
-            self.rows = preview_rows(&self.source, self.width, self.follow_link);
+            self.rows = preview_rows(
+                &self.source,
+                self.width,
+                self.follow_link,
+                self.paper.as_ref(),
+            );
             self.rows_with_scrollbar = None;
         }
 
         let height = usize::from(area.height);
         let lines = if self.rows.len() > height && self.width > 1 {
-            self.rows_with_scrollbar
-                .get_or_insert_with(|| preview_rows(&self.source, self.width - 1, self.follow_link))
+            self.rows_with_scrollbar.get_or_insert_with(|| {
+                preview_rows(
+                    &self.source,
+                    self.width - 1,
+                    self.follow_link,
+                    self.paper.as_ref(),
+                )
+            })
         } else {
             &self.rows
         };
@@ -524,10 +685,8 @@ impl Preview {
             let row = Rect::new(body.x, body.y + visible_row as u16, body.width, 1);
             frame.render_widget(line, row);
             for link in links {
-                let start = link.columns.start.min(usize::from(row.width)) as u16;
-                let end = link.columns.end.min(usize::from(row.width)) as u16;
-                let bounds = Rect::new(row.x + start, row.y, end - start, 1);
-                self.link_hits.push((bounds, link.destination.clone()));
+                self.link_hits
+                    .push((link.bounds(row), link.destination.clone()));
             }
         }
         self.scroll.draw(frame, area, rows, self.offset, focused);
@@ -555,8 +714,15 @@ fn preview_rows(
     source: &str,
     width: u16,
     follow_link: Option<fn(&str) -> bool>,
+    paper: Option<&LinkedPaper>,
 ) -> Vec<PreviewRow> {
     let width = usize::from(width);
+    if let Some(paper) = paper {
+        return Markdown::labeled_rows(source, width, |destination| {
+            paper.label(&SourceLink::parse_destination(destination)?, width)
+        });
+    }
+
     if let Some(follow_link) = follow_link {
         return Markdown::parse_linked(source, width, follow_link).linked_rows(width);
     }
@@ -570,12 +736,16 @@ fn preview_rows(
 
 impl MarkdownEditor {
     pub(super) fn new(text: &str) -> Self {
+        Self::with_hybrid(text, Hybrid::default())
+    }
+
+    fn with_hybrid(text: &str, hybrid: Hybrid) -> Self {
         let mut widget = editor_widget(text);
         widget.set_max_histories(vim::HISTORY_EDITS);
 
         Self {
             widget: RefCell::new(widget),
-            hybrid: RefCell::default(),
+            hybrid: RefCell::new(hybrid),
             vim: vim::Vim::default(),
         }
     }
@@ -618,6 +788,7 @@ impl MarkdownEditor {
         from_all_notes: bool,
     ) {
         if body.is_empty() {
+            self.hybrid.borrow_mut().link_hits.clear();
             return;
         }
 
@@ -703,6 +874,17 @@ impl MarkdownEditor {
         }
 
         markdown_editor_key(widget, key)
+    }
+
+    fn needs_link_separator(&self) -> bool {
+        let widget = self.widget.borrow();
+        let DataCursor(row, column) = widget.cursor();
+
+        // An adjacent bang or backslash turns the opening bracket into an image or literal.
+        matches!(
+            widget.lines()[row].chars().take(column).last(),
+            Some('!' | '\\')
+        )
     }
 
     pub(super) fn source(&self) -> String {
@@ -809,13 +991,17 @@ pub(super) fn clipboard_markdown(text: &str) -> String {
     markdown
 }
 
-fn read_editor(store: &PaperNotes, paper: &Paper) -> io::Result<PaperEditor> {
+fn read_editor(
+    store: &PaperNotes,
+    paper: &Paper,
+    page_count: Option<usize>,
+) -> io::Result<PaperEditor> {
     let saved_text = store.read(&paper.id)?;
     let conflict = store.conflict(&paper.id)?;
 
     let text = saved_text.as_deref().unwrap_or_default();
     Ok(PaperEditor {
-        markdown: MarkdownEditor::new(text),
+        markdown: MarkdownEditor::with_hybrid(text, Hybrid::new(paper, page_count)),
         saved_text,
         conflict,
     })

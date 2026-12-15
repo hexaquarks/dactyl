@@ -109,7 +109,7 @@ pub(super) fn highlight(
 
 // The editor owns tab expansion, wide glyphs and wrapping. Locate the selection
 // edges in its screen map so the paint and the subsequent edit cover the same text.
-fn selected_cells(
+pub(super) fn selected_cells(
     raw: &TextArea<'_>,
     row: usize,
     width: u16,

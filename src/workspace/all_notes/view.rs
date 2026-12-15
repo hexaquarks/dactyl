@@ -196,6 +196,24 @@ impl Workspace {
         self.focus_pane(Focus::Content);
 
         let notes = &mut self.all_notes;
+        if preview_hit && !matches!(notes.mode, Mode::Search(_)) {
+            let link = if notes.editing() {
+                notes.editor.page_link_at(point)
+            } else if notes.pending.is_none() {
+                notes
+                    .preview
+                    .get_mut()
+                    .link_at(point)
+                    .and_then(super::SourceLink::parse_destination)
+            } else {
+                None
+            };
+            if let Some(link) = link {
+                self.follow_note_link(link);
+                return true;
+            }
+        }
+
         if notes.typing() {
             return true;
         }
@@ -401,9 +419,14 @@ impl AllNotes {
                 workspace.editor_input_mode(),
                 from_list,
             );
+            self.editor
+                .hover_page_links(frame, &workspace.hover.borrow());
         } else if let Some(entry) = self.selected().filter(|_| self.pending.is_none()) {
             let body = layout.body(frame, area, &entry.title, focused);
             preview.draw(frame, body, focused);
+            if !matches!(self.mode, Mode::Search(_)) {
+                preview.hover_links(frame, &workspace.hover.borrow());
+            }
         } else {
             preview.hide();
         }
@@ -526,7 +549,15 @@ impl Entry {
                 .map(|line| line.trim().trim_start_matches(['#', '>', ' ']))
                 .find(|line| !line.is_empty())
                 .unwrap_or_default();
-            frame.render_widget(Line::styled(truncate(text, width), theme::muted()), excerpt);
+            let paper = match &self.source {
+                Source::Paper(paper) => Some(paper.as_ref()),
+                Source::Notebook(_) => None,
+            };
+            let text = crate::workspace::notes::display_excerpt(text, paper, width);
+            frame.render_widget(
+                Line::styled(truncate(&text, width), theme::muted()),
+                excerpt,
+            );
         }
     }
 
