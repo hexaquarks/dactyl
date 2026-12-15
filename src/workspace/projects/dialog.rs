@@ -1,4 +1,6 @@
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use crossterm::event::{
+    KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
 use ratatui::{
     Frame,
     layout::{Margin, Position, Rect},
@@ -294,7 +296,12 @@ impl Dialog {
 
         match self {
             Self::Destinations(picker) => picker.cursor.hover_rows(frame, hover),
-            Self::Add(picker) => picker.cursor.hover_rows(frame, hover),
+            Self::Add(picker) => {
+                picker.cursor.hover_rows(frame, hover);
+                if let Some((area, _)) = picker.toggle_control(&layout) {
+                    hover.paint(frame, area);
+                }
+            }
             Self::Name(_) | Self::Confirm(_) => {}
         }
     }
@@ -594,14 +601,15 @@ impl AddPicker {
 
     fn key(&mut self, key: KeyEvent, saved: &SavedPapers, projects: &Projects) -> DialogAction {
         match key.code {
-            KeyCode::Enter => return self.submit(),
+            KeyCode::Enter if key.kind == KeyEventKind::Repeat => return DialogAction::Stay,
+            KeyCode::Enter if !self.search_focused => return self.submit(),
             KeyCode::Tab | KeyCode::BackTab => {
                 self.search_focused = !self.search_focused;
                 if !self.search_focused {
                     self.cursor.remember(&self.rows(saved, projects));
                 }
             }
-            KeyCode::Up | KeyCode::Down if self.search_focused => {
+            KeyCode::Enter | KeyCode::Up | KeyCode::Down if self.search_focused => {
                 self.search_focused = false;
                 self.cursor.remember(&self.rows(saved, projects));
             }
@@ -630,6 +638,12 @@ impl AddPicker {
         projects: &Projects,
     ) -> DialogAction {
         if let Some(point) = click {
+            if let Some((area, _)) = self.toggle_control(&layout)
+                && area.contains(point)
+            {
+                return self.key(KeyCode::Char(' ').into(), saved, projects);
+            }
+
             if layout.field.contains(point) || layout.label.contains(point) {
                 self.search_focused = true;
                 if layout.field.contains(point) {
@@ -678,6 +692,27 @@ impl AddPicker {
         })
     }
 
+    fn toggle_control(&self, layout: &Layout) -> Option<(Rect, Line<'static>)> {
+        if self.search_focused || !self.cursor.has_visible_rows() {
+            return None;
+        }
+
+        let gap = layout.submit.x.saturating_sub(layout.cancel.right());
+        let mut control = theme::shortcuts(&[("Space", "Toggle")]);
+        if control.width() > usize::from(gap) {
+            control = Line::from(theme::keycap("Space"));
+        }
+
+        let width = control.width() as u16;
+        if gap < width {
+            return None;
+        }
+
+        let x = layout.cancel.right() + (gap - width) / 2;
+        let area = Rect::new(x, layout.cancel.y, width, layout.cancel.height);
+        Some((area, control))
+    }
+
     fn submit_label(&self) -> String {
         format!("Add selected ({})", self.selected.len())
     }
@@ -703,6 +738,11 @@ impl AddPicker {
             };
             frame.render_widget(Line::styled(empty, theme::muted()), layout.body);
         }
+
+        if let Some((area, control)) = self.toggle_control(&layout) {
+            frame.render_widget(control, area);
+        }
+
         let submit_style = if self.selected.is_empty() {
             ActionStyle::Disabled
         } else {

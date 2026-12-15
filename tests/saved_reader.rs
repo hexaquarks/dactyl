@@ -97,7 +97,14 @@ fn vim_library_keys_filter_and_clear_unstarred_saved_subjects() {
     press(&mut workspace, KeyCode::Char('f'));
     let picker = render_at(&workspace, screen.width, screen.height);
     assert!(picker.contains("Filter saved papers"), "{picker}");
-    assert!(picker.contains("All subjects"), "{picker}");
+    for label in [
+        "All subjects",
+        "Space  Toggle",
+        "Enter  Apply",
+        "Esc  Cancel",
+    ] {
+        assert!(picker.contains(label), "{picker}");
+    }
 
     press(&mut workspace, KeyCode::Char('j'));
     press(&mut workspace, KeyCode::Char(' '));

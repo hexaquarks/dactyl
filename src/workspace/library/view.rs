@@ -21,6 +21,7 @@ use crate::workspace::{
 
 const HEADER_MIN_HEIGHT_WITH_GAP: u16 = 8;
 const CONTROL_GAP: usize = 2;
+const SUBJECT_TOGGLE_GAP: u16 = 1;
 const MIN_FIELD_WIDTH: u16 = 12;
 // Wrapped controls and search scope can use seven rows before the list and warning.
 const MIN_ROWS_WITH_LOAD_WARNING: u16 = 9;
@@ -90,7 +91,7 @@ impl Dashboard {
         } else {
             TITLE
         };
-        let title = Line::styled(title, theme::page_title(focused));
+        let mut title = Line::styled(title, theme::page_title(focused));
         let mut title_row = row(header);
         let fitted_subject;
         let mut keys = self.heading_controls(area.width);
@@ -122,10 +123,26 @@ impl Dashboard {
             keys[index].2 = &fitted_subject;
         }
 
+        // On narrow screens keep Apply and Cancel together below the title.
+        if matches!(self.field, Some(Field::Subject(_)))
+            && controls_width(&keys) > usize::from(area.width)
+            && self.heading_can_wrap(area)
+        {
+            let toggle = keys.remove(0);
+            let width = control_line(toggle).width() as u16;
+            let x = header.right().saturating_sub(width).max(header.x);
+            let bounds = Rect::new(x, header.y, header.right() - x, 1);
+            self.draw_controls(frame, bounds, &[toggle]);
+            title_row.width = title_row.width.saturating_sub(width + SUBJECT_TOGGLE_GAP);
+            if title.width() > usize::from(title_row.width) {
+                title = Line::styled("Subjects", theme::page_title(focused));
+            }
+        }
+
         let controls_width = controls_width(&keys);
         let mut header_rows = 1;
         let can_share_row =
-            title.width() + CONTROL_GAP + controls_width <= usize::from(header.width);
+            title.width() + CONTROL_GAP + controls_width <= usize::from(title_row.width);
 
         if can_share_row {
             let width = controls_width as u16;
@@ -186,7 +203,12 @@ impl Dashboard {
 
     fn heading_controls(&self, width: u16) -> Vec<(KeyCode, &'static str, &str)> {
         match self.field {
-            Some(Field::Search(_) | Field::Subject(_)) => vec![
+            Some(Field::Subject(_)) => vec![
+                (KeyCode::Char(' '), "Space", "Toggle"),
+                (KeyCode::Enter, "Enter", "Apply"),
+                (KeyCode::Esc, "Esc", "Cancel"),
+            ],
+            Some(Field::Search(_)) => vec![
                 (KeyCode::Enter, "Enter", "Apply"),
                 (KeyCode::Esc, "Esc", "Cancel"),
             ],
