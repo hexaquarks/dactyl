@@ -144,7 +144,7 @@ fn a_pending_delta_renders_before_completion_and_disappears_on_switch() {
         screen.contains(&format!("Working ({seconds}s)")),
         "{screen}"
     );
-    assert!(screen.contains("Esc  cancel"), "{screen}");
+    assert!(!screen.contains("Esc"), "{screen}");
     assert!(!screen.contains("Streaming"), "{screen}");
     assert!(assistant.turns().is_empty());
 

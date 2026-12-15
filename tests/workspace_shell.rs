@@ -671,7 +671,7 @@ fn compact_paper_resize_keeps_the_page_indicator_and_three_raster_rows() {
     // The shortest stacked workspace still has room for chat and a three-row PDF.
     let tight = draw(&workspace, compact.width, 21);
     assert_readable_paper(&tight);
-    assert_eq!(upper_pane_height(&tight), 9);
+    assert_eq!(upper_pane_height(&tight), 10);
 }
 
 #[test]
@@ -1061,6 +1061,39 @@ fn narrow_reader_preserves_zoom_and_the_bookmark_target_before_padding() {
     wait_for_worker(&mut workspace, |workspace| {
         text(&draw(workspace, columns + 1, ROWS)).contains("Saved")
     });
+}
+
+#[test]
+fn reader_footers_stay_aligned_as_focus_moves() {
+    let profile = tempfile::tempdir().unwrap();
+    let mut workspace = offline_workspace(profile.path());
+    prefix(&mut workspace, 'p');
+
+    let pdf = draw(&workspace, COLUMNS, ROWS);
+    let pdf_key = label_location(&pdf, "a  Actions");
+    let side_key = label_location(&pdf, "Ctrl-g  Actions");
+    assert_eq!(pdf_key.1, side_key.1);
+    assert!(pdf_key.0 < CHAT_LEFT && side_key.0 > CHAT_LEFT);
+
+    for (command, pdf_active, side_active) in [
+        ('p', true, false),
+        ('c', false, true),
+        ('m', false, true),
+        ('r', false, false),
+        ('p', true, false),
+    ] {
+        prefix(&mut workspace, command);
+        let screen = draw(&workspace, COLUMNS, ROWS);
+
+        for (key, focused) in [(pdf_key, pdf_active), (side_key, side_active)] {
+            assert_eq!(screen[(key.0, key.1 - 1)].symbol(), "─");
+            assert_eq!(screen[key].bg, theme::KEYCAP);
+            assert_eq!(screen[key].modifier.contains(Modifier::DIM), !focused);
+        }
+
+        assert_eq!(label_location(&screen, "a  Actions"), pdf_key);
+        assert_eq!(label_location(&screen, "Ctrl-g  Actions"), side_key);
+    }
 }
 
 #[test]

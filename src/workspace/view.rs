@@ -40,7 +40,9 @@ pub(super) struct WorkspaceLayout {
     pub(super) chat: Rect,
     browse_note_status: Rect,
     browse_note_retry: Rect,
-    footer: footer::PaneFooter,
+    footer: PaneFooter,
+    pdf_footer: PaneFooter,
+    side_footer: PaneFooter,
     status: Rect,
 }
 
@@ -165,8 +167,15 @@ impl WorkspaceLayout {
         layout
     }
 
+    fn footers(&self) -> [&PaneFooter; 3] {
+        [&self.footer, &self.pdf_footer, &self.side_footer]
+    }
+
     pub(super) fn content_pane(&self, area: Rect) -> Rect {
-        self.footer.body_for(area)
+        self.footers()
+            .into_iter()
+            .find_map(|footer| footer.body_for(area))
+            .unwrap_or(area)
     }
 
     pub(super) fn panes(&self) -> [(Focus, Rect); 3] {
@@ -255,7 +264,7 @@ pub(super) fn draw(frame: &mut Frame, workspace: &Workspace) {
     workspace.dashboard.begin_frame();
     workspace.sidebar.draw(
         frame,
-        layout.footer.body_for(layout.tree),
+        layout.content_pane(layout.tree),
         &workspace.discovery.favorite_subjects(),
         super::sidebar::Presentation {
             counts: super::sidebar::Counts {
@@ -284,10 +293,16 @@ pub(super) fn draw(frame: &mut Frame, workspace: &Workspace) {
         draw_paper(frame, &layout, workspace);
         draw_right_pane(frame, &layout, workspace);
     }
-    layout.footer.draw(frame);
+
+    for footer in layout.footers() {
+        footer.draw(frame);
+    }
+
     if !workspace.overlay_open() {
         let hover = workspace.hover.borrow();
-        layout.footer.hover_actions(frame, &hover);
+        for footer in layout.footers() {
+            footer.hover_actions(frame, &hover);
+        }
         hover.paint(frame, layout.browse_note_retry);
     }
     footer::draw_status_bar(frame, &layout, workspace);
@@ -397,7 +412,7 @@ fn draw_paper(frame: &mut Frame, layout: &WorkspaceLayout, workspace: &Workspace
     }
 
     draw_pane_border(frame, area, focused && !workspace.overlay_open());
-    let inner = pane_content(layout.footer.body_for(area));
+    let inner = pane_content(layout.content_pane(area));
     let allow_hover = !workspace.overlay_open();
     let hover = workspace.hover.borrow();
     if workspace.notes_screen() {
@@ -450,7 +465,7 @@ fn draw_paper(frame: &mut Frame, layout: &WorkspaceLayout, workspace: &Workspace
             .is_some_and(|(paper, source)| !workspace.available_actions(paper, source).is_empty());
         workspace.inbox.view.draw(
             frame,
-            inbox_content(layout.footer.body_for(area)),
+            inbox_content(layout.content_pane(area)),
             &workspace.inbox.state,
             &workspace.inbox.status(),
             super::inbox::view::Controls {
@@ -497,7 +512,7 @@ fn paper_list_content(pane: Rect, available: Rect) -> Rect {
 }
 
 fn draw_right_pane(frame: &mut Frame, layout: &WorkspaceLayout, workspace: &Workspace) {
-    let area = layout.footer.body_for(layout.chat);
+    let area = layout.content_pane(layout.chat);
     if area.is_empty() {
         return;
     }
@@ -653,8 +668,9 @@ pub(super) fn status_command(
     }
 
     layout
-        .footer
-        .command_at(point)
+        .footers()
+        .into_iter()
+        .find_map(|footer| footer.command_at(point))
         .or_else(|| footer::global_command(layout, workspace, point))
 }
 

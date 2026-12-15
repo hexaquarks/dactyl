@@ -68,7 +68,7 @@ impl Assistant {
             return;
         };
 
-        let feedback = self.feedback(inner.width, focused);
+        let feedback = self.feedback(inner.width);
         let feedback_height = self.feedback_height(inner, &feedback);
         let layout = ChatLayout::new(
             inner,
@@ -117,7 +117,7 @@ impl Assistant {
         }
 
         let inner = theme::paper_side_content(area);
-        let feedback = self.feedback(inner.width, false);
+        let feedback = self.feedback(inner.width);
         let feedback_height = self.feedback_height(inner, &feedback);
 
         let Some(conversation) = self.conversation_mut() else {
@@ -132,11 +132,11 @@ impl Assistant {
 
     pub(crate) fn feedback_fits(&self, area: Rect) -> bool {
         let inner = theme::paper_side_content(area);
-        line_count(&self.feedback(inner.width, false), inner.width) <= feedback_capacity(inner)
+        line_count(&self.feedback(inner.width), inner.width) <= feedback_capacity(inner)
     }
 
     pub(crate) fn heading_fits(&self, inner: Rect) -> bool {
-        let feedback = self.feedback(inner.width, false);
+        let feedback = self.feedback(inner.width);
         heading_fits(inner, self.feedback_height(inner, &feedback))
     }
 
@@ -155,19 +155,10 @@ impl Assistant {
         rows.min(feedback_capacity(inner))
     }
 
-    fn feedback(&self, width: u16, focused: bool) -> Paragraph<'static> {
+    fn feedback(&self, width: u16) -> Paragraph<'static> {
         if let Some(reply) = self.pending_reply() {
             let width = usize::from(width);
-            let mut label = Line::styled(reply.progress_label(width), theme::muted());
-
-            if focused {
-                let cancel = theme::shortcuts(&[("Esc", "cancel")]);
-                if label.width() + 2 + cancel.width() <= width {
-                    label.push_span("  ");
-                    label.extend(cancel.spans);
-                }
-            }
-
+            let label = Line::styled(reply.progress_label(width), theme::muted());
             return Paragraph::new(label);
         }
 

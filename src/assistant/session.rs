@@ -263,6 +263,16 @@ impl Assistant {
         }
     }
 
+    pub(crate) fn escape_label(&self) -> Option<&'static str> {
+        if self.is_pending() {
+            Some("Cancel")
+        } else if self.suggestions.open(self.command_draft()) {
+            Some("Dismiss")
+        } else {
+            None
+        }
+    }
+
     fn command_draft(&self) -> &str {
         self.conversation()
             .map_or(self.idle_command.as_str(), |conversation| {
