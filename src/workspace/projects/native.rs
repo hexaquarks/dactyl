@@ -4,7 +4,7 @@ use crossterm::event::{KeyCode, KeyEvent, MouseButton, MouseEvent, MouseEventKin
 use ratatui::{
     Frame,
     layout::{Position, Rect},
-    text::Line,
+    text::{Line, Span},
 };
 
 use crate::{
@@ -17,7 +17,7 @@ use crate::{
         library::{browser::Browser, paper_list_heading},
         library_worker::ProjectReply,
         navigation::ReaderOrigin,
-        sidebar::{Destination, project_heading},
+        sidebar::{Destination, paper_count, project_heading},
         view::below_header,
     },
 };
@@ -266,8 +266,17 @@ impl Workspace {
             return;
         };
 
-        let title = project_heading(project.name(), " | ", "Papers", heading.width, title_style);
+        let mut title =
+            project_heading(project.name(), " | ", "Papers", heading.width, title_style);
+
+        let total = paper_count(project.papers().len());
+        let count = Span::styled(format!("  {total}"), theme::muted());
+        if title.width() + count.width() <= usize::from(heading.width) {
+            title.push_span(count);
+        }
+
         frame.render_widget(title, heading);
+
         if self.selected_project_paper().is_some() {
             let hover = self.hover.borrow();
             self.project_papers.browser.draw(
