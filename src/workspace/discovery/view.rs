@@ -10,7 +10,7 @@ use ratatui::{
 };
 
 use crate::{
-    arxiv::{Feed, MAX_RESULTS},
+    arxiv::{Feed, MAX_RESULTS, RANKING_SAMPLE_SIZE},
     math::render_prose,
     paper::Paper,
     scrollbar::{ListRows, ListScroll},
@@ -595,8 +595,8 @@ fn draw_results(
 
     let show_scope = discovery.active_query.is_some() && body.height > 3 && has_findings_room;
     let show_announcement_scope = announcements && body.height > 1;
-    let scope =
-        (show_scope || show_announcement_scope).then(|| scope_line(discovery, announcements));
+    let scope = (show_scope || show_announcement_scope)
+        .then(|| scope_line(discovery, announcements, false));
 
     // Use the same heading width as papers load and their position appears.
     let capacity = match &discovery.results {
@@ -729,7 +729,14 @@ fn draw_results(
         } else {
             scope
         };
-        frame.render_widget(scope_text_paragraph(scope), scope_area);
+        let mut paragraph = scope_text_paragraph(scope);
+        if discovery.feed == Feed::Popular
+            && !announcements
+            && paragraph.line_count(heading_width) > usize::from(scope_rows)
+        {
+            paragraph = scope_text_paragraph(scope_line(discovery, announcements, true));
+        }
+        frame.render_widget(paragraph, scope_area);
         if has_scope_heading && heading_width < scope_width {
             position_area = Rect::new(
                 scope_area.right(),
@@ -1091,25 +1098,24 @@ fn scope_label(discovery: &Discovery) -> Cow<'static, str> {
     )
 }
 
-fn scope_line(discovery: &Discovery, announcements: bool) -> Line<'static> {
+fn scope_line(discovery: &Discovery, announcements: bool, compact: bool) -> Line<'static> {
     let scope = scope_label(discovery);
     let heading_style = theme::title(true);
     let heading = Span::styled(scope, heading_style);
     let ranking = match discovery.feed {
         Feed::Recent => None,
-        Feed::Popular => Some("Hugging Face monthly picks by votes (max 100)"),
-        Feed::Hot => Some("Hugging Face weekly picks by votes/day (max 100)"),
+        Feed::Popular if compact => Some("Hugging Face monthly votes"),
+        Feed::Popular => Some("Hugging Face monthly picks by votes"),
+        Feed::Hot => Some("Hugging Face weekly picks by votes/day"),
     };
-    let source = if announcements {
-        Some(ANNOUNCEMENTS_SOURCE)
-    } else {
-        ranking
-    };
-    if let Some(source) = source {
-        Line::from(vec![heading, Span::raw(format!(" / {source}"))])
-    } else {
-        Line::from(heading)
+    let mut line = Line::from(heading);
+    if announcements {
+        line.push_span(format!(" / {ANNOUNCEMENTS_SOURCE}"));
+    } else if let Some(source) = ranking {
+        line.push_span(format!(" / {source} (max {RANKING_SAMPLE_SIZE})"));
     }
+
+    line
 }
 
 fn scope_text_paragraph(line: Line<'static>) -> Paragraph<'static> {
@@ -1322,7 +1328,11 @@ pub(in crate::workspace) fn draw_paper_details(
     let heading_gap = 1;
     let title_rows = title.len() as u16;
     let text_rows = heading_rows + heading_gap + title_rows;
-    let base_image_rows = (area.height / 2).min(MAX_THUMBNAIL_ROWS);
+
+    // In a short preview leave at least one scrollable row below the title.
+    let summary_row = u16::from(!paper.summary.is_empty());
+    let image_budget = area.height.saturating_sub(text_rows + summary_row);
+    let base_image_rows = (area.height / 2).min(MAX_THUMBNAIL_ROWS).min(image_budget);
     let short_image_rows = area
         .height
         .saturating_sub(text_rows + MIN_DETAILS_ABSTRACT_ROWS)

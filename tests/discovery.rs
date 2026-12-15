@@ -3571,6 +3571,8 @@ fn feed_and_date_controls_preserve_scope_and_ignore_superseded_results() {
     let popular = workspace.take_discovery_update().expect("Popular request");
     assert_eq!(parameter(&popular, "search_query"), "cat:astro-ph.GA");
     assert!(render(&workspace, 100, 28).contains("Popular"));
+    let compact = render(&workspace, 76, 23);
+    assert!(compact.contains("(max 100)"), "{compact}");
 
     press(&mut workspace, KeyCode::Char('s'));
     let hot = workspace.take_discovery_update().expect("Hot request");
