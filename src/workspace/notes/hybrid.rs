@@ -58,6 +58,7 @@ pub(super) struct Hybrid {
     height: u16,
     top_line: usize,
     top_wrap: usize,
+    wrapped_line: Option<(usize, TextArea<'static>)>,
 }
 
 #[derive(Clone)]
@@ -146,18 +147,25 @@ impl Hybrid {
             &self.rendered[active].links
         };
         let normal = vim && cursor != Cursor::Insert;
-        let (source, column, links) = project_links(source, column, labels, normal);
+        let (mut source, column, links) = project_links(source, column, labels, normal);
+
+        // TextArea treats punctuation as a separate word. In plain Standard
+        // notes, replace only separating spaces in the display copy with line
+        // breaks. Each character still corresponds to one source character.
+        if !vim && !selecting && links.is_empty() && !source.contains('\t') {
+            textwrap::fill_inplace(source.to_mut(), usize::from(area.width));
+        }
 
         // An insertion point just past the right edge needs a cell on the next
         // wrap. Pad only the displayed line, leaving the draft untouched.
         let needs_caret = cursor == Cursor::Insert || !links.is_empty();
-        let mut raw = if needs_caret && column == source.chars().count() {
-            editor_widget(&format!("{source} "))
-        } else {
-            editor_widget(&source)
-        };
+        if needs_caret && column == source.chars().count() {
+            source.to_mut().push(' ');
+        }
 
+        let mut raw = editor_widget(&source);
         (&raw).render(scratch_area, &mut scratch);
+        raw.move_cursor(CursorMove::Bottom);
         raw.move_cursor(CursorMove::End);
         let raw_height = raw.screen_cursor().row + 1;
         copy_line_selection(widget, &mut raw, source_line, column);
@@ -206,6 +214,31 @@ impl Hybrid {
                 break;
             }
         }
+
+        self.wrapped_line = (raw.lines().len() > 1).then_some((source_line, raw));
+    }
+
+    // Use the same rows for arrow keys and wheel events as for drawing.
+    // The source editor still handles crossing a hard line break.
+    pub(super) fn move_vertical(&mut self, widget: &mut TextArea<'_>, down: bool) {
+        let movement = if down {
+            CursorMove::Down
+        } else {
+            CursorMove::Up
+        };
+
+        let DataCursor(line, column) = widget.cursor();
+        if let Some((source_line, wrapped)) = &mut self.wrapped_line
+            && *source_line == line
+            && widget.selection_range().is_none()
+            && let Some(target) = wrapped_target(wrapped, column, movement)
+            && let Ok(line) = u16::try_from(line)
+        {
+            widget.move_cursor(CursorMove::Jump(line, target));
+            return;
+        }
+
+        widget.move_cursor(movement);
     }
 
     pub(super) fn page_rows(&self) -> usize {
@@ -226,6 +259,7 @@ impl Hybrid {
     }
 
     pub(super) fn invalidate(&mut self) {
+        self.wrapped_line = None;
         self.rendered.clear();
         self.link_hits.clear();
     }
@@ -445,7 +479,38 @@ fn copy_line_selection(
         raw.start_selection();
     }
 
-    raw.move_cursor(CursorMove::Jump(0, column as u16));
+    move_to_column(raw, column);
+}
+
+fn wrapped_target(raw: &mut TextArea<'_>, column: usize, movement: CursorMove) -> Option<u16> {
+    move_to_column(raw, column);
+    let before = raw.cursor();
+    raw.move_cursor(movement);
+    if raw.cursor() == before {
+        return None;
+    }
+
+    // Each displayed line break replaces one space in the editable line.
+    let DataCursor(row, offset) = raw.cursor();
+    let preceding: usize = raw.lines()[..row]
+        .iter()
+        .map(|text| text.chars().count() + 1)
+        .sum();
+
+    u16::try_from(preceding + offset).ok()
+}
+
+fn move_to_column(raw: &mut TextArea<'_>, column: usize) {
+    let mut remaining = column;
+    for (row, line) in raw.lines().iter().enumerate() {
+        let length = line.chars().count();
+        if remaining <= length {
+            raw.move_cursor(CursorMove::Jump(row as u16, remaining as u16));
+            break;
+        }
+
+        remaining -= length + 1;
+    }
 }
 
 #[cfg(test)]
@@ -498,6 +563,41 @@ mod tests {
         assert_eq!(buffer[(0, 1)].bg, theme::FOCUS);
         assert_eq!(hybrid.link_hits.len(), 1);
         assert_eq!(hybrid.link_hits[0].0, Rect::new(0, 0, width, 1));
+    }
+
+    #[test]
+    fn resizing_prose_keeps_punctuation_with_its_word_and_preserves_source() {
+        let sentence = "The survey records a rise of 14 percent after correction for distance. ";
+        let source = format!("{}Final observation.", sentence.repeat(5));
+        let mut widget = editor_widget(&source);
+        widget.move_cursor(CursorMove::End);
+        let mut hybrid = Hybrid::default();
+
+        for width in [57, 58] {
+            let buffer = render(&mut hybrid, &widget, (width, 12), Hidden, None);
+            let rows: Vec<String> = buffer
+                .content
+                .chunks(usize::from(width))
+                .map(|row| row.iter().map(|cell| cell.symbol()).collect())
+                .take_while(|row: &String| !row.trim().is_empty())
+                .collect();
+
+            assert!(
+                rows.iter().all(|row| !row.starts_with(['.', ' '])),
+                "{rows:?}"
+            );
+            let words = rows.iter().map(|row| row.trim_end()).collect::<Vec<_>>();
+            assert_eq!(words.join(" "), source);
+            assert_eq!(widget.lines(), &[source.as_str()]);
+
+            widget.move_cursor(CursorMove::Head);
+            let mut column = 0;
+            for word_row in words.iter().take(words.len() - 1) {
+                column += word_row.chars().count() + 1;
+                hybrid.move_vertical(&mut widget, true);
+                assert_eq!(widget.cursor(), (0, column));
+            }
+        }
     }
 
     #[test]
