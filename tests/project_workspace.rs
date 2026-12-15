@@ -136,6 +136,7 @@ fn project_papers_align_with_saved_papers_at_wide_and_compact_sizes() {
         app.click("Agent evaluations", 0);
         app.wait("Agent evaluations | Papers");
         let project = app.screen();
+        assert!(project.contains("Papers  1 paper "), "{project}");
 
         for label in ["▌", "Budget Study"] {
             let (_, saved_column) = click_position(&saved, label, pane_start);
@@ -147,6 +148,12 @@ fn project_papers_align_with_saved_papers_at_wide_and_compact_sizes() {
             click_position(&project, "Agent evaluations | Papers", pane_start);
         assert_eq!(saved_heading, project_heading, "Title at {width}x{height}");
     }
+
+    app.terminal.backend_mut().resize(40, 18);
+    let compact = app.screen();
+    assert!(compact.contains("Agent evaluations"), "{compact}");
+    assert!(compact.contains("Papers  "), "{compact}");
+    assert!(!compact.contains("Papers  1"), "{compact}");
 }
 
 #[test]
@@ -260,6 +267,7 @@ fn create_add_unlink_archive_and_restore_keep_saved_paper_and_other_project() {
     app.press(KeyCode::Tab);
     app.press(KeyCode::Enter);
     app.wait("No papers in this project");
+    app.wait("Papers  0 papers");
     app.assert_sidebar_count("Agent evaluations", "0 papers");
     app.assert_sidebar_count("Replication", "1 paper");
 
