@@ -12,6 +12,7 @@ use didakt::{
     library::{Library, ReadingPosition},
     paper::{Paper, PaperId},
     projects::{ProjectCommand, Projects},
+    theme,
     workspace::{
         Workspace,
         research::{QueueCommand, ResearchStore},
@@ -55,7 +56,7 @@ fn project_manager_docks_controls_and_selects_both_lines_of_a_project() {
     let screen = app.screen();
     let pane_start = PROJECT_SIDEBAR_WIDTH as u16;
     let saved_heading = click_position(&saved, "Saved papers", pane_start);
-    let (saved_first, _) = click_position(&saved, "Budget Study", pane_start);
+    let (saved_first, _) = click_position(&saved, "▌", pane_start);
     let manager_heading = click_position(&screen, "Manage projects", pane_start);
     let (create, _) = click_position(&screen, "New project", pane_start);
     let (first, _) = click_position(&screen, "Agent harness design", pane_start);
@@ -69,6 +70,11 @@ fn project_manager_docks_controls_and_selects_both_lines_of_a_project() {
         "{screen}"
     );
     assert_eq!(create, manager_heading.0, "{screen}");
+
+    let (row, column) = click_position(&screen, "Open project", pane_start);
+    let open = &app.terminal.backend().buffer()[(column, row)];
+    assert_eq!(open.bg, theme::PRIMARY_ACTION, "{screen}");
+
     assert_eq!(second, first + 3, "{screen}");
     let gap = screen.lines().nth(usize::from(first + 2)).unwrap();
     let pane: String = gap.chars().skip(usize::from(pane_start)).collect();
@@ -82,8 +88,14 @@ fn project_manager_docks_controls_and_selects_both_lines_of_a_project() {
     app.press(KeyCode::Enter);
     app.wait("Astrophysics news | Papers");
 
-    app.terminal.backend_mut().resize(42, 20);
+    app.terminal.backend_mut().resize(58, 18);
     app.press(KeyCode::Esc);
+    let compact = app.screen();
+    let (open_row, _) = click_position(&compact, "Open project", 0);
+    let (actions_row, _) = click_position(&compact, "Actions", 0);
+    assert_eq!(open_row, actions_row, "{compact}");
+
+    app.terminal.backend_mut().resize(42, 20);
     let screen = app.screen();
     assert!(screen.contains(" f  Show archived"), "{screen}");
     assert!(screen.contains(" a  Actions"), "{screen}");

@@ -605,12 +605,22 @@ fn place_project_manager(workspace: &Workspace, layout: &mut WorkspaceLayout) {
     let max_rows = available.min(PAPER_LIST_FOOTER_ROWS + usize::from(has_message));
     let message_row = has_message && max_rows > 1;
     let mut footer = PaneFooter::new(content.width, max_rows - usize::from(message_row));
+
     for (key, label, command) in manager.manager_shortcuts() {
+        if command == KeyCode::Enter {
+            footer.open_shortcut(label);
+
+            // Count the green label's trailing space toward the next gap to avoid an extra footer row.
+            footer.gap = CONTROL_GAP - 1;
+            continue;
+        }
+
         let command = StatusCommand::Key(command);
         let shortcut = theme::shortcuts(&[(key, label)]);
         if !footer.push(shortcut, Some(command)) {
             footer.link(command, label);
         }
+        footer.gap = CONTROL_GAP;
     }
 
     if message_row {
