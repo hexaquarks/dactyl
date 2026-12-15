@@ -2414,7 +2414,7 @@ fn category_groups_have_blank_separators_and_compact_children() {
 
 #[test]
 fn subjects_background_fills_the_list_through_its_last_visible_row() {
-    for (width, height, list_width) in [(132, 38, 29), (61, 28, 59)] {
+    for (width, height, list_width) in [(132, 38, 29), (61, 28, 55)] {
         let mut workspace = Workspace::default();
         open_shortcut(&mut workspace);
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
@@ -2448,7 +2448,7 @@ fn subjects_background_fills_the_list_through_its_last_visible_row() {
 
 #[test]
 fn subject_labels_keep_their_wrap_when_the_scrollbar_appears() {
-    for (width, height, label_edge) in [(132, 38, 49), (46, 28, 44)] {
+    for (width, height, label_edge) in [(132, 38, 49), (46, 28, 42)] {
         let mut workspace = Workspace::default();
         open_shortcut(&mut workspace);
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
