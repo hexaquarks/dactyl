@@ -864,7 +864,7 @@ fn first_note_membership_retry_preserves_the_sidecar_and_a_competing_save() {
     wait_for(&mut workspace, |workspace| {
         let view = screen(workspace);
         view.lines()
-            .any(|line| line.contains("astro-ph/0601001v1") && line.contains("Saved"))
+            .any(|line| line.contains("astro-ph/0601001v1") && line.contains("Bookmarked"))
             && !view.contains("Note saved locally")
     });
 
@@ -1185,7 +1185,7 @@ fn page_link_follows_the_displayed_edition_without_moving_the_note_caret() {
     let profile = Profile::new();
     let mut workspace = profile.workspace();
     open(&mut workspace, profile.paper(2));
-    wait_for_text(&mut workspace, "Page 1 / 3");
+    wait_for_reader_page(&mut workspace, 1);
 
     toggle_notes(&mut workspace);
     let before = "Observation λ\n".repeat(40);
@@ -1196,12 +1196,12 @@ fn page_link_follows_the_displayed_edition_without_moving_the_note_caret() {
 
     prefix(&mut workspace, 'p');
     press(&mut workspace, KeyCode::Right);
-    wait_for_text(&mut workspace, "Page 2 / 3");
+    wait_for_reader_page(&mut workspace, 2);
     press_control(&mut workspace, 'j');
     let visible_rows = screen(&workspace).matches("Observation λ").count();
     assert!(visible_rows > 0);
     run_note_action(&mut workspace, "Go to PDF page 1");
-    wait_for_text(&mut workspace, "Page 1 / 3");
+    wait_for_reader_page(&mut workspace, 1);
 
     assert_eq!(
         screen(&workspace).matches("Observation λ").count(),
@@ -1231,7 +1231,7 @@ fn page_link_preserves_vim_mode_and_undo() {
     let mut workspace = profile.workspace();
     open(&mut workspace, profile.paper(1));
     press(&mut workspace, KeyCode::Right);
-    wait_for_text(&mut workspace, "Page 2 / 3");
+    wait_for_reader_page(&mut workspace, 2);
     toggle_notes(&mut workspace);
     change_notes_mode(&mut workspace, KeyCode::Right);
 
@@ -1243,10 +1243,10 @@ fn page_link_preserves_vim_mode_and_undo() {
 
     prefix(&mut workspace, 'p');
     press(&mut workspace, KeyCode::Left);
-    wait_for_text(&mut workspace, "Page 1 / 3");
+    wait_for_reader_page(&mut workspace, 1);
     press_control(&mut workspace, 'j');
     run_note_action(&mut workspace, "Go to PDF page 2");
-    wait_for_text(&mut workspace, "Page 2 / 3");
+    wait_for_reader_page(&mut workspace, 2);
 
     type_text(&mut workspace, "u");
     press_control(&mut workspace, 's');
@@ -1282,9 +1282,9 @@ fn click_page_links_on_the_editing_line_and_rendered_lines_without_moving_the_ca
     assert!(!notes.contains("didakt://"));
 
     click_label(&mut workspace, "p. 2");
-    wait_for_text(&mut workspace, "Page 2 / 3");
+    wait_for_reader_page(&mut workspace, 2);
     click_label(&mut workspace, "p. 1");
-    wait_for_text(&mut workspace, "Page 1 / 3");
+    wait_for_reader_page(&mut workspace, 1);
 
     type_text(&mut workspace, "!");
     press_control(&mut workspace, 's');
@@ -2758,6 +2758,16 @@ fn wait_for_text(workspace: &mut Workspace, text: &str) {
     wait_for(workspace, |workspace| screen(workspace).contains(text));
 }
 
+fn shows_reader_page(screen: &str, page: usize) -> bool {
+    screen.contains(&format!("Page {page} / 3")) || screen.contains(&format!("{page}/3  100%"))
+}
+
+fn wait_for_reader_page(workspace: &mut Workspace, page: usize) {
+    wait_for(workspace, |workspace| {
+        shows_reader_page(&screen(workspace), page)
+    });
+}
+
 fn wait_for_document(workspace: &mut Workspace, id: &PaperId) {
     wait_for(workspace, |workspace| {
         workspace
@@ -2876,7 +2886,7 @@ fn all_notes_renders_short_page_links_and_opens_the_clicked_page() {
         wait_for_document(&mut workspace, &paper.id);
         assert_eq!(workspace.active_document().unwrap().2.page, page);
         wait_for(&mut workspace, |app| {
-            screen_at(app, area.width, area.height).contains(&format!("Page {page} / 3"))
+            shows_reader_page(&screen_at(app, area.width, area.height), page)
         });
 
         press(&mut workspace, KeyCode::Esc);

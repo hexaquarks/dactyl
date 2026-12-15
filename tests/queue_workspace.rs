@@ -318,8 +318,9 @@ fn compact_pdf_keeps_actions_and_returns_to_the_reading_queue() {
     wait(&mut workspace, &paper.title);
     key(&mut workspace, KeyCode::Enter);
 
-    for (width, height) in [(53, 18), (43, 13)] {
-        let reader = wait_at(&mut workspace, "Page 1 /", width, height);
+    for (width, height, pager) in [(53, 18, "Page 1 / 9"), (43, 13, "1/9  100%")] {
+        let reader = wait_at(&mut workspace, pager, width, height);
+        assert!(reader.contains("Bookmarked"), "{reader}");
         assert!(reader.contains("Esc  Back"), "{reader}");
         assert!(reader.contains("a  Actions"), "{reader}");
         assert!(!reader.contains("In reading queue"), "{reader}");
@@ -350,7 +351,7 @@ fn compact_pdf_opened_from_saved_keeps_actions_for_a_queued_paper() {
     prefix(&mut workspace, 'p');
     key(&mut workspace, KeyCode::Enter);
 
-    let reader = wait_at(&mut workspace, "Page 1 /", 43, 13);
+    let reader = wait_at(&mut workspace, "1/9  100%", 43, 13);
     assert!(
         reader
             .lines()

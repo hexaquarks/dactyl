@@ -79,8 +79,12 @@ impl Destination {
         title
     }
 
+    pub(super) fn icon(self) -> &'static str {
+        SidebarIcons::default().destination(self)
+    }
+
     pub(super) fn heading_prefix(self) -> Span<'static> {
-        let glyph = SidebarIcons::default().destination(self);
+        let glyph = self.icon();
         Span::raw(format!("{glyph} "))
     }
 }

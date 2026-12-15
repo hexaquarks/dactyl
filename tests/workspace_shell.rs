@@ -1059,7 +1059,9 @@ fn narrow_reader_preserves_zoom_and_the_bookmark_target_before_padding() {
     assert!(workspace.handle_mouse(click, Rect::new(0, 0, columns, ROWS)));
 
     wait_for_worker(&mut workspace, |workspace| {
-        text(&draw(workspace, columns + 1, ROWS)).contains("Saved")
+        text(&draw(workspace, columns, ROWS))
+            .lines()
+            .any(|line| line.contains("1/2  100%") && line.contains(['', '⚑']))
     });
 }
 
@@ -1190,11 +1192,20 @@ fn mouse_activates_the_pdf_toolbar_in_the_same_interior_as_rendering() {
     let saving = text(&draw(&workspace, COLUMNS, ROWS));
     assert!(saving.contains("Saving…"), "{saving}");
     wait_for_worker(&mut workspace, |workspace| {
-        text(&draw(workspace, COLUMNS, ROWS)).contains("✓ Saved")
+        text(&draw(workspace, COLUMNS, ROWS)).contains("Bookmarked")
     });
 
-    let saved_screen = text(&draw(&workspace, COLUMNS, ROWS));
-    assert!(!saved_screen.contains("Bookmark"), "{saved_screen}");
+    let saved = draw(&workspace, COLUMNS, ROWS);
+    let saved_screen = text(&saved);
+    assert!(!saved_screen.contains(" Bookmark  s "), "{saved_screen}");
+
+    let glyph = ["", "⚑"]
+        .into_iter()
+        .find(|glyph| saved_screen.contains(&format!("{glyph}  Saved papers")))
+        .expect("Saved papers has a sidebar glyph");
+    let (icon, row) = label_location(&saved, &format!("{glyph} Bookmarked"));
+    assert_eq!(saved[(icon, row)].fg, theme::PRIMARY_ACTION);
+    assert_eq!(saved[(icon + 2, row)].fg, theme::PRIMARY_ACTION);
 
     let library = Library::new(profile.path().join("library"));
     let first_save = library.load().unwrap();
@@ -1204,7 +1215,7 @@ fn mouse_activates_the_pdf_toolbar_in_the_same_interior_as_rendering() {
     let resaving = text(&draw(&workspace, COLUMNS, ROWS));
     assert!(resaving.contains("Saving…"), "{resaving}");
     wait_for_worker(&mut workspace, |workspace| {
-        text(&draw(workspace, COLUMNS, ROWS)).contains("✓ Saved")
+        text(&draw(workspace, COLUMNS, ROWS)).contains("Bookmarked")
     });
 
     let second_save = library.load().unwrap();

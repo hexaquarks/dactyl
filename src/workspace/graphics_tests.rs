@@ -47,7 +47,7 @@ fn reading_progress_requires_one_continuous_foreground_visit() {
     workspace
         .dashboard
         .save(test_paper(id.clone()), ReadingPosition::default());
-    wait_for_frame(&mut workspace, |frame| frame.contains("✓ Saved"));
+    wait_for_frame(&mut workspace, |frame| frame.contains("Bookmarked"));
 
     advance(&mut workspace, 4);
     workspace.focus_pane(super::Focus::Assistant);
