@@ -7,6 +7,8 @@ use ratatui::{
     text::{Line, Span},
 };
 
+pub(crate) const BACKDROP_CHANNEL_DIVISOR: u8 = 2;
+
 pub const CANVAS: Color = Color::Rgb(0, 0, 0);
 pub const BACKGROUND: Color = CANVAS;
 pub const EDITOR: Color = BACKGROUND;

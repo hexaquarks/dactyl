@@ -1,5 +1,7 @@
 use ratatui::{Frame, style::Color};
 
+use crate::page_graphics::KITTY_PLACEHOLDER;
+use crate::theme::BACKDROP_CHANNEL_DIVISOR;
 use crate::workspace::{
     Workspace, actions::Menu, confirmation::Confirmation, notebook_capture::Capture,
     settings::SettingsDialog, shortcut_help::ShortcutHelp,
@@ -72,14 +74,15 @@ pub(super) fn draw(frame: &mut Frame, workspace: &Workspace, layout: &super::Wor
 
 fn dim_backdrop(frame: &mut Frame) {
     for cell in &mut frame.buffer_mut().content {
-        cell.fg = dim_color(cell.fg);
+        // Kitty uses the foreground as the image ID. The cover pixels are already dimmed.
+        if !cell.symbol().starts_with(KITTY_PLACEHOLDER) {
+            cell.fg = dim_color(cell.fg);
+        }
         cell.bg = dim_color(cell.bg);
     }
 }
 
 fn dim_color(color: Color) -> Color {
-    const BACKDROP_CHANNEL_DIVISOR: u8 = 2;
-
     match color {
         Color::Rgb(red, green, blue) => Color::Rgb(
             red / BACKDROP_CHANNEL_DIVISOR,

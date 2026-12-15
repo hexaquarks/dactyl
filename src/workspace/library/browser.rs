@@ -347,9 +347,9 @@ impl Browser {
         }
 
         let saved = dashboard.saved();
-        let mut thumbnails = presentation
-            .workspace_visible
-            .then(|| dashboard.thumbnails.borrow_mut());
+        let thumbnails = dashboard.thumbnails.borrow_mut();
+        let mut thumbnails =
+            (presentation.workspace_visible || thumbnails.behind_settings).then_some(thumbnails);
         let card_height = card_height(area);
         let heights = ListRows::new(
             std::iter::repeat_n(usize::from(card_height), self.indices.len()),
