@@ -2256,6 +2256,16 @@ fn compact_library_removal_shows_complete_keyboard_actions() {
     let remove = saved_footer_label(&workspace, wide, "x  Remove");
     click(&mut workspace, wide, remove);
 
+    let narrow = render_at(&workspace, 37, 13);
+    assert!(narrow.contains("chat are"), "{narrow}");
+    assert!(narrow.contains("kept."), "{narrow}");
+
+    press(&mut workspace, KeyCode::Tab);
+    let short = render_at(&workspace, 76, 10);
+    assert!(short.contains("Atlas"), "{short}");
+    assert!(short.contains("› Remove"), "{short}");
+    press(&mut workspace, KeyCode::Tab);
+
     let dialog = render_at(&workspace, 44, 12);
     assert!(dialog.contains("› Cancel"), "{dialog}");
     assert!(dialog.contains("←/→  move"), "{dialog}");
