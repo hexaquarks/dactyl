@@ -545,6 +545,9 @@ fn draw_right_pane(frame: &mut Frame, layout: &WorkspaceLayout, workspace: &Work
         paper_side::draw_heading(frame, heading, active, page);
         if !workspace.overlay_open() {
             let hover = workspace.hover.borrow();
+            if workspace.notes.visible {
+                workspace.notes.hover_page_links(frame, &hover);
+            }
             hover.paint_all(
                 frame,
                 paper_side::segments(heading).map(|(_, bounds)| bounds),

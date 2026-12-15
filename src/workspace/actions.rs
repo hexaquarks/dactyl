@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::{cell::RefCell, num::NonZeroUsize};
 
 use crossterm::event::{Event, KeyCode, KeyEventKind, MouseButton, MouseEventKind};
 use ratatui::{
@@ -8,9 +8,9 @@ use ratatui::{
     widgets::{Block, BorderType, Clear, Paragraph},
 };
 
-use super::{notebook::ReaderAction, questions::QuestionAction};
+use super::{notebook::ReaderAction, notebook_sources::SourceLink, questions::QuestionAction};
 use crate::{
-    paper::Paper,
+    paper::{Paper, PaperId},
     scrollbar::{ListRows, ListScroll, Scroll},
     theme,
 };
@@ -61,11 +61,15 @@ pub(super) enum Command {
     CaptureProjectQuestion,
     AttachQuestionEvidence,
     CaptureNotebook(ReaderAction),
+    InsertPageLink(NonZeroUsize),
+    FollowPageLink(NonZeroUsize),
 }
 
 impl Command {
     pub(super) fn label(self) -> &'static str {
         match self {
+            Self::InsertPageLink(_) => "Insert link to PDF page",
+            Self::FollowPageLink(_) => "Go to PDF page",
             Self::Question(action) => action.label(),
             Self::CaptureProjectQuestion => "Capture project question…",
             Self::AttachQuestionEvidence => "Add this page to a question…",
@@ -89,6 +93,15 @@ impl Command {
         }
     }
 
+    fn menu_label(self) -> String {
+        match self {
+            Self::InsertPageLink(page) | Self::FollowPageLink(page) => {
+                format!("{} {page}", self.label())
+            }
+            _ => self.label().to_owned(),
+        }
+    }
+
     fn enabled(self) -> bool {
         match self {
             Self::MoveEarlier(enabled) | Self::MoveLater(enabled) => enabled,
@@ -99,6 +112,7 @@ impl Command {
 
 enum MenuTarget {
     Paper(Target),
+    Note(Paper),
     Project(String),
     Question {
         project: String,
@@ -247,6 +261,7 @@ impl Menu {
                 MenuTarget::Paper(target) => {
                     (&target.paper.title, Some(target.paper.id.to_string()))
                 }
+                MenuTarget::Note(paper) => (&paper.title, Some(paper.id.to_string())),
                 MenuTarget::Project(name) | MenuTarget::Question { project: name, .. } => {
                     (name, None)
                 }
@@ -282,7 +297,7 @@ impl Menu {
             };
             let line = Line::from(vec![
                 Span::styled(format!("{marker} "), theme::focus_rail(selected)),
-                Span::styled(command.label(), style),
+                Span::styled(command.menu_label(), style),
             ]);
 
             frame.render_widget(
@@ -433,8 +448,59 @@ impl Workspace {
         commands
     }
 
+    // Parse the draft only when opening Actions, never during footer layout.
+    fn add_page_link_actions(&self, commands: &mut Vec<Command>) {
+        let Some(current) = self.current_paper_source() else {
+            return;
+        };
+        let id = &current.paper().id;
+        if SourceLink::new(id.clone(), Some(current.page())).is_none() {
+            return;
+        }
+
+        commands.push(Command::InsertPageLink(current.page()));
+
+        if let Some(link) = self.notes.link_at_cursor()
+            && link.paper_id() == id
+            && let Some(page) = link.page()
+            && let Some((_, document, _)) = self.active_document()
+            && page.get() <= document.page_count()
+        {
+            commands.push(Command::FollowPageLink(page));
+        }
+    }
+
+    pub(super) fn follow_page_link(&mut self, paper: &PaperId, page: NonZeroUsize) {
+        let Some(reader) = &mut self.reader else {
+            return;
+        };
+        if &reader.paper.id != paper
+            || !self.notes.can_link_page(paper)
+            || reader
+                .document()
+                .is_none_or(|pdf| page.get() > pdf.page_count())
+        {
+            return;
+        }
+
+        reader.turn_to_page(page.get(), self.graphics.get_mut());
+
+        // Single-pane layouts need to reveal the PDF. Keep typing focus in split layouts.
+        if self.workspace_layout(self.screen.get()).paper.is_empty() {
+            self.focus_pane(Focus::Content);
+        }
+    }
+
     pub(super) fn execute_action(&mut self, command: Command, target: Target) {
         match (command, target.source) {
+            (Command::InsertPageLink(page), Source::ReaderNotes) => {
+                if let Some(link) = SourceLink::new(target.paper.id, Some(page)) {
+                    self.notes.insert_page_link(&link, self.editor_input_mode());
+                }
+            }
+            (Command::FollowPageLink(page), Source::ReaderNotes) => {
+                self.follow_page_link(&target.paper.id, page);
+            }
             (Command::CaptureNotebook(action), _) => {
                 self.begin_notebook_capture(action, &target.paper.id);
             }
@@ -537,7 +603,11 @@ impl Workspace {
         let Some((paper, source)) = self.action_target() else {
             return;
         };
-        let commands = self.available_actions(paper, source);
+        let mut commands = self.available_actions(paper, source);
+        if matches!(source, Source::ReaderNotes) && self.notes.can_link_page(&paper.id) {
+            self.add_page_link_actions(&mut commands);
+        }
+
         let Some(selected) = commands.iter().position(|command| command.enabled()) else {
             return;
         };
@@ -553,6 +623,29 @@ impl Workspace {
             scroll: RefCell::default(),
         });
         self.graphics.get_mut().set_occluded(true);
+    }
+
+    pub(super) fn open_page_actions(
+        &mut self,
+        paper: Paper,
+        links: impl IntoIterator<Item = SourceLink>,
+    ) {
+        let commands: Vec<_> = links
+            .into_iter()
+            .filter(|link| link.paper_id() == &paper.id)
+            .filter_map(|link| link.page())
+            .map(Command::FollowPageLink)
+            .collect();
+        if commands.is_empty() {
+            return;
+        }
+
+        self.actions = Some(Menu {
+            target: MenuTarget::Note(paper),
+            commands,
+            selected: 0,
+            scroll: RefCell::default(),
+        });
     }
 
     fn open_project_actions(&mut self) {
@@ -592,6 +685,11 @@ impl Workspace {
                     }
                     (Command::Question(action), MenuTarget::Question { selected, .. }) => {
                         self.run_question_action(action, selected);
+                    }
+                    (Command::FollowPageLink(page), MenuTarget::Note(paper)) => {
+                        if let Some(link) = SourceLink::new(paper.id, Some(page)) {
+                            self.follow_note_link(link);
+                        }
                     }
                     (command, MenuTarget::Paper(target)) => self.execute_action(command, target),
                     _ => {}

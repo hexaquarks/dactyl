@@ -1,6 +1,7 @@
 use std::{
     collections::HashSet,
     num::{NonZeroU32, NonZeroUsize},
+    ops::Range,
 };
 
 use percent_encoding::{AsciiSet, CONTROLS, percent_decode_str, utf8_percent_encode};
@@ -93,27 +94,32 @@ impl SourceLink {
 }
 
 pub(super) fn extract(markdown: &str) -> Vec<SourceLink> {
-    let mut sources = Vec::new();
     let mut seen = HashSet::new();
+    links(markdown)
+        .map(|(_, source)| source)
+        .filter(|source| seen.insert(source.clone()))
+        .collect()
+}
+
+pub(super) fn links(markdown: &str) -> impl Iterator<Item = (Range<usize>, SourceLink)> + '_ {
     let mut image_depth = 0;
 
     // Markdown can emit link events inside an image's alternate text.
-    for event in Parser::new_ext(markdown, markdown::parser_options()) {
-        match event {
-            Event::Start(Tag::Image { .. }) => image_depth += 1,
-            Event::End(TagEnd::Image) => image_depth -= 1,
-            Event::Start(Tag::Link { dest_url, .. }) if image_depth == 0 => {
-                if let Some(source) = SourceLink::parse_destination(&dest_url)
-                    && seen.insert(source.clone())
-                {
-                    sources.push(source);
+    Parser::new_ext(markdown, markdown::parser_options())
+        .into_offset_iter()
+        .filter_map(move |(event, range)| {
+            match event {
+                Event::Start(Tag::Image { .. }) => image_depth += 1,
+                Event::End(TagEnd::Image) => image_depth -= 1,
+                Event::Start(Tag::Link { dest_url, .. }) if image_depth == 0 => {
+                    let source = SourceLink::parse_destination(&dest_url)?;
+                    return Some((range, source));
                 }
+                _ => {}
             }
-            _ => {}
-        }
-    }
 
-    sources
+            None
+        })
 }
 
 fn valid_arxiv_id(id: &str) -> bool {

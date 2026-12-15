@@ -407,7 +407,7 @@ mod tests {
         let text = "The first fixture note.";
         let mut notes = Notes::in_profile(&library_path);
         notes.visible = true;
-        notes.attach(&paper);
+        notes.attach(&paper, None);
         assert!(notes.handle_paste(text, crate::workspace::EditorInputMode::Standard));
         notes.flush().unwrap();
         assert_eq!(fs::read_to_string(&note_path).unwrap(), text);

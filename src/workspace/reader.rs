@@ -200,20 +200,12 @@ impl Reader {
             KeyCode::Char('s') => return Some(Action::Save),
             KeyCode::Char('r') => graphics.retry(),
             KeyCode::Left | KeyCode::PageUp | KeyCode::Char('h') if previous.page > 1 => {
-                graphics.reset_pan();
-                self.position = ReadingPosition {
-                    page: previous.page - 1,
-                    ..ReadingPosition::default()
-                };
+                self.turn_to_page(previous.page - 1, graphics);
             }
             KeyCode::Right | KeyCode::PageDown | KeyCode::Char('l')
                 if previous.page < page_count =>
             {
-                graphics.reset_pan();
-                self.position = ReadingPosition {
-                    page: previous.page + 1,
-                    ..ReadingPosition::default()
-                };
+                self.turn_to_page(previous.page + 1, graphics);
             }
             KeyCode::Down | KeyCode::Up | KeyCode::Char('j' | 'k') => {
                 let rows = if matches!(key, KeyCode::Down | KeyCode::Char('j')) {
@@ -227,6 +219,14 @@ impl Reader {
         }
 
         None
+    }
+
+    pub(super) fn turn_to_page(&mut self, page: usize, graphics: &mut PageGraphics) {
+        graphics.reset_pan();
+        self.position = ReadingPosition {
+            page,
+            ..ReadingPosition::default()
+        };
     }
 
     pub(super) fn zoom_at(

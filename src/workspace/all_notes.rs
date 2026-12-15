@@ -10,13 +10,15 @@ use std::{
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::Rect;
 
-use crate::{paper::Paper, projects::ProjectId, scrollbar::ListScroll};
+use crate::{paper::Paper, paper_source::PaperSource, projects::ProjectId, scrollbar::ListScroll};
 
 use super::{
     Focus, Workspace,
     input::move_list_selection,
+    keybindings::{ACTIONS_KEY, EDITOR_ACTIONS_KEY},
     library::search::Search,
     navigation::ReaderOrigin,
+    notebook_sources::{self, SourceLink},
     notes::{Notes, Preview},
     sidebar::Destination,
 };
@@ -82,12 +84,12 @@ impl AllNotes {
         self.catalog.notes.get(*self.results.get(self.selected)?)
     }
 
-    pub(super) fn poll(&mut self) -> bool {
+    pub(super) fn poll(&mut self, saved: &crate::library::SavedPapers) -> bool {
         let Some(pending) = &self.pending else {
             return false;
         };
 
-        let catalog = match pending.try_recv() {
+        let mut catalog = match pending.try_recv() {
             Ok(catalog) => catalog,
             Err(TryRecvError::Empty) => return false,
             Err(TryRecvError::Disconnected) => Catalog {
@@ -97,6 +99,7 @@ impl AllNotes {
         };
 
         self.pending = None;
+        catalog.resolve_paper_titles(saved);
         let old = std::mem::replace(&mut self.catalog, catalog);
         let previous = self
             .results
@@ -144,6 +147,12 @@ impl AllNotes {
     fn update_preview(&mut self) {
         let mut preview = Preview::default();
         if let Some(entry) = self.selected() {
+            preview = match &entry.source {
+                Source::Paper(paper) => Preview::for_paper(paper),
+                Source::Notebook(_) => Preview::with_links(|destination| {
+                    SourceLink::parse_destination(destination).is_some()
+                }),
+            };
             preview.replace_source(entry.text.clone());
         }
 
@@ -273,7 +282,7 @@ impl Workspace {
         }
 
         self.all_notes.editor.visible = true;
-        self.all_notes.editor.attach(&paper);
+        self.all_notes.editor.attach(&paper, None);
         self.all_notes.mode = Mode::Edit {
             title: paper.title,
             origin: self.destination,
@@ -335,6 +344,87 @@ impl Workspace {
         }
     }
 
+    fn note_page_actions(&mut self) {
+        let notes = &self.all_notes;
+        if notes.editing() {
+            let Some(paper) = notes.editor.link_paper() else {
+                return;
+            };
+
+            let link = notes.editor.link_at_cursor();
+            self.open_page_actions(paper.clone(), link);
+        } else if notes.pending.is_none()
+            && let Some(entry) = notes.selected()
+            && let Source::Paper(paper) = &entry.source
+        {
+            let links = notebook_sources::extract(&entry.text);
+            self.open_page_actions(paper.as_ref().clone(), links);
+        }
+    }
+
+    pub(super) fn follow_note_link(&mut self, link: SourceLink) {
+        let notes = &self.all_notes;
+        let editing = notes.editing();
+        let paper = if editing {
+            notes.editor.link_paper().cloned()
+        } else {
+            match notes.selected().map(|entry| &entry.source) {
+                Some(Source::Paper(paper)) => Some(paper.as_ref().clone()),
+                Some(Source::Notebook(_)) => Some(self.paper_for_source(&link)),
+                None => None,
+            }
+        };
+        let Some(paper) = paper.filter(|paper| &paper.id == link.paper_id()) else {
+            return;
+        };
+
+        let Some(page) = link.page() else {
+            if !editing && self.prepare_paper_change() {
+                self.start_reader(paper.with_exact_pdf_url(), ReaderOrigin::AllNotes);
+            }
+            return;
+        };
+
+        if !self.prepare_note_reader() {
+            return;
+        }
+
+        // Finishing the standalone editor restores the list it was opened from.
+        let origin = match self.destination {
+            Destination::Saved => ReaderOrigin::Saved(self.dashboard.origin()),
+            Destination::ReadingQueue => ReaderOrigin::ReadingQueue(paper.id.clone()),
+            Destination::ProjectPapers(id) => ReaderOrigin::ProjectPapers(id),
+            _ => ReaderOrigin::AllNotes,
+        };
+        let source = PaperSource::new(paper, page);
+        self.start_reader_instance(super::reader::Reader::for_source(source), origin);
+    }
+
+    fn prepare_note_reader(&mut self) -> bool {
+        if !self.all_notes.editing() {
+            if !self.prepare_paper_change() {
+                return false;
+            }
+            self.notes.visible = true;
+            return true;
+        }
+
+        // Keep the same text area and undo history. Detached edits never bookmark a paper.
+        if self.all_notes.editor.flush().is_err() {
+            return false;
+        }
+
+        self.all_notes.editor.take_nonempty_write();
+        let editor = self.all_notes.editor.suspend();
+        if !self.prepare_paper_change() {
+            self.all_notes.editor = editor;
+            return false;
+        }
+
+        self.notes = editor;
+        true
+    }
+
     fn open_note_paper(&mut self) {
         let Some(Source::Paper(paper)) = self.all_notes.selected().map(|entry| &entry.source)
         else {
@@ -347,6 +437,14 @@ impl Workspace {
     }
 
     pub(super) fn notes_key(&mut self, key: KeyEvent) {
+        if self.all_notes.editing()
+            && (key.code, key.modifiers)
+                == (KeyCode::Char(EDITOR_ACTIONS_KEY), KeyModifiers::CONTROL)
+        {
+            self.note_page_actions();
+            return;
+        }
+
         let mode = self.editor_input_mode();
         let notes = &mut self.all_notes;
 
@@ -409,6 +507,7 @@ impl Workspace {
             }
             KeyCode::Char('e') => self.edit_selected_note(),
             KeyCode::Char('o') => self.open_notebook_note(false),
+            KeyCode::Char(ACTIONS_KEY) => self.note_page_actions(),
             KeyCode::Char('p') => self.open_note_paper(),
             _ if matches!(notes.mode, Mode::Preview) => notes.preview.get_mut().handle_key(key),
             code => {

@@ -659,6 +659,7 @@ fn paper_metadata(
             }
             lines.push(row::note_excerpt(
                 "Notes  ",
+                paper,
                 text.trim_start_matches(['>', ' ']),
                 width,
             ));

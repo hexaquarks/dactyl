@@ -334,9 +334,15 @@ fn author_label(paper: &Paper, unavailable: &str) -> String {
 
 pub(in crate::workspace) fn note_excerpt(
     label: &'static str,
+    paper: &Paper,
     note: &str,
     width: usize,
 ) -> Line<'static> {
+    let note = crate::workspace::notes::display_excerpt(
+        note,
+        Some(paper),
+        width.saturating_sub(label.len()),
+    );
     let excerpt = truncate(&format!("{label}{note}"), width);
     let Some(text) = excerpt.strip_prefix(label) else {
         return Line::styled(excerpt, theme::muted());

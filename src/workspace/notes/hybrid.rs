@@ -1,9 +1,14 @@
-use std::collections::HashMap;
+use std::{borrow::Cow, collections::HashMap};
 
-use ratatui::{Frame, buffer::Buffer, layout::Rect, style::Style, text::Line, widgets::Widget};
+use ratatui::{Frame, buffer::Buffer, layout::Rect, style::Style, widgets::Widget};
 use ratatui_textarea::{CursorMove, DataCursor, TextArea};
 
-use crate::{markdown::Markdown, theme};
+use crate::{
+    markdown::{Markdown, RowLink, SourceLabel, SourceLine},
+    paper::{Paper, PaperId},
+    theme,
+    workspace::{notebook_sources::SourceLink, text::truncate},
+};
 
 use super::{draw_editor, editor_widget, gutter, vim::Selection};
 
@@ -47,13 +52,67 @@ pub(super) enum LineNumbers {
 pub(super) struct Hybrid {
     width: u16,
     first_line: usize,
-    rendered: Vec<Vec<Line<'static>>>,
+    rendered: Vec<SourceLine>,
+    paper: Option<LinkedPaper>,
+    pub(super) link_hits: Vec<(Rect, String)>,
     height: u16,
     top_line: usize,
     top_wrap: usize,
 }
 
+#[derive(Clone)]
+pub(super) struct LinkedPaper {
+    id: PaperId,
+    title: String,
+    pages: Option<usize>,
+}
+
+impl LinkedPaper {
+    pub(super) fn new(paper: &Paper, pages: Option<usize>) -> Self {
+        let title = paper.title.split_whitespace().collect::<Vec<_>>().join(" ");
+
+        Self {
+            id: paper.id.clone(),
+            title,
+            pages,
+        }
+    }
+
+    pub(super) fn label(&self, source: &SourceLink, width: usize) -> Option<String> {
+        let page = source.page()?;
+        if source.paper_id() != &self.id || self.pages.is_some_and(|count| page.get() > count) {
+            return None;
+        }
+
+        // Cap long titles in wide splits and keep the page number together in narrow ones.
+        const MAX_TITLE_COLUMNS: usize = 28;
+        let suffix = format!(", p. {page}");
+        let title_width = width.saturating_sub(suffix.len()).min(MAX_TITLE_COLUMNS);
+        if title_width == 0 {
+            return Some(format!("p. {page}"));
+        }
+
+        let mut title = truncate(&self.title, title_width);
+        if title != self.title
+            && let Some(prefix) = title.strip_suffix('…')
+            && !self.title[prefix.len()..].starts_with(' ')
+            && let Some((words, _)) = prefix.rsplit_once(' ')
+        {
+            title = format!("{words}…");
+        }
+
+        Some(format!("{title}{suffix}"))
+    }
+}
+
 impl Hybrid {
+    pub(super) fn new(paper: &Paper, page_count: Option<usize>) -> Self {
+        Self {
+            paper: Some(LinkedPaper::new(paper, page_count)),
+            ..Self::default()
+        }
+    }
+
     pub(super) fn draw(
         &mut self,
         frame: &mut Frame,
@@ -67,6 +126,7 @@ impl Hybrid {
         let gutter =
             gutter::Gutter::new(area, widget.lines().len(), numbers != LineNumbers::Hidden);
         let area = gutter.text;
+        self.link_hits.clear();
         self.height = area.height;
         self.update_markdown(widget, area.width);
 
@@ -77,14 +137,24 @@ impl Hybrid {
         widget.render(scratch_area, &mut scratch);
 
         let DataCursor(source_line, column) = widget.cursor();
+        let active = source_line - self.first_line;
         let source = &widget.lines()[source_line];
+        let selecting = selection.is_some() || widget.selection_range().is_some();
+        let labels = if selecting {
+            &[][..]
+        } else {
+            &self.rendered[active].links
+        };
+        let normal = vim && cursor != Cursor::Insert;
+        let (source, column, links) = project_links(source, column, labels, normal);
 
         // An insertion point just past the right edge needs a cell on the next
         // wrap. Pad only the displayed line, leaving the draft untouched.
-        let mut raw = if cursor == Cursor::Insert && column == source.chars().count() {
+        let needs_caret = cursor == Cursor::Insert || !links.is_empty();
+        let mut raw = if needs_caret && column == source.chars().count() {
             editor_widget(&format!("{source} "))
         } else {
-            editor_widget(source)
+            editor_widget(&source)
         };
 
         (&raw).render(scratch_area, &mut scratch);
@@ -92,14 +162,13 @@ impl Hybrid {
         let raw_height = raw.screen_cursor().row + 1;
         copy_line_selection(widget, &mut raw, source_line, column);
 
-        let active = source_line - self.first_line;
         let mut selected = self.selected_source(widget, active, selection, &mut scratch);
         let starts = self.row_starts(active, raw_height, &selected);
         let height = usize::from(area.height);
         let offset = self.keep_cursor_visible(&starts, active, raw.screen_cursor().row, height);
         let mut y = area.y;
 
-        for (index, rows) in self.rendered.iter().enumerate().skip(self.top_line) {
+        for (index, line) in self.rendered.iter().enumerate().skip(self.top_line) {
             let skipped = offset.saturating_sub(starts[index]);
             let remaining = starts[index + 1] - starts[index] - skipped;
             let visible = remaining.min(usize::from(area.bottom() - y)) as u16;
@@ -109,6 +178,7 @@ impl Hybrid {
 
             if index == active {
                 cursor.draw(frame, line_area, &mut raw);
+                draw_active_links(frame, line_area, &raw, &links, &mut self.link_hits);
                 if vim {
                     gutter::highlight(frame, line_area, &raw, true, selection, source);
                 }
@@ -121,8 +191,13 @@ impl Hybrid {
                 draw_editor(frame, line_area, line, false);
                 gutter::highlight(frame, line_area, line, false, selection, source);
             } else {
-                for (line, y) in rows.iter().skip(skipped).zip(y..line_area.bottom()) {
-                    frame.render_widget(line, Rect::new(area.x, y, area.width, 1));
+                for ((row, links), y) in line.rows.iter().skip(skipped).zip(y..line_area.bottom()) {
+                    let bounds = Rect::new(area.x, y, area.width, 1);
+                    frame.render_widget(row, bounds);
+                    for link in links {
+                        self.link_hits
+                            .push((link.bounds(bounds), link.destination.clone()));
+                    }
                 }
             }
 
@@ -143,8 +218,16 @@ impl Hybrid {
         widget.scroll((rows, 0));
     }
 
+    pub(super) fn set_page_count(&mut self, count: usize) {
+        if let Some(paper) = &mut self.paper {
+            paper.pages = Some(count);
+            self.invalidate();
+        }
+    }
+
     pub(super) fn invalidate(&mut self) {
         self.rendered.clear();
+        self.link_hits.clear();
     }
 
     fn update_markdown(&mut self, widget: &TextArea<'_>, width: u16) {
@@ -169,7 +252,11 @@ impl Hybrid {
         let top_source_line = self.first_line + self.top_line;
         self.first_line = window.start;
         self.top_line = top_source_line.saturating_sub(self.first_line);
-        self.rendered = Markdown::rows_by_source_line(&source, usize::from(width), window);
+        self.rendered = Markdown::linked_source_rows(&source, usize::from(width), window, |dest| {
+            self.paper
+                .as_ref()?
+                .label(&SourceLink::parse_destination(dest)?, usize::from(width))
+        });
         self.width = width;
     }
 
@@ -212,14 +299,14 @@ impl Hybrid {
         let mut starts = Vec::with_capacity(self.rendered.len() + 1);
         let mut next = 0;
 
-        for (index, rows) in self.rendered.iter().enumerate() {
+        for (index, line) in self.rendered.iter().enumerate() {
             starts.push(next);
             next += if index == active {
                 raw_height
             } else if let Some(line) = selected.get(&index) {
                 line.screen_cursor().row + 1
             } else {
-                rows.len()
+                line.rows.len()
             };
         }
 
@@ -254,6 +341,91 @@ impl Hybrid {
         self.top_wrap = offset - starts[self.top_line];
 
         offset
+    }
+}
+
+// Keep the editor's Markdown intact. Reveal the source when editing inside a link
+// or selecting text, so each editable character still has a visible position.
+fn project_links<'a>(
+    source: &'a str,
+    column: usize,
+    links: &[SourceLabel],
+    vim_normal: bool,
+) -> (Cow<'a, str>, usize, Vec<RowLink>) {
+    if links.is_empty() {
+        return (source.into(), column, Vec::new());
+    }
+
+    let mut text = String::new();
+    let mut caret = column;
+    let mut projected = Vec::new();
+    let mut previous = 0;
+    let mut columns = 0;
+
+    for link in links {
+        let prefix = &source[previous..link.bytes.start];
+        text.push_str(prefix);
+        let start = columns + prefix.chars().count();
+
+        let original = &source[link.bytes.clone()];
+        let end = start + original.chars().count();
+        // Vim leaves its block cursor on the closing parenthesis after a paste.
+        let on_closing = vim_normal && caret == end - 1;
+        if start < caret && caret < end && !on_closing {
+            text.push_str(original);
+            columns = end;
+        } else {
+            text.push_str(&link.label);
+            columns = start + link.label.chars().count();
+            if on_closing {
+                caret = columns - 1;
+            } else if caret >= end {
+                caret = caret - end + columns;
+            }
+        }
+
+        projected.push(RowLink {
+            columns: start..columns,
+            destination: link.destination.clone(),
+        });
+        previous = link.bytes.end;
+    }
+
+    text.push_str(&source[previous..]);
+    (text.into(), caret, projected)
+}
+
+fn draw_active_links(
+    frame: &mut Frame,
+    area: Rect,
+    raw: &TextArea<'_>,
+    links: &[RowLink],
+    hits: &mut Vec<(Rect, String)>,
+) {
+    let top = usize::from(raw.scroll_offset().0);
+    for link in links {
+        for y in area.top()..area.bottom() {
+            let row = top + usize::from(y - area.y);
+            let mut cells = gutter::selected_cells(raw, row, area.width, &link.columns);
+            // A word wrap can leave unused cells before the next part of the link.
+            while !cells.is_empty()
+                && frame.buffer_mut()[(area.x + cells.end - 1, y)].symbol() == " "
+            {
+                cells.end -= 1;
+            }
+            if cells.is_empty() {
+                continue;
+            }
+
+            let bounds = Rect::new(area.x + cells.start, y, cells.end - cells.start, 1);
+            hits.push((bounds, link.destination.clone()));
+            for point in bounds.positions() {
+                let cell = &mut frame.buffer_mut()[point];
+                if cell.bg != theme::FOCUS && cell.fg != theme::GREEN {
+                    cell.set_style(Style::new().fg(theme::ACCENT).underlined());
+                }
+            }
+        }
     }
 }
 
@@ -305,6 +477,27 @@ mod tests {
             .unwrap();
 
         terminal.backend().buffer().clone()
+    }
+
+    #[test]
+    fn page_link_filling_the_row_keeps_the_standard_caret_on_the_next_row() {
+        let mut hybrid = Hybrid {
+            paper: Some(LinkedPaper {
+                id: PaperId::new("2501.01234", std::num::NonZeroU32::MIN),
+                title: "Survey".into(),
+                pages: Some(2),
+            }),
+            ..Hybrid::default()
+        };
+        let mut widget = editor_widget("[link](didakt://arxiv/2501.01234/v1?p=2)");
+        widget.move_cursor(CursorMove::End);
+
+        let width = "Survey, p. 2".len() as u16;
+        let buffer = render(&mut hybrid, &widget, (width, 2), Hidden, None);
+
+        assert_eq!(buffer[(0, 1)].bg, theme::FOCUS);
+        assert_eq!(hybrid.link_hits.len(), 1);
+        assert_eq!(hybrid.link_hits[0].0, Rect::new(0, 0, width, 1));
     }
 
     #[test]

@@ -168,11 +168,7 @@ impl Workspace {
             return;
         }
 
-        let id = source.paper_id();
-        let paper = self
-            .notebook_paper(id)
-            .cloned()
-            .unwrap_or_else(|| arxiv_paper(id));
+        let paper = self.paper_for_source(&source);
         if let Some(page) = source.page() {
             self.open_paper_source_from(PaperSource::new(paper, page), |workspace| {
                 workspace.leave_notebook_for_source(project)
@@ -181,6 +177,13 @@ impl Workspace {
             let origin = self.leave_notebook_for_source(project);
             self.start_reader(paper.with_exact_pdf_url(), origin);
         }
+    }
+
+    pub(super) fn paper_for_source(&self, source: &SourceLink) -> Paper {
+        let id = source.paper_id();
+        self.notebook_paper(id)
+            .cloned()
+            .unwrap_or_else(|| arxiv_paper(id))
     }
 
     pub(super) fn notebook_paper(&self, id: &PaperId) -> Option<&Paper> {
