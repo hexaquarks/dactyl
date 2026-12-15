@@ -9,7 +9,12 @@ use ratatui::{
     widgets::Paragraph,
 };
 
-use crate::{library::ReadingProgress, paper::Paper, theme, workspace::text::truncate};
+use crate::{
+    library::ReadingProgress,
+    paper::Paper,
+    theme,
+    workspace::{sidebar::Destination, text::truncate},
+};
 
 pub(in crate::workspace) const CONTENT_INSET: u16 = 4;
 const PAPER_SELECTION_BAR: &str = "▌";
@@ -65,6 +70,42 @@ pub(in crate::workspace) fn progress_line(
     ])
 }
 
+pub(in crate::workspace) struct Hit {
+    pub area: Rect,
+    pub index: usize,
+    pub notes: Option<Rect>,
+}
+
+impl Hit {
+    pub(in crate::workspace) fn paint_hover(&self, frame: &mut Frame, hover: &theme::Hover) {
+        if let Some(notes) = self.notes {
+            hover.paint(frame, notes);
+        }
+        hover.paint_row(frame, self.area);
+    }
+}
+
+pub(in crate::workspace) fn note_link(words: usize, width: usize) -> Line<'static> {
+    let unit = if words == 1 { "word" } else { "words" };
+    let mut label = Line::from(vec![
+        Destination::AllNotes.heading_prefix(),
+        Span::raw("Notes"),
+    ])
+    .style(Style::new().fg(theme::METADATA));
+
+    // Never clip a count to a smaller, misleading number.
+    let full = format!("  {words} {unit}");
+    let compact = format!(" {words}");
+    let available = width.saturating_sub(label.width());
+    if full.len() <= available {
+        label.push_span(Span::styled(full, theme::muted()));
+    } else if compact.len() <= available {
+        label.push_span(Span::styled(compact, theme::muted()));
+    }
+
+    label
+}
+
 pub(in crate::workspace) struct Slice {
     pub(in crate::workspace) area: Rect,
     pub(in crate::workspace) height: u16,
@@ -99,6 +140,20 @@ impl Slice {
             end - start,
         );
         Some((area, start - rows.start..end - rows.start))
+    }
+
+    pub(in crate::workspace) fn draw_note_link(
+        &self,
+        frame: &mut Frame,
+        columns: Rect,
+        line: u16,
+        label: Line<'static>,
+    ) -> Option<Rect> {
+        let width = label.width().min(usize::from(columns.width)) as u16;
+        let bounds = Rect { width, ..columns };
+        let (area, _) = self.region(bounds, line..line + 1)?;
+        frame.render_widget(label, area);
+        Some(area)
     }
 
     pub(in crate::workspace) fn draw_lines(

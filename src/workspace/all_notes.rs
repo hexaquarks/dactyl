@@ -262,7 +262,7 @@ impl Workspace {
             _ => None,
         }?;
         self.dashboard
-            .note_excerpts
+            .note_summaries
             .contains_key(&paper.id)
             .then_some(paper)
     }
@@ -295,7 +295,7 @@ impl Workspace {
         self.all_notes.editor.detach();
         self.all_notes.mode = Mode::List;
         self.destination = origin;
-        self.dashboard.refresh_note_excerpts();
+        self.dashboard.refresh_note_summaries();
         if origin == Destination::AllNotes {
             self.reload_notes();
         }

@@ -48,8 +48,9 @@ fn up_next_stays_visible_until_the_two_sections_meet() {
 
     let mut workspace = profile.workspace();
     enter_queue(&mut workspace);
-    let start = wait_at(&mut workspace, "Started 1", 120, 36);
-    assert!(start.contains("Note  Read the appendix"), "{start}");
+    let start = wait_at(&mut workspace, "Notes  3 words", 120, 36);
+    assert!(start.contains("Started 1"), "{start}");
+    assert!(!start.contains("Read the appendix"), "{start}");
     assert!(!start.contains("Last upcoming"), "{start}");
 
     let compact = wait_at(&mut workspace, "Started 1", 58, 18);
@@ -89,7 +90,7 @@ fn up_next_stays_visible_until_the_two_sections_meet() {
 }
 
 #[test]
-fn both_started_papers_have_matching_cards_and_plain_note_excerpts() {
+fn both_started_papers_have_matching_cards_and_note_links() {
     let profile = Profile::new();
     let first = profile.save_and_queue("2611.34934", "First started paper", 9, false);
     let second = profile.save_and_queue("2611.34935", "Second started paper", 5, false);
@@ -125,15 +126,18 @@ fn both_started_papers_have_matching_cards_and_plain_note_excerpts() {
         120,
         32,
         "unavailable covers and notes",
-        |screen| {
-            screen.contains("Note  Check the data") && screen.matches("No preview").count() == 2
-        },
+        |screen| screen.matches(" Notes").count() == 2 && screen.matches("No preview").count() == 2,
     );
     assert!(queue.contains("Continue reading  2"), "{queue}");
     assert!(queue.contains("Up next  1"), "{queue}");
-    assert!(queue.contains("Note  Compare the estimates"), "{queue}");
-    assert!(queue.contains("Note  Check the data"), "{queue}");
-    assert!(!queue.contains("Note  >"), "{queue}");
+    assert!(!queue.contains("Compare the estimates"), "{queue}");
+    assert!(!queue.contains("Check the data"), "{queue}");
+
+    let mut rows = queue.lines();
+    for _ in 0..2 {
+        rows.find(|row| row.contains("Notes  3 words")).unwrap();
+        assert!(rows.next().unwrap().contains("0%"), "{queue}");
+    }
 
     let shorter = wait_at(&mut workspace, "Upcoming paper", 120, 28);
     assert!(!shorter.contains("No preview"), "{shorter}");
@@ -141,6 +145,11 @@ fn both_started_papers_have_matching_cards_and_plain_note_excerpts() {
     let compact = wait_at(&mut workspace, "First started paper", 55, 14);
     assert!(compact.contains("Continue reading  2"), "{compact}");
     assert!(!compact.contains("No preview"), "{compact}");
+
+    let mut rows = compact.lines();
+    rows.find(|row| row.contains("Notes  3 words")).unwrap();
+    assert!(rows.next().unwrap().contains("0%"), "{compact}");
+
     key(&mut workspace, KeyCode::Down);
     let compact = wait_at(&mut workspace, "Second started paper", 55, 14);
     assert!(compact.contains("Resume p. 5"), "{compact}");
@@ -182,6 +191,52 @@ fn only_continue_reading_shows_coverage_while_resume_uses_the_saved_position() {
 }
 
 #[test]
+fn queue_reserves_pdf_status_space_only_for_downloads_and_errors() {
+    let profile = Profile::new();
+    let current = profile.save_and_queue("2611.34934", "Current paper", 9, true);
+    let ready = profile.save_and_queue("2611.34935", "Ready paper", 2, true);
+    profile.save_and_queue("2611.34936", "Missing paper", 3, false);
+    let broken = profile.save_and_queue("2611.34937", "Broken paper", 4, false);
+
+    let note = profile.notes().join(format!("{}.notes.md", ready.id));
+    fs::write(note, "Check estimates").unwrap();
+
+    let invalid_pdf = profile.pdf().join(format!("{}.pdf", broken.id));
+    fs::write(invalid_pdf, b"invalid PDF").unwrap();
+
+    ResearchStore::new(profile.library())
+        .apply_queue(QueueCommand::Opened {
+            id: current.id,
+            at: OffsetDateTime::UNIX_EPOCH,
+        })
+        .unwrap();
+
+    let mut workspace = profile.workspace();
+    enter_queue(&mut workspace);
+
+    for width in [120, 55] {
+        let queue = wait_at(&mut workspace, "Notes  2 words", width, 32);
+        assert!(!queue.contains("PDF on disk"), "{queue}");
+        assert!(queue.contains("━   0%"), "{queue}");
+        assert!(!queue.contains("0%  |"), "{queue}");
+
+        assert!(
+            queue.contains("Page 2   Notes  2 words")
+                || queue.contains("Page 2  ▤ Notes  2 words"),
+            "{queue}"
+        );
+        assert!(
+            queue.contains("Page 3  |  PDF downloads on open"),
+            "{queue}"
+        );
+        assert!(
+            queue.contains("Page 4  |  Cached PDF unavailable"),
+            "{queue}"
+        );
+    }
+}
+
+#[test]
 fn queue_highlights_the_current_paper_and_keeps_actions_in_one_footer() {
     let profile = Profile::new();
     let current = profile.save_and_queue(
@@ -209,7 +264,7 @@ fn queue_highlights_the_current_paper_and_keeps_actions_in_one_footer() {
     assert!(queue.contains("Distant Galaxies"), "{queue}");
     assert!(!queue.contains("Page 9"), "{queue}");
     assert_eq!(queue.matches("━   0%").count(), 1, "{queue}");
-    assert!(queue.contains("Note  Compare the estimates"), "{queue}");
+    assert!(!queue.contains("Compare the estimates"), "{queue}");
     assert_numbered_row(&queue, "01", "First follow-up");
     assert_numbered_row(&queue, "02", "Second follow-up");
 
@@ -237,7 +292,7 @@ fn queue_highlights_the_current_paper_and_keeps_actions_in_one_footer() {
     key(&mut workspace, KeyCode::Up);
     let short = wait_at(&mut workspace, "Measuring Long-Range", 55, 10);
     assert!(short.contains("Enter  Resume p. 9"), "{short}");
-    assert!(short.contains("PDF on disk"), "{short}");
+    assert!(!short.contains("PDF on disk"), "{short}");
     assert!(short.contains("━   0%"), "{short}");
 
     key(&mut workspace, KeyCode::Down);
@@ -485,6 +540,21 @@ fn compact_saved_shows_the_full_queue_failure_and_a_clickable_retry_menu() {
 }
 
 #[test]
+fn narrow_up_next_counts_the_full_note_without_clipping_digits() {
+    let profile = Profile::new();
+    let paper = profile.save_and_queue("2611.34934", "Survey", 1, true);
+    let path = profile.notes().join(format!("{}.notes.md", paper.id));
+    fs::write(path, "estimate ".repeat(1234)).unwrap();
+
+    let mut workspace = profile.workspace();
+    enter_queue(&mut workspace);
+    wait(&mut workspace, "Notes  1234 words");
+
+    let narrow = wait_at(&mut workspace, "Page 1", 32, 13);
+    assert!(narrow.contains("Notes 1234"), "{narrow}");
+}
+
+#[test]
 fn queue_reopens_at_saved_position_and_restores_finish_through_undo() {
     let profile = Profile::new();
     let edition = profile.save_and_queue("2611.34934", "Reading sequence", 9, true);
@@ -494,10 +564,11 @@ fn queue_reopens_at_saved_position_and_restores_finish_through_undo() {
     let mut workspace = profile.workspace();
     enter_queue(&mut workspace);
 
-    let view = wait(&mut workspace, "Up next");
+    let view = wait(&mut workspace, "Notes  5 words");
     assert!(view.contains("Page 9"));
     assert!(view.contains("Reading sequence"));
-    assert!(view.contains("Compare the estimates"));
+    assert!(view.contains("Up next"));
+    assert!(!view.contains("Compare the estimates"));
     assert!(view.contains("1 to read"), "{view}");
     key(&mut workspace, KeyCode::Enter);
 

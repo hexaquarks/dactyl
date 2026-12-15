@@ -20,6 +20,7 @@ use crate::library::{
     Library, ReadingPosition, ReadingProgress, SaveOutcome, SavedPaper, SavedPapers,
 };
 use crate::paper::{Paper, PaperId};
+use crate::paper_notes::NoteSummary;
 use crate::pdf::PdfCache;
 
 pub(super) use browser::Origin;
@@ -50,7 +51,7 @@ const PDF_AVAILABILITY_INTERVAL: Duration = Duration::from_secs(2);
 #[derive(Default)]
 pub(super) struct Dashboard {
     worker: Option<LibraryWorker>,
-    pub(super) note_excerpts: HashMap<PaperId, String>,
+    pub(super) note_summaries: HashMap<PaperId, NoteSummary>,
     saved: SavedPapers,
     pub(super) queue: QueueView,
     project_replies: Vec<ProjectReply>,
@@ -82,6 +83,7 @@ struct CachedPdfCheck {
 
 pub(super) enum Action {
     OpenPaper(Paper),
+    OpenNotes,
     Browse,
 }
 
@@ -323,7 +325,13 @@ impl Dashboard {
                     picker.toggle(self.browser.subjects());
                 }
             }
-            Some(Field::Search(_)) | None => self.browser.select_at(point),
+            Some(Field::Search(_)) | None => {
+                self.browser.select_at(point);
+                if self.browser.notes_at(point) {
+                    self.field = None;
+                    return Some(Action::OpenNotes);
+                }
+            }
         }
 
         None
@@ -436,9 +444,9 @@ impl Dashboard {
                 Reply::Project(reply) => self.project_replies.push(reply),
                 Reply::SavedListWritten => continue,
                 Reply::PaneSizesSaved(result) => self.pane_save_failed = result.is_err(),
-                Reply::NoteExcerpts(result) => {
-                    if let Ok(excerpts) = result {
-                        self.note_excerpts = excerpts;
+                Reply::NoteSummaries(result) => {
+                    if let Ok(summaries) = result {
+                        self.note_summaries = summaries;
                     }
                 }
                 Reply::Loaded(result) => self.finish_load(result),
@@ -589,8 +597,8 @@ impl Dashboard {
         }
     }
 
-    pub(super) fn refresh_note_excerpts(&self) {
-        self.send(Request::NoteExcerpts);
+    pub(super) fn refresh_note_summaries(&self) {
+        self.send(Request::NoteSummaries);
     }
 
     pub(super) fn request_notes(

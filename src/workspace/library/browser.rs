@@ -71,7 +71,7 @@ pub(in crate::workspace) struct Browser {
     filters: Filters,
     selected: usize,
     visible_rows: Cell<usize>,
-    hits: RefCell<Vec<(Rect, usize)>>,
+    hits: RefCell<Vec<row::Hit>>,
     scroll: RefCell<ListScroll>,
 }
 
@@ -295,12 +295,19 @@ impl Browser {
     }
 
     pub(in crate::workspace) fn select_at(&mut self, point: Position) {
-        for &(area, index) in self.hits.get_mut().iter() {
-            if area.contains(point) {
-                self.selected = index;
+        for hit in self.hits.get_mut().iter() {
+            if hit.area.contains(point) {
+                self.selected = hit.index;
                 return;
             }
         }
+    }
+
+    pub(super) fn notes_at(&self, point: Position) -> bool {
+        self.hits
+            .borrow()
+            .iter()
+            .any(|hit| hit.notes.is_some_and(|area| area.contains(point)))
     }
 
     pub(super) fn cancel_scroll_drag(&mut self) {
@@ -370,7 +377,13 @@ impl Browser {
                 ..area
             };
 
+            let mut hit = row::Hit {
+                area: row,
+                index,
+                notes: None,
+            };
             let image = draw_paper_card(
+                &mut hit,
                 frame,
                 row::Slice::new(row, card_height, start..end),
                 &entry.paper,
@@ -378,11 +391,12 @@ impl Browser {
                 dashboard,
                 row::Selection::new(index == self.selected, presentation.focused),
             );
-            hits.push((row, index));
 
             if presentation.workspace_visible {
-                presentation.hover.paint_row(frame, row);
+                hit.paint_hover(frame, presentation.hover);
             }
+            hits.push(hit);
+
             // The thumbnail can render as colored cells, so draw it over the row tint.
             if let Some((area, rows)) = image {
                 draw_thumbnail(
@@ -462,6 +476,7 @@ fn padded_body(area: Rect, heights: &ListRows) -> Rect {
 }
 
 fn draw_paper_card(
+    hit: &mut row::Hit,
     frame: &mut Frame,
     slice: row::Slice,
     paper: &Paper,
@@ -476,7 +491,7 @@ fn draw_paper_card(
     let mut text = Rect::new(area.x + inset, area.y, area.width - inset, area.height);
     let title = render_prose(&paper.title);
     if slice.height == 1 {
-        let notes = if dashboard.note_excerpts.contains_key(&paper.id) {
+        let notes = if progress.is_none() && dashboard.note_summaries.contains_key(&paper.id) {
             "Notes  |  "
         } else {
             ""
@@ -514,13 +529,22 @@ fn draw_paper_card(
         .collect();
 
     let (byline, edition) = row::saved_publication_line(paper, width);
-    lines.push(byline);
+    let note = dashboard
+        .note_summaries
+        .get(&paper.id)
+        .filter(|_| progress.is_some());
 
-    let remaining = usize::from(slice.height - top) - lines.len();
+    let reserved = lines.len() + 1 + usize::from(note.is_some());
+    let remaining = usize::from(slice.height - top) - reserved;
     let metadata = paper_metadata(paper, progress, dashboard, width, remaining, edition);
+
+    if metadata.len() <= remaining {
+        lines.push(byline);
+    }
     let subject_rows = remaining
         .saturating_sub(metadata.len())
         .min(MAX_SUBJECT_ROWS);
+
     let mut subjects = String::new();
     let mut code_ranges = Vec::new();
     for (index, code) in categories(paper).enumerate() {
@@ -541,9 +565,24 @@ fn draw_paper_card(
         subject_rows,
         Style::new().fg(theme::METADATA),
     ));
+
+    // Keep a separate edition above the link and progress at the bottom.
+    let mut metadata = metadata.into_iter();
+    let progress_line = note.and_then(|_| metadata.next());
     lines.extend(metadata);
 
+    let note_row = top + lines.len() as u16;
+    if let Some(progress_line) = progress_line {
+        lines.push(Line::default());
+        lines.push(progress_line);
+    }
+
     slice.draw_lines(frame, text, top, lines);
+
+    if let Some(note) = note {
+        let label = row::note_link(note.words, width);
+        hit.notes = slice.draw_note_link(frame, text, note_row, label);
+    }
 
     image
 }
@@ -557,7 +596,13 @@ fn paper_metadata(
     edition: Option<String>,
 ) -> Vec<Line<'static>> {
     let id = &paper.id;
-    let note = dashboard.note_excerpts.get(id);
+
+    // Project cards retain their existing note excerpts.
+    let note = dashboard
+        .note_summaries
+        .get(id)
+        .filter(|_| progress.is_none())
+        .map(|summary| &summary.excerpt);
 
     // In a short card, leave a row for subjects and fit the edition and note beside progress.
     let compact = remaining < MIN_ROWS_FOR_STACKED_METADATA;
@@ -577,7 +622,6 @@ fn paper_metadata(
         let finished = dashboard.queue.is_finished(id);
         let status = row::progress_line(progress, finished, status_width);
 
-        // Give progress its own row if the edition and note leave too little room.
         if status.width() == 0 && status_width < width {
             let separate = row::progress_line(progress, finished, width);
             if separate.width() > 0 {

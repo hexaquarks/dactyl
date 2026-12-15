@@ -58,7 +58,7 @@ pub(super) struct QueueView {
 
 #[derive(Default)]
 struct Geometry {
-    hits: Vec<(Rect, usize)>,
+    hits: Vec<super::library::row::Hit>,
     pinned_count: usize,
     scroll: ListScroll,
 }
@@ -362,12 +362,16 @@ impl QueueView {
         self.geometry.get_mut().scroll.cancel_drag();
     }
 
-    pub(super) fn click(&mut self, point: Position) {
+    /// Select the clicked row and report whether the pointer hit its Notes link.
+    pub(super) fn click(&mut self, point: Position) -> bool {
         let geometry = self.geometry.get_mut();
-        if let Some((_, index)) = geometry.hits.iter().find(|(area, _)| area.contains(point)) {
-            self.selected = *index;
-            geometry.scroll.reveal_selection();
-        }
+        let Some(hit) = geometry.hits.iter().find(|hit| hit.area.contains(point)) else {
+            return false;
+        };
+
+        self.selected = hit.index;
+        geometry.scroll.reveal_selection();
+        hit.notes.is_some_and(|area| area.contains(point))
     }
 
     pub(super) fn has_retry(&self) -> bool {
