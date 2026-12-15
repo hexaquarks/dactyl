@@ -139,6 +139,10 @@ pub(crate) fn keycap_action(key: &str, label: &str, style: Style) -> Line<'stati
     Line::from(vec![keycap(key), action_label(label, style)])
 }
 
+pub(crate) fn subject_picker(key: &str, subject: &str) -> Line<'static> {
+    keycap_action(key, &format!("{subject} ▾"), active_tab(true))
+}
+
 pub fn shortcuts(bindings: &[(&str, &str)]) -> Line<'static> {
     let mut spans = Vec::new();
 

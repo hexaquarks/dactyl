@@ -90,7 +90,7 @@ fn vim_library_keys_filter_and_clear_unstarred_saved_subjects() {
     let profile = TestProfile::new();
     let mut workspace = saved_dashboard(&profile, &["Galaxy paper"]);
     let screen = Rect::new(0, 0, 40, 12);
-    let clear_control = "f  All subjects";
+    let clear_control = "f  All subjects ▾";
     let unfiltered = render_at(&workspace, screen.width, screen.height);
     assert!(unfiltered.contains(clear_control), "{unfiltered}");
 
@@ -191,7 +191,7 @@ fn saved_subject_checklist_combines_subjects_with_search_and_cancels_draft_chang
     click(&mut workspace, screen, apply);
     let filtered = render_at(&workspace, screen.width, screen.height);
     assert!(
-        filtered.contains("f  2 subjects") && filtered.contains("2 of 4"),
+        filtered.contains("f  2 subjects ▾") && filtered.contains("2 of 4"),
         "{filtered}"
     );
     assert!(filtered.contains("Survey of clusters"), "{filtered}");
@@ -1403,7 +1403,7 @@ fn dashboard_lists_each_version_once_and_filters_cross_listed_categories() {
     );
     assert_eq!(full.matches("Binary stars").count(), 1, "{full}");
 
-    let filter = dashboard_label(&workspace, wide, "All subjects");
+    let filter = dashboard_label(&workspace, wide, "All subjects ▾");
     click(&mut workspace, wide, filter);
     let topic = dashboard_label(&workspace, wide, "Astrophysics of Galaxies");
     click(&mut workspace, wide, topic);
