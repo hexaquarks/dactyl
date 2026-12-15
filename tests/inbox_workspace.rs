@@ -1241,6 +1241,38 @@ fn inbox_actions_save_or_queue_exact_editions_without_reading_or_fetching_them()
 }
 
 #[test]
+fn compact_offline_warning_follows_both_filter_rows() {
+    let profile = tempfile::tempdir().unwrap();
+    let library = profile.path().join("library");
+    seed(&library);
+
+    let mut workspace = Workspace::with_profile(library, profile.path().join("pdf")).unwrap();
+    open_inbox(&mut workspace);
+    wait(&mut workspace, |workspace| {
+        render(workspace, 64, 19).contains("• Galaxies")
+    });
+
+    press(&mut workspace, KeyCode::Char('r'), KeyModifiers::NONE);
+    let request = next_request(&mut workspace);
+    workspace.finish_inbox_coverage(CoverageCompletion {
+        request,
+        result: CoverageResult::Offline("Connection refused".into()),
+    });
+
+    let screen = render(&workspace, 64, 19);
+    let mut rows = screen.lines();
+    rows.find(|row| row.contains("All updates"))
+        .expect("updates filter");
+    let navigation = rows.next().expect("navigation row");
+    assert!(navigation.contains("All subjects"), "{screen}");
+    assert!(navigation.contains("Jump to date"), "{screen}");
+
+    let warning = rows.next().expect("offline warning");
+    assert!(warning.contains("Offline for astro-ph.GA"), "{screen}");
+    assert!(rows.any(|row| row.contains("• Galaxies")), "{screen}");
+}
+
+#[test]
 fn restart_during_offline_retry_keeps_cached_results_and_checkpoint() {
     let profile = tempfile::tempdir().unwrap();
     let library = profile.path().join("library");
