@@ -54,7 +54,8 @@ impl Workspace {
         }
 
         // Bracket pastes on lists too, so clipboard text cannot trigger local shortcuts.
-        self.settings.is_some()
+        self.shortcuts.is_some()
+            || self.settings.is_some()
             || self.actions.is_some()
             || self.inbox_overlay_open()
             || self.accepts_provider_paste()
@@ -78,6 +79,12 @@ impl Workspace {
     }
 
     pub fn handle_paste(&mut self, mut text: String) -> bool {
+        if let Some(help) = &mut self.shortcuts {
+            let handled = help.paste(&text);
+            text.zeroize();
+            return handled;
+        }
+
         if self.settings.is_some() {
             text.zeroize();
             return false;

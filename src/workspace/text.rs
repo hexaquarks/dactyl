@@ -1,6 +1,15 @@
 use ratatui::{style::Style, text::Span};
 use unicode_segmentation::UnicodeSegmentation;
 
+pub(super) fn search_paste(text: &str) -> String {
+    let printable: String = text
+        .chars()
+        .filter(|character| !character.is_control() || character.is_whitespace())
+        .collect();
+
+    printable.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 pub(super) fn wrapped_excerpt<'a>(
     text: &str,
     options: impl Into<textwrap::Options<'a>>,

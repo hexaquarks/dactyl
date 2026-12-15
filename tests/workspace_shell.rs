@@ -866,10 +866,12 @@ fn compact_settings_support_mouse_apply_and_searchable_keybindings() {
     click_label(&mut workspace, &staged, "Keybindings");
 
     press(&mut workspace, KeyCode::Char('/'));
-    for letter in "settings".chars() {
-        press(&mut workspace, KeyCode::Char(letter));
-    }
-    assert!(text(&draw(&workspace, COMPACT_COLUMNS, 12)).contains("Open Settings"));
+    assert!(workspace.handle_paste("setting".into()));
+    press(&mut workspace, KeyCode::Char('s'));
+
+    let results = text(&draw(&workspace, COMPACT_COLUMNS, 12));
+    assert!(results.contains("/ settings"), "{results}");
+    assert!(results.contains("Open Settings"), "{results}");
 
     press(&mut workspace, KeyCode::Esc);
     press(&mut workspace, KeyCode::Esc);
@@ -952,6 +954,25 @@ fn status_bar_opens_keybindings_directly_in_wide_and_compact_terminals() {
         press(&mut workspace, KeyCode::Esc);
         assert_eq!(draw(&workspace, width, ROWS), before);
     }
+}
+
+#[test]
+fn keybindings_paste_edits_only_the_active_search() {
+    let mut workspace = Workspace::default();
+    let screen = draw(&workspace, COLUMNS, ROWS);
+    click_label(&mut workspace, &screen, "Keybindings");
+
+    assert!(workspace.accepts_paste());
+    assert!(!workspace.handle_paste("ignored".into()));
+
+    press(&mut workspace, KeyCode::Char('/'));
+    press(&mut workspace, KeyCode::Char('r'));
+    assert!(workspace.handle_paste("esize\n  pa\0n".into()));
+
+    let help = text(&draw(&workspace, COLUMNS, ROWS));
+    assert!(help.contains("/ resize pan"), "{help}");
+    assert!(help.contains("Ctrl-x H/J/K/L"), "{help}");
+    assert!(!help.contains("Input mode"), "{help}");
 }
 
 #[test]
