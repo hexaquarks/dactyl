@@ -147,7 +147,15 @@ pub(in crate::workspace) fn draw(
         SearchControl::Hidden
     };
 
-    layout.draw_heading(frame, workspace.destination, toggle, search, &mut hits);
+    layout.draw_heading(
+        frame,
+        workspace.destination,
+        focused,
+        toggle,
+        search,
+        &mut hits,
+    );
+
     if !hits.papers.field.is_empty() {
         if browsing {
             draw_clear_query(frame, &mut hits);

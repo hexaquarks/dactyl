@@ -1,7 +1,7 @@
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Margin, Rect},
-    text::Line,
+    text::{Line, Span},
 };
 
 use crate::{
@@ -124,6 +124,7 @@ impl FormLayout {
         &self,
         frame: &mut Frame,
         destination: Destination,
+        focused: bool,
         toggle: Option<Pane>,
         search: SearchControl,
         hits: &mut HitAreas,
@@ -162,8 +163,10 @@ impl FormLayout {
         } else {
             0
         };
+
         if heading.width >= title_width + reserved {
-            let title = Line::styled(BROWSE_TITLE, theme::pane_title(true));
+            // A line style would also bold the query and Clear action on this row.
+            let title = Line::from(Span::styled(BROWSE_TITLE, theme::page_title(focused)));
             let title = destination.heading(title, heading.width - reserved);
             let occupied = (title.width() as u16 + HEADER_GAP).min(heading.width);
             frame.render_widget(title, heading);
