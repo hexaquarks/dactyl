@@ -6,9 +6,10 @@ use super::{Focus, PaneSizes, Workspace, view::WorkspaceLayout};
 pub(super) const MIN_PANE_WIDTH: u16 = 8;
 const MIN_UPPER_HEIGHT: u16 = 3;
 const PANE_BORDER_ROWS: u16 = 2;
+const READER_FOOTER_ROWS: u16 = 2;
 const PANE_BORDER_COLUMNS: u16 = 2;
 pub(super) const MIN_CHAT_WIDTH: u16 = super::paper_side::SEGMENTS_WIDTH + PANE_BORDER_COLUMNS;
-pub(super) const MIN_CHAT_HEIGHT: u16 = 11;
+pub(super) const MIN_CHAT_HEIGHT: u16 = 10;
 const PANE_RESIZE_CELLS: i32 = 10;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -198,7 +199,9 @@ impl Workspace {
         if self.focus.get() != Focus::Navigation
             && let Some(reader) = &self.reader
         {
-            return PANE_BORDER_ROWS + reader.minimum_compact_height(&self.dashboard);
+            return PANE_BORDER_ROWS
+                + READER_FOOTER_ROWS
+                + reader.minimum_compact_height(&self.dashboard);
         }
 
         MIN_UPPER_HEIGHT

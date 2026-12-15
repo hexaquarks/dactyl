@@ -2,6 +2,7 @@ use crossterm::event::KeyCode;
 use ratatui::{
     Frame,
     layout::{Margin, Position, Rect},
+    style::Modifier,
     text::{Line, Span},
     widgets::{Block, Paragraph},
 };
@@ -14,8 +15,9 @@ use crate::workspace::{
     actions::{Command, Source},
     keybindings::{
         ABSTRACT_HINT, ABSTRACT_KEY, ACTIONS_HINT, ADD_PAPERS_HINT, ADD_PAPERS_KEY,
-        ATTACH_EVIDENCE_HINT, EDITOR_ACTIONS_HINT, KEYBINDINGS_KEY, OPEN_NOTEBOOK_HINT,
-        OPEN_QUEUE_HINT, Prefix, REMOVE_PAPER_HINT, REMOVE_PAPER_KEY, SETTINGS_KEY,
+        ATTACH_EVIDENCE_HINT, EDITOR_ACTIONS_HINT, EDITOR_SAVE_HINT, KEYBINDINGS_KEY,
+        OPEN_NOTEBOOK_HINT, OPEN_QUEUE_HINT, Prefix, REMOVE_PAPER_HINT, REMOVE_PAPER_KEY,
+        SETTINGS_KEY,
     },
     navigation::ReaderOrigin,
     sidebar::Destination,
@@ -27,9 +29,11 @@ const FINDINGS_CONTROL: (StatusCommand, &str, &str) =
     (StatusCommand::Key(KeyCode::Char('i')), "i", "Findings");
 const COMPACT_FOOTER_COLUMNS: usize = 36;
 const MIN_PANE_ROWS: u16 = 2;
+// Keep the mode tabs, input and model or Vim status above the keys.
+const MIN_SIDE_ROWS: u16 = 3;
 const SAVED_SCOPE_ROWS: u16 = 3;
 const PAPER_LIST_FOOTER_ROWS: usize = 2;
-const READER_QUEUE_FEEDBACK_ROWS: usize = 2;
+const READER_FEEDBACK_ROWS: usize = 2;
 
 pub(super) fn footer_content(area: Rect) -> Rect {
     let padded =
@@ -79,6 +83,7 @@ pub(in crate::workspace) enum StatusCommand {
     Prefix(char),
     Actions,
     FocusPdf,
+    EditorControl(char),
     OpenNotebook,
     AttachEvidence,
     CancelEvidence,
@@ -130,15 +135,23 @@ impl PaneFooter {
         self.area.height + self.rule.height
     }
 
-    pub(super) fn body_for(&self, pane: Rect) -> Rect {
+    pub(super) fn body_for(&self, pane: Rect) -> Option<Rect> {
         if self.pane == Some(pane) && !self.area.is_empty() {
-            return Rect {
+            return Some(Rect {
                 height: pane.height - self.height(),
                 ..pane
-            };
+            });
         }
 
-        pane
+        None
+    }
+
+    fn dim_controls(&mut self) {
+        for line in &mut self.lines {
+            for span in &mut line.spans {
+                span.style = span.style.add_modifier(Modifier::DIM);
+            }
+        }
     }
 
     pub(super) fn draw(&self, frame: &mut Frame) {
@@ -452,7 +465,11 @@ pub(super) fn place(workspace: &Workspace, layout: &mut WorkspaceLayout) {
         return;
     }
 
-    // Keep the chat input and its replacement picker anchored to the same row.
+    if workspace.reader.is_some() {
+        place_reader(workspace, layout);
+        return;
+    }
+
     if workspace.overlay_open() && !workspace.assistant.model_picker_open() {
         return;
     }
@@ -468,28 +485,16 @@ pub(super) fn place(workspace: &Workspace, layout: &mut WorkspaceLayout) {
         return;
     }
 
-    let (pane, framed) = if workspace.reader.is_some()
-        && workspace.can_retry_saved_library()
-        && !layout.tree.is_empty()
-    {
+    let (pane, framed) = if layout.paper.is_empty() {
         (layout.tree, false)
-    } else if !layout.paper.is_empty() {
-        (layout.paper, true)
-    } else if !layout.chat.is_empty() {
-        (layout.chat, true)
     } else {
-        (layout.tree, false)
+        (layout.paper, true)
     };
     let content = if framed { pane_content(pane) } else { pane };
     let saved = workspace.saved_landing();
     let paper_list = saved || project_papers || workspace.notes_screen();
     let min_body_rows = if saved && workspace.dashboard.scope_visible() {
         SAVED_SCOPE_ROWS
-    } else if let Some(reader) = &workspace.reader
-        && !layout.chat.is_empty()
-        && layout.paper.bottom() == layout.chat.y
-    {
-        reader.minimum_compact_height(&workspace.dashboard)
     } else {
         MIN_PANE_ROWS
     };
@@ -501,10 +506,6 @@ pub(super) fn place(workspace: &Workspace, layout: &mut WorkspaceLayout) {
     let content = footer_content(content);
     let max_rows = if paper_list {
         available.min(PAPER_LIST_FOOTER_ROWS)
-    } else if let Some((paper, Source::ReaderPdf)) = workspace.action_target()
-        && has_reader_queue_feedback(workspace, &paper.id)
-    {
-        available.min(READER_QUEUE_FEEDBACK_ROWS)
     } else {
         available.min(1)
     };
@@ -519,7 +520,7 @@ pub(super) fn place(workspace: &Workspace, layout: &mut WorkspaceLayout) {
         if project_papers {
             project_paper_controls(workspace, &mut footer);
         }
-        route_controls(workspace, layout, &mut footer);
+        route_controls(workspace, &mut footer);
     }
 
     if workspace.focus.get() == Focus::Content && workspace.paper_row_note().is_some() {
@@ -830,14 +831,9 @@ fn workspace_feedback(workspace: &Workspace, footer: &mut PaneFooter) {
     }
 }
 
-fn route_controls(workspace: &Workspace, layout: &WorkspaceLayout, footer: &mut PaneFooter) {
+fn route_controls(workspace: &Workspace, footer: &mut PaneFooter) {
     workspace_feedback(workspace, footer);
     if workspace.notebook_screen() {
-        return;
-    }
-    if workspace.evidence_target().is_some() {
-        evidence_controls(workspace, footer);
-        add_actions(workspace, footer);
         return;
     }
 
@@ -848,98 +844,205 @@ fn route_controls(workspace: &Workspace, layout: &WorkspaceLayout, footer: &mut 
         footer.shortcut(StatusCommand::Key(KeyCode::Char('r')), "r", "Retry");
     }
 
+    if let Some(error) = workspace.notes.error() {
+        footer.notice(&error, true);
+    }
+    if !workspace.on_reading_queue()
+        && let Some((paper, source)) = workspace.action_target()
+    {
+        paper_feedback(workspace, footer, &paper.id, source);
+    }
+
     let queued = workspace.queue_shortcut_target().is_some();
-    if let Some(reader) = &workspace.reader {
-        let escape_label = if workspace.focus.get() == Focus::Assistant
-            && workspace.notes.visible
-            && workspace.editor_input_mode() == EditorInputMode::Vim
-        {
-            workspace.notes.vim_escape_label().unwrap_or("Back")
-        } else {
-            "Back"
-        };
-        let escape = StatusCommand::Key(KeyCode::Esc);
+    if !workspace.inbox_screen() && !(queued && workspace.project_screen()) {
+        add_actions(workspace, footer);
         if queued {
-            let controls = theme::shortcuts(&[
-                ("Esc", escape_label),
-                (ACTIONS_HINT, "Actions"),
-                (OPEN_QUEUE_HINT, Command::OpenQueue.label()),
-            ]);
-            if controls.width() > footer.width {
-                footer.gap = 1;
-            }
+            footer.queue_shortcut();
         }
+    }
+}
 
-        let compact_keys = theme::shortcuts(&[("Esc", escape_label), (ACTIONS_HINT, "Actions")])
-            .width()
-            + theme::keycap(OPEN_QUEUE_HINT).width();
-        if queued && compact_keys > footer.width {
-            footer.push(Line::from(theme::keycap("Esc")), Some(escape));
-        } else {
-            footer.shortcut(escape, "Esc", escape_label);
+fn place_reader(workspace: &Workspace, layout: &mut WorkspaceLayout) {
+    if workspace.can_retry_saved_library() && !layout.tree.is_empty() {
+        let mut retry = PaneFooter::new(layout.tree.width, 1);
+        retry.shortcut(StatusCommand::Key(KeyCode::Char('r')), "r", "Retry");
+        retry.place(layout.tree, layout.tree, MIN_PANE_ROWS);
+        layout.footer = retry;
+    }
+
+    let pdf = footer_content(pane_content(layout.paper));
+    let side = footer_content(pane_content(layout.chat));
+    if pdf.is_empty() && side.is_empty() {
+        return;
+    }
+
+    let mut paper_keys = PaneFooter::new(pdf.width, 1);
+    let mut side_keys = PaneFooter::new(side.width, 1);
+
+    if pdf.height > MIN_PANE_ROWS {
+        pdf_controls(workspace, &mut paper_keys);
+    }
+    if side.height > MIN_PANE_ROWS {
+        side_controls(workspace, &mut side_keys, pdf.is_empty());
+    }
+
+    if workspace.focus.get() != Focus::Content {
+        paper_keys.dim_controls();
+    }
+    if workspace.focus.get() != Focus::Assistant {
+        side_keys.dim_controls();
+    }
+
+    let feedback = if pdf.is_empty() {
+        &mut side_keys
+    } else {
+        &mut paper_keys
+    };
+    if !feedback.lines.is_empty() {
+        reader_feedback(workspace, layout, feedback);
+    }
+
+    // Queue feedback may wrap. Keep both separators on the same row in columns.
+    if pdf.y == side.y && !side.is_empty() && !pdf.is_empty() {
+        let rows = paper_keys.lines.len().max(side_keys.lines.len());
+        paper_keys.lines.resize(rows, Line::default());
+        side_keys.lines.resize(rows, Line::default());
+    }
+
+    paper_keys.place(layout.paper, pdf, MIN_PANE_ROWS);
+    side_keys.place(layout.chat, side, MIN_SIDE_ROWS);
+    layout.pdf_footer = paper_keys;
+    layout.side_footer = side_keys;
+}
+
+fn pdf_controls(workspace: &Workspace, footer: &mut PaneFooter) {
+    let queued = workspace.content_queue_target().is_some();
+    let ready = workspace.active_document().is_some();
+
+    if workspace.evidence_target().is_some() {
+        evidence_controls(workspace, footer);
+    } else if ready {
+        pdf_back_control(footer, queued);
+    } else {
+        footer.shortcut(StatusCommand::Key(KeyCode::Esc), "Esc", "Back");
+    }
+
+    if !ready {
+        return;
+    }
+
+    let actions = theme::shortcuts(&[(ACTIONS_HINT, "Actions")]);
+    if !footer.push(actions, Some(StatusCommand::Actions)) {
+        let key = Line::from(theme::keycap(ACTIONS_HINT));
+        footer.push(key, Some(StatusCommand::Actions));
+    }
+
+    if queued {
+        footer.queue_shortcut();
+    }
+}
+
+fn pdf_back_control(footer: &mut PaneFooter, queued: bool) {
+    let controls = theme::shortcuts(&[("Esc", "Back"), (ACTIONS_HINT, "Actions")]);
+    let mut required = controls.width();
+    if queued {
+        let queue = theme::shortcuts(&[(OPEN_QUEUE_HINT, Command::OpenQueue.label())]);
+        if required + CONTROL_GAP + queue.width() > footer.width {
+            footer.gap = 1;
         }
+        required += theme::keycap(OPEN_QUEUE_HINT).width();
+    }
 
-        if layout.paper.is_empty() {
-            footer.link(StatusCommand::FocusPdf, "PDF");
-            if workspace.notes.visible
-                && let Some(status) = workspace.dashboard.save_status(&reader.paper.id)
-            {
-                footer.notice(status, false);
-            }
+    // Keep Actions reachable even when a resized PDF only fits one keycap.
+    let escape = StatusCommand::Key(KeyCode::Esc);
+    if required <= footer.width {
+        footer.shortcut(escape, "Esc", "Back");
+    } else {
+        let back = Line::from(theme::keycap("Esc"));
+        let minimum = back.width() + footer.gap + theme::keycap(ACTIONS_HINT).width();
+        if minimum <= footer.width {
+            footer.push(back, Some(escape));
+        }
+    }
+}
+
+fn side_controls(workspace: &Workspace, footer: &mut PaneFooter, standalone: bool) {
+    let escape = if !workspace.notes.visible {
+        workspace.assistant.escape_label()
+    } else if workspace.editor_input_mode() == EditorInputMode::Vim {
+        workspace.notes.vim_escape_label()
+    } else {
+        None
+    };
+
+    footer.shortcut(StatusCommand::Actions, EDITOR_ACTIONS_HINT, "Actions");
+
+    // Back already lives below the PDF. Show Escape here when the editor
+    // handles it first, or when the PDF is hidden.
+    if let Some(label) = escape.or(standalone.then_some("Back")) {
+        footer.shortcut(StatusCommand::Key(KeyCode::Esc), "Esc", label);
+    }
+    if standalone {
+        footer.link(StatusCommand::FocusPdf, "PDF");
+    }
+
+    let (key, hint, label) = if workspace.notes.visible {
+        ('s', EDITOR_SAVE_HINT, workspace.notes.save_label())
+    } else if !workspace.assistant.is_pending() {
+        ('e', "Ctrl-e", "Explain")
+    } else {
+        return;
+    };
+
+    footer.shortcut(StatusCommand::EditorControl(key), hint, label);
+}
+
+fn reader_feedback(workspace: &Workspace, layout: &WorkspaceLayout, footer: &mut PaneFooter) {
+    let Some(reader) = &workspace.reader else {
+        return;
+    };
+    let id = &reader.paper.id;
+    let side_notice = super::note_error_in_side_pane(layout, workspace);
+    if workspace.notes.visible
+        && let Some(message) = side_notice
+    {
+        // A short editor cannot show both the warning and the draft. Move the
+        // complete warning to the footer only when it will not fit above.
+        let content = footer_content(pane_content(layout.chat));
+        footer.place(layout.chat, content, MIN_SIDE_ROWS);
+        let body = footer.body_for(layout.chat).unwrap_or(layout.chat);
+        let notes = super::notes_content(body, side_notice);
+
+        if notes.height < super::super::notes::MIN_FEEDBACK_ROWS {
+            let rows = super::super::notes::feedback_rows(message, content.width);
+            footer.max_rows += usize::from(rows);
+            footer.notice(message, true);
+        }
+        return;
+    }
+
+    footer.max_rows = READER_FEEDBACK_ROWS;
+    workspace_feedback(workspace, footer);
+    if let Some(feedback) = workspace.project_ui.feedback() {
+        footer.project_feedback(feedback);
+    }
+    if layout.paper.is_empty()
+        && workspace.notes.visible
+        && let Some(status) = workspace.dashboard.save_status(id)
+    {
+        let label = Line::styled(status.to_owned(), theme::muted());
+        if footer.fits(&label) {
+            footer.push(label, None);
         }
     }
 
-    let side_notice = super::note_error_in_side_pane(layout, workspace);
-    let note_area = super::notes_content(layout.chat, side_notice);
-    let notes_visible =
-        workspace.notes.visible && note_area.height >= super::super::notes::MIN_FEEDBACK_ROWS;
-    if let Some(reader) = &workspace.reader
-        && workspace.dashboard.note_membership_failed(&reader.paper.id)
-        && !(notes_visible && side_notice.is_some())
-    {
-        footer.notice(super::super::library::NOTE_MEMBERSHIP_ERROR, true);
-    } else if (!workspace.notes.visible || note_area.height <= 1)
+    if (!workspace.notes.visible || layout.chat.is_empty())
         && let Some(error) = workspace.notes.error()
     {
         footer.notice(&error, true);
     }
 
-    let action_target = workspace.action_target();
-    let actions_before_feedback = match action_target {
-        Some((paper, Source::ReaderPdf)) => {
-            let dashboard = &workspace.dashboard;
-            let queue = &dashboard.queue;
-            let id = &paper.id;
-
-            // Save and queue failures keep their space in the reader footer.
-            dashboard.membership_error(id).is_none()
-                && queue.retry_opened(id).is_none()
-                && queue.retry_add(id).is_none()
-        }
-        _ => false,
-    };
-    if actions_before_feedback {
-        add_actions(workspace, footer);
-        if queued {
-            footer.queue_shortcut();
-        }
-    }
-
-    if !workspace.on_reading_queue()
-        && let Some((paper, source)) = action_target
-    {
-        paper_feedback(workspace, footer, &paper.id, source);
-    }
-
-    if !actions_before_feedback
-        && !workspace.inbox_screen()
-        && !(queued && workspace.project_screen())
-    {
-        add_actions(workspace, footer);
-        if queued {
-            footer.queue_shortcut();
-        }
-    }
+    paper_feedback(workspace, footer, id, Source::ReaderPdf);
 }
 
 fn evidence_controls(workspace: &Workspace, footer: &mut PaneFooter) {
@@ -963,11 +1066,6 @@ fn evidence_controls(workspace: &Workspace, footer: &mut PaneFooter) {
     } else {
         footer.shortcut(StatusCommand::CancelEvidence, "Esc", CANCEL);
     }
-}
-
-fn has_reader_queue_feedback(workspace: &Workspace, id: &crate::paper::PaperId) -> bool {
-    let queue = &workspace.dashboard.queue;
-    queue.retry_opened(id).is_some() || queue.add_notice(id).is_some()
 }
 
 fn paper_feedback(
@@ -997,12 +1095,7 @@ fn add_actions(workspace: &Workspace, footer: &mut PaneFooter) {
     if let Some((paper, source)) = workspace.action_target()
         && !workspace.available_actions(paper, source).is_empty()
     {
-        let key = if workspace.focus.get() == Focus::Assistant {
-            EDITOR_ACTIONS_HINT
-        } else {
-            ACTIONS_HINT
-        };
-        footer.shortcut(StatusCommand::Actions, key, "Actions");
+        footer.shortcut(StatusCommand::Actions, ACTIONS_HINT, "Actions");
     }
 }
 

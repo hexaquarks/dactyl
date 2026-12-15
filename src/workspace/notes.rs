@@ -479,6 +479,16 @@ impl Notes {
         Err(io::Error::new(save_error.kind(), reason))
     }
 
+    pub(super) fn save_label(&self) -> &'static str {
+        if let Some(draft) = &self.draft
+            && draft.editor.is_err()
+        {
+            "Retry"
+        } else {
+            "Save"
+        }
+    }
+
     pub(super) fn error(&self) -> Option<String> {
         let draft = self.draft.as_ref()?;
         match &draft.save {

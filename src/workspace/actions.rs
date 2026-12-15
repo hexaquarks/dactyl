@@ -315,8 +315,12 @@ impl Menu {
 
 impl Workspace {
     pub(super) fn action_target(&self) -> Option<(&Paper, Source)> {
+        self.action_target_for(self.focus.get())
+    }
+
+    pub(super) fn action_target_for(&self, focus: Focus) -> Option<(&Paper, Source)> {
         if self.browse.is_some() {
-            if self.focus.get() != Focus::Content || !self.discovery.actions_available() {
+            if focus != Focus::Content || !self.discovery.actions_available() {
                 return None;
             }
             return self
@@ -325,7 +329,6 @@ impl Workspace {
                 .map(|paper| (paper, Source::Browse));
         }
 
-        let focus = self.focus.get();
         if focus == Focus::Navigation {
             return None;
         }

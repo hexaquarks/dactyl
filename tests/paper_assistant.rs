@@ -345,8 +345,33 @@ fn escape_in_the_assistant_cancels_the_request_and_keeps_the_pdf_open() {
 
     workspace.open(paper.clone());
     wait_for_document(&mut workspace);
-    press(&mut workspace, KeyCode::Tab);
-    explain(&mut workspace);
+
+    // Start the request from the inactive Chat pane to check mouse routing.
+    let area = Rect::new(0, 0, 120, 28);
+    let reader = render_at(&workspace, area.width, area.height);
+    let (row, column) = reader
+        .lines()
+        .enumerate()
+        .find_map(|(row, line)| {
+            let (before, _) = line.trim_start_matches('"').split_once("Ctrl-e  Explain")?;
+            Some((row as u16, Line::raw(before).width() as u16))
+        })
+        .expect("Chat footer");
+
+    let click = MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column,
+        row,
+        modifiers: KeyModifiers::NONE,
+    };
+    assert!(workspace.handle_mouse(click, area));
+
+    let pending = render_at(&workspace, area.width, area.height);
+    assert_eq!(pending.matches("Esc  Cancel").count(), 1, "{pending}");
+    assert!(!pending.contains("Ctrl-e  Explain"));
+
+    let compact = render_at(&workspace, 30, 18);
+    assert!(compact.contains("Cancel"), "{compact}");
 
     let request = requests.recv_timeout(WAIT_FOR_WORKER).unwrap();
     request

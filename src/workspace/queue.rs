@@ -519,6 +519,10 @@ impl Workspace {
             return None;
         }
 
+        self.content_queue_target()
+    }
+
+    pub(super) fn content_queue_target(&self) -> Option<&PaperId> {
         // The abstract still belongs to the selected paper, even though its
         // other actions are hidden while reading the abstract.
         let paper = if self.browse.is_some() {
@@ -527,7 +531,7 @@ impl Workspace {
             }
             self.discovery.selected_paper()?
         } else {
-            let (paper, source) = self.action_target()?;
+            let (paper, source) = self.action_target_for(Focus::Content)?;
             match source {
                 Source::ReadingQueue => return None,
                 Source::ProjectPapers if self.destination == Destination::ManageProjects => {

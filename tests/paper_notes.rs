@@ -53,7 +53,7 @@ fn queue_shortcut_does_not_capture_text_in_chat_notes_or_notebook() {
     toggle_notes(&mut workspace);
     type_text(&mut workspace, "notes");
     assert!(screen(&workspace).contains("notes"));
-    assert!(!screen(&workspace).contains("o  Open queue"));
+    assert!(screen(&workspace).contains("o  Open queue"));
 
     let mut notebook = profile.workspace();
     open_notebook(&mut notebook);
@@ -694,6 +694,68 @@ fn hovering_over_notebook_keeps_keyboard_focus_in_the_tree() {
     );
     press(&mut workspace, KeyCode::Char('e'));
     assert!(!workspace.handle_paste("Keyboard focus belongs to the tree.".into()));
+}
+
+#[test]
+fn reader_notes_retry_reloads_a_previously_unreadable_draft() {
+    let profile = Profile::new();
+    let path = profile.notes_path(1);
+    fs::create_dir_all(&path).unwrap();
+
+    let mut workspace = profile.workspace();
+    open(&mut workspace, profile.paper(1));
+    toggle_notes(&mut workspace);
+    assert!(screen(&workspace).contains("Could not load notes"));
+
+    fs::remove_dir(&path).unwrap();
+    fs::write(&path, "Recovered text").unwrap();
+    click_label(&mut workspace, "Ctrl-s  Retry");
+
+    let restored = screen(&workspace);
+    assert!(restored.contains("Recovered text"));
+    assert!(restored.contains("Ctrl-s  Save"));
+}
+
+#[test]
+fn reader_actions_follow_the_clicked_pane_and_preserve_editor_keys() {
+    for area in [Rect::new(0, 0, 120, 28), Rect::new(0, 0, 58, 24)] {
+        let profile = Profile::new();
+        let mut workspace = profile.workspace();
+        open(&mut workspace, profile.paper(1));
+        wait_for_text(&mut workspace, "Page 1 / 3");
+
+        press(&mut workspace, KeyCode::Tab);
+        type_text(&mut workspace, "a draft");
+        press_control(&mut workspace, 'g');
+        assert!(screen(&workspace).contains("Add to queue"));
+        press(&mut workspace, KeyCode::Esc);
+        assert!(screen(&workspace).contains("a draft"));
+
+        toggle_notes(&mut workspace);
+        type_text(&mut workspace, "a note");
+        click_label_at(&mut workspace, "Ctrl-s  Save", area);
+        wait_for(&mut workspace, |_| {
+            fs::read_to_string(profile.notes_path(1)).is_ok_and(|note| note == "a note")
+        });
+
+        change_notes_mode(&mut workspace, KeyCode::Right);
+        type_text(&mut workspace, "a");
+        assert!(screen(&workspace).contains("VIM INSERT"));
+
+        click_label_at(&mut workspace, "a  Actions", area);
+        let pdf_menu = screen(&workspace);
+        assert!(pdf_menu.contains("Add to queue"));
+        assert!(!pdf_menu.contains("Insert link"));
+        press(&mut workspace, KeyCode::Esc);
+
+        click_label_at(&mut workspace, "Ctrl-g  Actions", area);
+        assert!(screen(&workspace).contains("Insert link to PDF page 1"));
+        press(&mut workspace, KeyCode::Esc);
+        click_label_at(&mut workspace, "Esc  Normal", area);
+        let notes = screen(&workspace);
+        assert!(notes.contains("VIM NORMAL"));
+        assert!(notes.contains("a note"));
+    }
 }
 
 #[test]

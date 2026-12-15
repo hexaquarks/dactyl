@@ -834,7 +834,16 @@ impl Workspace {
         point: Position,
         screen: Rect,
     ) -> bool {
-        match view::status_command(layout, self, point) {
+        let command = view::status_command(layout, self, point);
+        if command.is_some() && self.browse.is_none() && self.reader.is_some() {
+            if layout.paper.contains(point) {
+                self.focus_pane(Focus::Content);
+            } else if layout.chat.contains(point) {
+                self.focus_pane(Focus::Assistant);
+            }
+        }
+
+        match command {
             Some(view::StatusCommand::OpenQueue) => {
                 self.open_selected_queue_entry();
             }
@@ -847,6 +856,9 @@ impl Workspace {
                     self.focus_pane(Focus::Content);
                 }
                 self.open_actions();
+            }
+            Some(view::StatusCommand::EditorControl(key)) => {
+                self.handle_pane_key(KeyEvent::new(KeyCode::Char(key), KeyModifiers::CONTROL));
             }
             Some(view::StatusCommand::FocusPdf) => self.focus_pane(Focus::Content),
             Some(view::StatusCommand::OpenNotebook) => self.open_appended_notebook(),
