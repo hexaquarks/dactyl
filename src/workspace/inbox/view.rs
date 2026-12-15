@@ -1105,7 +1105,6 @@ impl InboxView {
             .map(|(_, _, _, text)| text.width())
             .sum::<usize>()
             + controls.len().saturating_sub(1);
-        let gap = u16::from(!compact && spaced_width <= usize::from(area.width));
 
         // Expand Open only when the other controls can keep their space.
         if let Some((_, label, Command::Open, line)) = controls.first_mut() {
@@ -1115,49 +1114,53 @@ impl InboxView {
             }
         }
 
-        // Preserve Preview and Mark read hit targets alongside Open queue.
-        let minimum = |key: &str, command| {
-            if paper_controls.queued && matches!(command, Command::Preview | Command::ToggleRead) {
-                theme::keycap(key).width()
-            } else {
-                0
-            }
-        };
-        let mut reserved: usize = controls
-            .iter()
-            .map(|(key, _, command, _)| minimum(key, *command))
-            .sum();
+        // Each compact shortcut needs one key cell and a gap before the next key.
+        let tight = spaced_width > usize::from(area.width);
+        const KEY_AND_GAP: usize = 2;
+        let max_keys = usize::from(area.width).div_ceil(KEY_AND_GAP);
+        let mut controls = controls.into_iter().take(max_keys);
         let mut x = area.x;
-        for (key, label, command, mut text) in controls {
-            reserved -= minimum(key, command);
+
+        while let Some((key, label, command, mut text)) = controls.next() {
+            let reserved = controls.len() * KEY_AND_GAP;
             let remaining = usize::from(area.right().saturating_sub(x)).saturating_sub(reserved);
+
+            if tight && command != Command::Open {
+                text = compact_shortcut(key, label);
+            }
+
             if text.width() > remaining {
                 text = match command {
                     Command::Open => {
                         Line::from(theme::action_label(label, theme::primary_action()))
                     }
-                    Command::OpenQueue | Command::Preview | Command::ToggleRead
-                        if paper_controls.queued =>
-                    {
-                        Line::from(theme::keycap(key))
-                    }
-                    Command::ToggleRead => {
-                        theme::shortcuts(&[(key, label.trim_start_matches("Mark "))])
-                    }
-                    _ => continue,
+                    Command::ToggleRead => compact_shortcut(key, label.trim_start_matches("Mark ")),
+                    _ => text,
                 };
             }
+
             if text.width() > remaining {
-                continue;
+                text = Line::from(compact_key(key));
             }
 
             let width = text.width() as u16;
             let bounds = Rect::new(x, area.y, width, 1);
             frame.render_widget(text, bounds);
             hits.commands.push((command, bounds));
-            x += width + gap;
+            x += width + 1;
         }
     }
+}
+
+fn compact_key(key: &str) -> Span<'static> {
+    Span::styled(key.to_owned(), theme::text().bg(theme::KEYCAP))
+}
+
+fn compact_shortcut(key: &str, label: &str) -> Line<'static> {
+    Line::from(vec![
+        compact_key(key),
+        Span::styled(format!(" {label}"), theme::muted()),
+    ])
 }
 
 fn draw_more(frame: &mut Frame, area: Rect, remaining: usize, selected: bool, focused: bool) {

@@ -13,7 +13,7 @@ use didakt::{
     paper::{Paper, PaperId},
     workspace::{Workspace, inbox::store::InboxStore, research::ResearchStore},
 };
-use ratatui::{Terminal, backend::TestBackend};
+use ratatui::{Terminal, backend::TestBackend, buffer::Buffer, layout::Position, style::Modifier};
 use time::{Duration as Span, OffsetDateTime};
 
 #[test]
@@ -513,6 +513,34 @@ fn inbox_reveals_five_papers_then_loads_the_next_ten_in_place() {
 }
 
 #[test]
+fn selected_inbox_paper_has_a_bold_title_and_regular_metadata() {
+    let profile = tempfile::tempdir().unwrap();
+    let library = profile.path().join("library");
+    seed(&library);
+
+    let mut workspace = Workspace::with_profile(library, profile.path().join("pdf")).unwrap();
+    open_inbox(&mut workspace);
+    wait(&mut workspace, |workspace| {
+        render(workspace, 58, 18).contains("• Galaxies")
+    });
+
+    let mut terminal = Terminal::new(TestBackend::new(58, 18)).unwrap();
+    terminal.draw(|frame| workspace.draw(frame)).unwrap();
+    let buffer = terminal.backend().buffer();
+
+    let title = find_label(buffer, "Galaxies & their neighbors");
+    assert!(buffer[title].modifier.contains(Modifier::BOLD));
+
+    let author = find_label(buffer, "Ana Example");
+    for column in author.x..buffer.area.right() {
+        let cell = &buffer[(column, author.y)];
+        if !cell.symbol().trim().is_empty() {
+            assert!(!cell.modifier.contains(Modifier::BOLD), "{cell:?}");
+        }
+    }
+}
+
+#[test]
 fn inbox_open_uses_enter_when_the_footer_has_room() {
     let profile = tempfile::tempdir().unwrap();
     let library = profile.path().join("library");
@@ -584,10 +612,10 @@ fn inbox_expands_the_focused_show_more_row_with_enter() {
         .collect::<Vec<_>>();
     assert_eq!(actions.len(), 1, "{expanded}");
     assert!(
-        actions[0].contains("Open") && actions[0].contains("a  Actions"),
+        actions[0].contains("Open") && actions[0].contains("a Actions"),
         "{expanded}"
     );
-    assert!(expanded.contains("p  Preview"), "{expanded}");
+    assert!(expanded.contains("p Preview"), "{expanded}");
     assert!(!end.contains("Actions"), "{end}");
 }
 
@@ -1215,14 +1243,14 @@ fn inbox_actions_save_or_queue_exact_editions_without_reading_or_fetching_them()
     press(&mut workspace, KeyCode::Char('a'), KeyModifiers::NONE);
     click_label(&mut workspace, 100, 24, "Bookmark & queue");
     wait(&mut workspace, |workspace| {
-        render(workspace, 100, 24).contains("o  Open queue")
+        render(workspace, 100, 24).contains("o Open queue")
     });
 
     let feedback = render(&workspace, 100, 24);
     let lines: Vec<_> = feedback.lines().collect();
     let notice = lines
         .iter()
-        .position(|line| line.contains("o  Open queue"))
+        .position(|line| line.contains("o Open queue"))
         .unwrap();
 
     assert!(lines[notice].contains("Actions"), "{feedback}");
@@ -1260,7 +1288,7 @@ fn inbox_actions_save_or_queue_exact_editions_without_reading_or_fetching_them()
 }
 
 #[test]
-fn compact_offline_warning_follows_both_filter_rows() {
+fn compact_offline_inbox_keeps_filter_rows_and_separates_footer_actions() {
     let profile = tempfile::tempdir().unwrap();
     let library = profile.path().join("library");
     seed(&library);
@@ -1289,6 +1317,22 @@ fn compact_offline_warning_follows_both_filter_rows() {
     let warning = rows.next().expect("offline warning");
     assert!(warning.contains("Offline for astro-ph.GA"), "{screen}");
     assert!(rows.any(|row| row.contains("• Galaxies")), "{screen}");
+
+    let compact = render(&workspace, 58, 18);
+    assert!(
+        compact.contains("a Actions r Retry p Preview m Mark read"),
+        "{compact}"
+    );
+
+    press(&mut workspace, KeyCode::Char('m'), KeyModifiers::NONE);
+    wait(&mut workspace, |workspace| {
+        render(workspace, 58, 18).contains("p Preview m Mark unread")
+    });
+
+    click_label(&mut workspace, 58, 18, "Mark unread");
+    wait(&mut workspace, |workspace| {
+        render(workspace, 58, 18).contains("m Mark read")
+    });
 }
 
 #[test]
@@ -1768,20 +1812,7 @@ fn mouse_at_label(
     let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
     terminal.draw(|frame| workspace.draw(frame)).unwrap();
     let buffer = terminal.backend().buffer();
-    let label_width = label.chars().count() as u16;
-    let point = buffer
-        .area
-        .positions()
-        .find(|point| {
-            if point.x + label_width > width {
-                return false;
-            }
-            let text: String = (point.x..point.x + label_width)
-                .map(|column| buffer[(column, point.y)].symbol())
-                .collect();
-            text == label
-        })
-        .unwrap_or_else(|| panic!("Missing clickable label {label}"));
+    let point = find_label(buffer, label);
 
     assert!(workspace.handle_mouse(
         MouseEvent {
@@ -1793,6 +1824,24 @@ fn mouse_at_label(
         buffer.area
     ));
     point
+}
+
+fn find_label(buffer: &Buffer, label: &str) -> Position {
+    let label_width = label.chars().count() as u16;
+    buffer
+        .area
+        .positions()
+        .find(|point| {
+            if point.x + label_width > buffer.area.right() {
+                return false;
+            }
+
+            let text: String = (point.x..point.x + label_width)
+                .map(|column| buffer[(column, point.y)].symbol())
+                .collect();
+            text == label
+        })
+        .unwrap_or_else(|| panic!("Missing label {label}"))
 }
 
 fn sample_paper() -> Paper {
