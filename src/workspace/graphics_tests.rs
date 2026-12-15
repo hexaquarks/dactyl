@@ -32,10 +32,25 @@ const WORKER_POLL_INTERVAL: Duration = Duration::from_millis(5);
 
 #[test]
 fn settings_dims_saved_covers_once_and_restores_the_original_image() {
-    let (_profile, mut workspace, id) = graphics_workspace();
+    let profile = tempfile::tempdir().unwrap();
+    let pdf_dir = profile.path().join("pdf");
+    let library_dir = profile.path().join("library");
+    let id = PaperId::new("2501.01234", NonZeroU32::MIN);
+
+    fs::create_dir(&pdf_dir).unwrap();
+    fs::write(pdf_dir.join(format!("{id}.pdf")), PDF).unwrap();
+    Library::new(library_dir.clone())
+        .save(test_paper(id), ReadingPosition::default())
+        .unwrap();
+
+    let mut workspace = Workspace::with_profile(library_dir, pdf_dir).unwrap();
+    let renderer = PageGraphics::for_test().thumbnail_renderer();
     workspace
         .dashboard
-        .save(test_paper(id), ReadingPosition::default());
+        .thumbnails
+        .get_mut()
+        .set_renderer(renderer);
+    press(&mut workspace, KeyCode::Tab);
     wait_for_pdf(&mut workspace);
 
     let original = saved_cover_cells(&workspace);
@@ -329,13 +344,6 @@ fn mouse(
 }
 
 fn open_graphics_fixture() -> (tempfile::TempDir, Workspace, PaperId) {
-    let (profile, mut workspace, id) = graphics_workspace();
-    open_discovery_result(&mut workspace, test_paper(id.clone()));
-
-    (profile, workspace, id)
-}
-
-fn graphics_workspace() -> (tempfile::TempDir, Workspace, PaperId) {
     let profile = tempfile::tempdir().unwrap();
     let pdf_dir = profile.path().join("pdf");
     fs::create_dir_all(&pdf_dir).unwrap();
@@ -344,13 +352,8 @@ fn graphics_workspace() -> (tempfile::TempDir, Workspace, PaperId) {
     let cached_pdf = pdf_dir.join(format!("{id}.pdf"));
     fs::write(&cached_pdf, PDF).unwrap();
     let mut workspace = Workspace::with_profile(profile.path().join("library"), pdf_dir).unwrap();
-    let graphics = PageGraphics::for_test();
-    workspace
-        .dashboard
-        .thumbnails
-        .get_mut()
-        .set_renderer(graphics.thumbnail_renderer());
-    *workspace.graphics.get_mut() = graphics;
+    *workspace.graphics.get_mut() = PageGraphics::for_test();
+    open_discovery_result(&mut workspace, test_paper(id.clone()));
 
     (profile, workspace, id)
 }
