@@ -195,7 +195,7 @@ fn project_papers_show_reading_status_and_resume_from_the_card_list() {
     }
 
     app.click("Resume p. 9", 0);
-    app.wait("Page 9 / 9");
+    app.wait("9/9  100%");
     app.press(KeyCode::Esc);
     app.wait("Last read p. 9");
 
@@ -254,7 +254,7 @@ fn create_add_unlink_archive_and_restore_keep_saved_paper_and_other_project() {
     app.click("Replication", 0);
     app.wait("Replication | Papers");
     app.press(KeyCode::Enter);
-    app.wait("Page 9 / 9");
+    app.wait("9/9  100%");
     app.press(KeyCode::Esc);
     app.wait("Replication | Papers");
 
@@ -690,7 +690,7 @@ fn browse_reopening_the_current_project_edition_preserves_its_project_origin() {
     app.click("Agent evaluations", 0);
     app.wait("Agent evaluations | Papers");
     app.press(KeyCode::Enter);
-    app.wait("Page 9 / 9");
+    app.wait("9/9  100%");
 
     let _ = app
         .workspace
@@ -709,11 +709,11 @@ fn browse_reopening_the_current_project_edition_preserves_its_project_origin() {
 
     app.wait("Budget Study");
     app.press(KeyCode::Enter);
-    app.wait("Page 9 / 9");
+    app.wait("9/9  100%");
     app.press(KeyCode::Esc);
     app.wait("Subjects");
     app.press(KeyCode::Esc);
-    app.wait("Page 9 / 9");
+    app.wait("9/9  100%");
     app.press(KeyCode::Esc);
     app.wait("Agent evaluations | Papers");
 }
@@ -735,7 +735,7 @@ fn project_reader_actions_ignore_a_suspended_saved_search() {
     app.click("Agent evaluations", 0);
     app.wait("Agent evaluations | Papers");
     app.press(KeyCode::Enter);
-    app.wait("Page 9 / 9");
+    app.wait("9/9  100%");
     app.actions();
     app.wait("Add to project");
 }
@@ -914,7 +914,7 @@ fn project_add_from_unsaved_reader_keeps_the_resume_page() {
     app.click("Replication", 0);
     app.wait("Replication | Papers");
     app.press(KeyCode::Enter);
-    app.wait("Page 9 / 9");
+    app.wait("9/9  100%");
 }
 
 #[test]

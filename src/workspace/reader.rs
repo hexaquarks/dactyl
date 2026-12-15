@@ -24,6 +24,7 @@ use crate::theme;
 
 use super::library::{Dashboard, SAVED_STATUS};
 use super::pdf_loading::{PdfLoading, Surface};
+use super::sidebar::Destination;
 use super::view::draw_empty_state;
 
 const MIN_COMPACT_PDF_ROWS: u16 = 3;
@@ -33,7 +34,7 @@ const PAGE_INDICATOR_ROWS: u16 = 1;
 const MAX_TITLE_ROWS: u16 = 2;
 const CONTROL_GAP: u16 = 1;
 const SHORTCUT_PADDING_COLUMNS: u16 = 4;
-const SAVED_WITH_ICON: &str = "✓ Saved";
+const BOOKMARKED: &str = "Bookmarked";
 
 pub(super) struct ReaderPresentation {
     pub(super) focused: bool,
@@ -372,12 +373,11 @@ impl Reader {
             return;
         }
 
-        let save = if let Some(status) = dashboard.save_status(&self.paper.id) {
-            Some((status, None))
-        } else if self.document().is_some() {
-            Some(("Bookmark", Some(KeyCode::Char('s'))))
-        } else {
-            None
+        let save = match dashboard.save_status(&self.paper.id) {
+            Some(SAVED_STATUS) => Some((BOOKMARKED, None)),
+            Some(status) => Some((status, None)),
+            None if self.document().is_some() => Some(("Bookmark", Some(KeyCode::Char('s')))),
+            None => None,
         };
         let retry = (self.can_retry() || graphics.can_retry())
             .then_some(("Retry", Some(KeyCode::Char('r'))));
@@ -385,22 +385,18 @@ impl Reader {
             .then_some(("Back", Some(KeyCode::Esc)));
         let controls = [retry, back, save];
 
-        // Keep the page numbers and zoom visible when the full pager and actions cannot fit.
+        let context = if matches!(self.purpose, ReaderPurpose::Evidence(_)) {
+            "Choose evidence page".to_owned()
+        } else {
+            self.paper.id.to_string()
+        };
+        let context = Span::styled(format!("  {context}"), Style::new().fg(theme::METADATA));
+
         let controls_width = controls
             .iter()
             .flatten()
             .map(|(name, _)| CONTROL_GAP + Line::raw(*name).width() as u16)
             .sum::<u16>();
-        if Line::raw(&label).width() as u16 + controls_width > area.width
-            && let Some(compact) = label.strip_prefix("Page ")
-        {
-            label = compact.replace(" / ", "/");
-        }
-
-        let label_width = Line::raw(&label).width() as u16;
-        let minimum_width = label_width + controls_width;
-        let padding = theme::PANEL_PADDING.min(area.width.saturating_sub(minimum_width) / 2);
-        let area = area.inner(Margin::new(padding, 0));
 
         let shortcut_columns = controls
             .iter()
@@ -408,22 +404,40 @@ impl Reader {
             .filter_map(|(_, key)| *key)
             .map(|key| key.to_string().len() as u16 + SHORTCUT_PADDING_COLUMNS)
             .sum::<u16>();
+
+        let pager_space = area.width.saturating_sub(controls_width);
+        let full_width = Line::raw(&label).width();
+        let version_space = pager_space.saturating_sub(shortcut_columns + 2 * theme::PANEL_PADDING);
+        let version_hidden = save == Some((BOOKMARKED, None))
+            && full_width + context.width() > usize::from(version_space);
+
+        // Shorten the pager only to keep the controls or recover the paper ID.
+        let needs_compact = full_width > usize::from(pager_space);
+        if (needs_compact || version_hidden)
+            && let Some(page) = label.strip_prefix("Page ")
+        {
+            let compact = page.replace(" / ", "/");
+            if needs_compact
+                || Line::raw(&compact).width() + context.width() <= usize::from(version_space)
+            {
+                label = compact;
+            }
+        }
+
+        let label_width = Line::raw(&label).width() as u16;
+        let minimum_width = label_width + controls_width;
+        let padding = theme::PANEL_PADDING.min(area.width.saturating_sub(minimum_width) / 2);
+        let area = area.inner(Margin::new(padding, 0));
+
         let show_shortcuts = minimum_width + shortcut_columns <= area.width;
         let controls_start = area.left().saturating_add(label_width + CONTROL_GAP);
-        let context = if matches!(self.purpose, ReaderPurpose::Evidence(_)) {
-            "Choose evidence page".to_owned()
-        } else {
-            self.paper.id.to_string()
-        };
-        let context = Span::styled(format!("  {context}"), Style::new().fg(theme::METADATA));
-        let version_width = usize::from(label_width) + context.width();
         let mut right = area.right();
 
         let primary_key = retry.or(save).and_then(|(_, key)| key);
         for (name, key) in controls.into_iter().flatten() {
             let label_style = if key.is_some() && key == primary_key {
                 theme::primary_action()
-            } else if name == SAVED_STATUS {
+            } else if name == BOOKMARKED {
                 Style::new().fg(theme::PRIMARY_ACTION)
             } else if key.is_some() {
                 theme::title(false)
@@ -439,18 +453,23 @@ impl Reader {
                 _ => Line::styled(name, label_style),
             };
             let available = right.saturating_sub(controls_start);
-            if name == SAVED_STATUS && retry.is_none() {
-                let plain_width = Line::raw(name).width();
-                let icon_width = Line::raw(SAVED_WITH_ICON).width();
-                let version_extra = version_width.saturating_sub(usize::from(label_width));
-                // Spend spare columns on the marker only after preserving visible version metadata.
-                let reserve = if plain_width + version_extra <= usize::from(available) {
-                    version_extra
+
+            if name == BOOKMARKED {
+                let space = usize::from(available);
+                let with_version = control.width() + context.width();
+
+                // Keep the paper ID when it fits beside the plain label.
+                let reserved = if with_version <= space {
+                    with_version
                 } else {
-                    0
+                    control.width()
                 };
-                if icon_width + reserve <= usize::from(available) {
-                    control = Line::styled(SAVED_WITH_ICON, label_style);
+
+                let icon = Destination::Saved.heading_prefix();
+                if control.width() > space {
+                    control = Line::styled(Destination::Saved.icon(), label_style);
+                } else if reserved + icon.width() <= space {
+                    control.spans.insert(0, icon);
                 }
             }
 
@@ -476,8 +495,9 @@ impl Reader {
         } else {
             Style::new().fg(theme::METADATA)
         };
+
         let mut details = Line::from(Span::styled(label, page_style));
-        if version_width <= usize::from(info.width) {
+        if details.width() + context.width() <= usize::from(info.width) {
             details.push_span(context);
         }
         frame.render_widget(details, info);

@@ -1108,23 +1108,31 @@ fn dashboard_reopens_the_saved_version_offline_with_page_and_scroll_position() {
     wait_for_screen(&mut workspace, PAGE_ONE);
 
     press(&mut workspace, KeyCode::Char('s'));
-    wait_for_screen(&mut workspace, "✓ Saved");
+    wait_for_screen(&mut workspace, "Bookmarked");
+
+    let wide = render(&workspace);
+    let marker = [" Bookmarked", "⚑ Bookmarked"]
+        .into_iter()
+        .find(|marker| wide.contains(marker))
+        .expect("reader shows the Saved papers icon");
+
     let narrow = render_at(&workspace, 24, 12);
-    assert!(
-        narrow.contains(PAGE_ONE) && narrow.contains("Saved"),
-        "{narrow}"
-    );
-    assert!(!narrow.contains('✓'), "{narrow}");
+    assert!(narrow.contains("1/3  100% Bookmarked"), "{narrow}");
 
     let version = first.id.to_string();
+    let compact = render_at(&workspace, 42, 12);
+    let metadata = format!("1/3  100%  {version} {marker}");
+    assert!(compact.contains(&metadata), "{compact}");
+
     let version_before_icon = (25..=54).any(|width| {
         let tight = render_at(&workspace, width, 12);
         let roomier = render_at(&workspace, width + 1, 12);
+
         tight.contains(&version)
-            && tight.contains("Saved")
-            && !tight.contains('✓')
+            && tight.contains("Bookmarked")
+            && !tight.contains(marker)
             && roomier.contains(&version)
-            && roomier.contains("✓ Saved")
+            && roomier.contains(marker)
     });
     assert!(
         version_before_icon,
@@ -2304,7 +2312,7 @@ fn turning_a_page_reconciles_an_externally_removed_version() {
     click(&mut workspace, wide, second);
     press(&mut workspace, KeyCode::Enter);
     wait_for_screen(&mut workspace, PAGE_ONE);
-    assert!(render(&workspace).contains("Saved"));
+    assert!(render(&workspace).contains("Bookmarked"));
 
     let library = Library::new(profile.library_dir());
     let id = workspace.active_document().unwrap().0.id.clone();
@@ -2314,10 +2322,10 @@ fn turning_a_page_reconciles_an_externally_removed_version() {
     wait_for_screen(&mut workspace, "Page 2 / 3");
     workspace.record_pdf_presentation();
     let deadline = Instant::now() + WAIT_FOR_WORKER;
-    while render(&workspace).contains("✓ Saved") {
+    while render(&workspace).contains("Bookmarked") {
         assert!(
             Instant::now() < deadline,
-            "Removed version still shows Saved"
+            "Removed version still shows Bookmarked"
         );
         thread::sleep(POLL_INTERVAL);
         workspace.poll();
