@@ -511,7 +511,14 @@ fn tree_item(
         let code_columns = MIN_SUBJECT_CODE_COLUMNS.max(code_width) + SUBJECT_CODE_GAP;
         let available = usize::from(area.width).saturating_sub(prefix.width());
 
-        if available >= code_columns + MIN_SUBJECT_NAME_COLUMNS {
+        // Stack the code when keeping it inline would split a word that fits below it.
+        let inline_width = available.saturating_sub(code_columns);
+        let splits_word = name.split_whitespace().any(|word| {
+            let width = Span::raw(word).width();
+            width > inline_width && width <= available
+        });
+
+        if inline_width >= MIN_SUBJECT_NAME_COLUMNS && (max_rows == 1 || !splits_word) {
             prefix.spans.push(code);
             prefix
                 .spans
