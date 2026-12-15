@@ -739,7 +739,16 @@ impl InboxView {
             );
             status_start = self.draw_navigation(frame, tools, status.retry, true, hits);
         }
+
         let mut used = controls_offset + 1;
+        let stacked_navigation = !inline_tools && area.height >= MIN_ROWS_FOR_NAVIGATION;
+        let navigation_before_warning = stacked_navigation && status.offline.is_some();
+
+        if navigation_before_warning {
+            self.draw_navigation(frame, line_at(area, used), status.retry, false, hits);
+            used += 1;
+        }
+
         if let Some(message) = message {
             let x = status_start.min(tools_row.right());
             let inline = Rect::new(x, tools_row.y, tools_row.right() - x, 1);
@@ -749,7 +758,7 @@ impl InboxView {
                     + Span::raw(progress).width()
             });
             let fits_inline = required_width <= usize::from(inline.width);
-            let status_area = if fits_inline && !details_in_status {
+            let status_area = if fits_inline && !details_in_status && !navigation_before_warning {
                 inline
             } else if area.height.saturating_sub(used) >= 2 {
                 let mut status_row = line_at(area, used);
@@ -781,7 +790,7 @@ impl InboxView {
             }
         }
 
-        if !inline_tools && area.height >= MIN_ROWS_FOR_NAVIGATION && area.height - used >= 3 {
+        if stacked_navigation && !navigation_before_warning && area.height - used >= 3 {
             self.draw_navigation(frame, line_at(area, used), status.retry, false, hits);
             used += 1;
         }
