@@ -13,7 +13,7 @@ use super::provider::{AssistantError, DEFAULT_CODEX_MODEL};
 const MAX_PROFILE_BYTES: u64 = 16 * 1024;
 const MAX_MODEL_BYTES: usize = 100;
 pub(super) const MAX_API_KEY_BYTES: usize = 4096;
-const KEYCHAIN_SERVICE: &str = "dactyl.llm";
+const KEYCHAIN_SERVICE: &str = "didakt.llm";
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]

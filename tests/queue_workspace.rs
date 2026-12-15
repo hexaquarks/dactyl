@@ -5,10 +5,10 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
-use dactyl::library::{Library, ReadingPosition};
-use dactyl::paper::{Paper, PaperId};
-use dactyl::theme;
-use dactyl::workspace::{
+use didakt::library::{Library, ReadingPosition};
+use didakt::paper::{Paper, PaperId};
+use didakt::theme;
+use didakt::workspace::{
     Workspace,
     research::{QueueCommand, ResearchStore},
 };

@@ -79,7 +79,7 @@ class Screen:
         run = shlex.join(["/bin/sh", "-c", f'echo "$$" > {pid_file}; exec {shlex.join(app)}'])
         self.launch = (
             f"export PATH={path}; tty_state=$(stty -g); {run}; "
-            'printf "Dactyl exited %s\n" "$?"; '
+            'printf "Didakt exited %s\n" "$?"; '
             'test "$tty_state" = "$(stty -g)" && echo "Terminal restored"; exec /bin/cat'
         )
 
@@ -181,13 +181,13 @@ class Screen:
 
         raise AssertionError(f"Could not locate {label!r}")
 
-    def exit_dactyl(self):
+    def exit_didakt(self):
         self.keys("C-x", "q")
-        confirmation = "Quit Dactyl?"
-        visible = self.expect("Dactyl exited 0", "Terminal restored", alternative=confirmation)
+        confirmation = "Quit Didakt?"
+        visible = self.expect("Didakt exited 0", "Terminal restored", alternative=confirmation)
         if confirmation in visible:
             self.keys("Right", "Enter")
-            self.expect("Dactyl exited 0", "Terminal restored")
+            self.expect("Didakt exited 0", "Terminal restored")
 
 
 def is_bold(capture, phrase):
@@ -227,7 +227,7 @@ def test_transferred_note_reopens_without_the_cached_sidecar(runner, directory):
         screen.paste(addition)
         screen.expect_note(original + addition)
         assert sidecar.read_text() == original
-        screen.exit_dactyl()
+        screen.exit_didakt()
 
     # Remove just the fixture sidecar so the reader can still open its offline PDF.
     sidecar.unlink()
@@ -237,7 +237,7 @@ def test_transferred_note_reopens_without_the_cached_sidecar(runner, directory):
         screen.open_notes()
         screen.expect("Compare slopes", "Repeat with control.")
         screen.expect_note(original + addition)
-        screen.exit_dactyl()
+        screen.exit_didakt()
 
 
 def test_vim_notes_and_offline_reopen(runner, directory):
@@ -279,7 +279,7 @@ def test_vim_notes_and_offline_reopen(runner, directory):
         screen.keys("C-x", "m")
         screen.expect(CHAT_DRAFT, "Page 2 / 2", "▀")
         assert restored.st_mtime_ns == screen.note.stat().st_mtime_ns
-        screen.exit_dactyl()
+        screen.exit_didakt()
 
     with screen:
         screen.open_paper()
@@ -287,7 +287,7 @@ def test_vim_notes_and_offline_reopen(runner, directory):
         screen.expect("VIM NORMAL", "blue curve", "[PDF p. 2]", "Page 2 / 2")
         assert restored.st_mtime_ns == screen.note.stat().st_mtime_ns
         screen.expect_note(MARKDOWN)
-        screen.exit_dactyl()
+        screen.exit_didakt()
 
 
 def test_compact_scroll_resize_and_paper_keys(runner, directory):
@@ -311,7 +311,7 @@ def test_compact_scroll_resize_and_paper_keys(runner, directory):
         screen.keys("C-j")
         screen.expect("# Figure notes")
         screen.expect_note(LONG_NOTES)
-        screen.exit_dactyl()
+        screen.exit_didakt()
 
 
 def test_mode_header_clicks_keep_drafts_in_short_layout(runner, directory):
@@ -336,7 +336,7 @@ def test_mode_header_clicks_keep_drafts_in_short_layout(runner, directory):
         screen.keys("C-x", "m")
         screen.expect("# Short draft")
         screen.expect_note("# Short draft")
-        screen.exit_dactyl()
+        screen.exit_didakt()
 
 
 def test_busy_lock_keeps_the_draft_and_allows_retry(runner, directory):
@@ -354,12 +354,12 @@ def test_busy_lock_keeps_the_draft_and_allows_retry(runner, directory):
             screen.expect_note(ORIGINAL)
             screen.keys("C-z")
             screen.expect("Draft kept in notes")
-            recovery, = screen.note.parent.glob(".dactyl-notes-*.md")
+            recovery, = screen.note.parent.glob(".didakt-notes-*.md")
             assert recovery.read_text() == "Draft " + ORIGINAL
 
         screen.keys("C-s")
         screen.expect_note("Draft " + ORIGINAL)
-        screen.exit_dactyl()
+        screen.exit_didakt()
 
 
 def test_sigterm_flushes_the_draft_and_restores_the_terminal(runner, directory):
@@ -369,7 +369,7 @@ def test_sigterm_flushes_the_draft_and_restores_the_terminal(runner, directory):
         screen.paste(MARKDOWN)
         screen.expect("A[Sample] --> B[Result]")
         os.kill(int(screen.pid_file.read_text()), signal.SIGTERM)
-        screen.expect("Dactyl exited 0", "Terminal restored")
+        screen.expect("Didakt exited 0", "Terminal restored")
         screen.expect_note(MARKDOWN)
 
 
@@ -388,14 +388,14 @@ def test_recovery_uses_temp_if_notes_directory_fails(runner, directory):
 
         screen.keys("C-z")
         screen.expect("Draft kept at")
-        recovery, = screen.recovery_dir.glob(".dactyl-notes-*.md")
+        recovery, = screen.recovery_dir.glob(".didakt-notes-*.md")
         assert recovery.read_text() == "Draft " + ORIGINAL
         assert (retained_notes / screen.note.name).read_text() == ORIGINAL
-        screen.exit_dactyl()
+        screen.exit_didakt()
 
 
 if __name__ == "__main__":
-    with tempfile.TemporaryDirectory(prefix="dactyl-notes-pty-", dir="/tmp") as temporary:
+    with tempfile.TemporaryDirectory(prefix="didakt-notes-pty-", dir="/tmp") as temporary:
         directory = Path(temporary)
         runner = build_fixture_runner(directory)
         scenarios = [

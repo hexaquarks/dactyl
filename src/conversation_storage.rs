@@ -12,7 +12,7 @@ use crate::paper_files;
 #[serde(deny_unknown_fields)]
 pub struct CompletedTurn {
     pub question: String,
-    /// Final Markdown, including any Dactyl citation rows and evidence limits.
+    /// Final Markdown, including any Didakt citation rows and evidence limits.
     pub answer: String,
     /// One-based physical PDF pages already checked against the request's evidence.
     pub cited_pages: Vec<usize>,

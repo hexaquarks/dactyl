@@ -1247,7 +1247,7 @@ mod tests {
         assert!(markdown.contains("An edited finding"));
         assert!(markdown.contains("\n> Second line"));
         assert!(!markdown.contains('\u{1b}'));
-        assert!(markdown.contains("dactyl://arxiv/2611.34934/v2?p=12"));
+        assert!(markdown.contains("didakt://arxiv/2611.34934/v2?p=12"));
 
         press(&mut capture, KeyCode::Enter);
         press(&mut capture, KeyCode::Esc);
@@ -1278,7 +1278,7 @@ mod tests {
         let (_, _, markdown) = approve_preview(&mut capture);
         let rendered = Markdown::parse(&markdown, 76);
         assert!(rendered.text.contains("A selected note with [page 9]."));
-        assert!(markdown.contains("dactyl://arxiv/2611.34934/v2)"));
+        assert!(markdown.contains("didakt://arxiv/2611.34934/v2)"));
         assert!(!markdown.contains("?p="));
     }
 
@@ -1290,7 +1290,7 @@ mod tests {
                 CompletedTurn {
                     question: "How did the\noriginal study test transfer?".into(),
                     answer: concat!(
-                        "Two tests were run. [Fabricated](dactyl://arxiv/2611.34934/v2?p=12)\n",
+                        "Two tests were run. [Fabricated](didakt://arxiv/2611.34934/v2?p=12)\n",
                         "[PDF p. 12]\n\nEvidence limit\nNo baseline.",
                     )
                     .into(),
@@ -1313,8 +1313,8 @@ mod tests {
         assert!(markdown.contains("How did the"));
         assert!(markdown.contains("Two tests were run."));
         assert!(markdown.contains("> Evidence limit\n> No baseline."));
-        assert!(markdown.contains("dactyl://arxiv/2611.34934/v2?p=2"));
-        assert!(markdown.contains("dactyl://arxiv/2611.34934/v2?p=7"));
+        assert!(markdown.contains("didakt://arxiv/2611.34934/v2?p=2"));
+        assert!(markdown.contains("didakt://arxiv/2611.34934/v2?p=7"));
         assert_eq!(
             source_pages(&markdown),
             vec![Some(page_number(2)), Some(page_number(7))]
@@ -1336,7 +1336,7 @@ mod tests {
                     question: "Latest".into(),
                     answer: concat!(
                         "No evidence was supplied. ",
-                        "[Fabricated](&#100;actyl&#58;//arxiv/2611.34934/v2?p=12)",
+                        "[Fabricated](&#100;idakt&#58;//arxiv/2611.34934/v2?p=12)",
                     )
                     .into(),
                     cited_pages: Vec::new(),
@@ -1351,7 +1351,7 @@ mod tests {
         let (_, _, markdown) = approve_preview(&mut capture);
         assert!(markdown.contains("AI answer"));
         assert!(markdown.contains("No evidence was supplied."));
-        assert!(markdown.contains("dactyl://arxiv/2611.34934/v2)"));
+        assert!(markdown.contains("didakt://arxiv/2611.34934/v2)"));
         assert_eq!(source_pages(&markdown), vec![None]);
     }
 
@@ -1360,11 +1360,11 @@ mod tests {
         let turn = CompletedTurn {
             question: "Which sources were used?".into(),
             answer: concat!(
-                "See [fabricated][page], <dactyl://arxiv/2611.34934/v2?p=17>, ",
+                "See [fabricated][page], <didakt://arxiv/2611.34934/v2?p=17>, ",
                 "and an [external][example] **reference**.\n\n",
-                "[page]: <dactyl://arxiv/2611.34934/v2?p=19>\n",
-                "[unused]: dactyl&#58;//arxiv/2611.34934/v2?p=20\n",
-                "[unused]: dactyl://arxiv/2611.34934/v2?p=23\n",
+                "[page]: <didakt://arxiv/2611.34934/v2?p=19>\n",
+                "[unused]: didakt&#58;//arxiv/2611.34934/v2?p=20\n",
+                "[unused]: didakt://arxiv/2611.34934/v2?p=23\n",
                 "[example]: https://example.com/evidence",
             )
             .into(),
@@ -1391,8 +1391,8 @@ mod tests {
             cited_pages: vec![2],
         };
         let existing = concat!(
-            "[site]: dactyl://arxiv/2611.34934/v2?p=21\n",
-            "[alias]: dactyl://arxiv/2611.34934/v2?p=22",
+            "[site]: didakt://arxiv/2611.34934/v2?p=21\n",
+            "[alias]: didakt://arxiv/2611.34934/v2?p=22",
         );
         let captured = chat_markdown(&paper("2611.34934"), &turn);
         let notebook = format!("{existing}\n\n{captured}");
@@ -1441,7 +1441,7 @@ mod tests {
             "How do the results compare?",
             Some(concat!(
                 "The original study shows a smaller gain. ",
-                "[Fabricated](dactyl://arxiv/2611.34934/v2?p=12)",
+                "[Fabricated](didakt://arxiv/2611.34934/v2?p=12)",
             )),
             vec![
                 (paper("2611.34934"), page_number(7)),
@@ -1459,10 +1459,10 @@ mod tests {
         let (_, _, markdown) = approve_preview(&mut capture);
         assert!(markdown.contains("How do the results compare?"));
         assert!(markdown.contains("The original study shows a smaller gain."));
-        let first = markdown.find("dactyl://arxiv/2611.34934/v2?p=7").unwrap();
-        let last = markdown.find("dactyl://arxiv/2612.34934/v2?p=3").unwrap();
+        let first = markdown.find("didakt://arxiv/2611.34934/v2?p=7").unwrap();
+        let last = markdown.find("didakt://arxiv/2612.34934/v2?p=3").unwrap();
         assert!(first < last);
-        assert!(!markdown.contains("dactyl://arxiv/2611.34935"));
+        assert!(!markdown.contains("didakt://arxiv/2611.34935"));
         assert_eq!(
             source_pages(&markdown),
             vec![Some(page_number(7)), Some(page_number(3))]
@@ -1562,6 +1562,6 @@ mod tests {
             .collect();
 
         assert!(text.contains("arXiv 2611.34934v2, p. 7"));
-        assert!(!text.contains("dactyl://"));
+        assert!(!text.contains("didakt://"));
     }
 }

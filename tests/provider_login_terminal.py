@@ -1,4 +1,4 @@
-"""Exercise slash completion through Dactyl's event loop in a detached terminal."""
+"""Exercise slash completion through Didakt's event loop in a detached terminal."""
 
 from pathlib import Path
 import json
@@ -186,7 +186,7 @@ def test_slash_login(binary, directory):
 
 
 if __name__ == "__main__":
-    with tempfile.TemporaryDirectory(prefix="dactyl-login-", dir="/tmp") as temporary:
+    with tempfile.TemporaryDirectory(prefix="didakt-login-", dir="/tmp") as temporary:
         directory = Path(temporary)
         test_slash_login(build_fixture_runner(directory), directory)
     print("Detached tmux verified Codex sign-in, keyboard and compact mouse dismissal, model selection, and masked paste.")

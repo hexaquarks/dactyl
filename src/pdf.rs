@@ -15,7 +15,7 @@ use crate::paper_files;
 mod preview;
 pub(crate) use preview::PreviewPdf;
 
-const PDF_USER_AGENT: &str = concat!("Dactyl/", env!("CARGO_PKG_VERSION"));
+const PDF_USER_AGENT: &str = concat!("Didakt/", env!("CARGO_PKG_VERSION"));
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(45);
 
 #[derive(Clone, Debug)]

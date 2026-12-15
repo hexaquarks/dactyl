@@ -34,7 +34,7 @@ use super::{
 
 pub(super) const AUTOSAVE_DELAY: Duration = Duration::from_millis(350);
 const WRITE_LOCK_FILE: &str = ".notes.lock";
-const RECOVERY_FILE_PREFIX: &str = ".dactyl-notes-";
+const RECOVERY_FILE_PREFIX: &str = ".didakt-notes-";
 const MAX_ERROR_ROWS: u16 = 3;
 pub(super) const MIN_FEEDBACK_ROWS: u16 = 3;
 

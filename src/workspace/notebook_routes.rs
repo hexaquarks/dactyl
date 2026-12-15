@@ -246,7 +246,7 @@ mod tests {
             })
             .unwrap()
             .id;
-        let source = SourceLink::parse_destination("dactyl://arxiv/2610.90002/v1").unwrap();
+        let source = SourceLink::parse_destination("didakt://arxiv/2610.90002/v1").unwrap();
         let mut paper = arxiv_paper(source.paper_id());
         paper.pdf_url = "https://example.org/pdf/2610.90002v2".into();
         Library::new(library.clone())

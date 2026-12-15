@@ -1,4 +1,4 @@
-use dactyl::theme;
+use didakt::theme;
 use ratatui::{
     buffer::Buffer,
     layout::Rect,

@@ -10,7 +10,7 @@ use std::{
 use crossterm::event::{
     KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
-use dactyl::{
+use didakt::{
     arxiv::{Completion, FeedResults, Request, parse_feed},
     assistant::{
         Answer, AnswerFuture, AnswerProgress, AssistantError, AssistantPrompt, AssistantTransport,
@@ -755,7 +755,7 @@ fn enter_downloads_the_versioned_pdf_from_atom_and_escape_restores_selection() {
     assert_eq!(opened.id.to_string(), "astro-ph/9901234v2");
     assert_eq!(opened.pdf_url, pdf_url);
     assert_eq!(position.page, 1);
-    assert!(document.pages()[0].contains("An original fixture for the Dactyl PDF reader."));
+    assert!(document.pages()[0].contains("An original fixture for the Didakt PDF reader."));
     let opened_id = opened.id.clone();
     let request_line = download.join().unwrap();
     assert_eq!(request_line.split_whitespace().nth(1), Some(versioned_path));
@@ -1302,7 +1302,7 @@ fn focused_subject_shows_its_full_name_before_activation() {
         let position = find_label_after_draw(&workspace, &mut terminal, part);
         assert_eq!(
             terminal.backend().buffer()[position].bg,
-            dactyl::theme::SELECTION
+            didakt::theme::SELECTION
         );
     }
 
@@ -1312,7 +1312,7 @@ fn focused_subject_shows_its_full_name_before_activation() {
     let position = find_label_after_draw(&workspace, &mut terminal, "Planetary");
     assert_eq!(
         terminal.backend().buffer()[position].bg,
-        dactyl::theme::SELECTION
+        didakt::theme::SELECTION
     );
 }
 
@@ -3295,7 +3295,7 @@ fn an_active_query_has_a_standout_subject_heading_with_room_to_breathe() {
 
 #[test]
 fn queued_browse_paper_keeps_the_preview_and_a_single_rule_above_the_keys() {
-    use dactyl::workspace::research::{QueueCommand, ResearchStore};
+    use didakt::workspace::research::{QueueCommand, ResearchStore};
 
     let profile = tempfile::tempdir().unwrap();
     let library = profile.path().join("library");

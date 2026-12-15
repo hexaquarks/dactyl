@@ -52,10 +52,10 @@ FOCUS_PDF = b"\x18p"
 
 def build_fixture_runner(directory, discovery_feed=None, *, source_root=ROOT, target=None, project_questions=False):
     # Run the production event loop with an isolated library and PDF cache.
-    name = "dactyl-pdf-terminal-fixture"
+    name = "didakt-pdf-terminal-fixture"
     features = []
     if project_questions:
-        name = "dactyl-questions-terminal-fixture"
+        name = "didakt-questions-terminal-fixture"
         features.append("project-questions")
 
     source = (source_root / "src/main.rs").read_text()
@@ -65,7 +65,7 @@ def build_fixture_runner(directory, discovery_feed=None, *, source_root=ROOT, ta
     assert source.count(local) == 1
     source = source.replace(local, isolated)
     if discovery_feed is not None:
-        name = "dactyl-pdf-discovery-fixture"
+        name = "didakt-pdf-discovery-fixture"
         source = with_offline_browse(source)
         (directory / "discovery.xml").write_text(discovery_feed)
 
@@ -81,7 +81,7 @@ name = "{name}"
 path = "main.rs"
 
 [dependencies]
-dactyl = {{ path = {json.dumps(str(source_root))}, features = {json.dumps(features)} }}
+didakt = {{ path = {json.dumps(str(source_root))}, features = {json.dumps(features)} }}
 crossterm = "0.29"
 ratatui = {{ version = "0.30.2", default-features = false, features = ["crossterm_0_29"] }}
 signal-hook = {{ version = "0.3", default-features = false }}
@@ -104,7 +104,7 @@ def with_offline_browse(source):
     start = source.index("fn update_discovery(")
     end = source.index("\n}\n", start) + len("\n}\n")
     fixture = """fn update_discovery(workspace: &mut Workspace, _arxiv: &Client) -> bool {
-    use dactyl::arxiv::{FeedResults, parse_feed};
+    use didakt::arxiv::{FeedResults, parse_feed};
 
     workspace.take_discovery_update().is_some_and(|request| {
         let result = parse_feed(include_str!("discovery.xml"))
@@ -236,7 +236,7 @@ def terminal_environment(term):
         "HERDR_PANE_ID", "KONSOLE_VERSION", "NO_COLOR", "TMUX", "TMUX_PANE", "WEZTERM_EXECUTABLE",
     ):
         environment.pop(name, None)
-    environment.update(TERM=term, TERM_PROGRAM="dactyl-pty")
+    environment.update(TERM=term, TERM_PROGRAM="didakt-pty")
     return environment
 
 
@@ -961,13 +961,13 @@ def test_tmux_passthrough(binary, profile):
     environment = terminal_environment("xterm-256color")
 
     for inherited, setting in ((True, "all"), (False, "off")):
-        base = ["tmux", "-L", f"dactyl-pdf-pty-{os.getpid()}-{setting}", "-f", str(config)]
+        base = ["tmux", "-L", f"didakt-pdf-pty-{os.getpid()}-{setting}", "-f", str(config)]
         command = shlex.join([str(binary), str(profile)])
-        command += '; printf "\nDACTYL_EXIT=%s\n" "$?"; IFS= read -r unused'
+        command += '; printf "\nDIDAKT_EXIT=%s\n" "$?"; IFS= read -r unused'
         if not inherited:
             command = 'tmux set-option -p -t "$TMUX_PANE" allow-passthrough off; ' + command
 
-        # Do not start Dactyl's one-shot capability query before the tmux client attaches.
+        # Do not start Didakt's one-shot capability query before the tmux client attaches.
         command = 'printf "PTY attached\n"; IFS= read -r start; ' + command
 
         try:
@@ -991,7 +991,7 @@ def test_tmux_passthrough(binary, profile):
                     assert graphic(fallback) is None
 
                 terminal.send(b"q")
-                terminal.wait(b"DACTYL_EXIT=0")
+                terminal.wait(b"DIDAKT_EXIT=0")
                 assert_tmux_passthrough(base, setting, inherited)
 
                 terminal.send(b"\r")
@@ -1003,7 +1003,7 @@ def test_tmux_passthrough(binary, profile):
 
 @contextmanager
 def ghostty_tmux_session(binary, profile, extra_path=None):
-    base = ["tmux", "-L", f"dactyl-ghostty-{os.getpid()}", "-f", "/dev/null"]
+    base = ["tmux", "-L", f"didakt-ghostty-{os.getpid()}", "-f", "/dev/null"]
     environment = terminal_environment("xterm-ghostty")
     environment["TERM_PROGRAM"] = "ghostty"
     if extra_path is not None:
@@ -1012,8 +1012,8 @@ def ghostty_tmux_session(binary, profile, extra_path=None):
     pid_file = profile / "pid"
     record_pid = f"echo $$ > {shlex.quote(str(pid_file))}"
     app = shlex.join([str(binary), str(profile)])
-    run_dactyl = shlex.join(["sh", "-c", f"{record_pid}; exec {app}"])
-    command = f"echo READY; read start; {run_dactyl}; echo DACTYL_EXIT=$?; read end"
+    run_didakt = shlex.join(["sh", "-c", f"{record_pid}; exec {app}"])
+    command = f"echo READY; read start; {run_didakt}; echo DIDAKT_EXIT=$?; read end"
 
     try:
         with run_in_pty([*base, "new-session", "-s", "graphics", command],
@@ -1055,7 +1055,7 @@ def test_ghostty_tmux_forwards_the_direct_page_raster(binary, profile):
         assert_default_tmux_global_option(base)
 
         terminal.send(b"q")
-        terminal.wait(b"DACTYL_EXIT=0")
+        terminal.wait(b"DIDAKT_EXIT=0")
         assert_tmux_passthrough(base, "off", inherited=True)
         assert_default_tmux_global_option(base)
 
@@ -1108,7 +1108,7 @@ def test_ghostty_tmux_replays_the_same_raster_after_output_is_discarded(binary, 
         assert b"a=T" in upload[1]
 
         terminal.send(b"q")
-        terminal.wait(b"DACTYL_EXIT=0")
+        terminal.wait(b"DIDAKT_EXIT=0")
         assert_tmux_passthrough(base, "off", inherited=True)
         assert_default_tmux_global_option(base)
 
@@ -1182,7 +1182,7 @@ def test_ghostty_tmux_retains_the_previous_view_until_a_seam_upload_settles(bina
             time.sleep(0.01)
 
         terminal.send(b"q")
-        terminal.wait(b"DACTYL_EXIT=0")
+        terminal.wait(b"DIDAKT_EXIT=0")
 
 
 def test_ghostty_tmux_replays_a_retained_page_after_a_failed_turn(binary, profile):
@@ -1224,7 +1224,7 @@ def test_ghostty_tmux_replays_a_retained_page_after_a_failed_turn(binary, profil
         assert json.loads(record.read_text())["position"]["page"] == 2
 
         terminal.send(b"q")
-        terminal.wait(b"DACTYL_EXIT=0")
+        terminal.wait(b"DIDAKT_EXIT=0")
         assert_tmux_passthrough(base, "off", inherited=True)
         assert_default_tmux_global_option(base)
 
@@ -1239,7 +1239,7 @@ def test_ghostty_tmux_interrupt_restores_pane_inheritance(binary, profile):
         assert_tmux_passthrough(base, "all", inherited=False)
 
         os.kill(int(pid_file.read_text()), signal.SIGINT)
-        terminal.wait(b"DACTYL_EXIT=")
+        terminal.wait(b"DIDAKT_EXIT=")
         assert_tmux_passthrough(base, "off", inherited=True)
         assert_default_tmux_global_option(base)
 
@@ -1259,15 +1259,15 @@ def test_ghostty_tmux_failed_probe_restores_pane_inheritance(binary, profile):
         assert graphic(fallback, frame_end=KITTY_PLACEHOLDER) is None
 
         terminal.send(b"q")
-        terminal.wait(b"DACTYL_EXIT=0")
+        terminal.wait(b"DIDAKT_EXIT=0")
 
 
 def test_tmux_background_preserves_sibling_options(binary, profile):
     create_profile(profile)
-    base = ["tmux", "-L", f"dactyl-pdf-pty-{os.getpid()}-background", "-f", "/dev/null"]
+    base = ["tmux", "-L", f"didakt-pdf-pty-{os.getpid()}-background", "-f", "/dev/null"]
     environment = terminal_environment("xterm-256color")
     command = shlex.join([str(binary), str(profile)])
-    command += '; printf "\\nDACTYL_EXIT=%s\\n" "$?"; IFS= read -r unused'
+    command += '; printf "\\nDIDAKT_EXIT=%s\\n" "$?"; IFS= read -r unused'
 
     def tmux(*arguments):
         output = subprocess.check_output(
@@ -1303,7 +1303,7 @@ def test_tmux_background_preserves_sibling_options(binary, profile):
         tmux("send-keys", "-t", background, "C-x", "p", "Enter")
         wait_for_pane(background, "▀")
         tmux("send-keys", "-t", background, "q")
-        wait_for_pane(background, "DACTYL_EXIT=0")
+        wait_for_pane(background, "DIDAKT_EXIT=0")
         assert_tmux_passthrough(base, "off", inherited=False, pane=foreground)
         assert_tmux_passthrough(base, "all", inherited=True, pane=background)
     finally:
@@ -1332,7 +1332,7 @@ if __name__ == "__main__":
     from nested_reader_terminal import test_nested_herdr_retains_visible_pdf_pixels
 
     nested_smoke = test_nested_herdr_retains_visible_pdf_pixels
-    with tempfile.TemporaryDirectory(prefix="dactyl-pdf-pty-", dir="/tmp") as temporary:
+    with tempfile.TemporaryDirectory(prefix="didakt-pdf-pty-", dir="/tmp") as temporary:
         directory = Path(temporary)
         ghostty_tmux_tests = (
             test_ghostty_tmux_forwards_the_direct_page_raster,

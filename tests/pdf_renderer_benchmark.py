@@ -1,4 +1,4 @@
-"""Measure MuPDF and Dactyl's release reader. Run on macOS with --help."""
+"""Measure MuPDF and Didakt's release reader. Run on macOS with --help."""
 
 import argparse
 from collections import Counter
@@ -375,8 +375,8 @@ def measure_reader(binary, pdf, mutool, shim, output):
     environment.update(
         HERDR_PANE_ID="benchmark:p1", TERM_PROGRAM="herdr",
         PATH=f"{shim}{os.pathsep}{environment['PATH']}",
-        DACTYL_BENCH_RASTERS=str(rasters),
-        DACTYL_BENCH_MUTOOL=mutool,
+        DIDAKT_BENCH_RASTERS=str(rasters),
+        DIDAKT_BENCH_MUTOOL=mutool,
     )
 
     command = [binary, output / "profile"]
@@ -427,7 +427,7 @@ def report(records):
         elapsed = [record["ms"] for record in values]
         cli_measurement = "peak_mib" in values[0]
         rss_key = "peak_mib" if cli_measurement else "rss_mib"
-        rss_label = "CLI peak RSS" if cli_measurement else "Dactyl max sampled RSS"
+        rss_label = "CLI peak RSS" if cli_measurement else "Didakt max sampled RSS"
         rss = max(value[rss_key] for value in values)
         print(
             f"{phase:22} n={len(values):2} {statistics.median(elapsed):7.2f} ms median "
@@ -468,7 +468,7 @@ def main():
         "platform": command_output("uname", "-srm"),
         "cpu": command_output("sysctl", "-n", "machdep.cpu.brand_string"),
         "versions": {"mutool": command_output(mutool, "-v").splitlines()[0]},
-        "transport": "Dactyl release through a Kitty-protocol PTY using Herdr placements (14x24 px/cell)",
+        "transport": "Didakt release through a Kitty-protocol PTY using Herdr placements (14x24 px/cell)",
         "viewports_rows_columns": [WIDE, COMPACT],
         "cache": "PDF on disk and OS cache warm; fresh reader and raster cache per trial",
         "first_forward": "Ordinary prefetched reader turn; page-two preparation state was not controlled",

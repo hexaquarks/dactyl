@@ -5,9 +5,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Barrier;
 use std::thread;
 
-use dactyl::conversation_storage::{CompletedTurn, ConversationStorage};
-use dactyl::library::{Library, ReadingPosition};
-use dactyl::paper::{Paper, PaperId};
+use didakt::conversation_storage::{CompletedTurn, ConversationStorage};
+use didakt::library::{Library, ReadingPosition};
+use didakt::paper::{Paper, PaperId};
 use tempfile::tempdir;
 use time::OffsetDateTime;
 

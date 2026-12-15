@@ -1,6 +1,6 @@
 ---
 name: pdf-performance
-description: Measure Dactyl PDF open, page turn, scroll, and resize performance when changing rendering, extraction, prefetch, or caching.
+description: Measure Didakt PDF open, page turn, scroll, and resize performance when changing rendering, extraction, prefetch, or caching.
 ---
 
 # PDF performance

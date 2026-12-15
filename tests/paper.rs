@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::num::NonZeroU32;
 
-use dactyl::paper::PaperId;
+use didakt::paper::PaperId;
 
 #[test]
 fn different_versions_of_the_same_paper_have_distinct_keys() {

@@ -1,6 +1,6 @@
 ---
 name: release-verification
-description: Verify an exact Dactyl release candidate with Rust checks and native PDF pixels in Saved papers, Browse, and the reader.
+description: Verify an exact Didakt release candidate with Rust checks and native PDF pixels in Saved papers, Browse, and the reader.
 ---
 
 # Release verification

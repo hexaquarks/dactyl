@@ -6,11 +6,11 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use dactyl::library::{Library, ReadingPosition};
-use dactyl::paper::{Paper, PaperId};
-use dactyl::paper_source::PaperSource;
-use dactyl::pdf::PdfCache;
-use dactyl::project_questions::{ProjectQuestion, QuestionState};
+use didakt::library::{Library, ReadingPosition};
+use didakt::paper::{Paper, PaperId};
+use didakt::paper_source::PaperSource;
+use didakt::pdf::PdfCache;
+use didakt::project_questions::{ProjectQuestion, QuestionState};
 use tempfile::tempdir;
 use time::{Duration as TimeDuration, OffsetDateTime};
 

@@ -503,7 +503,7 @@ fn answer_rows(reply: Reply<'_>, width: usize) -> Vec<Line<'static>> {
 
 fn completed_answer_rows(source: &str, cited_pages: &[usize], width: usize) -> Vec<Line<'static>> {
     let mut rows = Vec::new();
-    // Dactyl appends physical page citations after validation. Keep these rows outside
+    // Didakt appends physical page citations after validation. Keep these rows outside
     // Markdown so a provider's open fence or reference definitions cannot absorb them.
     let mut passage_start = 0;
     let mut line_start = 0;

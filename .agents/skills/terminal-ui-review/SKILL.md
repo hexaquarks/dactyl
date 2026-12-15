@@ -1,6 +1,6 @@
 ---
 name: terminal-ui-review
-description: Review Dactyl terminal UI changes with keyboard scenarios and rendered captures at wide and compact sizes.
+description: Review Didakt terminal UI changes with keyboard scenarios and rendered captures at wide and compact sizes.
 ---
 
 # Terminal UI review

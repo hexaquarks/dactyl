@@ -82,7 +82,7 @@ def reader_notes(runner, directory, *, vim):
 
         screen.expect("Saved papers", "PDF terminal fixture")
         screen.expect_note(edited)
-        screen.exit_dactyl()
+        screen.exit_didakt()
 
     with screen:
         screen.expect("PDF terminal fixture")
@@ -91,7 +91,7 @@ def reader_notes(runner, directory, *, vim):
         screen.open_notes()
         screen.expect("Parent")
         screen.expect_note(edited)
-        screen.exit_dactyl()
+        screen.exit_didakt()
 
 
 def show_all_notes(screen):
@@ -119,7 +119,7 @@ def detached_notes(runner, directory, *, vim):
 
         screen.expect("All types")
         screen.expect_note(edited)
-        screen.exit_dactyl()
+        screen.exit_didakt()
 
     with screen:
         screen.expect("PDF terminal fixture")
@@ -127,7 +127,7 @@ def detached_notes(runner, directory, *, vim):
         screen.keys("e")
         screen.expect("Parent")
         screen.expect_note(edited)
-        screen.exit_dactyl()
+        screen.exit_didakt()
 
 
 def create_notebook(screen):
@@ -185,7 +185,7 @@ def project_notebook(runner, directory, *, vim):
 
         screen.expect("e  Edit", "Sources")
         screen.expect_note(edited)
-        screen.exit_dactyl()
+        screen.exit_didakt()
 
     with screen:
         open_notebook(screen)
@@ -195,7 +195,7 @@ def project_notebook(runner, directory, *, vim):
             screen.expect("VIM NORMAL")
 
         screen.expect_note(edited)
-        screen.exit_dactyl()
+        screen.exit_didakt()
 
 
 def run(runner, directory):
@@ -207,6 +207,6 @@ def run(runner, directory):
 
 
 if __name__ == "__main__":
-    with tempfile.TemporaryDirectory(prefix="dactyl-markdown-pty-", dir="/tmp") as temporary:
+    with tempfile.TemporaryDirectory(prefix="didakt-markdown-pty-", dir="/tmp") as temporary:
         directory = Path(temporary)
         run(build_fixture_runner(directory), directory)

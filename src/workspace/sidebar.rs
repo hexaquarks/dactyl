@@ -946,7 +946,7 @@ fn draw_brand(frame: &mut Frame, mut area: Rect, grouped_height: u16) -> Rect {
     }
     if area.height >= BRAND_ROWS + grouped_height {
         let brand_style = theme::title(true).fg(theme::ACCENT);
-        frame.render_widget(Line::styled(" dactyl", brand_style), area);
+        frame.render_widget(Line::styled(" didakt", brand_style), area);
         return below_header(area, BRAND_ROWS);
     }
 
@@ -994,7 +994,7 @@ mod tests {
     fn brand_uses_bold_accent_text() {
         let buffer = draw(&Sidebar::default(), 24, 28, &[]);
 
-        for (offset, letter) in "dactyl".chars().enumerate() {
+        for (offset, letter) in "didakt".chars().enumerate() {
             let cell = &buffer[(2 + offset as u16, 0)];
             assert_eq!(cell.symbol(), letter.to_string());
             assert_eq!(cell.fg, theme::ACCENT);

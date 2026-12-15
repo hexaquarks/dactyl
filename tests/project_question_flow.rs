@@ -9,7 +9,7 @@ use std::{
 };
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
-use dactyl::{
+use didakt::{
     arxiv::{Completion, FeedResults},
     library::{Library, ReadingPosition},
     paper::{Paper, PaperId},
@@ -17,7 +17,7 @@ use dactyl::{
     workspace::{Workspace, research::ResearchStore},
 };
 #[cfg(feature = "project-questions")]
-use dactyl::{project_questions::QuestionState, projects::Projects};
+use didakt::{project_questions::QuestionState, projects::Projects};
 use ratatui::{Terminal, backend::TestBackend, layout::Rect, text::Line};
 use tempfile::TempDir;
 
@@ -76,7 +76,7 @@ fn keybindings_only_show_project_commands_when_questions_are_enabled() {
 
 #[test]
 fn notebook_links_keep_their_question_evidence_after_unlinking_a_saved_paper() {
-    use dactyl::{paper_source::PaperSource, workspace::questions::QuestionMutation};
+    use didakt::{paper_source::PaperSource, workspace::questions::QuestionMutation};
 
     let fixture = Fixture::new();
     fixture.seed_question();
@@ -96,7 +96,7 @@ fn notebook_links_keep_their_question_evidence_after_unlinking_a_saved_paper() {
 
     // The notebook must still resolve a citation backed only by question evidence.
     fixture.store.unlink_saved(&fixture.b.id).unwrap();
-    fixture.write_notebook("[Replication notes](dactyl://arxiv/2610.90002/v1?p=3)");
+    fixture.write_notebook("[Replication notes](didakt://arxiv/2610.90002/v1?p=3)");
 
     let mut workspace = fixture.workspace();
     open_notebook(&mut workspace);
@@ -144,7 +144,7 @@ fn reader_actions_capture_the_displayed_page_and_restore_the_reader_after_openin
     assert!(
         fs::read_to_string(path)
             .unwrap()
-            .contains("dactyl://arxiv/2610.90001/v1?p=2")
+            .contains("didakt://arxiv/2610.90001/v1?p=2")
     );
     key(&mut workspace, KeyCode::Esc);
     wait_for_page(&mut workspace, 2);
@@ -165,7 +165,7 @@ fn paper_only_notebook_link_uses_the_saved_position_and_keeps_preview_offset() {
     for index in 1..=48 {
         markdown.push_str(&format!("Finding {index}\n\n"));
     }
-    markdown.push_str("[Continue reading B](dactyl://arxiv/2610.90002/v1)\n");
+    markdown.push_str("[Continue reading B](didakt://arxiv/2610.90002/v1)\n");
     fs::write(path, markdown).unwrap();
 
     let mut workspace = fixture.workspace();
@@ -208,7 +208,7 @@ fn question_to_notebook_uses_the_shared_reader_and_restores_its_sources() {
     let captured = fs::read_to_string(&path).unwrap();
     fs::write(
         &path,
-        format!("[Another paper](dactyl://arxiv/2610.90002/v1)\n\n{captured}"),
+        format!("[Another paper](didakt://arxiv/2610.90002/v1)\n\n{captured}"),
     )
     .unwrap();
     fixture.store.unlink_saved(&fixture.a.id).unwrap();
@@ -236,7 +236,7 @@ fn question_to_notebook_uses_the_shared_reader_and_restores_its_sources() {
 #[test]
 fn same_edition_browse_detour_keeps_the_notebook_source_picker() {
     let fixture = Fixture::new();
-    fixture.write_notebook("[Budget result](dactyl://arxiv/2610.90001/v1?p=2)");
+    fixture.write_notebook("[Budget result](didakt://arxiv/2610.90001/v1?p=2)");
     let mut workspace = fixture.workspace();
     open_notebook(&mut workspace);
     wait_for_text(&mut workspace, "Budget result");
@@ -261,7 +261,7 @@ fn same_edition_browse_detour_keeps_the_notebook_source_picker() {
 #[test]
 fn following_a_link_from_edit_preview_cannot_restore_stale_editable_text() {
     let fixture = Fixture::new();
-    fixture.write_notebook("[Budget result](dactyl://arxiv/2610.90001/v1?p=2)");
+    fixture.write_notebook("[Budget result](didakt://arxiv/2610.90001/v1?p=2)");
     let mut workspace = fixture.workspace();
     open_notebook(&mut workspace);
     wait_for_text(&mut workspace, "Budget result");
@@ -285,7 +285,7 @@ fn following_a_link_from_edit_preview_cannot_restore_stale_editable_text() {
 #[test]
 fn another_project_notebook_does_not_replace_the_sources_return_document() {
     let fixture = Fixture::new();
-    fixture.write_notebook("[Budget result](dactyl://arxiv/2610.90001/v1?p=2)");
+    fixture.write_notebook("[Budget result](didakt://arxiv/2610.90001/v1?p=2)");
     let other_project = "Replication group";
     fixture
         .store
@@ -348,7 +348,7 @@ fn opening_the_appended_source_notebook_closes_the_shortcut_browse_visit() {
 }
 
 fn append_from_notebook_source(fixture: &Fixture) -> Workspace {
-    fixture.write_notebook("[Budget result](dactyl://arxiv/2610.90001/v1?p=2)");
+    fixture.write_notebook("[Budget result](didakt://arxiv/2610.90001/v1?p=2)");
     let mut workspace = fixture.workspace();
     open_notebook(&mut workspace);
     wait_for_text(&mut workspace, "Budget result");
@@ -666,7 +666,7 @@ fn failed_question_write_keeps_the_draft_and_retry_uses_the_same_origin() {
 #[cfg(feature = "project-questions")]
 #[test]
 fn a_conflicting_edit_shows_the_current_question_and_keeps_the_users_draft() {
-    use dactyl::workspace::questions::QuestionMutation;
+    use didakt::workspace::questions::QuestionMutation;
 
     let fixture = Fixture::new();
     fixture.seed_question();
@@ -710,7 +710,7 @@ fn a_conflicting_edit_shows_the_current_question_and_keeps_the_users_draft() {
 #[cfg(feature = "project-questions")]
 #[test]
 fn answering_a_rewritten_question_requires_review_before_saving_the_draft() {
-    use dactyl::workspace::questions::QuestionMutation;
+    use didakt::workspace::questions::QuestionMutation;
 
     let revised_ending = "Which datasets were used for training?";
     let revised = format!("{}\n{revised_ending}", QUESTION.repeat(12));
@@ -1113,12 +1113,12 @@ impl Fixture {
     }
 
     fn seed_question_at(&self, physical_page: usize) {
-        use dactyl::workspace::questions::{QuestionMutation, QuestionTarget};
-        let origin = dactyl::paper_source::PaperSource::new(
+        use didakt::workspace::questions::{QuestionMutation, QuestionTarget};
+        let origin = didakt::paper_source::PaperSource::new(
             self.a.clone(),
             std::num::NonZeroUsize::new(physical_page).unwrap(),
         );
-        let question = dactyl::project_questions::ProjectQuestion::new(
+        let question = didakt::project_questions::ProjectQuestion::new(
             QUESTION,
             Some(origin),
             time::OffsetDateTime::UNIX_EPOCH,
@@ -1136,7 +1136,7 @@ impl Fixture {
     fn wait_for_question(
         &self,
         workspace: &mut Workspace,
-        condition: impl Fn(&dactyl::project_questions::ProjectQuestion) -> bool,
+        condition: impl Fn(&didakt::project_questions::ProjectQuestion) -> bool,
     ) {
         #[derive(serde::Deserialize)]
         struct ResearchSnapshot {

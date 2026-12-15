@@ -7,7 +7,7 @@ import subprocess
 import termios
 import time
 
-BINARY = Path(__file__).resolve().parents[1] / "target" / "debug" / "dactyl"
+BINARY = Path(__file__).resolve().parents[1] / "target" / "debug" / "didakt"
 TIMEOUT_SECONDS = 3
 IDLE_BEFORE_SIGTERM_SECONDS = 0.1
 READ_SIZE = 65536
@@ -56,17 +56,17 @@ def test_sigterm_restores_terminal(binary=BINARY):
         environment = os.environ.copy()
         for variable in ("HERDR_PANE_ID", "NO_COLOR", "TMUX", "TMUX_PANE"):
             environment.pop(variable, None)
-        environment.update(TERM="xterm-256color", TERM_PROGRAM="dactyl-test")
+        environment.update(TERM="xterm-256color", TERM_PROGRAM="didakt-test")
 
         with subprocess.Popen([binary], stdin=slave, stdout=slave, stderr=slave, env=environment) as child:
             try:
                 output = read_until(master, b"Saved papers")
-                assert b"Saved papers" in output, "Dactyl did not draw its initial workspace"
+                assert b"Saved papers" in output, "Didakt did not draw its initial workspace"
                 assert ENTER_ALTERNATE_SCREEN in output
                 assert ENABLE_SGR_MOUSE in output
-                assert terminal_settings(slave) != original_settings, "Dactyl did not enter raw mode"
+                assert terminal_settings(slave) != original_settings, "Didakt did not enter raw mode"
 
-                # Deliver the signal while Dactyl is waiting for input.
+                # Deliver the signal while Didakt is waiting for input.
                 time.sleep(IDLE_BEFORE_SIGTERM_SECONDS)
                 child.send_signal(signal.SIGTERM)
                 output = read_until(master, LEAVE_ALTERNATE_SCREEN)

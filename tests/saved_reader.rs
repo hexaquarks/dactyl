@@ -4,10 +4,10 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
-use dactyl::library::{Library, ReadingPosition};
-use dactyl::paper::{Paper, PaperId};
-use dactyl::theme;
-use dactyl::workspace::Workspace;
+use didakt::library::{Library, ReadingPosition};
+use didakt::paper::{Paper, PaperId};
+use didakt::theme;
+use didakt::workspace::Workspace;
 use ratatui::{
     Terminal,
     backend::TestBackend,
@@ -378,12 +378,12 @@ fn searching_a_legacy_id_ignores_case_and_the_caret_follows_focus() {
     let caret = Position::new(field.x + query.len() as u16, field.y);
     let mut terminal = Terminal::new(TestBackend::new(screen.width, screen.height)).unwrap();
     terminal.draw(|frame| workspace.draw(frame)).unwrap();
-    assert_eq!(terminal.backend().buffer()[caret].bg, dactyl::theme::ACCENT);
+    assert_eq!(terminal.backend().buffer()[caret].bg, didakt::theme::ACCENT);
 
     let _ = workspace.handle_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL));
     press(&mut workspace, KeyCode::Char('r'));
     terminal.draw(|frame| workspace.draw(frame)).unwrap();
-    assert_ne!(terminal.backend().buffer()[caret].bg, dactyl::theme::ACCENT);
+    assert_ne!(terminal.backend().buffer()[caret].bg, didakt::theme::ACCENT);
     assert!(!workspace.accepts_paste());
     assert!(library.load().unwrap().position(&id).is_some());
 }
@@ -1618,11 +1618,11 @@ fn dashboard_scrollbar_drag_and_wheel_use_the_drawn_viewport() {
 #[test]
 fn following_scrollbar_accepts_track_click_drag_wheel_and_resize() {
     let profile = TestProfile::new();
-    let taxonomy = dactyl::taxonomy::Taxonomy::official();
+    let taxonomy = didakt::taxonomy::Taxonomy::official();
     let subjects = taxonomy
         .nodes()
         .iter()
-        .filter(|node| node.kind == dactyl::taxonomy::Kind::Subject && node.code.starts_with("cs."))
+        .filter(|node| node.kind == didakt::taxonomy::Kind::Subject && node.code.starts_with("cs."))
         .map(|node| node.code)
         .collect::<Vec<_>>();
     profile.star_subjects(&subjects);
@@ -1774,7 +1774,7 @@ fn saved_and_reading_queue_headings_share_the_pane_style() {
 fn blank_library_note_hides_the_cached_excerpt_for_that_edition() {
     let profile = TestProfile::new();
     let store =
-        dactyl::paper_notes::PaperNotes::with_profile(&profile.library_dir(), &profile.cache_dir());
+        didakt::paper_notes::PaperNotes::with_profile(&profile.library_dir(), &profile.cache_dir());
 
     let paper = profile.paper("Field survey", 1);
     let path = store.path(&paper.id).unwrap();
@@ -1816,7 +1816,7 @@ fn compact_saved_cards_show_zero_progress_alongside_the_edition_and_note() {
 
 #[test]
 fn saved_cards_show_page_completion_and_first_note_line() {
-    use dactyl::workspace::research::{QueueCommand, ResearchStore};
+    use didakt::workspace::research::{QueueCommand, ResearchStore};
 
     let profile = TestProfile::new();
     let paper = profile.paper("Field survey", 1);
@@ -1885,14 +1885,14 @@ fn dashboard_insets_card_text_and_draws_the_selection_rail_at_full_height() {
     assert_eq!(edition.y, author.y);
     assert!(author.x < edition.x && edition.x < published.x);
     assert_eq!(buffer[edition].fg, theme::MUTED);
-    assert_eq!(buffer[author].fg, dactyl::theme::LAVENDER);
-    assert_eq!(buffer[published].fg, dactyl::theme::METADATA);
+    assert_eq!(buffer[author].fg, didakt::theme::LAVENDER);
+    assert_eq!(buffer[published].fg, didakt::theme::METADATA);
 
     for y in rail.y..second_title.y - 1 {
         let cell = &buffer[Position::new(rail.x, y)];
         assert_eq!(cell.symbol(), "▌");
-        assert_eq!(cell.fg, dactyl::theme::ACCENT);
-        assert_eq!(cell.bg, dactyl::theme::SELECTION);
+        assert_eq!(cell.fg, didakt::theme::ACCENT);
+        assert_eq!(cell.bg, didakt::theme::SELECTION);
     }
     assert_eq!(buffer[Position::new(rail.x, second_title.y)].symbol(), " ");
     let rendered = render_at(&workspace, wide.width, wide.height);
@@ -2379,7 +2379,7 @@ fn assert_selected(workspace: &Workspace, screen: Rect, label: &str) {
 
     assert_eq!(
         terminal.backend().buffer()[point].bg,
-        dactyl::theme::SELECTION
+        didakt::theme::SELECTION
     );
 }
 

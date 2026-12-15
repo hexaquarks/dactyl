@@ -1,7 +1,7 @@
 use std::{fs, num::NonZeroU32, time::Instant};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
-use dactyl::{
+use didakt::{
     arxiv::{Completion, FeedResults},
     library::{Library, ReadingPosition},
     paper::{Paper, PaperId},

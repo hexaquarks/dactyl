@@ -6,13 +6,13 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
-use dactyl::arxiv::{Completion, FeedResults};
-use dactyl::assistant::{Answer, AnswerFuture, AssistantPrompt, AssistantTransport, Passage};
-use dactyl::library::{Library, ReadingPosition};
-use dactyl::paper::{Paper, PaperId};
-use dactyl::paper_notes::PaperNotes;
-use dactyl::projects::{ProjectCommand, ProjectId};
-use dactyl::workspace::{Workspace, research::ResearchStore};
+use didakt::arxiv::{Completion, FeedResults};
+use didakt::assistant::{Answer, AnswerFuture, AssistantPrompt, AssistantTransport, Passage};
+use didakt::library::{Library, ReadingPosition};
+use didakt::paper::{Paper, PaperId};
+use didakt::paper_notes::PaperNotes;
+use didakt::projects::{ProjectCommand, ProjectId};
+use didakt::workspace::{Workspace, research::ResearchStore};
 use ratatui::{Terminal, backend::TestBackend, layout::Rect, style::Modifier};
 use tempfile::TempDir;
 use time::OffsetDateTime;
@@ -25,7 +25,7 @@ const NOTEBOOK_PROJECT: &str = "Agent audit";
 
 #[test]
 fn queue_shortcut_does_not_capture_text_in_chat_notes_or_notebook() {
-    use dactyl::workspace::research::QueueCommand;
+    use didakt::workspace::research::QueueCommand;
 
     let profile = Profile::new();
     let project = profile.create_notebook_project();
@@ -128,7 +128,7 @@ fn project_notebooks_share_one_paper_note_without_sharing_synthesis() {
     let audit = create_project(NOTEBOOK_PROJECT);
     let replication = create_project("Replication");
 
-    let synthesis = "Audit only. [Evidence](dactyl://arxiv/astro-ph%2F0601001/v1?p=2)";
+    let synthesis = "Audit only. [Evidence](didakt://arxiv/astro-ph%2F0601001/v1?p=2)";
     let notebook = profile.notebook_path(audit);
     fs::create_dir_all(notebook.parent().unwrap()).unwrap();
     fs::write(&notebook, synthesis).unwrap();
@@ -261,7 +261,7 @@ fn notebook_conflict_keeps_editor_focus_and_recovers_local_bytes() {
             entry
                 .file_name()
                 .to_string_lossy()
-                .starts_with(".dactyl-notebook-")
+                .starts_with(".didakt-notebook-")
         })
         .unwrap();
     assert_eq!(
@@ -449,7 +449,7 @@ fn recovered_notebook() -> (Profile, Workspace, PathBuf, PathBuf) {
             entry
                 .file_name()
                 .to_string_lossy()
-                .starts_with(".dactyl-notebook-")
+                .starts_with(".didakt-notebook-")
         })
         .unwrap()
         .path();
@@ -527,7 +527,7 @@ fn held_notebook_lock_retries_a_paper_note_capture_without_rewriting_the_note() 
     });
     let markdown = fs::read_to_string(path).unwrap();
     assert_eq!(markdown.matches("A focused excerpt").count(), 1);
-    assert!(markdown.contains("dactyl://arxiv/astro-ph%2F0601001/v1)"));
+    assert!(markdown.contains("didakt://arxiv/astro-ph%2F0601001/v1)"));
     assert!(!markdown.contains("?p="));
     assert_eq!(fs::read_to_string(profile.notes_path(1)).unwrap(), original);
     assert!(screen(&workspace).contains("Our note referenced"));
@@ -539,7 +539,7 @@ fn notebook_vim_returns_to_insert_after_footer_preview_and_cited_page() {
     let project = profile.create_notebook_project();
     let paper = profile.paper(1);
     let path = profile.notebook_path(project);
-    let markdown = "Draft\n\n[Source](dactyl://arxiv/astro-ph%2F0601001/v1?p=2)";
+    let markdown = "Draft\n\n[Source](didakt://arxiv/astro-ph%2F0601001/v1?p=2)";
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(&path, markdown).unwrap();
 
@@ -601,7 +601,7 @@ fn notebook_preview_saves_the_draft_before_following_a_link() {
     wait_for_text(&mut workspace, "Write first note");
     press(&mut workspace, KeyCode::Enter);
 
-    let markdown = "[Finding](dactyl://arxiv/astro-ph%2F0601001/v1?p=2)";
+    let markdown = "[Finding](didakt://arxiv/astro-ph%2F0601001/v1?p=2)";
     assert!(workspace.handle_paste(markdown.into()));
     press_control(&mut workspace, 'l');
     click_label_at(&mut workspace, "Finding", Rect::new(0, 0, 58, 18));
@@ -626,11 +626,11 @@ fn compact_notebook_source_links_open_on_click_and_return_to_the_preview() {
     fs::write(
         &path,
         concat!(
-            "# Findings\n\n[Read one](dactyl://arxiv/astro-ph%2F0601001/v1?p=2)\n",
-            "\n[Page zero](dactyl://arxiv/astro-ph%2F0601001/v1?p=0) ",
+            "# Findings\n\n[Read one](didakt://arxiv/astro-ph%2F0601001/v1?p=2)\n",
+            "\n[Page zero](didakt://arxiv/astro-ph%2F0601001/v1?p=0) ",
             "[External](https://arxiv.org/pdf/astro-ph/0601001v1)\n",
-            "\n[Outside the PDF](dactyl://arxiv/astro-ph%2F0601001/v1?p=88)\n",
-            "\n[Read revision](dactyl://arxiv/astro-ph%2F0601001/v2?p=2)\n",
+            "\n[Outside the PDF](didakt://arxiv/astro-ph%2F0601001/v1?p=88)\n",
+            "\n[Read revision](didakt://arxiv/astro-ph%2F0601001/v2?p=2)\n",
         ),
     )
     .unwrap();
@@ -1174,14 +1174,14 @@ fn vim_insert_cursor_tracks_wrapped_text_and_hides_outside_insert() {
         .iter()
         .find(|cell| cell.symbol() == "λ")
         .unwrap();
-    assert_eq!(block.bg, dactyl::theme::FOCUS);
+    assert_eq!(block.bg, didakt::theme::FOCUS);
 
     type_text(&mut workspace, "i");
     let insert = render(&workspace);
     assert!(insert.cursor_visible());
     let caret = &insert.buffer()[insert.cursor_position()];
     assert_eq!(caret.symbol(), "λ");
-    assert_eq!(caret.fg, dactyl::theme::GREEN);
+    assert_eq!(caret.fg, didakt::theme::GREEN);
     assert!(caret.modifier.contains(Modifier::UNDERLINED));
 
     prefix(&mut workspace, 's');
@@ -1337,7 +1337,7 @@ fn conflict_keeps_the_draft_and_prevents_switching_papers() {
         .find(|file| {
             file.file_name()
                 .to_string_lossy()
-                .starts_with(".dactyl-notes-")
+                .starts_with(".didakt-notes-")
         })
         .expect("notes recovery copy");
     assert_eq!(
@@ -1455,7 +1455,7 @@ fn first_notes_access_transfers_all_editions_without_startup_writes() {
     fs::write(&second, "Unbookmarked").unwrap();
     fs::remove_file(profile.pdf_path(2)).unwrap();
     fs::write(cache.join("2501.01234v3.notes.md"), " \n").unwrap();
-    fs::write(cache.join(".dactyl-notes-recovery.md"), "Separate draft").unwrap();
+    fs::write(cache.join(".didakt-notes-recovery.md"), "Separate draft").unwrap();
 
     let mut workspace = profile.workspace();
     open(&mut workspace, saved.clone());
@@ -1743,7 +1743,7 @@ fn all_notes_edits_unbookmarked_writing_without_a_pdf_or_new_membership() {
 
 #[test]
 fn all_notes_distinguishes_source_labels_from_editions_and_excerpts() {
-    use dactyl::theme;
+    use didakt::theme;
 
     let profile = Profile::new();
     let project = profile.create_notebook_project();
@@ -1863,7 +1863,7 @@ fn all_notes_matches_the_footer_rule_below_the_filters() {
 
 #[test]
 fn all_notes_selection_and_mouse_targets_start_at_the_filter_rule() {
-    use dactyl::theme;
+    use didakt::theme;
 
     const TEXT_OFFSET: u16 = 2;
 

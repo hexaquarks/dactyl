@@ -1,10 +1,10 @@
 use std::num::{NonZeroU32, NonZeroUsize};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
-use dactyl::paper::{Paper, PaperId};
-use dactyl::paper_source::PaperSource;
-use dactyl::project_questions::ProjectQuestion;
-use dactyl::workspace::questions::{
+use didakt::paper::{Paper, PaperId};
+use didakt::paper_source::PaperSource;
+use didakt::project_questions::ProjectQuestion;
+use didakt::workspace::questions::{
     QuestionAction, QuestionEffect, QuestionMutation, QuestionProject, QuestionTarget,
     QuestionWorkspace,
 };

@@ -212,7 +212,7 @@ fn edition(name: &str) -> Option<PaperId> {
     let (archive, version) = stem.rsplit_once('v')?;
     let id = PaperId::new(archive.replace('_', "/"), version.parse().ok()?);
 
-    // Only accept a reversible filename produced by Dactyl, including archive IDs.
+    // Only accept a reversible filename produced by Didakt, including archive IDs.
     (filename(&id).ok()? == name).then_some(id)
 }
 

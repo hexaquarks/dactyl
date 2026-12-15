@@ -5,9 +5,9 @@ use std::path::PathBuf;
 use std::sync::Barrier;
 use std::thread;
 
-use dactyl::library::{Library, ReadingPosition};
-use dactyl::paper::{Paper, PaperId};
-use dactyl::workspace::research::{
+use didakt::library::{Library, ReadingPosition};
+use didakt::paper::{Paper, PaperId};
+use didakt::workspace::research::{
     MoveDirection, QueueCommand, QueueOutcome, QueueUndo, ReadingQueue, ResearchStore,
 };
 use tempfile::TempDir;

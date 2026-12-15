@@ -71,7 +71,7 @@ def arguments():
     candidate.add_argument(
         "--fixture-binary", type=Path, help="Pinned offline fixture runner already built from --sha.",
     )
-    parser.add_argument("--binary", type=Path, help="Pinned production Dactyl executable to test.")
+    parser.add_argument("--binary", type=Path, help="Pinned production Didakt executable to test.")
     parser.add_argument(
         "--target-dir", type=Path, help="Dedicated Cargo target directory for the offline fixture build.",
     )
@@ -138,13 +138,13 @@ def prepare_candidate(args, output):
         subprocess.run(
             [
                 "cargo", "build", "--locked", "--offline", "--release",
-                "--bin", "dactyl", "--target-dir", build_target,
+                "--bin", "didakt", "--target-dir", build_target,
             ],
             cwd=checkout, check=True,
         )
-        source = build_target / "release/dactyl"
+        source = build_target / "release/didakt"
 
-    executable = output / "dactyl"
+    executable = output / "didakt"
     shutil.copy2(source, executable)
     actual = digest(executable)
     if args.binary_sha256 and args.binary_sha256 != actual:
@@ -163,7 +163,7 @@ def prepare_candidate(args, output):
         )
         validate_candidate(checkout, args.sha)
 
-    fixture = output / "dactyl-browse-fixture"
+    fixture = output / "didakt-browse-fixture"
     shutil.copy2(fixture_source, fixture)
     fixture_digest = digest(fixture)
     if args.fixture_sha256 and args.fixture_sha256 != fixture_digest:
@@ -200,8 +200,8 @@ def build_surface(kit, output):
 def seed_profile(output, *, production):
     home = output / "private-home"
     if production:
-        library = home / "Library/Application Support/dactyl/library"
-        cache = home / "Library/Caches/dactyl/pdf"
+        library = home / "Library/Application Support/didakt/library"
+        cache = home / "Library/Caches/didakt/pdf"
     else:
         library = output / "fixture-profile/library"
         cache = output / "fixture-profile/pdf"
@@ -249,7 +249,7 @@ def isolated_launch(app_command, home, output, resources):
     account_home = Path(pwd.getpwuid(os.getuid()).pw_dir).resolve()
     user_homes = sorted({account_home, Path.home().resolve()})
     blocked_homes = " ".join(f"(subpath {json.dumps(str(path))})" for path in user_homes)
-    sandbox = output / "dactyl.sb"
+    sandbox = output / "didakt.sb"
     sandbox.write_text(f"""(version 1)
 (allow default)
 (deny file-read-data file-write* {blocked_homes})
@@ -265,7 +265,7 @@ def isolated_launch(app_command, home, output, resources):
 """)
 
     # Ghostty launches a login process on macOS. Set the private variables directly before
-    # exec so the real binary cannot resolve Dactyl's normal Application Support or cache.
+    # exec so the real binary cannot resolve Didakt's normal Application Support or cache.
     temporary = output / "tmp"
     temporary.mkdir()
     environment = {
@@ -421,7 +421,7 @@ def decode_frame(path):
 
 
 def chart_color(red, green, blue):
-    # Dactyl chrome is monochrome/blue. The distinct saturated fixture inks are
+    # Didakt chrome is monochrome/blue. The distinct saturated fixture inks are
     # tolerant of antialiasing and the Ghostty sRGB conversion.
     if red > 135 and red > 2 * max(green, blue):
         return "red"

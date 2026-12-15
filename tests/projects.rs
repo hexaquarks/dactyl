@@ -3,10 +3,10 @@ use std::num::NonZeroU32;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use dactyl::library::{Library, ReadingPosition};
-use dactyl::paper::{Paper, PaperId};
-use dactyl::projects::{ProjectError, Projects};
-use dactyl::workspace::Workspace;
+use didakt::library::{Library, ReadingPosition};
+use didakt::paper::{Paper, PaperId};
+use didakt::projects::{ProjectError, Projects};
+use didakt::workspace::Workspace;
 use uuid::{Uuid, Version};
 
 const READER_OPEN_TIMEOUT: Duration = Duration::from_secs(5);
@@ -255,7 +255,7 @@ fn unlink_preserves_the_other_project_and_the_saved_edition_at_page_nine() {
 
 #[test]
 fn confirmed_creation_and_add_expose_the_complete_exact_version_selection() {
-    use dactyl::projects::ProjectCommand;
+    use didakt::projects::ProjectCommand;
 
     let v1 = PaperId::new("2611.34934", NonZeroU32::MIN);
     let v2 = PaperId::new(v1.arxiv_id(), NonZeroU32::new(2).unwrap());

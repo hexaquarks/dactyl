@@ -7,7 +7,7 @@ use std::{
 };
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
-use dactyl::{
+use didakt::{
     arxiv::{CoverageCompletion, CoverageRequest, CoverageResult, parse_feed},
     library::Library,
     paper::{Paper, PaperId},
@@ -886,7 +886,7 @@ fn opening_an_observed_announcement_leaves_it_unread_when_search_confirms_it() {
     });
     assert!(!matches!(
         store.load().unwrap().events()["2501.01234"].read_state,
-        dactyl::workspace::inbox::ReadState::Read
+        didakt::workspace::inbox::ReadState::Read
     ));
 
     press(&mut workspace, KeyCode::Esc, KeyModifiers::NONE);
@@ -1657,7 +1657,7 @@ fn consecutive_mark_keys_toggle_twice_even_before_the_first_write_completes() {
     assert!(!event.is_read());
     assert!(matches!(
         event.read_state,
-        dactyl::workspace::inbox::ReadState::Unread
+        didakt::workspace::inbox::ReadState::Unread
     ));
 }
 
@@ -1818,7 +1818,7 @@ fn seeded_arrival_workspace(library: &Path) -> Workspace {
                 );
             }
 
-            let id = dactyl::workspace::inbox::EventId::NewPaper("2501.99999".into());
+            let id = didakt::workspace::inbox::EventId::NewPaper("2501.99999".into());
             state.set_read(&id, false);
         })
         .unwrap();

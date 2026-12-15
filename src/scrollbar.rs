@@ -9,7 +9,7 @@ use ratatui::{
 
 use crate::theme;
 
-// Herdr's Catppuccin Mocha overlay0. Dactyl already uses overlay1 for muted text.
+// Herdr's Catppuccin Mocha overlay0. Didakt already uses overlay1 for muted text.
 const OVERLAY: Color = Color::Rgb(108, 112, 134);
 
 /// Terminal row positions for list records, including their spacing.

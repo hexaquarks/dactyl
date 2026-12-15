@@ -63,8 +63,8 @@ impl AppServer {
             "initialize",
             json!({
                 "clientInfo": {
-                    "name": "dactyl",
-                    "title": "Dactyl",
+                    "name": "didakt",
+                    "title": "Didakt",
                     "version": env!("CARGO_PKG_VERSION"),
                 }
             }),
