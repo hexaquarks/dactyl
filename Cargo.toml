@@ -2,6 +2,10 @@
 name = "didakt"
 version = "0.1.0"
 edition = "2024"
+description = "Terminal workspace for reading, organizing and discussing arXiv papers"
+repository = "https://github.com/hexaquarks/didakt"
+homepage = "https://github.com/hexaquarks/didakt"
+license = "MIT"
 
 [features]
 project-questions = []
@@ -55,3 +59,6 @@ unsafe_code = "forbid"
 [lints.clippy]
 # Debug prints can corrupt the terminal display while the app is running.
 dbg_macro = "deny"
+
+[profile.dist]
+inherits = "release"

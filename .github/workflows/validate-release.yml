@@ -1,0 +1,53 @@
+name: Validate release
+
+on:
+  workflow_call:
+    inputs:
+      plan:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: macos-15
+    timeout-minutes: 45
+    env:
+      CARGO_BUILD_JOBS: 2
+      RUST_TEST_THREADS: 1
+
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Install PDF and workflow tools
+        run: brew install mupdf-tools actionlint
+
+      - name: Validate release workflows
+        run: |
+          # cargo-dist generates the shell scripts in the release workflow.
+          actionlint -shellcheck= .github/workflows/release.yml
+          actionlint .github/workflows/validate-release.yml
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Run Clippy
+        run: cargo clippy --locked --all-targets --all-features -- -D warnings
+
+      - name: Run release tests
+        run: |
+          cargo test --locked --release
+          cargo test --locked --release --all-features
+
+      - name: Verify the locked source installation
+        run: |
+          cargo install --locked --path . --root "$RUNNER_TEMP/install"
+          test -x "$RUNNER_TEMP/install/bin/didakt"
