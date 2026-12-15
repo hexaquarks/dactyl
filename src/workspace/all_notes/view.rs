@@ -14,7 +14,7 @@ use crate::{
         Focus, Workspace,
         library::{paper_list_body, paper_list_heading, row},
         sidebar::Destination,
-        text::truncate,
+        text::{project_label, truncate},
         view::{PaneFooter, StatusCommand, below_header, draw_empty_state, draw_footer_rule},
     },
 };
@@ -356,7 +356,10 @@ impl AllNotes {
         if self.behind.is_some() {
             let scope = format!("{kind}  |  {project}");
             frame.render_widget(
-                Line::styled(truncate(&scope, usize::from(row.width)), theme::muted()),
+                Line::styled(
+                    project_label(&scope, usize::from(row.width)),
+                    theme::muted(),
+                ),
                 row,
             );
             return;
@@ -384,7 +387,7 @@ impl AllNotes {
 
             let label_width =
                 usize::from(project_width).saturating_sub(theme::keycap("f").width() + 1);
-            let control = theme::shortcuts(&[("f", &truncate(project, label_width))]);
+            let control = theme::shortcuts(&[("f", &project_label(project, label_width))]);
             let hit = Rect {
                 width: project_width.min(control.width() as u16),
                 ..project_area
@@ -534,7 +537,10 @@ impl Entry {
             ..line
         });
         if let Some(title) = lines.next() {
-            let text = truncate(&self.title, width);
+            let text = match self.source {
+                Source::Notebook(_) => project_label(&self.title, width),
+                Source::Paper(_) => truncate(&self.title, width),
+            };
             frame.render_widget(Line::styled(text, selection.title()), title);
         }
 

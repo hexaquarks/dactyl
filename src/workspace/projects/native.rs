@@ -267,7 +267,7 @@ impl Workspace {
         };
 
         let mut title =
-            project_heading(project.name(), " | ", "Papers", heading.width, title_style);
+            project_heading(project.name(), " / ", "Papers", heading.width, title_style);
 
         let total = paper_count(project.papers().len());
         let count = Span::styled(format!("  {total}"), theme::muted());
