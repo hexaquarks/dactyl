@@ -261,7 +261,9 @@ pub(super) fn draw(frame: &mut Frame, workspace: &Workspace) {
         );
     }
 
-    workspace.dashboard.begin_frame();
+    workspace
+        .dashboard
+        .begin_frame(workspace.settings.is_some());
     workspace.sidebar.draw(
         frame,
         layout.content_pane(layout.tree),

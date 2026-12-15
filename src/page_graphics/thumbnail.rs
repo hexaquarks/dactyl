@@ -13,6 +13,7 @@ use tempfile::NamedTempFile;
 
 use ratatui::{
     Frame,
+    buffer::Cell,
     layout::{Rect, Size},
 };
 
@@ -90,7 +91,7 @@ impl ThumbnailRenderer {
         for bounds in sizes {
             raster::check_cancelled(cancelled)?;
             if !thumbnails.iter().any(|page| page.matches_bounds(bounds)) {
-                thumbnails.push(self.prepare(&raster, bounds)?);
+                thumbnails.push(self.prepare(&raster, bounds, false)?);
             }
         }
 
@@ -106,7 +107,7 @@ impl ThumbnailRenderer {
         cancelled: &AtomicBool,
     ) -> io::Result<Thumbnail> {
         let raster = cached_raster(pdf, cached_image, revision, cancelled)?;
-        self.prepare(&raster, bounds)
+        self.prepare(&raster, bounds, true)
     }
 
     pub(crate) fn render(
@@ -116,18 +117,24 @@ impl ThumbnailRenderer {
         cancelled: &AtomicBool,
     ) -> io::Result<Thumbnail> {
         let raster = first_page(pdf, cancelled)?;
-        self.prepare(&raster, bounds)
+        self.prepare(&raster, bounds, true)
     }
 
-    fn prepare(&self, raster: &DynamicImage, bounds: Size) -> io::Result<Thumbnail> {
+    fn prepare(
+        &self,
+        raster: &DynamicImage,
+        bounds: Size,
+        prepare_backdrop: bool,
+    ) -> io::Result<Thumbnail> {
         let cell = self.0.cell();
         let rows_per_column = f64::from(raster.height()) * f64::from(cell.width)
             / (f64::from(raster.width()) * f64::from(cell.height));
         let size = fitted_size(bounds, rows_per_column);
-        let page = self.0.prepare_thumbnail(raster, size)?;
+        let (page, backdrop) = self.0.prepare_thumbnail(raster, size, prepare_backdrop)?;
 
         Ok(Thumbnail {
             page,
+            backdrop,
             size,
             rows_per_column,
         })
@@ -229,6 +236,7 @@ fn fitted_size(bounds: Size, rows_per_column: f64) -> Size {
 
 pub(crate) struct Thumbnail {
     page: PreparedPage,
+    backdrop: Option<PreparedPage>,
     size: Size,
     rows_per_column: f64,
 }
@@ -239,25 +247,60 @@ impl Thumbnail {
     }
 
     pub(crate) fn draw(&mut self, frame: &mut Frame, bounds: Rect) {
-        self.draw_rows(frame, bounds, 0..bounds.height);
+        self.draw_rows(frame, bounds, 0..bounds.height, false);
     }
 
-    pub(crate) fn draw_rows(&mut self, frame: &mut Frame, bounds: Rect, rows: Range<u16>) {
+    pub(crate) fn draw_rows(
+        &mut self,
+        frame: &mut Frame,
+        bounds: Rect,
+        rows: Range<u16>,
+        dimmed: bool,
+    ) -> Option<String> {
         // Center against the full thumbnail, then slice the prepared image at the list edge.
         let image_top = (bounds.height - self.size.height) / 2;
         let top = image_top.max(rows.start);
         let bottom = (image_top + self.size.height).min(rows.end);
         if top >= bottom {
-            return;
+            return None;
         }
 
         let x = bounds.x + (bounds.width - self.size.width) / 2;
         let y = bounds.y + top - rows.start;
         let area = Rect::new(x, y, self.size.width, bottom - top);
+
+        if dimmed && let Some(backdrop) = &mut self.backdrop {
+            backdrop.draw(frame, area, top - image_top, 0);
+
+            return take_cover_upload(&mut frame.buffer_mut()[area.as_position()]);
+        }
+
         self.page.draw(frame, area, top - image_top, 0);
+        None
+    }
+
+    pub(crate) fn uploaded_ids(&self) -> impl Iterator<Item = NonZeroU32> {
+        self.uploaded_id()
+            .into_iter()
+            .chain(self.backdrop.as_ref().and_then(PreparedPage::uploaded_id))
     }
 
     pub(crate) fn uploaded_id(&self) -> Option<NonZeroU32> {
         self.page.uploaded_id()
     }
+}
+
+// Settings can erase the first cell while leaving other rows visible.
+// Send the one-time Kitty upload separately so clipping cannot discard it.
+fn take_cover_upload(first: &mut Cell) -> Option<String> {
+    let symbol = first.symbol();
+    let start = symbol.find(super::KITTY_PLACEHOLDER)?;
+    if start == 0 {
+        return None;
+    }
+
+    let upload = symbol[..start].to_owned();
+    let placeholder = symbol[start..].to_owned();
+    first.set_symbol(&placeholder);
+    Some(upload)
 }

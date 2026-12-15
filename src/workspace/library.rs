@@ -382,8 +382,8 @@ impl Dashboard {
         }
     }
 
-    pub(super) fn begin_frame(&self) {
-        self.thumbnails.borrow_mut().begin_frame();
+    pub(super) fn begin_frame(&self, behind_settings: bool) {
+        self.thumbnails.borrow_mut().begin_frame(behind_settings);
     }
 
     pub(super) fn hide(&self) {

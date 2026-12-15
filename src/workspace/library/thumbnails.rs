@@ -103,6 +103,8 @@ pub(in crate::workspace) struct Thumbnails {
     unavailable: HashMap<PaperId, Source>,
     active: Option<Job>,
     retired: Vec<NonZeroU32>,
+    pub(super) behind_settings: bool,
+    uploads: Vec<String>,
 }
 
 impl Default for Thumbnails {
@@ -115,6 +117,8 @@ impl Default for Thumbnails {
             unavailable: HashMap::new(),
             active: None,
             retired: Vec::new(),
+            behind_settings: false,
+            uploads: Vec::new(),
         }
     }
 }
@@ -131,7 +135,8 @@ impl Thumbnails {
         self.renderer = renderer;
     }
 
-    pub(super) fn begin_frame(&mut self) {
+    pub(super) fn begin_frame(&mut self, behind_settings: bool) {
+        self.behind_settings = behind_settings;
         self.visible.clear();
     }
 
@@ -153,10 +158,11 @@ impl Thumbnails {
             })
             .map(|(key, _)| key.clone());
         if let Some(key) = ready {
-            self.cache
-                .get_mut(&key)
-                .unwrap()
-                .draw_rows(frame, bounds, rows);
+            let thumbnail = self.cache.get_mut(&key).unwrap();
+            if let Some(upload) = thumbnail.draw_rows(frame, bounds, rows, self.behind_settings) {
+                self.uploads.push(upload);
+            }
+
             self.visible.push(key);
 
             return Status::Ready;
@@ -247,20 +253,19 @@ impl Thumbnails {
         // Keep all thumbnails that fit on screen, even in an unusually tall terminal.
         let capacity = RETAINED_THUMBNAILS.get().max(self.visible.len());
         while self.cache.len() >= capacity {
-            if let Some((_, thumbnail)) = self.cache.pop_lru()
-                && let Some(id) = thumbnail.uploaded_id()
-            {
-                self.retired.push(id);
+            if let Some((_, thumbnail)) = self.cache.pop_lru() {
+                self.retired.extend(thumbnail.uploaded_ids());
             }
         }
         self.cache.resize(NonZeroUsize::new(capacity).unwrap());
         self.cache.put(key, thumbnail);
     }
 
-    pub(in crate::workspace) fn flush_retired(
-        &mut self,
-        writer: &mut impl io::Write,
-    ) -> io::Result<()> {
+    pub(in crate::workspace) fn flush(&mut self, writer: &mut impl io::Write) -> io::Result<()> {
+        for upload in self.uploads.drain(..) {
+            writer.write_all(upload.as_bytes())?;
+        }
+
         for id in self.retired.drain(..) {
             self.renderer.delete(writer, id)?;
         }
@@ -273,11 +278,11 @@ impl Thumbnails {
         self.retired.extend(
             self.cache
                 .iter()
-                .filter_map(|(_, thumbnail)| thumbnail.uploaded_id()),
+                .flat_map(|(_, thumbnail)| thumbnail.uploaded_ids()),
         );
         self.cache.clear();
 
-        self.flush_retired(writer)
+        self.flush(writer)
     }
 }
 

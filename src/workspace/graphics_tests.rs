@@ -31,6 +31,67 @@ const WAIT_FOR_WORKER: Duration = Duration::from_secs(5);
 const WORKER_POLL_INTERVAL: Duration = Duration::from_millis(5);
 
 #[test]
+fn settings_dims_saved_covers_once_and_restores_the_original_image() {
+    let profile = tempfile::tempdir().unwrap();
+    let pdf_dir = profile.path().join("pdf");
+    let library_dir = profile.path().join("library");
+    let id = PaperId::new("2501.01234", NonZeroU32::MIN);
+
+    fs::create_dir(&pdf_dir).unwrap();
+    fs::write(pdf_dir.join(format!("{id}.pdf")), PDF).unwrap();
+    Library::new(library_dir.clone())
+        .save(test_paper(id), ReadingPosition::default())
+        .unwrap();
+
+    let mut workspace = Workspace::with_profile(library_dir, pdf_dir).unwrap();
+    let renderer = PageGraphics::for_test().thumbnail_renderer();
+    workspace
+        .dashboard
+        .thumbnails
+        .get_mut()
+        .set_renderer(renderer);
+    press(&mut workspace, KeyCode::Tab);
+    wait_for_pdf(&mut workspace);
+
+    let original = saved_cover_cells(&workspace);
+    assert!(!original.is_empty());
+
+    let prefix = KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL);
+    let _ = workspace.handle_key(prefix);
+    press(&mut workspace, KeyCode::Char('s'));
+
+    let dimmed = saved_cover_cells(&workspace);
+    assert_eq!(dimmed.len(), original.len());
+    assert_ne!(dimmed[0].fg, original[0].fg);
+
+    let mut uploads = Vec::new();
+    workspace.flush_pdf_graphics(&mut uploads).unwrap();
+    assert!(!uploads.is_empty());
+
+    assert_eq!(saved_cover_cells(&workspace), dimmed);
+    uploads.clear();
+    workspace.flush_pdf_graphics(&mut uploads).unwrap();
+    assert!(uploads.is_empty());
+
+    press(&mut workspace, KeyCode::Esc);
+    assert_eq!(saved_cover_cells(&workspace), original);
+}
+
+fn saved_cover_cells(workspace: &Workspace) -> Vec<Cell> {
+    let mut terminal = Terminal::new(TestBackend::new(138, 30)).unwrap();
+    terminal.draw(|frame| workspace.draw(frame)).unwrap();
+
+    terminal
+        .backend()
+        .buffer()
+        .content
+        .iter()
+        .filter(|cell| cell.symbol().contains(IMAGE_CELL))
+        .cloned()
+        .collect()
+}
+
+#[test]
 fn reading_progress_requires_one_continuous_foreground_visit() {
     let (profile, mut workspace, id) = open_graphics_fixture();
     wait_for_pdf(&mut workspace);

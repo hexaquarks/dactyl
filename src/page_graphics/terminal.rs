@@ -44,7 +44,7 @@ const MAX_THUMBNAIL_UPLOAD_EDGE_PIXELS: u32 = 1600;
 // scratch space to 16 MiB for small adjustments to a cached reader page.
 const MAX_RESIZE_SCRATCH_PIXELS: u64 = 1024 * 1024;
 const DEFAULT_CELL_SIZE: FontSize = FontSize::new(10, 20);
-const KITTY_PLACEHOLDER: char = '\u{10eeee}';
+pub(crate) const KITTY_PLACEHOLDER: char = '\u{10eeee}';
 const TMUX_PASSTHROUGH: &str = "allow-passthrough";
 // Tmux reports discarded output on a 100 ms timer. Wait for it to account
 // for the loss and have a chance to resume forwarding before replaying.
@@ -125,9 +125,24 @@ impl GraphicsBackend {
         &self,
         raster: &DynamicImage,
         cells: Size,
-    ) -> io::Result<PreparedPage> {
+        prepare_backdrop: bool,
+    ) -> io::Result<(PreparedPage, Option<PreparedPage>)> {
         let bounds = bitmap_bounds(cells, self.cell(), MAX_THUMBNAIL_UPLOAD_EDGE_PIXELS);
-        self.prepare_region(raster, cells, None, bounds)
+        if prepare_backdrop && let Self::Kitty(terminal) = self {
+            // Dim the fitted bitmap, including any padding in the last cell.
+            let image = fit_bitmap(raster, cells, terminal.cell, bounds, None);
+            let mut dimmed = image.to_rgb8();
+            for channel in dimmed.as_mut() {
+                *channel /= crate::theme::BACKDROP_CHANNEL_DIVISOR;
+            }
+
+            let page = terminal.prepare_page(image, cells)?;
+            let backdrop = terminal.prepare_page(dimmed.into(), cells)?;
+            return Ok((page, Some(backdrop)));
+        }
+
+        let page = self.prepare_region(raster, cells, None, bounds)?;
+        Ok((page, None))
     }
 
     pub(super) fn prepare_region(
@@ -149,25 +164,7 @@ impl GraphicsBackend {
             Self::Kitty(terminal) => {
                 // Kitty scales the upload to the cell grid and addresses each visible cell.
                 let image = fit_bitmap(raster, cells, font, bounds, None);
-                let fallback = native_image_fallback(&image, cells)?;
-                let id = rand::random::<NonZeroU32>();
-                let kitty = Kitty::new(
-                    image,
-                    cells,
-                    id.get(),
-                    terminal.tmux,
-                    terminal.compress,
-                    false,
-                )
-                .map_err(io::Error::other)?;
-
-                Ok(PreparedPage::Kitty {
-                    protocol: SlicedProtocol::Kitty(kitty),
-                    fallback,
-                    id,
-                    uploaded: false,
-                    recovery: terminal.recovery_client.clone().map(UploadRecovery::new),
-                })
+                terminal.prepare_page(image, cells)
             }
             Self::Halfblocks(_) => {
                 prepare_halfblocks(raster, cells, font).map(PreparedPage::Halfblocks)
@@ -502,6 +499,21 @@ fn add_kitty_coordinates(
 }
 
 impl KittyTerminal {
+    fn prepare_page(&self, image: DynamicImage, cells: Size) -> io::Result<PreparedPage> {
+        let fallback = native_image_fallback(&image, cells)?;
+        let id = rand::random::<NonZeroU32>();
+        let kitty = Kitty::new(image, cells, id.get(), self.tmux, self.compress, false)
+            .map_err(io::Error::other)?;
+
+        Ok(PreparedPage::Kitty {
+            protocol: SlicedProtocol::Kitty(kitty),
+            fallback,
+            id,
+            uploaded: false,
+            recovery: self.recovery_client.clone().map(UploadRecovery::new),
+        })
+    }
+
     pub(super) fn delete(&self, writer: &mut impl Write, id: NonZeroU32) -> io::Result<()> {
         let command = GraphicsCommand::builder()
             .action(Action::Delete)
