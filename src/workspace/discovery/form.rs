@@ -189,10 +189,6 @@ fn draw_header_control(frame: &mut Frame, heading: &mut Rect, line: Line<'_>) ->
 }
 
 fn framed_inset(area: Rect) -> Margin {
-    if area.height < MIN_INSET_BROWSE_HEIGHT {
-        return Margin::new(0, 0);
-    }
-
     // Keep the richest layout that already fits beside the subject column.
     let subjects_width = if area.width >= MIN_SPLIT_WIDTH {
         MIN_SUBJECT_WIDTH + HANDLE_COLUMNS
@@ -211,6 +207,10 @@ fn framed_inset(area: Rect) -> Margin {
     .unwrap_or_default();
 
     let mut inset = theme::pane_inset(area);
+    if area.height < MIN_INSET_BROWSE_HEIGHT {
+        inset.vertical = 0;
+    }
+
     inset.horizontal = inset.horizontal.min((area.width - minimum_width) / 2);
     inset
 }

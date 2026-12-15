@@ -248,7 +248,7 @@ impl Assistant {
     }
 
     pub(crate) fn handle_command_mouse(&mut self, mouse: MouseEvent) -> bool {
-        if self.is_pending() || !self.suggestions.open(self.command_draft()) {
+        if !self.command_suggestions_open() {
             return false;
         }
 
@@ -263,14 +263,8 @@ impl Assistant {
         }
     }
 
-    pub(crate) fn escape_label(&self) -> Option<&'static str> {
-        if self.is_pending() {
-            Some("Cancel")
-        } else if self.suggestions.open(self.command_draft()) {
-            Some("Dismiss")
-        } else {
-            None
-        }
+    pub(crate) fn command_suggestions_open(&self) -> bool {
+        !self.is_pending() && self.suggestions.open(self.command_draft())
     }
 
     fn command_draft(&self) -> &str {

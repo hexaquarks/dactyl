@@ -1089,7 +1089,7 @@ impl InboxView {
             controls.push(("g", "Date", Command::Jump));
         }
 
-        let controls: Vec<_> = controls
+        let mut controls: Vec<_> = controls
             .into_iter()
             .map(|(key, label, command)| {
                 let line = if command == Command::Open {
@@ -1106,6 +1106,14 @@ impl InboxView {
             .sum::<usize>()
             + controls.len().saturating_sub(1);
         let gap = u16::from(!compact && spaced_width <= usize::from(area.width));
+
+        // Expand Open only when the other controls can keep their space.
+        if let Some((_, label, Command::Open, line)) = controls.first_mut() {
+            let full = theme::keycap_action("Enter", label, theme::primary_action());
+            if spaced_width - line.width() + full.width() <= usize::from(area.width) {
+                *line = full;
+            }
+        }
 
         // Preserve Preview and Mark read hit targets alongside Open queue.
         let minimum = |key: &str, command| {

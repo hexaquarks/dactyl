@@ -513,6 +513,25 @@ fn inbox_reveals_five_papers_then_loads_the_next_ten_in_place() {
 }
 
 #[test]
+fn inbox_open_uses_enter_when_the_footer_has_room() {
+    let profile = tempfile::tempdir().unwrap();
+    let library = profile.path().join("library");
+    seed_long_inbox(&library);
+
+    let mut workspace = Workspace::with_profile(library, profile.path().join("pdf")).unwrap();
+    open_inbox(&mut workspace);
+    wait(&mut workspace, |workspace| {
+        render(workspace, 141, 35).contains("Inbox fixture 01")
+    });
+
+    let wide = render(&workspace, 141, 35);
+    assert!(wide.contains("Enter  Open"), "{wide}");
+
+    let narrow = render(&workspace, 46, 19);
+    assert!(narrow.contains("↵  Open"), "{narrow}");
+}
+
+#[test]
 fn inbox_expands_the_focused_show_more_row_with_enter() {
     let profile = tempfile::tempdir().unwrap();
     let library = profile.path().join("library");
