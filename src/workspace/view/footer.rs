@@ -978,7 +978,7 @@ fn pdf_back_control(footer: &mut PaneFooter, queued: bool) {
 
 fn side_controls(workspace: &Workspace, footer: &mut PaneFooter, standalone: bool) {
     let escape = if !workspace.notes.visible {
-        workspace.assistant.escape_label()
+        workspace.assistant.is_pending().then_some("Cancel")
     } else if workspace.editor_input_mode() == EditorInputMode::Vim {
         workspace.notes.vim_escape_label()
     } else {
@@ -989,9 +989,18 @@ fn side_controls(workspace: &Workspace, footer: &mut PaneFooter, standalone: boo
 
     // Back already lives below the PDF. Show Escape here when the editor
     // handles it first, or when the PDF is hidden.
-    if let Some(label) = escape.or(standalone.then_some("Back")) {
-        footer.shortcut(StatusCommand::Key(KeyCode::Esc), "Esc", label);
+    let command = StatusCommand::Key(KeyCode::Esc);
+    if !workspace.notes.visible && workspace.assistant.command_suggestions_open() {
+        let mut dismiss = theme::shortcuts(&[("Esc", "Dismiss")]);
+        if !footer.fits(&dismiss) {
+            dismiss = Line::from(theme::keycap("Esc"));
+        }
+
+        footer.push(dismiss, Some(command));
+    } else if let Some(label) = escape.or(standalone.then_some("Back")) {
+        footer.shortcut(command, "Esc", label);
     }
+
     if standalone {
         footer.link(StatusCommand::FocusPdf, "PDF");
     }

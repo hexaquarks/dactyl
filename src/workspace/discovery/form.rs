@@ -6,7 +6,9 @@ use ratatui::{
 
 use crate::{
     theme,
-    workspace::{pane_navigation::clamp_split_size, sidebar::Destination},
+    workspace::{
+        pane_navigation::clamp_split_size, sidebar::Destination, view::pane_with_shortcuts,
+    },
 };
 
 use super::{
@@ -30,6 +32,8 @@ const BROWSE_TITLE: &str = "Browse arXiv";
 const MIN_PADDED_WIDTH: u16 = 24;
 // Preserve the result details and thumbnail budget in short Browse panes.
 const MIN_INSET_BROWSE_HEIGHT: u16 = 27;
+// Full title, query with Clear, and Tab Subjects including both header gaps.
+const MIN_QUERY_HEADER_COLUMNS: u16 = 53;
 
 pub(super) enum SearchControl {
     Hidden,
@@ -189,10 +193,6 @@ fn draw_header_control(frame: &mut Frame, heading: &mut Rect, line: Line<'_>) ->
 }
 
 fn framed_inset(area: Rect) -> Margin {
-    if area.height < MIN_INSET_BROWSE_HEIGHT {
-        return Margin::new(0, 0);
-    }
-
     // Keep the richest layout that already fits beside the subject column.
     let subjects_width = if area.width >= MIN_SPLIT_WIDTH {
         MIN_SUBJECT_WIDTH + HANDLE_COLUMNS
@@ -200,6 +200,7 @@ fn framed_inset(area: Rect) -> Margin {
         0
     };
     let minimum_width = [
+        MIN_QUERY_HEADER_COLUMNS,
         MIN_SPLIT_WIDTH,
         subjects_width + MIN_INLINE_PREVIEW_COLUMNS,
         subjects_width + MIN_DETAILS_COLUMNS,
@@ -210,9 +211,15 @@ fn framed_inset(area: Rect) -> Margin {
     .max()
     .unwrap_or_default();
 
-    let mut inset = theme::pane_inset(area);
-    inset.horizontal = inset.horizontal.min((area.width - minimum_width) / 2);
-    inset
+    let content = pane_with_shortcuts(area);
+    let horizontal = (content.x - area.x).min((area.width - minimum_width) / 2);
+    let vertical = if area.height >= MIN_INSET_BROWSE_HEIGHT {
+        content.y - area.y
+    } else {
+        0
+    };
+
+    Margin::new(horizontal, vertical)
 }
 
 pub(super) fn draw_rule(frame: &mut Frame, area: Rect) {

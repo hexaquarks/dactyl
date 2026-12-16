@@ -25,6 +25,7 @@ const HELP_HEIGHT: u16 = 34;
 const KEY_COLUMN_WIDTH: usize = 28;
 const MODAL_MARGIN: u16 = 1;
 const HEADER_AND_FOOTER_ROWS: u16 = 4;
+const HEADER_AND_GROUP_ROWS: u16 = 4;
 const SPACIOUS_HEIGHT: u16 = 12;
 const WHEEL_ROWS: usize = 3;
 
@@ -309,9 +310,12 @@ impl ShortcutHelp {
         let spacing = u16::from(area.height >= SPACIOUS_HEIGHT);
 
         let [body, rule, footer] = shortcut_rows(inner, header_height, HEADER_AND_FOOTER_ROWS);
+
+        // Keep the first binding visible below its group, even if the prefix hint has to go.
+        let prefix_height = u16::from(body.height > HEADER_AND_GROUP_ROWS);
         let [title, prefix, search, gap, content] = Layout::vertical([
             Constraint::Length(header_height),
-            Constraint::Length(header_height),
+            Constraint::Length(prefix_height),
             Constraint::Length(header_height),
             Constraint::Length(spacing),
             Constraint::Min(0),

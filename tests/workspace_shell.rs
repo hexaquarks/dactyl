@@ -511,6 +511,21 @@ fn compact_tree_toggle_returns_to_the_open_page_and_preserves_the_wide_sidebar()
 }
 
 #[test]
+fn tiny_chat_keeps_escape_clickable_for_slash_suggestions() {
+    let profile = tempfile::tempdir().unwrap();
+    let mut workspace = offline_workspace(profile.path());
+    prefix(&mut workspace, 'c');
+    press(&mut workspace, KeyCode::Char('/'));
+
+    let menu = draw(&workspace, 31, 8);
+    assert!(text(&menu).contains("/login"));
+    click_label(&mut workspace, &menu, "Esc");
+
+    let dismissed = text(&draw(&workspace, 31, 8));
+    assert!(!dismissed.contains("/login"), "{dismissed}");
+}
+
+#[test]
 fn compact_tree_returns_to_chat_even_when_the_footer_does_not_fit() {
     let profile = tempfile::tempdir().unwrap();
     let mut workspace = offline_workspace(profile.path());
@@ -766,6 +781,17 @@ fn the_tree_control_remains_clickable_with_prefix_visible() {
     let status = after.lines().last().unwrap();
     assert!(status.contains("Ctrl-x t  Show tree"), "{status}");
     assert!(!status.contains("PREFIX"), "{status}");
+}
+
+#[test]
+fn short_keybindings_opens_with_the_first_binding_visible() {
+    let mut workspace = Workspace::default();
+    prefix(&mut workspace, '?');
+
+    let help = draw(&workspace, 76, 9);
+    let (_, group_row) = label_location(&help, "General");
+    let (_, binding_row) = label_location(&help, "Ctrl-x ?");
+    assert_eq!(binding_row, group_row + 1);
 }
 
 #[test]
@@ -1474,6 +1500,28 @@ fn prefix_right_replaces_the_library_with_paper_at_compact_sizes() {
             "{width}x{height}: {paper}"
         );
         assert!(paper.contains("Browse arXiv"), "{width}x{height}: {paper}");
+    }
+}
+
+#[test]
+fn compact_browse_aligns_the_heading_and_subjects_with_the_footer() {
+    let mut workspace = Workspace::default();
+    prefix(&mut workspace, 'n');
+
+    for width in [40, 41, 42, 64] {
+        let browse = draw(&workspace, width, 19);
+        let (enter, _) = label_location(&browse, "Enter");
+        let (subjects, _) = label_location(&browse, "+ Computer Science");
+        let (title, row) = label_location(&browse, "Browse arXiv");
+
+        // The heading can drop its icon. Find its first visible cell inside the frame.
+        let heading = (1..=title)
+            .find(|&column| browse[(column, row)].symbol() != " ")
+            .unwrap();
+        let keycap = enter - 1;
+
+        assert_eq!(heading, keycap, "width {width}");
+        assert_eq!(subjects, keycap, "width {width}");
     }
 }
 
