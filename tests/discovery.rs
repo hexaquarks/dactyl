@@ -1813,6 +1813,39 @@ fn render(workspace: &Workspace, width: u16, height: u16) -> String {
 }
 
 #[test]
+fn browse_title_is_bold_only_while_the_page_has_focus() {
+    let mut workspace = Workspace::default();
+    open_from_navigation(&mut workspace);
+
+    press(&mut workspace, KeyCode::Char('/'));
+    type_text(&mut workspace, "figures");
+    press(&mut workspace, KeyCode::Enter);
+
+    let mut terminal = Terminal::new(TestBackend::new(141, 35)).unwrap();
+    let title = find_label_after_draw(&workspace, &mut terminal, "Browse arXiv");
+    let buffer = terminal.backend().buffer();
+    let focused = &buffer[title];
+    assert_eq!(focused.fg, theme::ACCENT);
+    assert!(focused.modifier.contains(Modifier::BOLD));
+
+    for label in ["Query", "figures", "Clear"] {
+        let position = find_label(buffer, label);
+        assert!(
+            !buffer[position].modifier.contains(Modifier::BOLD),
+            "{label}"
+        );
+    }
+
+    prefix(&mut workspace, 'h');
+    terminal.draw(|frame| workspace.draw(frame)).unwrap();
+
+    let unfocused = &terminal.backend().buffer()[title];
+    assert_eq!(unfocused.symbol(), "B");
+    assert_eq!(unfocused.fg, theme::ACCENT);
+    assert!(!unfocused.modifier.contains(Modifier::BOLD));
+}
+
+#[test]
 fn wide_browse_fills_the_content_area_beside_the_sidebar() {
     let profile = tempfile::tempdir().unwrap();
     let cache = profile.path().join("pdf");
