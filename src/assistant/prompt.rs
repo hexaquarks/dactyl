@@ -42,13 +42,29 @@ const GROUNDING: &str = concat!(
     "no evidentiary authority. Distinguish observations, the authors' interpretation, and your own inferences. ",
     "Label any analogy or example you introduce as illustrative. Do not infer unseen figures, equations, or results.\n",
     "Put supported statements in passages, each with the physical PDF page numbers of its supporting excerpts. Cite only ",
-    "numbers listed as pdf_page in excerpts. The reader adds bracketed PDF citations using the passage page numbers. ",
+    "numbers listed as pdf_page in excerpts. The reader adds bracketed PDF citations after each passage. ",
     "Leave bracketed PDF citations out of passage text and evidence_limit. Use evidence_limit to say in plain language ",
     "what cannot be established. If there is no usable evidence for the request, return zero passages and explain the ",
     "gap. If the current or explicitly requested pages lack text, say so when this affects the answer. An omitted page ",
-    "or excerpt leaves the claim unresolved.\n",
-    "Use $...$ for inline LaTeX math, $$...$$ on separate lines for display math, ",
-    "and fenced mermaid blocks for diagrams supported by the excerpts.\n",
+    "or excerpt leaves the claim unresolved. Leave evidence_limit empty when the evidence suffices.",
+);
+
+const CHAT_STYLE: &str = concat!(
+    "Write for a narrow terminal pane. Use short paragraphs, one idea at a time. ",
+    "Match the depth to the request, the complexity of the material and the reader's level. ",
+    "Apply only the parts of the skill below that help this reader. ",
+    "Skip preambles and repeated summaries.\n",
+    "Use Markdown only in the text field of each passage. ",
+    "Group related points supported by the same pages. Start a new passage when the evidence changes. ",
+    "Keep headings with their content and complete each Markdown block within its passage.\n",
+    "For longer answers, use short descriptive ## headings where they help navigation. ",
+    "Number steps in a sequence and use bullets for independent points. Keep list items short. ",
+    "Use **bold** sparingly for key terms or results. ",
+    "Use a brief, labeled blockquote only when an assumption, distinction or limitation changes the interpretation.\n",
+    "When notation helps, use $...$ for inline LaTeX math or $$ delimiters on separate lines ",
+    "for a central equation. Explain what it means. ",
+    "Use a small table or a fenced mermaid flowchart only if the excerpts support it and it is clearer than prose ",
+    "at narrow widths. Keep labels short.",
 );
 
 #[derive(Clone, Copy, Default, Eq, PartialEq)]
@@ -321,15 +337,18 @@ pub(super) fn build_prompt(
     };
 
     let action_instructions = match action {
-        Action::Explain => {
-            "Apply the explanation skill to the current page. Use other excerpts to clarify its role."
-        }
-        Action::Question(_) => {
-            "Answer the question directly. Adapt the skill's depth and vocabulary to the question."
-        }
+        Action::Explain => concat!(
+            "Lead with the current page's main point and explain how the page develops it. ",
+            "Use other excerpts only to clarify its role. If the page has no text, report the gap in evidence_limit.",
+        ),
+        Action::Question(_) => concat!(
+            "Answer the question directly in the first sentence. A simple fact may need just that sentence. ",
+            "Expand only as needed to explain the reasoning, evidence or qualifications.",
+        ),
     };
+
     let instructions = format!(
-        "{GROUNDING}\n{action_instructions}\n\n{}",
+        "{GROUNDING}\n\n{action_instructions}\n{CHAT_STYLE}\n\n{}",
         level.instructions()
     );
     let input =

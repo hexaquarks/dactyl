@@ -1,5 +1,5 @@
 # Novice
 
-Define the few terms the reader needs for this result. Walk through one worked example in order: the input, what the
-authors do with it, and how to read the resulting output. Use an actual example if the excerpts contain one. Otherwise
-label the example illustrative and avoid inventing measurements. Explain how this example helps interpret the page.
+Define unfamiliar terms as the reader needs them. When a process is hard to follow, walk through one worked example
+from the excerpts. Show what goes in, what the authors do and how to read the result. If the excerpts lack an example,
+label any illustration clearly and avoid inventing measurements.

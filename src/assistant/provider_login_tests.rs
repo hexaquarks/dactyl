@@ -16,6 +16,7 @@ use secrecy::{ExposeSecret, SecretString};
 use serde_json::{Value, json};
 
 use crate::assistant::prompt::{AssistantPrompt, PromptKind};
+use crate::assistant::provider::answer_schema;
 use crate::assistant::provider_api::ApiProviders;
 use crate::assistant::provider_profile::{KeySource, Profile, Provider, SecretStore};
 use crate::assistant::{AssistantError, PaperEvidence, ReplyUpdate};
@@ -328,7 +329,10 @@ fn openai_new_key_login_sends_grounded_questions_and_can_be_reused_after_restart
     assert_eq!(question.body["model"], OPENAI_MODEL);
     assert_eq!(question.body["store"], false);
     assert!(question.body.get("tools").is_none());
+
     assert_grounded(question.body["input"].as_str().unwrap());
+    assert_chat_instructions(question.body["instructions"].as_str().unwrap());
+    assert_eq!(question.body["text"]["format"]["schema"], answer_schema());
 
     let mut reopened = local(&path, &endpoint, &store);
     assert_eq!(reopened.model_label(), OPENAI_LABEL);
@@ -413,7 +417,11 @@ fn anthropic_environment_login_paginates_without_using_the_saved_key() {
     assert!(question.headers.starts_with("post /messages "));
     assert_eq!(question.body["model"], ANTHROPIC_MODEL);
     assert!(question.body.get("tools").is_none());
+
+    let system = question.body["system"].as_str().unwrap();
     assert_grounded(question.body["messages"][0]["content"].as_str().unwrap());
+    assert_chat_instructions(system);
+    assert!(system.ends_with(&answer_schema().to_string()));
 
     for request in [first, second, question] {
         assert!(request.headers.contains("x-api-key: anthropic-fixture-key"));
@@ -663,8 +671,13 @@ exec python3 "$fixture/codex_app_server.py"
 
     ask_about_paper(&mut first);
     let input = fs::read_to_string(directory.path().join("prompt-B")).unwrap();
-    let evidence: Value = serde_json::from_str(&input).unwrap();
+    let thread = fs::read_to_string(directory.path().join("thread")).unwrap();
+    let thread: Value = serde_json::from_str(&thread).unwrap();
+
     assert_grounded(&input);
+    assert_chat_instructions(thread["baseInstructions"].as_str().unwrap());
+
+    let evidence: Value = serde_json::from_str(&input).unwrap();
     assert!(evidence["earlier_dialogue"].as_array().unwrap().is_empty());
     assert_eq!(first.turns().len(), 2);
 
@@ -886,6 +899,11 @@ fn submit_paper_question(assistant: &mut Assistant) {
         pages: &pages,
     };
     submit(assistant, "What peak did they measure?", Some(paper));
+}
+
+fn assert_chat_instructions(instructions: &str) {
+    assert!(instructions.contains("Answer the question directly"));
+    assert!(instructions.contains("narrow terminal pane"));
 }
 
 fn assert_grounded(input: &str) {
