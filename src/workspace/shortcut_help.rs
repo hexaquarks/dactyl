@@ -23,6 +23,7 @@ use super::keybindings::{
 const HELP_WIDTH: u16 = 90;
 const HELP_HEIGHT: u16 = 34;
 const KEY_COLUMN_WIDTH: usize = 28;
+const COLUMN_GAP: usize = 2;
 const MODAL_MARGIN: u16 = 1;
 const HEADER_AND_FOOTER_ROWS: u16 = 4;
 const HEADER_AND_GROUP_ROWS: u16 = 4;
@@ -254,7 +255,8 @@ impl ShortcutHelp {
 
     fn shortcut_lines(&self, width: u16) -> Vec<Line<'static>> {
         let query = self.query.to_lowercase();
-        let key_width = KEY_COLUMN_WIDTH.min(usize::from(width / 2));
+        let width = usize::from(width);
+        let key_width = KEY_COLUMN_WIDTH.min(width / 2);
         let mut lines = Vec::new();
         let mut previous_group = "";
 
@@ -278,12 +280,25 @@ impl ShortcutHelp {
             }
 
             let key = theme::keycap(&keys);
-            let gap = key_width.saturating_sub(key.width()) + 2;
-            lines.push(Line::from(vec![
-                key,
-                Span::raw(" ".repeat(gap)),
-                Span::styled(label, theme::title(false)),
-            ]));
+            let label_column = key_width + COLUMN_GAP;
+            let mut line = Line::from(key);
+
+            // Stack long keycaps instead of squeezing the description into a few cells.
+            let indent = if line.width() > key_width || label_column >= width {
+                lines.push(line);
+                line = Line::default();
+                0
+            } else {
+                label_column
+            };
+
+            for part in textwrap::wrap(label, (width - indent).max(1)) {
+                let gap = indent - line.width();
+                line.push_span(" ".repeat(gap));
+                line.push_span(Span::styled(part, theme::title(false)));
+                lines.push(line);
+                line = Line::default();
+            }
         }
 
         if lines.is_empty() {
@@ -325,10 +340,16 @@ impl ShortcutHelp {
         [title, prefix, search, gap, content, rule, footer]
     }
 
-    fn shortcut_scroll_limit(&self, content: Rect) -> usize {
-        self.shortcut_lines(content.width)
-            .len()
-            .saturating_sub(usize::from(content.height))
+    fn shortcut_body(&self, content: Rect) -> (Rect, Vec<Line<'static>>) {
+        let mut lines = self.shortcut_lines(content.width);
+        let body = ListRows::single_lines(lines.len(), content.height).body(content);
+
+        // Reserving the scrollbar can add another line to a description.
+        if body.width != content.width {
+            lines = self.shortcut_lines(body.width);
+        }
+
+        (body, lines)
     }
 
     /// Return whether the event dismissed the help overlay.
@@ -336,7 +357,8 @@ impl ShortcutHelp {
         let modal = Self::shortcut_modal_area(screen);
         let [_, _, _, _, content, _, _] = Self::shortcut_layout(modal);
         let page = usize::from(content.height.max(1));
-        let limit = self.shortcut_scroll_limit(content);
+        let (_, lines) = self.shortcut_body(content);
+        let limit = lines.len().saturating_sub(usize::from(content.height));
         self.scroll = self.scroll.min(limit);
 
         if let Event::Key(_) = event {
@@ -427,17 +449,11 @@ impl ShortcutHelp {
         };
         frame.render_widget(Paragraph::new(search_text).style(search_style), search);
 
-        let lines = self.shortcut_lines(content.width);
+        let (body, lines) = self.shortcut_body(content);
         let rows = ListRows::single_lines(lines.len(), content.height);
-        let body = rows.body(content);
         let scroll = self
             .scroll
             .min(lines.len().saturating_sub(usize::from(content.height)));
-        let lines = if body.width == content.width {
-            lines
-        } else {
-            self.shortcut_lines(body.width)
-        };
         frame.render_widget(Paragraph::new(lines).scroll((scroll as u16, 0)), body);
         self.scrollbar
             .borrow_mut()

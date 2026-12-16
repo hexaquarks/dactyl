@@ -1002,6 +1002,38 @@ fn keybindings_paste_edits_only_the_active_search() {
 }
 
 #[test]
+fn keybindings_wrap_quit_scope_and_scroll_to_the_last_description() {
+    let mut workspace = Workspace::default();
+    prefix(&mut workspace, '?');
+
+    let compact = text(&draw(&workspace, 57, 16));
+    let mut rows = compact.lines();
+    let quit = rows.find(|row| row.contains("Ctrl-x q / Ctrl+Q")).unwrap();
+    let continuation = rows.next().unwrap();
+
+    assert!(quit.contains("Quit (q or Ctrl+C in"), "{compact}");
+    assert_eq!(
+        continuation.find("tree/PDF)"),
+        quit.find("Quit"),
+        "{compact}"
+    );
+    assert!(
+        rows.next().unwrap().contains("Open Browse arXiv"),
+        "{compact}"
+    );
+
+    press(&mut workspace, KeyCode::End);
+    let end = text(&draw(&workspace, 57, 16));
+    assert!(end.contains("Open reader / go back"), "{end}");
+
+    press(&mut workspace, KeyCode::Home);
+    assert_eq!(text(&draw(&workspace, 57, 16)), compact);
+
+    let wide = text(&draw(&workspace, 138, 30));
+    assert!(wide.contains("Quit (q or Ctrl+C in tree/PDF)"), "{wide}");
+}
+
+#[test]
 fn narrow_status_bar_keeps_both_settings_and_keybindings_clickable() {
     let mut workspace = Workspace::default();
     let before = draw(&workspace, 28, ROWS);
