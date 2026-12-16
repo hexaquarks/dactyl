@@ -91,7 +91,13 @@ fn notebook_copies_the_chosen_answer_and_opens_its_exact_physical_pages() {
     wait_for(&mut workspace, |_| {
         fs::read_to_string(&path).unwrap().contains("generalize")
     });
-    wait_for_screen(&mut workspace, "Open notebook");
+
+    // The first append leaves the shortcut visible behind the second transfer dialog.
+    wait_for(&mut workspace, |workspace| {
+        let screen = render(workspace);
+        screen.contains("Open notebook") && !screen.contains("To Agent evaluations")
+    });
+
     let markdown = fs::read_to_string(&path).unwrap();
     assert_eq!(markdown.matches("<!-- didakt-transfer:").count(), 2);
     assert!(markdown.contains("](didakt://arxiv/2610.90002/v1)"));
