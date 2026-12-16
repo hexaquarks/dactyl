@@ -13,23 +13,22 @@ use kitty_graphics_protocol::{
     Action, Command as GraphicsCommand, Compression as KittyCompression, CursorPolicy,
     DeleteTarget, ImageFormat, TransmissionMedium,
 };
-use ratatui::layout::{Rect, Size};
+use ratatui::layout::Rect;
 
-use super::terminal::NO_PROTOCOL_REPLIES;
+use super::{layout::PageSlice, terminal::NO_PROTOCOL_REPLIES};
 
 // Each physical page has at most one visible slice.
 const PAGE_PLACEMENT_ID: u32 = 1;
 
 pub(super) struct HerdrPage {
     id: NonZeroU32,
-    cells: Size,
     pixels: (u32, u32),
     upload: String,
     uploaded: bool,
 }
 
 impl HerdrPage {
-    pub(super) fn new(image: DynamicImage, cells: Size, compress: bool) -> io::Result<Self> {
+    pub(super) fn new(image: DynamicImage, compress: bool) -> io::Result<Self> {
         let id = rand::random::<NonZeroU32>();
         let pixels = (image.width(), image.height());
         let command = GraphicsCommand::builder()
@@ -54,7 +53,6 @@ impl HerdrPage {
 
         Ok(Self {
             id,
-            cells,
             pixels,
             upload: upload.collect(),
             uploaded: false,
@@ -77,14 +75,16 @@ impl HerdrPage {
         Ok(())
     }
 
-    pub(super) fn placement(&self, area: Rect, row: u16, column: u16) -> HerdrPlacement {
-        // Map both cell edges to the bitmap, including at zoom levels where it was capped.
-        let pixel_x = |cell| u32::from(cell) * self.pixels.0 / u32::from(self.cells.width);
-        let pixel_y = |cell| u32::from(cell) * self.pixels.1 / u32::from(self.cells.height);
-        let x = pixel_x(column);
-        let y = pixel_y(row);
-        let width = pixel_x(column + area.width) - x;
-        let height = pixel_y(row + area.height) - y;
+    pub(super) fn placement(&self, area: Rect, slice: PageSlice) -> HerdrPlacement {
+        let pixel_x = |cell| u32::from(cell) * self.pixels.0 / u32::from(slice.key.cells.width);
+        let x = pixel_x(slice.left);
+        let width = (pixel_x(slice.left + area.width) - x).max(1);
+
+        let y = slice
+            .source_row(slice.skip, self.pixels.1)
+            .min(self.pixels.1 - 1);
+        let bottom = slice.source_row(slice.skip + area.height, self.pixels.1);
+        let height = (bottom - y).max(1);
 
         HerdrPlacement {
             id: self.id,

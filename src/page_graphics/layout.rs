@@ -72,6 +72,8 @@ pub(super) struct Viewport {
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct PageSlice {
+    // During zoom the terminal can show an earlier upload at the requested scale.
+    pub(super) prepared_key: PageKey,
     pub(super) key: PageKey,
     pub(super) top: u16,
     pub(super) skip: u16,
@@ -227,8 +229,10 @@ impl DocumentLayout {
 
             let top = page.display_top.max(display_offset);
             let end = (page.display_top + u64::from(page.size.height)).min(bottom);
+            let key = self.page_key(index, page);
             slices.push(PageSlice {
-                key: self.page_key(index, page),
+                key,
+                prepared_key: key,
                 left: if self.crop_in_worker {
                     0
                 } else {
@@ -426,6 +430,17 @@ impl DocumentLayout {
 }
 
 impl PageSlice {
+    // Both axes scale with page width. Scaling by the rounded row counts
+    // instead would stretch the bottom padding and move text as zoom settles.
+    pub(super) fn source_row(self, row: u16, bitmap_height: u32) -> u32 {
+        let source = self.prepared_key.cells;
+        let target = self.key.cells;
+        let numerator = u64::from(row) * u64::from(bitmap_height) * u64::from(source.width);
+        let denominator = u64::from(source.height) * u64::from(target.width);
+
+        (numerator / denominator).min(u64::from(bitmap_height)) as u32
+    }
+
     pub(super) fn area(self, pane: Rect) -> Rect {
         let image_width = self
             .key

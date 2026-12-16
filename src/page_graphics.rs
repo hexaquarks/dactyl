@@ -4,7 +4,7 @@ use std::{
     num::NonZeroU32,
     path::PathBuf,
     sync::Arc,
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use image::DynamicImage;
@@ -36,6 +36,10 @@ const PREPARED_HISTORY_PAGES: usize = 2;
 const MAX_RASTER_JOBS: usize = 2;
 const PAN_STEP_COLUMNS: i32 = 4;
 
+// Uploading an intermediate page can block later placements in Herdr for
+// over a second. Allow another key repeat while the sharp raster is prepared.
+const ZOOM_UPLOAD_DELAY: Duration = Duration::from_millis(120);
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum GraphicsStatus {
     Loading,
@@ -55,6 +59,7 @@ pub struct PageGraphics {
     path: Option<PathBuf>,
     layout: Option<DocumentLayout>,
     displayed: Option<Viewport>,
+    zoom_preview_until: Option<Instant>,
     displayed_area: Rect,
     painted_area: Rect,
     drag: Option<PageDrag>,
@@ -97,6 +102,7 @@ impl PageGraphics {
             path: None,
             layout: None,
             displayed: None,
+            zoom_preview_until: None,
             displayed_area: Rect::ZERO,
             painted_area: Rect::ZERO,
             drag: None,
@@ -286,6 +292,7 @@ impl PageGraphics {
 
     pub fn is_pending(&self) -> bool {
         !self.jobs.is_empty()
+            || self.zoom_preview_until.is_some()
             || (self.staged_upload.is_some() && !self.occluded && !self.displayed_area.is_empty())
     }
 
@@ -305,6 +312,7 @@ impl PageGraphics {
         self.path = None;
         self.layout = None;
         self.displayed = None;
+        self.zoom_preview_until = None;
         self.wheel_anchor = None;
         self.painted_area = Rect::ZERO;
         self.displayed_area = Rect::ZERO;
@@ -392,8 +400,14 @@ impl PageGraphics {
             .iter()
             .any(|slice| self.failed.contains(&slice.key));
 
-        if self.can_present(&desired) {
-            self.displayed = Some(desired);
+        let ready = self.can_present(&desired);
+        if let Some(preview) = self.zoom_preview(&desired, ready) {
+            self.displayed = Some(preview);
+        } else {
+            self.zoom_preview_until = None;
+            if ready {
+                self.displayed = Some(desired);
+            }
         }
 
         self.keep_pages(&candidates);
@@ -406,6 +420,63 @@ impl PageGraphics {
         }
 
         status
+    }
+
+    // Herdr can crop an existing upload while the worker prepares sharp pixels.
+    // Delay only the new transfer, even if a reversal already warmed the raster.
+    fn zoom_preview(&mut self, desired: &Viewport, ready: bool) -> Option<Viewport> {
+        let displayed = self.displayed.as_ref()?;
+        if !matches!(self.backend, GraphicsBackend::Herdr(_))
+            || self.can_retry
+            || displayed.size != desired.size
+        {
+            return None;
+        }
+
+        let zoom_changed = displayed.percent != desired.percent;
+        if !zoom_changed && self.zoom_preview_until.is_none() {
+            // Continue panning a slow preview after the upload delay expires.
+            let previewing = displayed
+                .slices
+                .iter()
+                .any(|slice| slice.prepared_key != slice.key);
+            if ready || !previewing {
+                return None;
+            }
+        }
+
+        let mut preview = desired.clone();
+        let mut reused = false;
+        for slice in &mut preview.slices {
+            if self
+                .prepared
+                .peek(&slice.key)
+                .and_then(PreparedPage::uploaded_id)
+                .is_some()
+            {
+                continue;
+            }
+
+            // Zooming out can bring a previously visited neighbor back into view.
+            let (key, _) = self
+                .prepared
+                .iter()
+                .filter(|(key, page)| key.page == slice.key.page && page.uploaded_id().is_some())
+                .max_by_key(|(key, _)| key.cells.width)?;
+
+            slice.prepared_key = *key;
+            reused = true;
+        }
+
+        if !reused {
+            return None;
+        }
+
+        if zoom_changed {
+            self.zoom_preview_until = Some(Instant::now() + ZOOM_UPLOAD_DELAY);
+        }
+
+        Some(preview)
     }
 
     fn can_present(&mut self, desired: &Viewport) -> bool {
@@ -447,10 +518,12 @@ impl PageGraphics {
             let slice_area = slice.area(area);
             let image = self
                 .prepared
-                .get_mut(&slice.key)
+                .get_mut(&slice.prepared_key)
                 .expect("displayed page retained");
 
-            if self.occluded {
+            if slice.prepared_key != slice.key {
+                image.draw_zoom_preview(frame, slice_area, *slice);
+            } else if self.occluded {
                 image.draw_cell_raster(frame, slice_area, slice.skip, slice.left);
             } else {
                 image.draw(frame, slice_area, slice.skip, slice.left);
@@ -531,7 +604,7 @@ impl PageGraphics {
     fn keep_pages(&mut self, candidates: &[PageKey]) {
         let mut keep: HashSet<_> = candidates.iter().copied().collect();
         if let Some(displayed) = &self.displayed {
-            keep.extend(displayed.slices.iter().map(|slice| slice.key));
+            keep.extend(displayed.slices.iter().map(|slice| slice.prepared_key));
         }
 
         let evicted: Vec<_> = self
@@ -561,7 +634,13 @@ impl PageGraphics {
     }
 
     pub fn poll(&mut self) -> bool {
+        // A completed raster may be waiting only for the last key repeat.
+        let upload_due = self
+            .zoom_preview_until
+            .take_if(|deadline| Instant::now() >= *deadline)
+            .is_some();
         let outstanding = self.jobs.len();
+
         self.jobs.retain(|job| {
             let Some(output) = job.try_finish() else {
                 return true;
@@ -584,7 +663,7 @@ impl PageGraphics {
             false
         });
 
-        self.jobs.len() != outstanding
+        upload_due || self.jobs.len() != outstanding
     }
 
     fn start_job(&mut self, document: &PdfDocument, desired: &Viewport, candidates: &[PageKey]) {
@@ -666,11 +745,12 @@ impl PageGraphics {
                     continue;
                 }
 
-                let Some(PreparedPage::Herdr { image, .. }) = self.prepared.peek_mut(&slice.key)
+                let Some(PreparedPage::Herdr { image, .. }) =
+                    self.prepared.peek_mut(&slice.prepared_key)
                 else {
                     unreachable!("displayed Herdr page retained");
                 };
-                let placement = image.placement(area, slice.skip, slice.left);
+                let placement = image.placement(area, *slice);
                 if !self.herdr_placements.contains(&placement) {
                     image.upload(writer)?;
                     placement.show(writer)?;
