@@ -373,8 +373,8 @@ impl Assistant {
         self.pending.as_ref()?.reply.preview()
     }
 
-    pub(super) fn pending_reply(&self) -> Option<&AnswerJob> {
-        Some(&self.pending.as_ref()?.reply)
+    pub(super) fn pending_reply(&self) -> Option<&PendingReply> {
+        self.pending.as_ref()
     }
 
     pub(crate) fn advance_progress(&mut self, now: Instant) -> bool {
@@ -616,12 +616,15 @@ impl Assistant {
             .profile
             .as_ref()
             .map_or(Provider::Codex, |profile| profile.provider);
+        let supplied_page_count = prompt.supplied_pages.len();
         let reply = self.start_answer(ready(Ok(prompt)), None)?;
+
         self.pending = Some(PendingReply {
             paper_id: paper_id.clone(),
             provider,
             kind,
             question,
+            supplied_page_count,
             reply,
             scrolled: false,
         });
@@ -840,12 +843,13 @@ enum RequestKind {
     Question,
 }
 
-struct PendingReply {
+pub(super) struct PendingReply {
     paper_id: PaperId,
     provider: Provider,
     kind: RequestKind,
     question: String,
-    reply: AnswerJob,
+    pub(super) supplied_page_count: usize,
+    pub(super) reply: AnswerJob,
     scrolled: bool,
 }
 

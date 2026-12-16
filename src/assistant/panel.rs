@@ -21,7 +21,7 @@ use self::composer::DraftRows;
 use super::Assistant;
 use super::prompt::{ExplanationLevel, Turn};
 use super::provider::has_inline_pdf_citation;
-use super::session::{AnswerJob, Conversation, Notice};
+use super::session::{AnswerJob, Conversation, Notice, PendingReply};
 
 const CONTINUATION: &str = "   ";
 const MIN_COMPOSER_ROWS: u16 = 1;
@@ -158,7 +158,7 @@ impl Assistant {
     fn feedback(&self, width: u16) -> Paragraph<'static> {
         if let Some(reply) = self.pending_reply() {
             let width = usize::from(width);
-            let label = Line::styled(reply.progress_label(width), theme::muted());
+            let label = Line::styled(reply.activity_label(width), theme::muted());
             return Paragraph::new(label);
         }
 
@@ -386,6 +386,31 @@ fn draw_transcript(
 enum Reply<'a> {
     Complete(&'a Turn),
     Partial(&'a str),
+}
+
+impl PendingReply {
+    pub(super) fn activity_label(&self, width: usize) -> String {
+        let elapsed = format!("{}s", self.reply.elapsed_seconds());
+        let activity = match self.reply.thinking_step() {
+            Some(step) => format!("{} Waiting", thinking_frame(step)),
+            None => "  Writing".to_owned(),
+        };
+
+        let status = format!("{activity} {elapsed}");
+        if Line::from(status.as_str()).width() > width {
+            return elapsed;
+        }
+
+        let pages = self.supplied_page_count;
+        let unit = if pages == 1 { "page" } else { "pages" };
+        let detail = format!("{status}  Context from {pages} {unit}");
+
+        if Line::from(detail.as_str()).width() <= width {
+            return detail;
+        }
+
+        status
+    }
 }
 
 impl AnswerJob {

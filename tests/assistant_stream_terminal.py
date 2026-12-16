@@ -37,7 +37,9 @@ SECOND_TITLE = "Second paper version"
 QUESTION = "What did the detector see?"
 PARTIAL = "The fixture reports ten photons"
 CITATION = "[PDF p. 1]"
-WORKING = "Working"
+WAITING = "Waiting"
+WRITING = "Writing"
+CONTEXT = "Context from 2 pages"
 NAVIGATION_QUESTION = "Can I browse while this is pending?"
 BRAILLE_GLYPH = re.compile(r"[\u2801-\u28ff]")
 MIN_SPINNER_UPDATES = 4
@@ -123,13 +125,13 @@ def stream_in_terminal(binary, directory, capture_directory):
 
     def wait_for_thinking_frame_after(delta_file, previous_screen):
         def marker(screen):
-            line = next(line for line in screen.splitlines() if WORKING in line)
-            return line.split(WORKING)[0]
+            line = next(line for line in screen.splitlines() if WAITING in line)
+            return line.split(WAITING)[0]
 
         previous_marker = marker(previous_screen)
         deadline = time.monotonic() + TIMEOUT
         while time.monotonic() < deadline:
-            screen = expect(WORKING, absent=(PARTIAL, CITATION))
+            screen = expect(WAITING, absent=(PARTIAL, CITATION))
             if delta_file.exists() and marker(screen) != previous_marker:
                 return screen
 
@@ -164,7 +166,7 @@ def stream_in_terminal(binary, directory, capture_directory):
         (directory / "first-text-gate").touch()
         submitted = time.monotonic()
         press("Enter")
-        first = expect(WORKING, QUESTION, absent=(PARTIAL, CITATION))
+        first = expect(WAITING, CONTEXT, "Cancel", QUESTION, absent=(PARTIAL, CITATION))
         first_visible_ms = (time.monotonic() - submitted) * 1000
         capture("thinking")
 
@@ -177,50 +179,50 @@ def stream_in_terminal(binary, directory, capture_directory):
         wait_for_thinking_frame_after(directory / "heading-delta", after_structure)
         navigation_started = time.monotonic()
         press("C-x", "p", "PageDown")
-        expect("Page 2 / 2", WORKING, absent=(PARTIAL,))
+        expect("Page 2 / 2", WAITING, absent=(PARTIAL,))
         navigation_ms = (time.monotonic() - navigation_started) * 1000
-        print(f"Detached tmux submit to Working: {first_visible_ms:.0f} ms; pending page turn: {navigation_ms:.0f} ms")
+        print(f"Detached tmux submit to Waiting: {first_visible_ms:.0f} ms; pending page turn: {navigation_ms:.0f} ms")
         press("PageUp")
-        expect("Page 1 / 2", WORKING)
+        expect("Page 1 / 2", WAITING)
         press("C-j", "Escape")
-        expect("Request cancelled.", f"› {QUESTION}", absent=(WORKING, PARTIAL))
+        expect("Request cancelled.", f"› {QUESTION}", absent=(WAITING, PARTIAL))
         capture("thinking-cancelled")
 
         press("Enter")
-        expect(WORKING, absent=("Request cancelled.", PARTIAL))
+        expect(WAITING, absent=("Request cancelled.", PARTIAL))
         (directory / "first-text-release").touch()
-        expect(PARTIAL, WORKING, absent=("Streaming", CITATION))
+        expect(PARTIAL, WRITING, CONTEXT, "Cancel", absent=(WAITING, CITATION))
         assert not release.exists()
         capture("streaming")
 
         press("Escape")
-        expect("Request cancelled.", f"› {QUESTION}", absent=(PARTIAL, WORKING, CITATION))
+        expect("Request cancelled.", f"› {QUESTION}", absent=(PARTIAL, WAITING, WRITING, CITATION))
         release.touch()
         capture("cancelled")
 
         (directory / "rejected-session").touch()
         (directory / "rejection-gate").touch()
         press("Enter")
-        expect(WORKING, absent=(PARTIAL,))
+        expect(WAITING, absent=(PARTIAL,))
         (directory / "reject-release").touch()
-        expect("Codex sign-in rejected.", f"› {QUESTION}", absent=(WORKING, PARTIAL))
+        expect("Codex sign-in rejected.", f"› {QUESTION}", absent=(WAITING, PARTIAL))
         capture("thinking-failed")
         (directory / "rejected-session").unlink()
         (directory / "rejection-gate").unlink()
 
         invalid_page.touch()
         press("Enter")
-        expect("invalid reply or", "page reference.", f"› {QUESTION}", absent=(PARTIAL, WORKING, CITATION))
+        expect("invalid reply or", "page reference.", f"› {QUESTION}", absent=(PARTIAL, WAITING, WRITING, CITATION))
         invalid_page.unlink()
         release.unlink()
         (directory / "first-text-release").unlink()
 
         press("Enter")
-        expect(WORKING, absent=(PARTIAL,))
+        expect(WAITING, absent=(PARTIAL,))
         (directory / "first-text-release").touch()
-        expect(PARTIAL, WORKING, absent=("Streaming", CITATION))
+        expect(PARTIAL, WRITING, CONTEXT, "Cancel", absent=(WAITING, CITATION))
         release.touch()
-        expect(f"{PARTIAL}.", CITATION, absent=(WORKING,))
+        expect(f"{PARTIAL}.", CITATION, absent=(WAITING, WRITING, CONTEXT))
         capture("finalized")
 
         for question in (
@@ -231,32 +233,32 @@ def stream_in_terminal(binary, directory, capture_directory):
         ):
             type_text(question)
             press("Enter")
-            expect(f"> {question}", CITATION, absent=(WORKING,))
+            expect(f"> {question}", CITATION, absent=(WAITING, WRITING, CONTEXT))
 
         release.unlink()
         type_text(NAVIGATION_QUESTION)
         press("Enter")
-        expect(NAVIGATION_QUESTION, PARTIAL, WORKING, absent=(f"> {QUESTION}",))
+        expect(NAVIGATION_QUESTION, PARTIAL, WRITING, absent=(f"> {QUESTION}",))
         # Two viewport heights reach the first turn even with blank lines between turns.
         press(*(["Up"] * (2 * TERMINAL_ROWS)))
-        expect(f"> {QUESTION}", WORKING, absent=(NAVIGATION_QUESTION,))
+        expect(f"> {QUESTION}", WRITING, absent=(NAVIGATION_QUESTION,))
         capture("pending-history")
 
         press("C-x", "p", "PageDown")
-        expect("Page 2 / 2", WORKING)
+        expect("Page 2 / 2", WRITING)
         press("C-j", "Escape")
-        expect("Request cancelled.", f"› {NAVIGATION_QUESTION}", absent=(WORKING,))
+        expect("Request cancelled.", f"› {NAVIGATION_QUESTION}", absent=(WRITING,))
         capture("navigation-cancelled")
 
         press("C-x", "p", "PageUp")
         expect("Page 1 / 2")
 
         press("C-j", "Enter")
-        expect(NAVIGATION_QUESTION, PARTIAL, WORKING)
+        expect(NAVIGATION_QUESTION, PARTIAL, WRITING)
         press("C-x", "p", "Escape")
-        expect(TITLE, SECOND_TITLE, absent=(PARTIAL, WORKING, CITATION))
+        expect(TITLE, SECOND_TITLE, absent=(PARTIAL, WRITING, CITATION))
         press("Down", "Enter")
-        expect("Page 1 / 2", SECOND_TITLE, absent=(PARTIAL, WORKING, CITATION, NAVIGATION_QUESTION))
+        expect("Page 1 / 2", SECOND_TITLE, absent=(PARTIAL, WRITING, CITATION, NAVIGATION_QUESTION))
         release.touch()
         capture("switched")
     finally:
@@ -283,7 +285,7 @@ def thinking_keeps_the_pdf_pixels_steady(binary, directory, capture_directory):
         terminal.image()
 
         terminal.send(b"\x0a" + QUESTION.encode() + b"\r")
-        terminal.wait(WORKING.encode())
+        terminal.wait(WAITING.encode())
 
         # Observe several synchronized frames while the first readable text remains gated.
         updates = terminal.wait(has_animation_frames)
