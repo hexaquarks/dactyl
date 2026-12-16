@@ -119,6 +119,25 @@ fn explanation_skills_supply_five_distinct_teaching_tasks() {
 }
 
 #[test]
+fn explanations_and_questions_share_narrow_pane_guidance() {
+    let pages = ["Measured photon counts".to_owned()];
+
+    for action in [Action::Explain, Action::Question("What was measured?")] {
+        let (instructions, _) = pages_for(&pages, 1, ExplanationLevel::Intermediate, action);
+
+        assert!(instructions.contains("one short sentence"));
+        assert!(instructions.contains("simple question, stop there"));
+        assert!(instructions.contains("one or two short sentences"));
+        assert!(instructions.contains("descriptive ## headings"));
+        assert!(instructions.contains("numbered steps"));
+        assert!(instructions.contains("bullets"));
+        assert!(instructions.contains("Never bold a whole sentence"));
+        assert!(instructions.contains("same pages in one passage"));
+        assert!(instructions.contains("when the supporting pages change"));
+    }
+}
+
+#[test]
 fn quick_findings_quote_wrapped_results_with_physical_pages() {
     let papers =
         crate::arxiv::parse_feed(include_str!("../../tests/fixtures/arxiv/papers.xml")).unwrap();

@@ -658,7 +658,14 @@ impl<'a> Renderer<'a> {
             }
             Tag::Item => self.start_item(),
             Tag::Emphasis => self.push_style(Style::new().add_modifier(Modifier::ITALIC)),
-            Tag::Strong => self.push_style(Style::new().add_modifier(Modifier::BOLD)),
+            Tag::Strong => {
+                let mut style = Style::new().bold();
+                if self.presentation == Presentation::Chat {
+                    style = style.fg(theme::CHAT_STRONG);
+                }
+
+                self.push_style(style);
+            }
             Tag::Strikethrough => self.push_style(Style::new().add_modifier(Modifier::CROSSED_OUT)),
             Tag::Link { dest_url, .. } => self.start_destination(dest_url, true),
             Tag::Image { dest_url, .. } => self.start_destination(dest_url, false),

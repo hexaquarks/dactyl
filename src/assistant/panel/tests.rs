@@ -31,7 +31,7 @@ fn answer_structure_has_consistent_semantic_styles() {
         .iter()
         .find(|span| span.content == "ten photons")
         .unwrap();
-    assert_eq!(strong.style.fg, None);
+    assert_eq!(strong.style.fg, Some(theme::CHAT_STRONG));
     assert!(strong.style.add_modifier.contains(Modifier::BOLD));
 
     let note = rows.iter().find(|row| contents(row) == "│ Note").unwrap();
@@ -44,6 +44,39 @@ fn answer_structure_has_consistent_semantic_styles() {
         rows.iter()
             .any(|row| contents(row) == "2. Compare it with the cutoff.")
     );
+}
+
+#[test]
+fn strong_color_is_limited_to_chat_spans_and_survives_validation() {
+    let source = "Count **photons** per bin.";
+    let turn = Turn {
+        question: "What should I count?".to_owned(),
+        answer: format!("{source}\n[PDF p. 1]"),
+        cited_pages: vec![1],
+    };
+
+    let streaming = answer_rows(Reply::Partial(source), 40);
+    let complete = answer_rows(Reply::Complete(&turn), 40);
+    assert_eq!(streaming[0], complete[0]);
+
+    let spans = &complete[0].spans;
+    assert_eq!(spans[0].style.fg, None);
+    assert_eq!(spans[1].content, "photons");
+    assert_eq!(spans[1].style.fg, Some(theme::CHAT_STRONG));
+    assert_eq!(spans[2].style.fg, None);
+    assert_eq!(
+        complete.last().unwrap().spans[0].style.fg,
+        Some(theme::REFERENCE_TEXT)
+    );
+
+    for pages in [None, Some(&[1][..])] {
+        let findings = findings_rows(source, pages, 40);
+        let strong = &findings[0].spans[1];
+
+        assert_eq!(strong.content, "photons");
+        assert_eq!(strong.style.fg, None);
+        assert!(strong.style.add_modifier.contains(Modifier::BOLD));
+    }
 }
 
 #[test]
