@@ -19,7 +19,7 @@ fn answer_structure_has_consistent_semantic_styles() {
     let rows = answer_rows(Reply::Partial(STRUCTURED_REPLY), 60);
     let heading = &rows[0].spans[0];
 
-    assert_eq!(heading.content, "## Photon threshold");
+    assert_eq!(heading.content, "Photon threshold");
     assert!(heading.style.add_modifier.contains(Modifier::BOLD));
 
     let prose = rows
@@ -44,6 +44,86 @@ fn answer_structure_has_consistent_semantic_styles() {
         rows.iter()
             .any(|row| contents(row) == "2. Compare it with the cutoff.")
     );
+}
+
+#[test]
+fn chat_continuations_follow_the_marker_and_keep_inline_styles() {
+    let source = "10. Alpha **bravo** charlie\n\n> - Delta echo foxtrot";
+    let rows = answer_rows(Reply::Partial(source), 12);
+    let lines: Vec<_> = rows.iter().map(contents).collect();
+
+    assert_eq!(
+        lines,
+        [
+            "10. Alpha",
+            "    bravo",
+            "    charlie",
+            "",
+            "│ • Delta",
+            "│   echo",
+            "│   foxtrot",
+        ]
+    );
+
+    let emphasized = rows[1].spans.last().unwrap();
+    assert!(emphasized.style.add_modifier.contains(Modifier::BOLD));
+}
+
+#[test]
+fn wrapped_callouts_keep_their_rule_color() {
+    let source = "> [!WARNING]\n> Check every measurement.";
+    let rows = answer_rows(Reply::Partial(source), 14);
+
+    assert!(rows.len() >= 3);
+    for row in rows {
+        assert!(contents(&row).starts_with("│ "));
+        assert_eq!(row.spans[0].style.fg, Some(theme::ERROR));
+    }
+}
+
+#[test]
+fn ordered_chat_items_align_nested_lists_and_explicit_breaks() {
+    let source = "10. Parent  \n    More\n    - Child";
+    let rows = answer_rows(Reply::Partial(source), 16);
+    let lines: Vec<_> = rows.iter().map(contents).collect();
+
+    assert_eq!(lines, ["10. Parent", "    More", "    • Child"]);
+}
+
+#[test]
+fn narrow_chat_lists_leave_room_for_wide_characters() {
+    let rows = answer_rows(Reply::Partial("- 界面"), 3);
+
+    assert!(rows.iter().all(|row| row.width() <= 3));
+    let text = rows.iter().map(contents).collect::<String>();
+    assert!(text.contains("界面"));
+}
+
+#[test]
+fn chat_wraps_stay_put_as_a_paragraph_grows_and_code_finishes() {
+    let start = "## Results\n\n- The first trial used a small sample";
+    let source = format!("{start} of stars.\n\n```text\n1. literal line\n```");
+    let initial = answer_rows(Reply::Partial(start), 18);
+    let partial = answer_rows(Reply::Partial(&source), 18);
+
+    let stable_rows = initial.len() - 1;
+    assert_eq!(initial[..stable_rows], partial[..stable_rows]);
+
+    let turn = Turn {
+        question: "How many stars?".to_owned(),
+        answer: source,
+        cited_pages: Vec::new(),
+    };
+    assert_eq!(partial, answer_rows(Reply::Complete(&turn), 18));
+}
+
+#[test]
+fn findings_keep_the_document_heading_and_individual_references() {
+    let source = "## Result\n\nObservation.\n[PDF p. 2] [PDF p. 3]";
+    let rows = findings_rows(source, Some(&[2, 3]), 40);
+
+    assert_eq!(contents(&rows[0]), "## Result");
+    assert_eq!(contents(rows.last().unwrap()), "[PDF p. 2] [PDF p. 3]");
 }
 
 #[test]
@@ -257,7 +337,7 @@ fn citation_stays_outside_an_unclosed_fence() {
     let rows = answer_rows(Reply::Complete(&turn), 60);
     let citation = rows
         .iter()
-        .find(|row| contents(row) == "[PDF p. 2] [PDF p. 3]")
+        .find(|row| contents(row) == "[PDF p. 2, 3]")
         .unwrap();
     let evidence_limit = rows
         .iter()
@@ -288,7 +368,7 @@ fn an_open_fence_keeps_its_header_while_the_reply_grows() {
     for (source, visible) in chunks {
         let rows = answer_rows(Reply::Partial(source), 60);
 
-        assert_eq!(contents(&rows[0]), "## Method");
+        assert_eq!(contents(&rows[0]), "Method");
         assert!(rows.iter().any(|row| contents(row) == visible), "{source}");
     }
 }
