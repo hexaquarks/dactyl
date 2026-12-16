@@ -1,4 +1,6 @@
-<h1 align="center">Didakt</h1>
+<h1 align="center">
+  <img width="600" alt="Didakt" src="assets/didakt.svg" />
+</h1>
 
 <p align="center">
   <a href="https://github.com/hexaquarks/didakt/actions/workflows/tests.yml"><img alt="Tests" src="https://img.shields.io/github/actions/workflow/status/hexaquarks/didakt/tests.yml?branch=main&amp;label=tests" /></a>
