@@ -21,6 +21,7 @@ pub const DIVIDER: Color = Color::Rgb(60, 62, 73);
 pub const TEXT: Color = Color::Rgb(228, 229, 237);
 pub const MUTED: Color = Color::Rgb(145, 151, 171);
 pub const METADATA: Color = Color::Rgb(162, 168, 189);
+pub const CHAT_STRONG: Color = Color::Rgb(255, 116, 148);
 pub const REFERENCE_TEXT: Color = Color::Rgb(154, 183, 226);
 pub const FOCUS: Color = Color::Rgb(104, 226, 251);
 pub const ACCENT: Color = FOCUS;
