@@ -812,18 +812,10 @@ impl InboxView {
             "All updates"
         };
         let available = usize::from(area.width);
-        let style = theme::active_tab(true);
-        let mut line = theme::keycap_action("f", &format!("{updates} ▾"), style);
+        let mut line = theme::shortcuts(&[("f", updates)]);
+
         if line.width() > available {
-            line = theme::keycap_action("f", updates, style);
-        }
-        if line.width() > available {
-            let label = theme::action_label(updates, style);
-            line = if label.width() <= available {
-                Line::from(label)
-            } else {
-                Line::styled(truncate(updates, available), style)
-            };
+            line = Line::styled(truncate(updates, available), theme::muted());
         }
 
         let bounds = Rect {
@@ -854,8 +846,7 @@ impl InboxView {
             "Jump to date"
         };
         let refresh_label = if retry { "Retry" } else { "Refresh" };
-        let subject_line =
-            theme::keycap_action("s", &format!("{subject} ▾"), theme::active_tab(true));
+        let subject_line = theme::subject_picker("s", subject);
 
         let mut x = area.x;
         let actions = [

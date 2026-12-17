@@ -21,7 +21,7 @@ use crate::workspace::{
 
 const HEADER_MIN_HEIGHT_WITH_GAP: u16 = 8;
 const CONTROL_GAP: usize = 2;
-const SUBJECT_TOGGLE_GAP: u16 = 1;
+const COMPACT_CONTROL_GAP: usize = 1;
 const MIN_FIELD_WIDTH: u16 = 12;
 // Wrapped controls and search scope can use seven rows before the list and warning.
 const MIN_ROWS_WITH_LOAD_WARNING: u16 = 9;
@@ -100,8 +100,10 @@ impl Dashboard {
             .iter()
             .position(|&(key, _, _)| key == KeyCode::Char('f'))
         {
-            // Reserve the leading space before the subject text, even while the key has no label.
-            let available = usize::from(area.width).saturating_sub(controls_width(&keys) + 1);
+            // The empty picker already reserves its key, padding and caret.
+            let reserved = controls_width(&keys, COMPACT_CONTROL_GAP);
+            let available = usize::from(area.width).saturating_sub(reserved);
+
             let filters = self.browser.filters();
             let subject = match filters.subject_count() {
                 0 => ALL.into(),
@@ -125,7 +127,7 @@ impl Dashboard {
 
         // On narrow screens keep Apply and Cancel together below the title.
         if matches!(self.field, Some(Field::Subject(_)))
-            && controls_width(&keys) > usize::from(area.width)
+            && controls_width(&keys, COMPACT_CONTROL_GAP) > usize::from(area.width)
             && self.heading_can_wrap(area)
         {
             let toggle = keys.remove(0);
@@ -133,13 +135,15 @@ impl Dashboard {
             let x = header.right().saturating_sub(width).max(header.x);
             let bounds = Rect::new(x, header.y, header.right() - x, 1);
             self.draw_controls(frame, bounds, &[toggle]);
-            title_row.width = title_row.width.saturating_sub(width + SUBJECT_TOGGLE_GAP);
+            title_row.width = title_row
+                .width
+                .saturating_sub(width + COMPACT_CONTROL_GAP as u16);
             if title.width() > usize::from(title_row.width) {
                 title = Line::styled("Subjects", theme::page_title(focused));
             }
         }
 
-        let controls_width = controls_width(&keys);
+        let controls_width = controls_width(&keys, CONTROL_GAP);
         let mut header_rows = 1;
         let can_share_row =
             title.width() + CONTROL_GAP + controls_width <= usize::from(title_row.width);
@@ -223,9 +227,9 @@ impl Dashboard {
                 let clear_in_heading = self.browser.counts().0 > 0 || self.load_warning().is_some();
 
                 // Leave at least one column for the subject label before adding other controls.
-                let search_width = theme::shortcuts(&[("/", "Search"), ("f", "…")]).width();
+                let search_width = controls_width(&[search, subject], COMPACT_CONTROL_GAP) + 1;
                 let clear_width =
-                    search_width + CONTROL_GAP + theme::shortcuts(&[(clear.1, clear.2)]).width();
+                    controls_width(&[search, subject, clear], COMPACT_CONTROL_GAP) + 1;
                 let width = usize::from(width);
 
                 let mut keys = if width >= search_width {
@@ -413,10 +417,19 @@ impl Dashboard {
         let mut x = area.x;
         let mut hits = self.controls.borrow_mut();
 
+        // Tighten spacing on wrapped rows before shortening a subject code.
+        let gap = if controls_width(controls, CONTROL_GAP) > usize::from(area.width) {
+            COMPACT_CONTROL_GAP
+        } else {
+            CONTROL_GAP
+        };
+
         for &(key, binding, label) in controls {
             let available = usize::from(area.right().saturating_sub(x));
             let mut line = control_line((key, binding, label));
-            if key == KeyCode::Enter && line.width() > available {
+            if key == KeyCode::Char('f') && label.is_empty() {
+                line = Line::from(theme::keycap(binding));
+            } else if key == KeyCode::Enter && line.width() > available {
                 line = Line::from(theme::action_label(label, theme::primary_action()));
             }
 
@@ -427,7 +440,7 @@ impl Dashboard {
                 && subject_label_is_code(label, code)
                 && let Some(action) = line.spans.last_mut()
             {
-                action.style = Style::new().fg(theme::ACCENT);
+                action.style = action.style.fg(theme::ACCENT);
             }
 
             if area.is_empty() || line.width() > available {
@@ -438,23 +451,36 @@ impl Dashboard {
             let bounds = Rect::new(x, area.y, width, 1);
             frame.render_widget(line, bounds);
             hits.push((bounds, KeyEvent::from(key)));
-            x = bounds.right() + CONTROL_GAP as u16;
+            x = bounds.right() + control_gap_after(key, gap) as u16;
         }
     }
 }
 
-fn controls_width(controls: &[(KeyCode, &str, &str)]) -> usize {
-    controls
-        .iter()
-        .map(|&control| control_line(control).width())
-        .sum::<usize>()
-        + controls.len().saturating_sub(1) * CONTROL_GAP
+fn control_gap_after(key: KeyCode, gap: usize) -> usize {
+    // In tight rows the picker's trailing padding separates it from Clear.
+    if key == KeyCode::Char('f') && gap == COMPACT_CONTROL_GAP {
+        return 0;
+    }
+
+    gap
+}
+
+fn controls_width(controls: &[(KeyCode, &str, &str)], gap: usize) -> usize {
+    let mut width = 0;
+    let mut spacing = 0;
+
+    for &control in controls {
+        width += spacing + control_line(control).width();
+        spacing = control_gap_after(control.0, gap);
+    }
+
+    width
 }
 
 fn control_line((key, binding, label): (KeyCode, &str, &str)) -> Line<'static> {
     match key {
         KeyCode::Enter => theme::keycap_action(binding, label, theme::primary_action()),
-        KeyCode::Char('f') if label.is_empty() => Line::from(theme::keycap(binding)),
+        KeyCode::Char('f') => theme::subject_picker(binding, label),
         _ => theme::shortcuts(&[(binding, label)]),
     }
 }

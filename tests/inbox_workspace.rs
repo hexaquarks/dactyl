@@ -180,7 +180,18 @@ fn subject_search_and_date_jump_find_deduplicated_cross_listings() {
         render(workspace, width, height).contains("Recent arrival")
     });
 
-    press(&mut workspace, KeyCode::Char('s'), KeyModifiers::NONE);
+    let initial = render(&workspace, width, height);
+    assert!(initial.contains("f  All updates"), "{initial}");
+    assert!(!initial.contains("All updates ▾"), "{initial}");
+    assert!(initial.contains("s  All subjects ▾"), "{initial}");
+
+    click_label(&mut workspace, width, height, "All updates");
+    let unread = render(&workspace, width, height);
+    assert!(unread.contains("f  Unread"), "{unread}");
+    assert!(!unread.contains("Unread ▾"), "{unread}");
+    press(&mut workspace, KeyCode::Char('f'), KeyModifiers::NONE);
+
+    click_label(&mut workspace, width, height, "All subjects ▾");
     press(&mut workspace, KeyCode::Char('j'), KeyModifiers::NONE);
     let highlighted = render(&workspace, width, height);
     assert!(highlighted.contains("Followed subjects"), "{highlighted}");
