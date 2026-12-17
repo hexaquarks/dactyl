@@ -30,7 +30,7 @@ use ratatui_image::{
 
 use super::{
     herdr::HerdrPage,
-    layout::{ColumnCrop, MAX_FIT_WIDTH_PIXELS},
+    layout::{ColumnCrop, MAX_FIT_WIDTH_PIXELS, PageSlice},
     raster::MAX_READER_EDGE_PIXELS,
 };
 
@@ -157,7 +157,7 @@ impl GraphicsBackend {
             Self::Herdr(terminal) => {
                 let image = fit_bitmap(raster, cells, font, bounds, None);
                 let fallback = prepare_halfblocks(raster, cells, font)?;
-                let image = HerdrPage::new(image, cells, terminal.compress)?;
+                let image = HerdrPage::new(image, terminal.compress)?;
 
                 Ok(PreparedPage::Herdr { image, fallback })
             }
@@ -420,6 +420,29 @@ impl PreparedPage {
             } => Some(*id),
             Self::Herdr { image, .. } => image.uploaded_id(),
             _ => None,
+        }
+    }
+
+    // Match the temporary native placement when a dialog exposes the cell raster.
+    pub(super) fn draw_zoom_preview(&self, frame: &mut Frame, area: Rect, slice: PageSlice) {
+        let Self::Herdr { fallback, .. } = self else {
+            unreachable!("only Herdr can scale a retained placement");
+        };
+
+        let source = slice.prepared_key.cells;
+        let target = slice.key.cells;
+        let source_column =
+            |column| (u32::from(column) * u32::from(source.width) / u32::from(target.width)) as u16;
+
+        let buffer = frame.buffer_mut();
+        for row in 0..area.height {
+            let y = slice.source_row(slice.skip + row, u32::from(source.height)) as u16;
+            let y = y.min(source.height - 1);
+
+            for column in 0..area.width {
+                let x = source_column(slice.left + column);
+                buffer[(area.x + column, area.y + row)] = fallback[(x, y)].clone();
+            }
         }
     }
 

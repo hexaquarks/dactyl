@@ -907,7 +907,9 @@ fn settle_viewport(
         let layout = graphics.layout.as_ref().unwrap();
         let desired = layout.viewport(position);
         let candidates = graphics.candidate_pages(&desired);
-        if candidates.iter().all(|key| graphics.prepared.contains(key)) {
+        if graphics.zoom_preview_until.is_none()
+            && candidates.iter().all(|key| graphics.prepared.contains(key))
+        {
             return;
         }
 
@@ -957,6 +959,179 @@ fn wait_for_frame(
         );
         thread::sleep(POLL_INTERVAL);
     }
+}
+
+#[test]
+fn zoom_preview_uses_the_page_width_to_scale_both_axes() {
+    let cell = FontSize::new(10, 20);
+    let area = Size::new(80, 30);
+    let letter = crate::pdf::PageDimensions {
+        height_over_width: 11.0 / 8.5,
+    };
+    let original = DocumentLayout::new(area, cell, &[letter], Zoom::default(), false);
+    let zoomed = DocumentLayout::new(area, cell, &[letter], Zoom::Percent(120), false);
+
+    let mut slice = zoomed.viewport(ReadingPosition::default()).slices[0];
+    slice.prepared_key = original.key(1).unwrap();
+    assert_eq!(slice.prepared_key.cells, Size::new(80, 52));
+    assert_eq!(slice.key.cells, Size::new(96, 63));
+
+    // Row 60 at 120% is row 50 of the original, regardless of bottom padding.
+    let height = u32::from(slice.prepared_key.cells.height) * u32::from(cell.height);
+    assert_eq!(slice.source_row(60, height), 50 * u32::from(cell.height));
+    assert_eq!(slice.source_row(slice.key.cells.height, height), height);
+}
+
+fn herdr_graphics() -> PageGraphics {
+    let terminal = super::terminal::KittyTerminal {
+        cell: FontSize::new(10, 20),
+        tmux: false,
+        compress: true,
+        recovery_client: None,
+    };
+
+    PageGraphics::with_backend(super::GraphicsBackend::Herdr(terminal))
+}
+
+#[test]
+fn herdr_holds_an_unuploaded_zoom_after_a_reversal_even_when_the_worker_finished() {
+    let pdf = load_fixture();
+    let mut terminal = new_terminal();
+    let mut graphics = herdr_graphics();
+    let home = ReadingPosition::default();
+    settle_viewport(&mut terminal, &mut graphics, &pdf.document, VIEWPORT, home);
+    graphics.flush(&mut Vec::new()).unwrap();
+
+    // Return to the cached original before the first zoom finishes.
+    let zoomed = graphics.zoom(&pdf.document, home, true);
+    schedule_without_polling(&mut graphics, &pdf.document, zoomed);
+    graphics.zoom(&pdf.document, zoomed, false);
+    wait_for_frame(&mut terminal, &mut graphics, &pdf.document, home);
+
+    let deadline = Instant::now() + WAIT_FOR_RASTER;
+    while graphics.is_pending() {
+        assert!(Instant::now() < deadline, "Zoom worker did not finish");
+        graphics.poll();
+        thread::sleep(POLL_INTERVAL);
+    }
+
+    let zoomed = graphics.zoom(&pdf.document, home, true);
+    let desired = graphics.layout.as_ref().unwrap().viewport(zoomed);
+    let target = desired.slices[0].key;
+    assert!(graphics.prepared.contains(&target));
+
+    // Exclude neighbor prefetch so the timer is the only pending work.
+    terminal
+        .draw(|frame| {
+            graphics.draw_viewport(frame, VIEWPORT, &pdf.document, desired, &[target]);
+        })
+        .unwrap();
+    assert!(graphics.jobs.is_empty());
+    assert!(graphics.is_pending());
+
+    let mut output = Vec::new();
+    graphics.flush(&mut output).unwrap();
+    let preview = String::from_utf8(output).unwrap();
+    assert!(preview.contains("a=p,"));
+    assert!(!preview.contains("a=t,"));
+
+    // The timer alone must request a redraw, even with no remaining work.
+    graphics.zoom_preview_until = Some(Instant::now());
+    assert!(graphics.poll());
+    wait_for_frame(&mut terminal, &mut graphics, &pdf.document, zoomed);
+
+    let mut output = Vec::new();
+    graphics.flush(&mut output).unwrap();
+    assert!(String::from_utf8(output).unwrap().contains("a=t,"));
+}
+
+#[test]
+fn herdr_previews_zoom_from_the_uploaded_page_until_the_latest_scale_is_ready() {
+    let pdf = load_fixture();
+    let mut terminal = new_terminal();
+    let mut graphics = herdr_graphics();
+
+    // Start two rows above the seam so both pages stay visible while zooming.
+    let mut position = ReadingPosition {
+        pdf_scroll_row: 12,
+        ..ReadingPosition::default()
+    };
+    settle_viewport(
+        &mut terminal,
+        &mut graphics,
+        &pdf.document,
+        VIEWPORT,
+        position,
+    );
+    graphics.flush(&mut Vec::new()).unwrap();
+    let original_key = graphics.displayed.as_ref().unwrap().slices[0].key;
+    let uploads = graphics.herdr_placements.clone();
+    assert_eq!(uploads.len(), 2);
+
+    // Don't poll between inputs. Even a fast worker must not hide a stale
+    // placement or a preview that was mistakenly cached as the final page.
+    for increase in [true, true, false] {
+        position = graphics.zoom(&pdf.document, position, increase);
+        graphics.pan(position.page, true);
+
+        let desired = graphics.layout.as_ref().unwrap().viewport(position);
+        let target = desired.slices[0].key;
+        let candidates = graphics.candidate_pages(&desired);
+
+        terminal
+            .draw(|frame| {
+                graphics.draw_viewport(frame, VIEWPORT, &pdf.document, desired, &candidates);
+            })
+            .unwrap();
+
+        let mut output = Vec::new();
+        graphics.flush(&mut output).unwrap();
+        let commands = String::from_utf8(output).unwrap();
+        assert!(commands.contains("a=p,"));
+        assert!(!commands.contains("a=t,"));
+        assert_eq!(graphics.herdr_placements.len(), uploads.len());
+
+        for (placement, original) in graphics.herdr_placements.iter().zip(&uploads) {
+            assert_eq!(placement.id, original.id);
+        }
+
+        let slice = graphics.displayed.as_ref().unwrap().slices[0];
+        assert!(slice.left > 0);
+        assert_eq!(slice.key, target);
+        assert_eq!(slice.prepared_key, original_key);
+        assert!(!graphics.prepared.contains(&target));
+    }
+
+    // Redrawing the same preview must not keep postponing the sharp upload.
+    let deadline = graphics.zoom_preview_until.unwrap();
+    let redraw = graphics.layout.as_ref().unwrap().viewport(position);
+    assert!(graphics.zoom_preview(&redraw, false).is_some());
+    assert_eq!(graphics.zoom_preview_until, Some(deadline));
+
+    // A dialog hides the native layer. Restoring it must still use the
+    // preview until the worker has delivered the new bitmap.
+    graphics.set_occluded(true);
+    graphics.flush(&mut Vec::new()).unwrap();
+    assert!(graphics.herdr_placements.is_empty());
+
+    graphics.set_occluded(false);
+    graphics.flush(&mut Vec::new()).unwrap();
+    assert_eq!(graphics.herdr_placements[0].id, uploads[0].id);
+
+    settle_viewport(
+        &mut terminal,
+        &mut graphics,
+        &pdf.document,
+        VIEWPORT,
+        position,
+    );
+    graphics.flush(&mut Vec::new()).unwrap();
+
+    assert!(graphics.zoom_preview_until.is_none());
+    let final_slice = graphics.displayed.as_ref().unwrap().slices[0];
+    assert_eq!(final_slice.prepared_key, final_slice.key);
+    assert!(final_slice.key.cells.width > original_key.cells.width);
+    assert_ne!(graphics.herdr_placements[0].id, uploads[0].id);
 }
 
 #[test]
