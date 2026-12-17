@@ -393,7 +393,18 @@ impl PageGraphics {
         let layout = self.layout.as_ref().expect("layout for the visible pane");
         let desired = layout.viewport(position);
         let candidates = self.candidate_pages(&desired);
-        self.start_job(document, &desired, &candidates);
+        self.draw_viewport(frame, area, document, desired, &candidates)
+    }
+
+    fn draw_viewport(
+        &mut self,
+        frame: &mut Frame,
+        area: Rect,
+        document: &PdfDocument,
+        desired: Viewport,
+        candidates: &[PageKey],
+    ) -> GraphicsStatus {
+        self.start_job(document, &desired, candidates);
 
         self.can_retry = desired
             .slices
@@ -410,7 +421,7 @@ impl PageGraphics {
             }
         }
 
-        self.keep_pages(&candidates);
+        self.keep_pages(candidates);
 
         let status = self.paint_displayed(frame, area);
         if self.can_retry {
