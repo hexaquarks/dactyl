@@ -44,7 +44,7 @@ fn project_counts_and_reader_actions_follow_the_questions_feature() {
     expand_project(&mut workspace);
     let tree = wait_for_text(&mut workspace, "Notebook");
     assert_eq!(tree.contains("Open questions"), enabled, "{tree}");
-    assert!(tree.contains("Agent evaluations | Papers"));
+    assert!(tree.contains("Agent evaluations / Papers"));
 
     key(&mut workspace, KeyCode::Down);
     key(&mut workspace, KeyCode::Enter);
@@ -106,7 +106,7 @@ fn notebook_links_keep_their_question_evidence_after_unlinking_a_saved_paper() {
     key(&mut workspace, KeyCode::Esc);
     wait_for_text(&mut workspace, "Replication notes");
     key(&mut workspace, KeyCode::Esc);
-    wait_for_text(&mut workspace, "Agent evaluations | Papers");
+    wait_for_text(&mut workspace, "Agent evaluations / Papers");
     drop(workspace);
 
     let after = fixture.store.load_projects().unwrap();
@@ -275,7 +275,7 @@ fn following_a_link_from_edit_preview_cannot_restore_stale_editable_text() {
     key(&mut workspace, KeyCode::Esc);
     wait_for_text(&mut workspace, external);
     key(&mut workspace, KeyCode::Esc);
-    wait_for_text(&mut workspace, "Agent evaluations | Papers");
+    wait_for_text(&mut workspace, "Agent evaluations / Papers");
     assert_eq!(
         fs::read_to_string(fixture.notebook_path()).unwrap(),
         external
@@ -330,7 +330,7 @@ fn opening_the_same_notebook_after_appending_returns_to_its_existing_view() {
     key(&mut workspace, KeyCode::Esc);
     wait_for_text(&mut workspace, "Notes on a replication.");
     key(&mut workspace, KeyCode::Esc);
-    wait_for_text(&mut workspace, "Agent evaluations | Papers");
+    wait_for_text(&mut workspace, "Agent evaluations / Papers");
     assert!(workspace.active_document().is_none());
 }
 

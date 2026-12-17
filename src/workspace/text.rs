@@ -36,6 +36,15 @@ pub(super) fn truncate(text: &str, width: usize) -> String {
     truncate_with_suffix(text, width, "…")
 }
 
+pub(super) fn project_label(name: &str, width: usize) -> String {
+    if Span::raw(name).width() <= width {
+        return name.to_owned();
+    }
+
+    let ending = trailing_excerpt(name, width / 2);
+    with_suffix(name, width, &format!("…{ending}"))
+}
+
 pub(super) fn truncate_with_suffix(text: &str, width: usize, suffix: &str) -> String {
     if Span::raw(text).width() <= width {
         return text.to_owned();
@@ -96,7 +105,18 @@ fn fitted_prefix(text: &str, mut remaining: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{trailing_excerpt, truncate, truncate_with_suffix, wrapped_excerpt};
+    use super::{project_label, trailing_excerpt, truncate, truncate_with_suffix, wrapped_excerpt};
+
+    #[test]
+    fn long_project_labels_keep_distinct_endings() {
+        for ending in ["Bay", "Ridge"] {
+            let name = format!("Comparative observations of coastal elevation at {ending}");
+            let label = project_label(&name, 22);
+            assert!(label.starts_with("Comparative"));
+            assert!(label.ends_with(ending));
+            assert!(ratatui::text::Span::raw(label).width() <= 22);
+        }
+    }
 
     #[test]
     fn excerpts_use_the_last_available_column_for_the_ellipsis() {

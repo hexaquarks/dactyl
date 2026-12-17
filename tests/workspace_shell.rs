@@ -885,6 +885,11 @@ fn compact_settings_support_mouse_apply_and_searchable_keybindings() {
     click_label(&mut workspace, &before, "Settings");
     let settings = draw(&workspace, COMPACT_COLUMNS, 12);
     assert!(text(&settings).contains("Input mode"));
+    let (_, baseline) = label_location(&settings, "Apply");
+    for action in ["Cancel", "Keybindings"] {
+        assert_eq!(label_location(&settings, action).1, baseline);
+    }
+
     click_label(&mut workspace, &settings, "Vim");
 
     let staged = draw(&workspace, COMPACT_COLUMNS, 12);

@@ -15,7 +15,7 @@ use crate::{
         library::{paper_list_body, paper_list_heading, row},
         question_routes::visible_open_question_count,
         sidebar::{Destination, paper_count},
-        text::truncate,
+        text::{project_label, truncate},
     },
 };
 
@@ -225,7 +225,7 @@ fn draw_project_row(
 
     let indent = u16::from(show_icon) * icon_width;
     let title = Rect::new(columns.x + indent, columns.y, columns.width - indent, 1);
-    let name = truncate(project.name(), usize::from(title.width));
+    let name = project_label(project.name(), usize::from(title.width));
     frame.render_widget(Line::styled(name, theme::title(selected && focused)), title);
 
     if area.height > 1 {

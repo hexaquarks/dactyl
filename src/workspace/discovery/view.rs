@@ -10,7 +10,7 @@ use ratatui::{
 };
 
 use crate::{
-    arxiv::{Feed, MAX_RESULTS},
+    arxiv::{Feed, MAX_RESULTS, RANKING_SAMPLE_SIZE},
     math::render_prose,
     paper::Paper,
     scrollbar::{ListRows, ListScroll},
@@ -99,6 +99,7 @@ const ABSTRACT_TITLE_ROWS: u16 = 3;
 pub(super) const MIN_DRAFT_COLUMNS: u16 = 6;
 const PROMPT_GAP: &str = "  ";
 const MAX_BROWSE_SCOPE_ROWS: u16 = 2;
+const POPULAR_SOURCE: &str = "Hugging Face monthly picks by votes";
 const MIN_SCOPE_NAME_COLUMNS: u16 = 12;
 const SCOPE_COUNT_GAP: u16 = 2;
 const FEED_CONTROL_GAP: u16 = 2;
@@ -713,7 +714,7 @@ fn draw_results(
     let mut position_area = fallback_position;
     if let Some(scope) = scope {
         let heading_width = heading_width_at(scope_width);
-        let scope_area = Rect {
+        let mut scope_area = Rect {
             width: heading_width,
             height: scope_rows,
             y: scope_top,
@@ -729,10 +730,28 @@ fn draw_results(
         } else {
             scope
         };
-        frame.render_widget(scope_text_paragraph(scope), scope_area);
+        let mut paragraph = scope_text_paragraph(scope);
+        if discovery.feed == Feed::Popular && !announcements && scope_rows == 2 {
+            // The position only occupies the first row. Give the source and limit the full second row.
+            let subject = Span::styled(name, theme::title(true));
+            let attribution = popular_attribution(scope_width);
+
+            if subject.width() <= usize::from(heading_width)
+                && attribution.width() <= usize::from(scope_width)
+            {
+                scope_area.width = scope_width;
+                paragraph = Paragraph::new(vec![Line::from(subject), Line::from(attribution)]);
+            } else {
+                let compact = Line::from(vec![subject, Span::raw(" / "), attribution]);
+                paragraph = scope_text_paragraph(compact);
+            }
+        }
+
+        frame.render_widget(paragraph, scope_area);
+
         if has_scope_heading && heading_width < scope_width {
             position_area = Rect::new(
-                scope_area.right(),
+                scope_area.x + heading_width,
                 scope_top,
                 scope_width - heading_width,
                 1,
@@ -1091,25 +1110,34 @@ fn scope_label(discovery: &Discovery) -> Cow<'static, str> {
     )
 }
 
+fn popular_attribution(width: u16) -> Span<'static> {
+    let full = format!("{POPULAR_SOURCE} (max {RANKING_SAMPLE_SIZE})");
+    let label = if full.len() <= usize::from(width) {
+        full
+    } else {
+        format!("Hugging Face monthly votes (max {RANKING_SAMPLE_SIZE})")
+    };
+
+    Span::styled(label, theme::muted())
+}
+
 fn scope_line(discovery: &Discovery, announcements: bool) -> Line<'static> {
     let scope = scope_label(discovery);
     let heading_style = theme::title(true);
     let heading = Span::styled(scope, heading_style);
     let ranking = match discovery.feed {
         Feed::Recent => None,
-        Feed::Popular => Some("Hugging Face monthly picks by votes (max 100)"),
-        Feed::Hot => Some("Hugging Face weekly picks by votes/day (max 100)"),
+        Feed::Popular => Some(POPULAR_SOURCE),
+        Feed::Hot => Some("Hugging Face weekly picks by votes/day"),
     };
-    let source = if announcements {
-        Some(ANNOUNCEMENTS_SOURCE)
-    } else {
-        ranking
-    };
-    if let Some(source) = source {
-        Line::from(vec![heading, Span::raw(format!(" / {source}"))])
-    } else {
-        Line::from(heading)
+    let mut line = Line::from(heading);
+    if announcements {
+        line.push_span(format!(" / {ANNOUNCEMENTS_SOURCE}"));
+    } else if let Some(source) = ranking {
+        line.push_span(format!(" / {source} (max {RANKING_SAMPLE_SIZE})"));
     }
+
+    line
 }
 
 fn scope_text_paragraph(line: Line<'static>) -> Paragraph<'static> {
@@ -1322,7 +1350,11 @@ pub(in crate::workspace) fn draw_paper_details(
     let heading_gap = 1;
     let title_rows = title.len() as u16;
     let text_rows = heading_rows + heading_gap + title_rows;
-    let base_image_rows = (area.height / 2).min(MAX_THUMBNAIL_ROWS);
+
+    // In a short preview leave at least one scrollable row below the title.
+    let summary_row = u16::from(!paper.summary.is_empty());
+    let image_budget = area.height.saturating_sub(text_rows + summary_row);
+    let base_image_rows = (area.height / 2).min(MAX_THUMBNAIL_ROWS).min(image_budget);
     let short_image_rows = area
         .height
         .saturating_sub(text_rows + MIN_DETAILS_ABSTRACT_ROWS)

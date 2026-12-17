@@ -420,6 +420,29 @@ fn assert_numbered_row(screen: &str, number: &str, title: &str) {
 }
 
 #[test]
+fn queued_saved_paper_keeps_remove_and_actions_paired_with_their_keys() {
+    let profile = Profile::new();
+    let paper = profile.save_and_queue("2611.34934", "Field survey", 1, true);
+    let note = profile.notes().join(format!("{}.notes.md", paper.id));
+    fs::write(note, "Survey notes").unwrap();
+
+    let mut workspace = profile.workspace();
+    prefix(&mut workspace, 'p');
+
+    let saved = wait_at(&mut workspace, "n  Notes", 37, 13);
+    assert!(saved.contains("o  Open queue"), "{saved}");
+    assert!(saved.contains("x  Remove"), "{saved}");
+    assert!(saved.contains("a  Actions"), "{saved}");
+
+    click(&mut workspace, &saved, "x  Remove", 37, 13);
+    wait_at(&mut workspace, "Remove from Library?", 37, 13);
+    key(&mut workspace, KeyCode::Esc);
+
+    key(&mut workspace, KeyCode::Char('a'));
+    wait_at(&mut workspace, "╭ Actions", 37, 13);
+}
+
+#[test]
 fn open_queue_follows_the_selected_edition_and_leaves_search_text_alone() {
     let profile = Profile::new();
     let paper = profile.save_and_queue("2611.34934", "Orion", 1, true);

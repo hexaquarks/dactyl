@@ -19,7 +19,7 @@ use crate::{
 pub(in crate::workspace) const CONTENT_INSET: u16 = 4;
 const PAPER_SELECTION_BAR: &str = "▌";
 const METADATA_GAP: usize = 2;
-const DATE_RIGHT_INSET: usize = 1;
+pub(super) const METADATA_RIGHT_INSET: usize = 1;
 const MIN_AUTHOR_COLUMNS_WITH_DATE: usize = 4;
 
 const BAR_COLUMNS: usize = 40;
@@ -250,7 +250,7 @@ pub(super) fn saved_publication_line(
     let date = publication_date(paper);
     let date_columns = date
         .as_ref()
-        .map_or(0, |date| date.len() + DATE_RIGHT_INSET + METADATA_GAP);
+        .map_or(0, |date| date.len() + METADATA_RIGHT_INSET + METADATA_GAP);
     let edition = format!("arXiv {}", paper.id);
     let reserved = MIN_AUTHOR_COLUMNS_WITH_EDITION + METADATA_GAP + date_columns;
     let id = paper.id.to_string();
@@ -282,10 +282,10 @@ pub(in crate::workspace) fn metadata_line(
 
     // Reserve the inset inside the painted row only when the full date fits.
     let minimum_byline = subject_columns + author_columns + METADATA_GAP;
-    let date = date.filter(|date| minimum_byline + date.len() + DATE_RIGHT_INSET <= width);
+    let date = date.filter(|date| minimum_byline + date.len() + METADATA_RIGHT_INSET <= width);
     let leading_columns = date
         .as_ref()
-        .map_or(width, |date| width - date.len() - DATE_RIGHT_INSET);
+        .map_or(width, |date| width - date.len() - METADATA_RIGHT_INSET);
 
     let mut spans = Vec::new();
     let mut columns = leading_columns;

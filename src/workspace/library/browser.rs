@@ -620,10 +620,13 @@ fn paper_metadata(
     let mut lines = Vec::new();
     let mut status = if let Some(progress) = progress {
         let finished = dashboard.queue.is_finished(id);
-        let status = row::progress_line(progress, finished, status_width);
+        // A compact edition already separates the percentage from the edge.
+        let progress_width = status_width.min(width.saturating_sub(row::METADATA_RIGHT_INSET));
+        let status = row::progress_line(progress, finished, progress_width);
 
         if status.width() == 0 && status_width < width {
-            let separate = row::progress_line(progress, finished, width);
+            let separate_width = width.saturating_sub(row::METADATA_RIGHT_INSET);
+            let separate = row::progress_line(progress, finished, separate_width);
             if separate.width() > 0 {
                 lines.push(separate);
             }

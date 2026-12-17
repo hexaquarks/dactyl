@@ -861,12 +861,9 @@ impl MarkdownEditor {
             return;
         }
 
-        let movement = if down {
-            CursorMove::Down
-        } else {
-            CursorMove::Up
-        };
-        self.widget.get_mut().move_cursor(movement);
+        self.hybrid
+            .get_mut()
+            .move_vertical(self.widget.get_mut(), down);
     }
 
     pub(super) fn handle_key(&mut self, key: KeyEvent, mode: EditorInputMode) -> bool {
@@ -876,11 +873,18 @@ impl MarkdownEditor {
             return self.vim.key(widget, key, hybrid.page_rows());
         }
 
-        if key.modifiers == KeyModifiers::NONE
-            && matches!(key.code, KeyCode::PageUp | KeyCode::PageDown)
-        {
-            hybrid.page(widget, key.code == KeyCode::PageDown);
-            return false;
+        if key.modifiers == KeyModifiers::NONE {
+            match key.code {
+                KeyCode::Up | KeyCode::Down => {
+                    hybrid.move_vertical(widget, key.code == KeyCode::Down);
+                    return false;
+                }
+                KeyCode::PageUp | KeyCode::PageDown => {
+                    hybrid.page(widget, key.code == KeyCode::PageDown);
+                    return false;
+                }
+                _ => {}
+            }
         }
 
         markdown_editor_key(widget, key)

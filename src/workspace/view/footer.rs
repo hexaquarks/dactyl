@@ -470,7 +470,9 @@ pub(super) fn place(workspace: &Workspace, layout: &mut WorkspaceLayout) {
         return;
     }
 
-    if workspace.overlay_open() && !workspace.assistant.model_picker_open() {
+    // Keep the queue's height and scroll position while its Actions menu is open.
+    let queue_actions = workspace.on_reading_queue() && workspace.actions.is_some();
+    if workspace.overlay_open() && !workspace.assistant.model_picker_open() && !queue_actions {
         return;
     }
 
@@ -661,16 +663,7 @@ fn saved_controls(workspace: &Workspace, footer: &mut PaneFooter, content: Rect)
             let warning_needs_room = compact && retry && warning.is_some();
             let show_remove = !compact || (queue_notice.is_none() && project_feedback.is_none());
             if workspace.queue_shortcut_target().is_some() && !warning_needs_room {
-                let mut controls = Vec::new();
-                if show_remove {
-                    controls.push((
-                        StatusCommand::Key(KeyCode::Char(REMOVE_PAPER_KEY)),
-                        REMOVE_PAPER_HINT,
-                        "Remove",
-                    ));
-                }
-                controls.push((StatusCommand::Actions, ACTIONS_HINT, "Actions"));
-                footer.paper_controls(&open_label, controls, true, true);
+                queued_saved_controls(footer, &open_label, show_remove);
             } else {
                 footer.open_shortcut(&open_label);
                 if !warning_needs_room {
@@ -717,6 +710,48 @@ fn saved_controls(workspace: &Workspace, footer: &mut PaneFooter, content: Rect)
     if dashboard.pane_save_failed {
         footer.notice("Could not save pane sizes", true);
     }
+}
+
+fn queued_saved_controls(footer: &mut PaneFooter, label: &str, show_remove: bool) {
+    let actions = (StatusCommand::Actions, ACTIONS_HINT, "Actions");
+    if !show_remove {
+        footer.paper_controls(label, vec![actions], true, true);
+        return;
+    }
+
+    let remove = (
+        StatusCommand::Key(KeyCode::Char(REMOVE_PAPER_KEY)),
+        REMOVE_PAPER_HINT,
+        "Remove",
+    );
+    let remove_link = theme::shortcuts(&[(remove.1, remove.2)]);
+    let actions_link = theme::shortcuts(&[(actions.1, actions.2)]);
+    let queue_link = theme::shortcuts(&[(OPEN_QUEUE_HINT, Command::OpenQueue.label())]);
+    let open = theme::action_label(label, theme::primary_action());
+
+    // A bare removal key next to "Actions" reads as one shortcut. Wrap between
+    // controls when each pair fits but the complete row does not.
+    let gap = 1;
+    let first = open.width() + gap + queue_link.width();
+    let second = remove_link.width() + gap + actions_link.width();
+    let pairs_fit = footer.max_rows > 1 && first.max(second) <= footer.width;
+    if !pairs_fit || first + gap + second <= footer.width {
+        footer.paper_controls(label, vec![remove, actions], true, true);
+        return;
+    }
+
+    footer.gap = gap;
+    if first + theme::keycap("Enter").width() <= footer.width {
+        footer.open_shortcut(label);
+    } else {
+        footer.push(Line::from(open), Some(StatusCommand::Key(KeyCode::Enter)));
+    }
+    footer.push(queue_link, Some(StatusCommand::OpenQueue));
+
+    // Leave room for the optional Notes shortcut after Actions.
+    footer.new_row();
+    footer.push(remove_link, Some(remove.0));
+    footer.push(actions_link, Some(actions.0));
 }
 
 fn queue_controls(workspace: &Workspace, footer: &mut PaneFooter) {

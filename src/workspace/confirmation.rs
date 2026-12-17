@@ -15,6 +15,7 @@ use crate::theme;
 const FORM_WIDTH: u16 = 76;
 const FORM_MARGIN: Margin = Margin::new(theme::PANEL_PADDING, 1);
 const FOOTER_HEIGHT: u16 = 4;
+const BUTTON_RULE_AND_HELP_ROWS: u16 = 3;
 const BUTTON_GAP: u16 = 2;
 const CANCEL_WIDTH: u16 = 12;
 const BUTTON_PADDING: u16 = 4;
@@ -63,8 +64,15 @@ impl FormLayout {
             height,
         );
         let inner = area.inner(FORM_MARGIN);
-        let compact_footer = inner.height < FOOTER_HEIGHT + BODY_SPACING_ROWS + 1;
-        let footer = if compact_footer { 1 } else { FOOTER_HEIGHT };
+        // Give up the gap, then the shortcuts, before scrolling the message.
+        let available = inner.height.saturating_sub(rows);
+        let compact_footer = available < BUTTON_RULE_AND_HELP_ROWS
+            || usize::from(inner.width) < confirmation_shortcuts("select").width();
+        let footer = if compact_footer {
+            1
+        } else {
+            available.min(FOOTER_HEIGHT)
+        };
         let body = Rect {
             height: inner.height.saturating_sub(footer),
             ..inner

@@ -122,7 +122,13 @@ impl SettingsLayout {
         let error_replaces_heading = save_failed && inner.height < CONTENT_ROWS_WITH_ERROR;
         let error_height = u16::from(save_failed && !error_replaces_heading);
         let gap_height = u16::from(spacious);
-        let [editor, _, label, modes, _, error, actions, keybindings] = Layout::vertical([
+        let keybindings_width = KEYBINDINGS_LABEL.len() as u16 + BUTTON_PADDING;
+        let cancel_width = CANCEL_LABEL.len() as u16 + BUTTON_PADDING;
+        let apply_width = APPLY_LABEL.len() as u16 + BUTTON_PADDING;
+        let button_gaps = 2;
+        let stacked = inner.width < keybindings_width + cancel_width + apply_width + button_gaps;
+
+        let [editor, _, label, modes, _, error, actions, extra_row] = Layout::vertical([
             Constraint::Length(1),
             Constraint::Length(gap_height),
             Constraint::Length(1),
@@ -130,7 +136,7 @@ impl SettingsLayout {
             Constraint::Min(0),
             Constraint::Length(error_height),
             Constraint::Length(1),
-            Constraint::Length(1),
+            Constraint::Length(u16::from(stacked)),
         ])
         .areas(inner);
 
@@ -139,16 +145,14 @@ impl SettingsLayout {
             .areas(modes);
         let [_, cancel, apply] = Layout::horizontal([
             Constraint::Min(0),
-            Constraint::Length(CANCEL_LABEL.len() as u16 + BUTTON_PADDING),
-            Constraint::Length(APPLY_LABEL.len() as u16 + BUTTON_PADDING),
+            Constraint::Length(cancel_width),
+            Constraint::Length(apply_width),
         ])
         .spacing(1)
         .areas(actions);
-        let [keybindings, _] = Layout::horizontal([
-            Constraint::Length(KEYBINDINGS_LABEL.len() as u16 + BUTTON_PADDING),
-            Constraint::Min(0),
-        ])
-        .areas(keybindings);
+        let [keybindings, _] =
+            Layout::horizontal([Constraint::Length(keybindings_width), Constraint::Min(0)])
+                .areas(if stacked { extra_row } else { actions });
 
         let (editor, error) = if error_replaces_heading {
             (Rect::default(), editor)

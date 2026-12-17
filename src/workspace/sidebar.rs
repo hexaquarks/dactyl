@@ -22,7 +22,7 @@ use super::{
     library::TITLE as SAVED_LABEL,
     question_routes::visible_open_question_count,
     terminal_icons::ghostty_icons_available,
-    text::truncate,
+    text::{project_label, truncate},
     view::below_header,
 };
 
@@ -114,7 +114,7 @@ pub(super) fn project_heading(
 
     // Keep the section label and show the project name only if some of it fits before the ellipsis.
     let title = if name_width > 1 {
-        format!("{}{suffix}", truncate(name, name_width))
+        format!("{}{suffix}", project_label(name, name_width))
     } else {
         truncate(section, usize::from(width))
     };
