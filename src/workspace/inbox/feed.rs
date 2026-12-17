@@ -1,6 +1,9 @@
 use std::collections::BTreeMap;
 
-use ratatui::text::{Line, Span};
+use ratatui::{
+    style::Stylize,
+    text::{Line, Span},
+};
 use time::{Date, UtcOffset};
 
 use crate::{
@@ -222,7 +225,7 @@ pub(super) fn paper_lines(
         );
 
         metadata.spans.insert(0, Span::raw(" ".repeat(indent)));
-        lines.push(metadata);
+        lines.push(metadata.not_bold());
     }
 
     if lines.is_empty() {
