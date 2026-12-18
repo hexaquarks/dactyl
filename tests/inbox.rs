@@ -38,7 +38,7 @@ fn same_edition_search_enriches_an_arrival_without_moving_it() {
         checked_at,
     );
 
-    let event = &inbox.events()[metadata.id.arxiv_id()];
+    let event = &inbox.events()[metadata.id.work_id()];
     assert_eq!(event.observed_at, observed_at);
     assert_eq!(event.paper.authors, metadata.authors);
     assert_eq!(event.paper.summary, metadata.summary);
@@ -60,8 +60,7 @@ fn a_delayed_first_check_uses_the_original_follow_second_and_deduplicates_by_bas
     let mut papers = fixture_papers();
     papers[1].published_at = Some(timestamp("2025-01-03T12:30:31Z"));
     let mut next_version = papers[1].clone();
-    next_version.id =
-        didakt::paper::PaperId::new(next_version.id.arxiv_id(), 3.try_into().unwrap());
+    next_version.id = didakt::paper::PaperId::new(next_version.id.work_id(), 3.try_into().unwrap());
 
     let request = inbox.refresh_request("astro-ph.GA", checked_at).unwrap();
     let completion = CoverageCompletion {
@@ -174,7 +173,7 @@ fn undated_announcements_preserve_first_observation_and_yield_to_dated_coverage(
 
     let mut paper = fixture_papers().remove(0);
     paper.published_at = None;
-    let id = paper.id.arxiv_id().to_owned();
+    let id = paper.id.work_id().to_owned();
     for at in [observed_at, retry_at] {
         let request = inbox.refresh_request("astro-ph.GA", at).unwrap();
         let status = inbox.apply(

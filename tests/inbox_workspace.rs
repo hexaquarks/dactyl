@@ -111,7 +111,7 @@ fn edition_fixture_date() -> OffsetDateTime {
 fn save_edition_arrival(store: &InboxStore, observed_at: OffsetDateTime, id: &str) {
     let subject = "astro-ph.GA";
     let mut paper = sample_paper();
-    paper.id = PaperId::new(id, paper.id.version());
+    paper.id = PaperId::new(id, paper.id.version().unwrap());
     paper.published_at = Some(observed_at - Span::hours(1));
 
     store

@@ -399,7 +399,7 @@ fn local_workers_render_both_sizes_for_the_exact_edition() {
     let original = paper(1);
     let mut revision = original.clone();
     let second_edition = NonZeroU32::MIN.saturating_add(1);
-    revision.id = PaperId::new(original.id.arxiv_id(), second_edition);
+    revision.id = PaperId::new(original.id.work_id(), second_edition);
 
     fs::copy(FIXTURE, cache.cached_path(&original.id).unwrap()).unwrap();
     let renderer = ThumbnailRenderer::default();

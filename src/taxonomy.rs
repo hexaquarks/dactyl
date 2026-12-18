@@ -17,14 +17,52 @@ pub struct Node {
     pub parent: Option<usize>,
 }
 
+impl Node {
+    pub(crate) fn is_openalex(&self) -> bool {
+        self.code.contains(':')
+    }
+
+    pub(crate) fn can_follow(&self) -> bool {
+        self.kind == Kind::Subject && !self.is_openalex()
+    }
+}
+
 pub struct Taxonomy {
     nodes: Vec<Node>,
 }
 
 impl Taxonomy {
     pub(crate) fn bundled() -> &'static Self {
-        static BUNDLED: LazyLock<Taxonomy> = LazyLock::new(Taxonomy::official);
+        static BUNDLED: LazyLock<Taxonomy> = LazyLock::new(Taxonomy::browse);
         &BUNDLED
+    }
+
+    fn browse() -> Self {
+        let mut tree = Self::official();
+        let mut parents = Vec::new();
+        for row in include_str!("../data/openalex-topics.tsv").lines().skip(1) {
+            let (code, name) = row.split_once('\t').expect("topic name");
+            let (level, _) = code.split_once(':').expect("topic level");
+            let (depth, kind) = match level {
+                "domain" => (0, Kind::Group),
+                "field" => (1, Kind::Archive),
+                "subfield" => (2, Kind::Archive),
+                "topic" => (3, Kind::Subject),
+                _ => unreachable!("unknown OpenAlex topic level"),
+            };
+
+            parents.truncate(depth);
+            let parent = parents.last().copied();
+            parents.push(tree.nodes.len());
+            tree.nodes.push(Node {
+                kind,
+                name,
+                code,
+                parent,
+            });
+        }
+
+        tree
     }
 
     pub fn official() -> Self {
@@ -79,10 +117,11 @@ impl Taxonomy {
             return Cow::Borrowed(code);
         };
 
-        let ambiguous = self
-            .nodes
-            .iter()
-            .any(|other| other.name == node.name && other.code != node.code);
+        let ambiguous = self.nodes.iter().any(|other| {
+            other.name == node.name
+                && other.code != node.code
+                && other.is_openalex() == node.is_openalex()
+        });
         if ambiguous && let Some(group) = self.ancestors(index).last() {
             return Cow::Owned(format!("{} ({})", node.name, self.nodes[group].name));
         }
@@ -94,12 +133,16 @@ impl Taxonomy {
         let words: Vec<_> = filter.split_whitespace().map(str::to_lowercase).collect();
 
         if words.is_empty() {
-            return (0..self.nodes.len())
-                .filter(|&index| {
-                    self.ancestors(index)
-                        .all(|parent| expanded.contains(&parent))
-                })
-                .collect();
+            let mut visible = Vec::new();
+            for (index, node) in self.nodes.iter().enumerate() {
+                if node.parent.is_none_or(|parent| {
+                    expanded.contains(&parent) && visible.binary_search(&parent).is_ok()
+                }) {
+                    visible.push(index);
+                }
+            }
+
+            return visible;
         }
 
         let mut matches = HashSet::new();

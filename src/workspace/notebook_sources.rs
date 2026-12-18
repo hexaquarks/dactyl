@@ -11,6 +11,7 @@ use time::Month;
 use crate::markdown;
 use crate::paper::PaperId;
 
+const OPENALEX_PREFIX: &str = "didakt://openalex/";
 const SOURCE_PREFIX: &str = "didakt://arxiv/";
 const PAGE_QUERY_PREFIX: &str = "?p=";
 // A validated identifier needs only its legacy archive slash escaped.
@@ -37,7 +38,7 @@ pub(super) struct SourceLink {
 
 impl SourceLink {
     pub(super) fn new(paper_id: PaperId, page: Option<NonZeroUsize>) -> Option<Self> {
-        if !valid_arxiv_id(paper_id.arxiv_id()) {
+        if paper_id.version().is_some() && !valid_arxiv_id(paper_id.work_id()) {
             return None;
         }
 
@@ -53,7 +54,7 @@ impl SourceLink {
     }
 
     pub(super) fn markdown_link(&self) -> String {
-        let mut label = format!("arXiv {}", self.paper_id);
+        let mut label = self.paper_id.label();
         if let Some(page) = self.page {
             label.push_str(&format!(", p. {page}"));
         }
@@ -62,9 +63,19 @@ impl SourceLink {
     }
 
     fn destination(&self) -> String {
-        let encoded_id = utf8_percent_encode(self.paper_id.arxiv_id(), ID_PATH_ENCODING);
-        let version = self.paper_id.version();
-        let mut destination = format!("{SOURCE_PREFIX}{encoded_id}/v{version}");
+        let mut destination = match &self.paper_id {
+            PaperId::Arxiv { arxiv_id, version } => {
+                let encoded_id = utf8_percent_encode(arxiv_id, ID_PATH_ENCODING);
+                format!("{SOURCE_PREFIX}{encoded_id}/v{version}")
+            }
+            PaperId::OpenAlex {
+                openalex_id,
+                pdf_digest,
+            } => {
+                format!("{OPENALEX_PREFIX}{openalex_id}/{pdf_digest}")
+            }
+        };
+
         if let Some(page) = self.page {
             destination.push_str(&format!("{PAGE_QUERY_PREFIX}{page}"));
         }
@@ -73,16 +84,21 @@ impl SourceLink {
     }
 
     pub(super) fn parse_destination(destination: &str) -> Option<Self> {
-        let target = destination.strip_prefix(SOURCE_PREFIX)?;
-        let (edition, page) = match target.split_once(PAGE_QUERY_PREFIX) {
+        let (edition, page) = match destination.split_once(PAGE_QUERY_PREFIX) {
             Some((edition, page)) => (edition, Some(page.parse::<NonZeroUsize>().ok()?)),
-            None => (target, None),
+            None => (destination, None),
         };
 
-        let (encoded_id, version) = edition.rsplit_once("/v")?;
-        let id = percent_decode_str(encoded_id).decode_utf8().ok()?;
-        let version = version.parse::<NonZeroU32>().ok()?;
-        let source = Self::new(PaperId::new(id.as_ref(), version), page)?;
+        let id = if let Some(path) = edition.strip_prefix(OPENALEX_PREFIX) {
+            let (work, digest) = path.split_once('/')?;
+            PaperId::openalex(work, digest)?
+        } else {
+            let path = edition.strip_prefix(SOURCE_PREFIX)?;
+            let (encoded_id, version) = path.rsplit_once("/v")?;
+            let id = percent_decode_str(encoded_id).decode_utf8().ok()?;
+            PaperId::new(id.as_ref(), version.parse::<NonZeroU32>().ok()?)
+        };
+        let source = Self::new(id, page)?;
 
         // Require the written form so URL normalization can't admit alternate paths or queries.
         if source.destination() != destination {
@@ -382,5 +398,17 @@ $[math](didakt://arxiv/2611.34934/v1?p=9)$
         }
 
         assert!(SourceLink::new(paper("2611.34934", 1), None).is_some());
+    }
+
+    #[test]
+    fn openalex_source_pins_the_full_pdf_digest_and_page() {
+        let digest = blake3::hash(b"original").to_hex();
+        let destination = format!("didakt://openalex/W123/{digest}?p=4");
+        let source = SourceLink::parse_destination(&destination).unwrap();
+
+        assert_eq!(source.paper_id().version(), None);
+        assert_eq!(source.page().unwrap().get(), 4);
+        assert_eq!(extract(&source.markdown_link()), vec![source]);
+        assert!(SourceLink::parse_destination("didakt://openalex/W123/short").is_none());
     }
 }

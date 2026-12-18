@@ -446,7 +446,7 @@ fn prefix_selects_adjacent_panes_and_zooms_only_the_work_area() {
 
     prefix(&mut workspace, 'z');
     let zoomed = draw(&workspace, COLUMNS, ROWS);
-    assert!(text(&zoomed).contains("Browse arXiv"));
+    assert!(text(&zoomed).contains("Browse"));
     assert_eq!(zoomed[(SIDEBAR_WIDTH, 0)].symbol(), "┌");
     assert_eq!(zoomed[(CHAT_LEFT, 0)].symbol(), "─");
 
@@ -457,7 +457,7 @@ fn prefix_selects_adjacent_panes_and_zooms_only_the_work_area() {
     );
     prefix(&mut workspace, 't');
     let hidden = text(&draw(&workspace, COLUMNS, ROWS));
-    assert!(!hidden.contains("Browse arXiv"));
+    assert!(!hidden.contains("Browse"));
     assert!(hidden.contains("Show tree"));
 
     prefix(&mut workspace, 'r');
@@ -478,7 +478,7 @@ fn compact_tree_toggle_returns_to_the_open_page_and_preserves_the_wide_sidebar()
             let paper = text(&draw(&workspace, width, height));
             assert!(paper.contains("Parity fixture"));
             assert!(paper.contains("Show tree"), "{paper}");
-            assert!(!paper.contains("Browse arXiv"));
+            assert!(!paper.contains("Browse"));
 
             press(&mut workspace, KeyCode::PageDown);
             let (paper, _, position) = workspace.active_document().unwrap();
@@ -487,7 +487,7 @@ fn compact_tree_toggle_returns_to_the_open_page_and_preserves_the_wide_sidebar()
 
             prefix(&mut workspace, 't');
             let tree = text(&draw(&workspace, width, height));
-            assert!(tree.contains("Browse arXiv"), "{tree}");
+            assert!(tree.contains("Browse"), "{tree}");
 
             click_tree_action(&mut workspace, width, height, "Hide tree");
 
@@ -500,11 +500,11 @@ fn compact_tree_toggle_returns_to_the_open_page_and_preserves_the_wide_sidebar()
 
             click_tree_action(&mut workspace, width, height, "Show tree");
             let tree = text(&draw(&workspace, width, height));
-            assert!(tree.contains("Browse arXiv") && tree.contains("Hide tree"));
+            assert!(tree.contains("Browse") && tree.contains("Hide tree"));
             prefix(&mut workspace, 't');
 
             let wide = text(&draw(&workspace, COLUMNS, ROWS));
-            assert_eq!(wide.contains("Browse arXiv"), wide_tree_visible);
+            assert_eq!(wide.contains("Browse"), wide_tree_visible);
             press(&mut workspace, KeyCode::PageUp);
         }
     }
@@ -548,7 +548,7 @@ fn compact_tree_returns_to_chat_even_when_the_footer_does_not_fit() {
     // Widen while Library still has compact focus and check that the restored chat still owns plain keys.
     prefix(&mut workspace, 't');
     let wide = text(&draw(&workspace, COLUMNS, ROWS));
-    assert!(!wide.contains("Browse arXiv"));
+    assert!(!wide.contains("Browse"));
     assert_eq!(
         workspace.handle_key(KeyEvent::from(KeyCode::Char('q'))),
         ControlFlow::Continue(())
@@ -700,7 +700,7 @@ fn compact_library_uses_the_full_height_and_restores_the_paper_split() {
 
     prefix(&mut workspace, 't');
     let library = draw(&workspace, width, height);
-    assert!(text(&library).contains("Browse arXiv"));
+    assert!(text(&library).contains("Browse"));
     assert!(!text(&library).contains("AI Chat"));
     assert!(!text(&library).contains("┌"));
 
@@ -1022,10 +1022,7 @@ fn keybindings_wrap_quit_scope_and_scroll_to_the_last_description() {
         quit.find("Quit"),
         "{compact}"
     );
-    assert!(
-        rows.next().unwrap().contains("Open Browse arXiv"),
-        "{compact}"
-    );
+    assert!(rows.next().unwrap().contains("Open Browse"), "{compact}");
 
     press(&mut workspace, KeyCode::End);
     let end = text(&draw(&workspace, 57, 16));
@@ -1527,7 +1524,7 @@ fn prefix_right_replaces_the_library_with_paper_at_compact_sizes() {
         let mut workspace = Workspace::default();
         prefix(&mut workspace, 'r');
         let tree = text(&draw(&workspace, width, height));
-        assert!(tree.contains("Browse arXiv"), "{width}x{height}: {tree}");
+        assert!(tree.contains("Browse"), "{width}x{height}: {tree}");
 
         prefix(&mut workspace, 'l');
         let paper = text(&draw(&workspace, width, height));
@@ -1536,7 +1533,7 @@ fn prefix_right_replaces_the_library_with_paper_at_compact_sizes() {
             paper.contains("No saved papers"),
             "{width}x{height}: {paper}"
         );
-        assert!(paper.contains("Browse arXiv"), "{width}x{height}: {paper}");
+        assert!(paper.contains("Browse"), "{width}x{height}: {paper}");
     }
 }
 
@@ -1549,7 +1546,7 @@ fn compact_browse_aligns_the_heading_and_subjects_with_the_footer() {
         let browse = draw(&workspace, width, 19);
         let (enter, _) = label_location(&browse, "Enter");
         let (subjects, _) = label_location(&browse, "+ Computer Science");
-        let (title, row) = label_location(&browse, "Browse arXiv");
+        let (title, row) = label_location(&browse, "Browse");
 
         // The heading can drop its icon. Find its first visible cell inside the frame.
         let heading = (1..=title)
@@ -1593,7 +1590,7 @@ fn browse_replaces_the_reader_and_the_sidebar_can_open_saved_directly() {
 
         prefix(&mut workspace, 'n');
         let browse = text(&draw(&workspace, width, height));
-        assert!(browse.contains("Browse arXiv"), "{browse}");
+        assert!(browse.contains("Browse"), "{browse}");
         assert!(!browse.contains("Unsent question"), "{browse}");
         assert!(!browse.contains("AI Chat  |  Notes"), "{browse}");
         assert!(!browse.contains("Cancel"), "{browse}");

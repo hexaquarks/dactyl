@@ -366,7 +366,7 @@ fn load_thumbnail(
     cancelled: &AtomicBool,
 ) -> io::Result<(Revision, Thumbnail)> {
     let _transfer = pdfs.reserve_pdf(&key.id, Some(cancelled))?;
-    let pdf = match pdfs.local_preview_pdf(&key.id)? {
+    let pdf = match pdfs.verified_preview(&key.id)? {
         Some(pdf) => pdf,
         None => pdfs.download_preview_pdf(&key.id, &key.source.url, cancelled)?,
     };

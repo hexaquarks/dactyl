@@ -939,8 +939,8 @@ fn source_markdown(paper: &Paper, page: Option<NonZeroUsize>) -> String {
     }
 
     match page {
-        Some(page) => format!("arXiv {}, p. {page}", paper.id),
-        None => format!("arXiv {}", paper.id),
+        Some(page) => format!("{}, p. {page}", paper.id.label()),
+        None => paper.id.label(),
     }
 }
 

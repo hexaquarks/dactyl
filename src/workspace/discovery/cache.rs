@@ -99,7 +99,7 @@ impl Discovery {
             Results::Loaded {
                 papers,
                 announcements: false,
-            } if query.is_recent() => Some((query, papers)),
+            } if query.is_recent() || self.paging.verified => Some((query, papers)),
             _ => None,
         }
     }
@@ -156,7 +156,8 @@ impl Discovery {
     }
 
     pub(super) fn resume_query(&mut self) {
-        if self.pending.is_some() {
+        // Reopening a verified list must not start another batch of PDF requests.
+        if self.pending.is_some() || self.paging.verified {
             return;
         }
 
@@ -164,6 +165,7 @@ impl Discovery {
             .paging
             .fetched
             .is_none_or(|time| time.elapsed() >= FRESH_FOR);
+
         if stale && let Some((query, _)) = self.recent_results() {
             self.request(Some((Fetch::Refresh, query.clone())));
         } else {

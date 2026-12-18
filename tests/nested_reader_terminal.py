@@ -214,11 +214,11 @@ def test_nested_herdr_retains_visible_pdf_pixels(directory):
                 eventually(screen, lambda frame: all(word in frame for word in text), f"Missing {text}")
 
             herdr("pane", "run", pane, shlex.join([str(binary), str(profile)]))
-            expect("Saved papers", "Browse arXiv")
+            expect("Saved papers", "Browse")
             assert outer_red_cells() < MIN_RED_CELLS
 
             herdr("pane", "send-keys", pane, "Ctrl+x", "n")
-            expect("Browse arXiv", "Subjects")
+            expect("Browse", "Subjects")
 
             herdr("pane", "send-keys", pane, "/", "Ctrl+u")
             herdr("pane", "send-text", pane, "eess.AS")
@@ -243,7 +243,7 @@ def test_nested_herdr_retains_visible_pdf_pixels(directory):
             visible_page("PDF pixels on first open")
 
             herdr("pane", "send-keys", pane, "Ctrl+x", "n")
-            expect("Browse arXiv", "Subjects")
+            expect("Browse", "Subjects")
 
             herdr("pane", "send-keys", pane, "Escape")
             visible_page("PDF pixels after returning from Browse")

@@ -52,7 +52,7 @@ pub(super) fn display_excerpt(text: &str, paper: Option<&Paper>, width: usize) -
         if let Some(label) = paper.as_ref().and_then(|paper| paper.label(&link, width)) {
             excerpt.push_str(&label);
         } else {
-            excerpt.push_str(&format!("arXiv {}", link.paper_id()));
+            excerpt.push_str(&link.paper_id().label());
             if let Some(page) = link.page() {
                 excerpt.push_str(&format!(", p. {page}"));
             }

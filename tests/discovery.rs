@@ -633,14 +633,14 @@ fn fresh_papers_offers_subject_selection_or_search_without_requesting_a_feed() {
 
         let screen = render(&workspace, width, height);
         let labels = screen_text(&screen);
-        assert!(labels.contains("Browse arXiv"), "{screen}");
+        assert!(labels.contains("Browse"), "{screen}");
         assert!(
             labels.contains("Choose a subject or search papers"),
             "{screen}"
         );
         assert!(labels.contains("Tab Subjects"), "{screen}");
         assert!(labels.contains("/ Search"), "{screen}");
-        assert!(!screen.contains("All arXiv"), "{screen}");
+        assert!(!screen.contains("All subjects"), "{screen}");
         assert!(workspace.take_discovery_update().is_none());
 
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
@@ -669,7 +669,7 @@ fn split_paper_results_keep_search_without_repeating_navigation_hints() {
         assert!(labels.contains("/ Search"), "{screen}");
         assert!(!labels.contains("j/k Browse"), "{screen}");
         assert!(!labels.contains("Tab Focus"), "{screen}");
-        assert!(!labels.contains("All arXiv"), "{screen}");
+        assert!(!labels.contains("All subjects"), "{screen}");
     }
 }
 
@@ -1072,7 +1072,7 @@ fn s2_global_and_scoped_search_keep_the_scope_and_ignore_a_stale_response() {
         parameter(&global, "search_query"),
         r#"all:"galaxy" AND all:"formation""#
     );
-    assert!(render(&workspace, 120, 26).contains("All arXiv"));
+    assert!(render(&workspace, 120, 26).contains("All subjects"));
 
     press(&mut workspace, KeyCode::Char('f'));
     type_text(&mut workspace, "ASTRO-PH.ga");
@@ -1461,10 +1461,10 @@ fn search_keeps_the_effective_scope_visible_while_the_draft_scrolls() {
     press(&mut workspace, KeyCode::Char('/'));
 
     let narrow = render(&workspace, 17, 15);
-    assert!(narrow.contains("All arXiv  ▏"), "{narrow}");
+    assert!(narrow.contains("All subjects  ▏"), "{narrow}");
 
     let global = render(&workspace, 55, 15);
-    assert!(global.contains("Search [All arXiv]"), "{global}");
+    assert!(global.contains("Search [All subjects]"), "{global}");
 }
 
 #[test]
@@ -1822,7 +1822,7 @@ fn browse_title_is_bold_only_while_the_page_has_focus() {
     press(&mut workspace, KeyCode::Enter);
 
     let mut terminal = Terminal::new(TestBackend::new(141, 35)).unwrap();
-    let title = find_label_after_draw(&workspace, &mut terminal, "Browse arXiv");
+    let title = find_label_after_draw(&workspace, &mut terminal, "Browse");
     let buffer = terminal.backend().buffer();
     let focused = &buffer[title];
     assert_eq!(focused.fg, theme::ACCENT);
@@ -1864,7 +1864,7 @@ fn wide_browse_fills_the_content_area_beside_the_sidebar() {
 
     let buffer = terminal.backend().buffer();
     let sidebar = find_label(buffer, "Saved papers");
-    let browse = find_heading(buffer, "Browse arXiv", &["", "⚲"]);
+    let browse = find_heading(buffer, "Browse", &["", "⚲"]);
     let subjects = find_heading(buffer, "Subjects", &[""]);
     let count = find_label(buffer, "(1/2)");
     let sort = find_label(buffer, "Recent");
@@ -1912,7 +1912,7 @@ fn wide_browse_fills_the_content_area_beside_the_sidebar() {
     );
     let papers = find_heading(buffer, "Astrophysics of Galaxies", &[""]);
     for (heading, label, color) in [
-        (browse, "Browse arXiv", theme::ACCENT),
+        (browse, "Browse", theme::ACCENT),
         (subjects, "Subjects", theme::TEXT),
         (papers, "Astrophysics of Galaxies", theme::TEXT),
         (preview, "Preview", theme::TEXT),
@@ -2233,17 +2233,17 @@ fn browse_resize_moves_the_sidebar_when_the_subject_split_is_hidden() {
     complete(&mut workspace, request, PAPERS);
 
     let mut terminal = Terminal::new(TestBackend::new(100, 28)).unwrap();
-    let initial = find_label_after_draw(&workspace, &mut terminal, "Browse arXiv");
+    let initial = find_label_after_draw(&workspace, &mut terminal, "Browse");
     prefix(&mut workspace, 'h');
     prefix(&mut workspace, 'L');
     prefix(&mut workspace, 'l');
 
-    let narrow = find_label_after_draw(&workspace, &mut terminal, "Browse arXiv");
+    let narrow = find_label_after_draw(&workspace, &mut terminal, "Browse");
     assert!(narrow.x > initial.x);
     assert!(!terminal.backend().to_string().contains("Favorites"));
 
     prefix(&mut workspace, 'H');
-    let restored = find_label_after_draw(&workspace, &mut terminal, "Browse arXiv");
+    let restored = find_label_after_draw(&workspace, &mut terminal, "Browse");
     assert_eq!(restored, initial);
     assert!(terminal.backend().to_string().contains("Favorites"));
 }
@@ -2448,7 +2448,7 @@ fn subjects_background_fills_the_list_through_its_last_visible_row() {
 
 #[test]
 fn subject_labels_keep_their_wrap_when_the_scrollbar_appears() {
-    for (width, height, label_edge) in [(132, 38, 49), (46, 28, 42)] {
+    for (width, height, label_edge) in [(132, 42, 49), (46, 38, 42)] {
         let mut workspace = Workspace::default();
         open_shortcut(&mut workspace);
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
@@ -2626,6 +2626,11 @@ fn discover_control_gaps_keep_the_first_records_and_preview_aligned() {
             "Galaxies & their neighbors",
             LEFT_CLICK
         ));
+        press(&mut workspace, KeyCode::Esc);
+        assert_eq!(
+            workspace.selected_paper().unwrap().title,
+            "Galaxies & their neighbors"
+        );
     }
 
     let mut workspace = Workspace::default();
@@ -2772,7 +2777,7 @@ fn browse_mouse_activates_subjects_and_navigates_to_saved_in_one_click() {
         assert!(mouse_at(
             &mut workspace,
             &mut terminal,
-            "Browse arXiv",
+            "Browse",
             LEFT_CLICK
         ));
         let browse = render(&workspace, width, height);
@@ -4132,7 +4137,7 @@ fn switching_to_following_and_back_restores_the_active_browse_search() {
 
         let browse = render(&workspace, width, height);
         assert!(
-            browse.contains("Search") && browse.contains("All arXiv"),
+            browse.contains("Search") && browse.contains("All subjects"),
             "{browse}"
         );
         assert!(browse.contains("galaxy draft"), "{browse}");
@@ -4667,7 +4672,7 @@ fn category_page_keys_keep_papers_and_the_filter_draft_in_place() {
     let selected = workspace.selected_paper().unwrap().id.clone();
     press(&mut workspace, KeyCode::Tab);
     press(&mut workspace, KeyCode::Char('f'));
-    type_text(&mut workspace, "Science");
+    type_text(&mut workspace, "cs.");
     press(&mut workspace, KeyCode::Enter);
 
     let mut terminal = Terminal::new(TestBackend::new(52, 18)).unwrap();

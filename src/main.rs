@@ -80,7 +80,7 @@ fn run_events(
     shutdown_requested: &AtomicBool,
     input_mode: &mut InputMode,
 ) -> io::Result<()> {
-    let arxiv = Client::start()?;
+    let arxiv = workspace.discovery_client()?;
     let mut redraw = true;
     let mut bracketed_paste = false;
     let mut provider_paste_active = false;
@@ -350,7 +350,7 @@ fn update_discovery(workspace: &mut Workspace, arxiv: &Client) -> bool {
     {
         changed = workspace.finish_discovery(Completion {
             generation: error.0.generation,
-            result: Err("arXiv request worker stopped".into()),
+            result: Err("Discovery worker stopped".into()),
         });
     }
 

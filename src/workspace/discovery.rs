@@ -529,6 +529,13 @@ impl Discovery {
                 self.show_category_list(list);
                 None
             }
+            Target::Branch(index) => {
+                self.pane = Pane::Categories;
+                self.tree.cursor = Some(index);
+                self.tree.toggle_branch(index);
+                None
+            }
+            Target::OpenPreview => self.handle_results_key(KeyCode::Enter),
             Target::Star(index) => {
                 self.tree.toggle_favorite(index);
                 None
@@ -545,7 +552,12 @@ impl Discovery {
             }
             Target::Choice(Pane::Papers, index) => {
                 self.pane = Pane::Papers;
+                if index == self.result_cursor {
+                    return (true, self.handle_results_key(KeyCode::Enter));
+                }
+
                 self.result_cursor = index;
+                self.approach_end(index + 1);
                 None
             }
         };
@@ -560,11 +572,20 @@ impl Discovery {
 
         self.tree
             .cursor
-            .filter(|&index| self.tree.node(index).kind == Kind::Subject)
+            .filter(|&index| self.tree.node(index).can_follow())
+    }
+
+    fn openalex_subject(&self) -> bool {
+        self.subject
+            .is_some_and(|index| self.tree.node(index).is_openalex())
     }
 
     fn cycle_feed(&mut self) {
-        self.feed = self.feed.next();
+        self.feed = if self.openalex_subject() && self.feed == Feed::Popular {
+            Feed::Recent
+        } else {
+            self.feed.next()
+        };
         self.pane = Pane::Papers;
         self.queue_query(false);
     }
@@ -661,7 +682,11 @@ impl Discovery {
             }
             KeyCode::Char('r') if self.can_retry() => {
                 self.pane = Pane::Papers;
-                self.queue_query(true);
+                if self.has_more() {
+                    self.retry_page();
+                } else {
+                    self.queue_query(true);
+                }
             }
             KeyCode::PageUp | KeyCode::PageDown if self.pane == Pane::Categories => {
                 self.page_categories(key == KeyCode::PageDown);
@@ -694,6 +719,10 @@ impl Discovery {
         self.tree.remember_browsed_subject(index);
         self.manually_chosen_unfollowed_subject = !self.tree.is_favorite(index);
         self.subject = Some(index);
+        if self.openalex_subject() && self.feed == Feed::Hot {
+            self.feed = Feed::Recent;
+        }
+
         self.pane = Pane::Papers;
         self.queue_query(false);
     }
@@ -791,6 +820,8 @@ impl Discovery {
             Results::Idle
         };
         self.result_cursor = 0;
+        self.hits.get_mut().papers.choices.clear();
+        self.hits.get_mut().preview_bounds = Rect::default();
         self.hits.get_mut().papers.scroll = ListScroll::default();
 
         if !retry
@@ -804,7 +835,13 @@ impl Discovery {
     }
 
     pub(super) fn take_update(&mut self) -> Option<Request> {
-        self.update.take()
+        let mut request = self.update.take()?;
+        if let Some(query) = &mut request.query
+            && query.uses_openalex()
+        {
+            query.verification_target = self.verification_target();
+        }
+        Some(request)
     }
 
     pub(super) fn finish(&mut self, completion: Completion) -> bool {
@@ -830,6 +867,15 @@ impl Discovery {
         }
 
         self.results = match completion.result {
+            Ok(FeedResults::Skipped { next }) => {
+                self.skip_unavailable(next);
+                return true;
+            }
+            Ok(FeedResults::Verified { .. }) => Results::Loaded {
+                papers: Arc::default(),
+                announcements: false,
+            },
+            Ok(FeedResults::Readable(paper)) => return self.add_readable(*paper),
             Ok(FeedResults::Papers(papers)) => {
                 self.load_first_page(papers, false);
                 return true;
@@ -919,7 +965,11 @@ impl Discovery {
         changed
     }
 
+    pub(super) fn page_error(&self) -> Option<&str> {
+        self.paging.failure.as_deref()
+    }
+
     fn can_retry(&self) -> bool {
-        matches!(self.results, Results::Failed(_))
+        matches!(self.results, Results::Failed(_)) || self.paging.failure.is_some()
     }
 }

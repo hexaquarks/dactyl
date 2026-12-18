@@ -28,7 +28,7 @@ const MIN_SPLIT_HEIGHT: u16 = 8;
 const MIN_SPACED_HEADING_HEIGHT: u16 = 12;
 const SHORTCUT_AND_RULE_ROWS: u16 = 2;
 const HEADER_GAP: u16 = 2;
-const BROWSE_TITLE: &str = "Browse arXiv";
+const BROWSE_TITLE: &str = "Browse";
 const MIN_PADDED_WIDTH: u16 = 24;
 // Preserve the result details and thumbnail budget in short Browse panes.
 const MIN_INSET_BROWSE_HEIGHT: u16 = 27;

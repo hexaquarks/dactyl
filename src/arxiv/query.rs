@@ -39,7 +39,7 @@ impl PublicationWindow {
         }
     }
 
-    fn days(self) -> Option<i64> {
+    pub(crate) fn days(self) -> Option<i64> {
         match self {
             Self::Any => None,
             Self::Week => Some(7),
@@ -70,12 +70,14 @@ fn compact_date(date: Date) -> String {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Query {
-    pub(super) start: usize,
-    category: Option<String>,
-    terms: Vec<String>,
-    pub(super) feed: Feed,
-    pub(super) today: Date,
-    window: PublicationWindow,
+    pub(crate) start: usize,
+    // Only the outgoing request carries the viewport hint. It never enters a provider URL.
+    pub(crate) verification_target: Option<usize>,
+    pub(crate) category: Option<String>,
+    pub(crate) terms: Vec<String>,
+    pub(crate) feed: Feed,
+    pub(crate) today: Date,
+    pub(crate) window: PublicationWindow,
 }
 
 impl Query {
@@ -113,6 +115,7 @@ impl Query {
 
         Some(Self {
             start: 0,
+            verification_target: None,
             category: category.map(str::to_owned),
             terms,
             feed,
@@ -125,6 +128,13 @@ impl Query {
         Self {
             start,
             ..self.clone()
+        }
+    }
+
+    pub(crate) fn uses_openalex(&self) -> bool {
+        match self.category.as_deref() {
+            Some(code) => code.contains(':'),
+            None => self.feed == Feed::Recent,
         }
     }
 

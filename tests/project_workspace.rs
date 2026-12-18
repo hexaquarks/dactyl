@@ -801,7 +801,7 @@ fn reading_queue_can_add_a_paper_to_a_project_and_remain_in_queue() {
 fn unsaved_browse_selection_is_saved_only_when_project_add_is_confirmed() {
     let mut app = Fixture::new();
     app.wait("Budget Study");
-    app.click("Browse arXiv", 0);
+    app.click("Browse", 0);
     app.wait("Subjects");
     app.press(KeyCode::Char('/'));
     assert!(app.workspace.handle_paste("replication".into()));
@@ -810,7 +810,7 @@ fn unsaved_browse_selection_is_saved_only_when_project_add_is_confirmed() {
     let request = app.workspace.take_discovery_update().unwrap();
     let saved = app.library.load().unwrap();
     let initial = &saved.entries()[0].paper;
-    let edition = PaperId::new(initial.id.arxiv_id(), NonZeroU32::new(2).unwrap());
+    let edition = PaperId::new(initial.id.work_id(), NonZeroU32::new(2).unwrap());
     let result = Paper {
         id: edition.clone(),
         title: "Replication evidence".into(),
@@ -1133,7 +1133,7 @@ impl Fixture {
         let saved = self.library.load().unwrap();
         let initial = &saved.entries()[0].paper;
         let paper = Paper {
-            id: PaperId::new(initial.id.arxiv_id(), NonZeroU32::new(2).unwrap()),
+            id: PaperId::new(initial.id.work_id(), NonZeroU32::new(2).unwrap()),
             title: title.to_owned(),
             ..initial.clone()
         };

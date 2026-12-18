@@ -16,6 +16,8 @@ pub(super) enum Target {
     Field(Pane),
     CategoryList(CategoryList),
     Star(usize),
+    Branch(usize),
+    OpenPreview,
     Choice(Pane, usize),
     Abstract,
 }
@@ -29,8 +31,11 @@ pub(super) struct HitAreas {
     pub(super) search: Rect,
     pub(super) categories: Panel,
     pub(super) category_tabs: [(Rect, CategoryList); 2],
+    pub(super) preview_bounds: Rect,
+    pub(super) branches: Vec<(Rect, usize)>,
     pub(super) stars: Vec<(Rect, usize)>,
     pub(super) papers: Panel,
+    pub(super) paper_capacity: usize,
     pub(super) pane_toggle: Rect,
     pub(super) clear_query: Rect,
     pub(super) abstract_body: Rect,
@@ -58,6 +63,8 @@ impl HitAreas {
         self.findings.clear_geometry();
         self.categories.clear();
         self.category_tabs = [(Rect::default(), CategoryList::All); 2];
+        self.preview_bounds = Rect::default();
+        self.branches.clear();
         self.stars.clear();
         self.papers.clear();
     }
@@ -225,6 +232,12 @@ impl HitAreas {
             if area.contains(position) {
                 return Some(Target::CategoryList(list));
             }
+        }
+        if self.preview_bounds.contains(position) {
+            return Some(Target::OpenPreview);
+        }
+        if let Some(index) = choice_at(&self.branches, position) {
+            return Some(Target::Branch(index));
         }
         if let Some(index) = choice_at(&self.stars, position) {
             return Some(Target::Star(index));

@@ -7,7 +7,7 @@ use time::OffsetDateTime;
 use crate::{
     library::{Library, ReadingPosition, SaveOutcome},
     paper::{Paper, PaperId},
-    pdf::{PdfCache, validate_cached_pdf},
+    pdf::{PdfCache, check_edition, validate_cached_pdf},
 };
 
 use super::research::{
@@ -102,7 +102,10 @@ impl QueuePdfChecks {
             return status;
         }
 
-        let status = if validate_cached_pdf(path).is_ok() {
+        let status = if check_edition(id, path)
+            .and_then(|_| validate_cached_pdf(path))
+            .is_ok()
+        {
             QueuePdfStatus::Ready
         } else {
             QueuePdfStatus::Unavailable
@@ -256,6 +259,23 @@ mod tests {
     use std::num::NonZeroU32;
 
     use super::*;
+
+    #[test]
+    fn queue_rejects_a_readable_but_different_openalex_copy() {
+        let profile = tempfile::tempdir().unwrap();
+        let path = profile.path().join("paper.pdf");
+        let original = include_bytes!("../../tests/fixtures/physical-pages.pdf");
+        let digest = blake3::hash(original).to_hex();
+        let id = PaperId::openalex("W123", &digest).unwrap();
+        let mut checks = QueuePdfChecks::default();
+
+        fs::write(&path, original).unwrap();
+        assert_eq!(checks.status(&id, &path), QueuePdfStatus::Ready);
+
+        let replacement = include_bytes!("../../tests/fixtures/raster-retention.pdf");
+        fs::write(&path, replacement).unwrap();
+        assert_eq!(checks.status(&id, &path), QueuePdfStatus::Unavailable);
+    }
 
     #[test]
     fn cached_pdf_status_revalidates_same_size_and_timestamp_replacements() {

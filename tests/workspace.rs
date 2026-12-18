@@ -23,7 +23,7 @@ fn launch_displays_the_library_and_dashboard_without_chat() {
 
     assert!(screen.contains("didakt"));
     assert!(screen.contains("LIBRARY"));
-    assert!(screen.contains("Browse arXiv"));
+    assert!(screen.contains("Browse"));
     assert!(screen.contains("Saved papers"));
     assert!(screen.contains("No saved papers"));
     assert!(!screen.contains("AI Chat"));
@@ -40,13 +40,13 @@ fn navigation_enter_opens_browse_in_place_of_saved_papers() {
     press(&mut workspace, KeyCode::Down);
     press(&mut workspace, KeyCode::Down);
     let navigation = render(&workspace, WIDE_COLUMNS, TALL_ROWS);
-    assert!(navigation.contains("Browse arXiv"), "{navigation}");
+    assert!(navigation.contains("Browse"), "{navigation}");
     assert!(navigation.contains("No saved papers"), "{navigation}");
     assert!(navigation.contains("Settings"), "{navigation}");
 
     press(&mut workspace, KeyCode::Enter);
     let browse = render(&workspace, WIDE_COLUMNS, TALL_ROWS);
-    assert!(browse.contains("Browse arXiv"), "{browse}");
+    assert!(browse.contains("Browse"), "{browse}");
     assert!(browse.contains("Subjects"), "{browse}");
     assert!(browse.contains("Any date"), "{browse}");
     assert!(browse.contains("Hide tree"), "{browse}");
@@ -62,18 +62,18 @@ fn compact_layout_shows_each_focused_workspace_pane_in_order() {
 
     let navigation = render(&workspace, COMPACT_COLUMNS, ROWS);
     assert!(navigation.contains("Saved papers"));
-    assert!(navigation.contains("Browse arXiv"));
+    assert!(navigation.contains("Browse"));
     assert!(!navigation.contains("AI Chat"));
 
     press(&mut workspace, KeyCode::Tab);
     let dashboard = render(&workspace, COMPACT_COLUMNS, ROWS);
     assert!(dashboard.contains("No saved papers"));
-    assert!(dashboard.contains("Browse arXiv"));
+    assert!(dashboard.contains("Browse"));
     assert!(!dashboard.contains("AI Chat"));
 
     press(&mut workspace, KeyCode::Tab);
     let navigation = render(&workspace, COMPACT_COLUMNS, ROWS);
-    assert!(navigation.contains("Browse arXiv"));
+    assert!(navigation.contains("Browse"));
 }
 
 #[test]
@@ -84,7 +84,7 @@ fn shift_tab_reverses_workspace_focus() {
     assert!(render(&workspace, COMPACT_COLUMNS, ROWS).contains("No saved papers"));
 
     assert_eq!(workspace.handle_key(back_tab), ControlFlow::Continue(()));
-    assert!(render(&workspace, COMPACT_COLUMNS, ROWS).contains("Browse arXiv"));
+    assert!(render(&workspace, COMPACT_COLUMNS, ROWS).contains("Browse"));
 }
 
 #[test]
@@ -125,7 +125,7 @@ fn three_rows_allow_switching_browse_sides_and_returning_with_the_tree() {
     press(&mut workspace, KeyCode::Char('r'));
     let navigation = render(&workspace, COMPACT_COLUMNS, SHORT_ROWS);
     assert!(
-        navigation.contains("▏⚲  Browse arXiv") || navigation.contains("▏  Browse arXiv"),
+        navigation.contains("▏⚲  Browse") || navigation.contains("▏  Browse"),
         "{navigation}"
     );
 
@@ -142,7 +142,7 @@ fn key_release_does_not_move_focus() {
     let _ = workspace.handle_key(release);
     let screen = render(&workspace, COMPACT_COLUMNS, ROWS);
 
-    assert!(screen.contains("Browse arXiv"));
+    assert!(screen.contains("Browse"));
 }
 
 #[test]

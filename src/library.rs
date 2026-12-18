@@ -116,8 +116,7 @@ impl SavedPapers {
                 .paper
                 .title
                 .cmp(&second.paper.title)
-                .then_with(|| first.paper.id.arxiv_id().cmp(second.paper.id.arxiv_id()))
-                .then_with(|| first.paper.id.version().cmp(&second.paper.id.version()))
+                .then_with(|| first.paper.id.cmp(&second.paper.id))
         });
     }
 }

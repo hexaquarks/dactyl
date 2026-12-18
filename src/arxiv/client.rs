@@ -25,7 +25,7 @@ const MIN_REQUEST_INTERVAL: Duration = Duration::from_secs(3);
 // arXiv applies one legacy API limit to search and announcements together.
 static LAST_REQUEST: Mutex<Option<Instant>> = Mutex::new(None);
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Request {
     pub generation: u64,
     pub query: Option<Query>,
@@ -39,6 +39,10 @@ pub struct Completion {
 
 #[derive(Debug)]
 pub enum FeedResults {
+    // A verified copy can be shown while other candidates are still in flight.
+    Readable(Box<Paper>),
+    Skipped { next: Option<usize> },
+    Verified { next: Option<usize> },
     Papers(Vec<Paper>),
     // A full page can still be the last when the total is an exact multiple of the limit.
     LastPage(Vec<Paper>),
@@ -48,6 +52,7 @@ pub enum FeedResults {
 }
 
 pub struct Client {
+    openalex: Option<crate::openalex::Client>,
     updates: mpsc::Sender<Work>,
     completions: mpsc::Receiver<Completion>,
     coverage_completions: mpsc::Receiver<CoverageCompletion>,
@@ -63,7 +68,28 @@ impl Client {
         Self::spawn(endpoint, announcements, daily_papers, &LAST_REQUEST)
     }
 
+    pub(crate) fn enable_openalex(&mut self, cache: crate::pdf::PdfCache) -> io::Result<()> {
+        self.openalex = Some(crate::openalex::Client::start(cache)?);
+        Ok(())
+    }
+
     pub fn submit(&self, request: Request) -> Result<(), mpsc::SendError<Request>> {
+        if let Some(client) = &self.openalex {
+            if request.query.as_ref().is_some_and(Query::uses_openalex) {
+                // Supersede queued arXiv work without waiting on its legacy rate limit.
+                self.updates
+                    .send(Work::Discover(Request {
+                        generation: request.generation,
+                        query: None,
+                    }))
+                    .ok();
+
+                return client.submit(request);
+            }
+
+            client.cancel();
+        }
+
         self.updates.send(Work::Discover(request)).map_err(|error| {
             let Work::Discover(request) = error.0 else {
                 unreachable!("send error returns the discovery request");
@@ -90,7 +116,10 @@ impl Client {
     }
 
     pub fn try_completion(&self) -> Option<Completion> {
-        self.completions.try_recv().ok()
+        self.completions
+            .try_recv()
+            .ok()
+            .or_else(|| self.openalex.as_ref()?.try_completion())
     }
 
     fn spawn(
@@ -121,6 +150,7 @@ impl Client {
             })?;
 
         Ok(Self {
+            openalex: None,
             updates,
             completions,
             coverage_completions,
