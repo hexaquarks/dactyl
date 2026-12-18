@@ -39,7 +39,8 @@ use super::{
 const DISCLOSURE_COLUMNS: usize = 2;
 const FAVORITE_ROW_INSET: usize = 1;
 const STAR_TARGET_COLUMNS: u16 = 2;
-const STAR_COLUMNS: usize = STAR_TARGET_COLUMNS as usize + 1;
+// Topics reserve the same bell and trailing space as followable subjects.
+const SUBJECT_MARKER_COLUMNS: usize = STAR_TARGET_COLUMNS as usize + 2;
 const MIN_SUBJECT_CODE_COLUMNS: usize = 5;
 const SUBJECT_CODE_GAP: usize = 2;
 // Stacking a code above its name still counts toward the same row budget.
@@ -609,7 +610,7 @@ fn tree_item(
         prefix.spans.push(Span::raw(disclosure.unwrap_or("  ")));
     }
 
-    // Keep the two-cell star target clear. The last padding cell is status only.
+    // Keep the bell outside the two-cell star target.
     prefix.spans.push(subject_star(favorite));
     prefix.push_span(" ");
     if tree.is_followed(index) {
@@ -620,6 +621,8 @@ fn tree_item(
     } else {
         prefix.push_span(" ");
     }
+
+    prefix.push_span(" ");
 
     let native = if tree.list == CategoryList::Favorites {
         tree.requested_route(index)
@@ -1588,7 +1591,7 @@ impl<'a> Choice<'a> {
         };
 
         let columns = FAVORITE_ROW_INSET
-            + STAR_COLUMNS
+            + SUBJECT_MARKER_COLUMNS
             + code.len()
             + SUBJECT_CODE_GAP
             + Span::raw(node.name).width();
@@ -1630,13 +1633,13 @@ impl<'a> Choice<'a> {
             } => (code, name, style, favorite, rows),
         };
 
-        let indent = FAVORITE_ROW_INSET + STAR_COLUMNS + code.len() + SUBJECT_CODE_GAP;
+        let indent = FAVORITE_ROW_INSET + SUBJECT_MARKER_COLUMNS + code.len() + SUBJECT_CODE_GAP;
         let available = usize::from(width).saturating_sub(indent);
         let mut lines = wrapped_excerpt(name, available, rows).into_iter();
         let first = Line::from(vec![
             Span::raw(" ".repeat(FAVORITE_ROW_INSET)),
             subject_star(favorite),
-            Span::raw(" ".repeat(STAR_COLUMNS - 1)),
+            Span::raw(" ".repeat(SUBJECT_MARKER_COLUMNS - 1)),
             Span::styled(code, Style::new().fg(theme::ACCENT).bold()),
             Span::raw(" ".repeat(SUBJECT_CODE_GAP)),
             Span::raw(lines.next().unwrap_or_default()),
