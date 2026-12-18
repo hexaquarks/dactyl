@@ -1,0 +1,520 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>Didakt | Subject review</title>
+<style>
+* {
+    box-sizing: border-box;
+    scrollbar-color: #6c7086 #000;
+    scrollbar-width: thin;
+}
+body {
+    margin: auto;
+    max-width: 1360px;
+    height: 100dvh;
+    display: grid;
+    grid-template-rows: auto minmax(0, 1fr);
+    background: black;
+    color: #e4e5ed;
+    font: 15px/1.45 Menlo, Consolas, monospace;
+    color-scheme: dark;
+    --line: 1px solid #3c3e49;
+    --focus: #68e2fb;
+    --muted: #a2a8bd;
+}
+::selection { background: #354c66 }
+header, nav, footer {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 12px 16px;
+}
+header, nav { border-bottom: var(--line) }
+header, footer {
+    justify-content: space-between;
+    color: var(--muted);
+}
+header strong, h2 { color: #98bcff }
+main {
+    display: grid;
+    grid-template-columns: 61% 39%;
+    grid-template-rows: 100%;
+    min-height: 0;
+}
+section {
+    display: grid;
+    grid-template-rows: auto minmax(0, 1fr) auto;
+    min-width: 0;
+    min-height: 0;
+}
+aside, #tree {
+    overflow: auto;
+    overflow-wrap: anywhere;
+}
+aside {
+    padding: 20px;
+    border-left: var(--line);
+}
+footer {
+    font-size: .9em;
+    border-top: var(--line);
+}
+button, input {
+    font: inherit;
+    border: none;
+    background: transparent;
+    color: inherit;
+}
+button {
+    cursor: pointer;
+    padding: 0;
+    text-align: left;
+}
+button:hover, .row:hover { background: #181825 }
+:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: -2px;
+}
+input {
+    min-width: 0;
+    flex: 1;
+    padding: 8px;
+    border: var(--line);
+    caret-color: var(--focus);
+}
+input::placeholder { color: var(--muted) }
+#favorites {
+    padding: 8px;
+    border: var(--line);
+}
+[aria-pressed=true] {
+    color: #f9bc60;
+    border-color: currentColor !important;
+}
+#tree { padding: 6px 0 }
+.row {
+    display: grid;
+    grid-template-columns: 32px 1fr 40px;
+    padding-left: calc(4px + var(--level) * 18px);
+}
+.row:has([aria-current=true]) { background: #2b2c34 }
+.choose {
+    grid-column: 2;
+    display: grid;
+    grid-template-columns: 9ch 1fr;
+    gap: 10px;
+    align-items: center;
+    padding: 7px 4px;
+    min-width: 0;
+}
+code {
+    font: inherit;
+    color: #94e2d5;
+}
+[aria-current=true], [aria-current=true] code {
+    color: var(--focus);
+    font-weight: bold;
+}
+.star, .fold {
+    text-align: center;
+    font-size: 21px;
+}
+.fold, small, #path, #identity { color: var(--muted) }
+h1 {
+    margin: 8px 0;
+    font-size: 1.5em;
+    line-height: 1.25;
+}
+h2 {
+    font-size: 1em;
+    margin: 24px 0 10px;
+}
+p { margin: 8px 0 }
+.jump {
+    color: var(--focus);
+    padding: 6px 0;
+    display: block;
+}
+#path, #identity, #topics { font-size: .92em }
+#topics p {
+    padding: 8px 0;
+    border-bottom: var(--line);
+}
+#tree > p { padding: 12px }
+@media (max-width: 870px) {
+    body { font-size: 14px }
+    .choose {
+        grid-template-columns: 1fr;
+        gap: 0;
+    }
+}
+@media (max-width: 740px) {
+    main {
+        grid-template-columns: 100%;
+        grid-template-rows: 62% 38%;
+    }
+    aside {
+        border-left: none;
+        border-top: var(--line);
+        padding: 12px;
+    }
+    header, nav, footer {
+        padding: 6px 8px;
+        gap: 4px;
+    }
+    #favorites { padding: 8px 4px }
+    .row { padding-left: calc(var(--level) * 10px) }
+    h1 { font-size: 1.2em }
+}
+@media (max-height: 460px) {
+    header, footer { display: none }
+    body { grid-template-rows: 100% }
+}
+</style>
+<header><strong>Didakt / Browse</strong><small>Offline review</small></header>
+<main>
+    <section aria-label="Subjects">
+        <nav>
+            <input type="search" aria-label="Search by code or name" placeholder="Code or name" id="query">
+            <button id="favorites" aria-pressed="false">Favorites only</button>
+        </nav>
+        <div id="tree" aria-label="Subject list" role="group"></div>
+        <footer><span id="count" role="status"></span><span id="total"></span></footer>
+    </section>
+    <aside aria-label="Selected subject" tabindex="0">
+        <div id="path"></div>
+        <h1></h1>
+        <div id="identity"></div>
+        <div id="details"></div>
+    </aside>
+</main>
+<script>
+const {nodes, labels, codes, aliases} = CATALOG_DATA;
+const tree = document.querySelector("#tree");
+const query = document.querySelector("#query");
+const favorites = document.querySelector("#favorites");
+const details = document.querySelector("#details");
+const stars = new Set();
+const expanded = new Set();
+const searchTerms = new Map();
+const children = new Map();
+const subjects = Object.values(nodes).filter(node => node.code);
+let selected = nodes[codes["cs.ai"]];
+let cursor = selected.id;
+let onlyFavorites = false;
+
+for (const node of Object.values(nodes)) {
+    if (!children.has(node.parent)) {
+        children.set(node.parent, []);
+    }
+    children.get(node.parent).push(node);
+}
+
+for (const group of children.values()) {
+    group.sort((a, b) => a.name.localeCompare(b.name, "en"));
+}
+
+for (const node of subjects) {
+    const words = [node.name, node.code];
+    for (const [source, keys] of Object.entries(node.native)) {
+        words.push(...keys.map(key => labels[source][key]));
+    }
+
+    searchTerms.set(node.id, words.map(word => word.toLowerCase()));
+}
+
+for (const [alias, id] of Object.entries(aliases)) {
+    searchTerms.get(id).push(alias);
+}
+
+function ancestors(node) {
+    const path = [];
+    while (node.parent) {
+        node = nodes[node.parent];
+        path.unshift(node);
+    }
+    return path;
+}
+
+function element(tag, text, parent) {
+    const item = document.createElement(tag);
+    item.textContent = text;
+    parent.append(item);
+    return item;
+}
+
+function inspect(node) {
+    selected = node;
+    document.querySelector("#path").textContent = ancestors(node).map(item => item.name).join(" / ");
+    document.querySelector("h1").textContent = node.name;
+    document.querySelector("#identity").textContent = node.code + "  /  Didakt " + node.id;
+    details.replaceChildren();
+    element("h2", "Native filters", details);
+
+    for (const [source, keys] of Object.entries(node.native)) {
+        for (const key of keys) {
+            const line = element("p", source === "arxiv" ? "arXiv  " : "OpenAlex  ", details);
+            element("code", key, line);
+            if (labels[source][key] !== node.name) {
+                element("small", "  " + labels[source][key], line);
+            }
+        }
+    }
+
+    if (node.related.length) {
+        element("h2", "Related subjects", details);
+        for (const id of node.related) {
+            const other = nodes[id];
+            const jump = element("button", other.code + "  " + other.name, details);
+            jump.className = "jump";
+            jump.onclick = () => reveal(other);
+        }
+    }
+
+    const topics = (children.get(node.id) || []).filter(item => !item.code);
+    if (topics.length) {
+        element("h2", "Folded topics (" + topics.length + ")", details);
+        const list = element("div", "", details);
+        list.id = "topics";
+        for (const topic of topics) {
+            const line = element("p", topic.name, list);
+            element("br", "", line);
+            element("code", topic.native.openalex[0] + " / " + topic.id, line);
+        }
+    }
+
+    details.parentElement.scrollTop = 0;
+}
+
+function visibleRows() {
+    const term = query.value.trim().toLowerCase();
+    if (term || onlyFavorites) {
+        const matches = subjects.filter(node => {
+            if (onlyFavorites && !stars.has(node.id)) {
+                return false;
+            }
+
+            return searchTerms.get(node.id).some(word => word.includes(term));
+        });
+
+        // Enter must open the exact code even if it also occurs in other names.
+        const exact = codes[term] || aliases[term];
+        matches.sort((a, b) => {
+            if (a !== b && (a.id === exact || b.id === exact)) {
+                return a.id === exact ? -1 : 1;
+            }
+
+            return a.name.localeCompare(b.name, "en");
+        });
+        return matches.map(node => ({node, level: 0, branch: false}));
+    }
+
+    const rows = [];
+    function visit(parent, level) {
+        for (const node of children.get(parent) || []) {
+            if (!node.code) {
+                continue;
+            }
+
+            const branch = children.get(node.id)?.some(child => child.code);
+            rows.push({node, level, branch});
+            if (branch && expanded.has(node.id)) {
+                visit(node.id, level + 1);
+            }
+        }
+    }
+
+    visit(null, 0);
+    return rows;
+}
+
+function toggleBranch(node) {
+    if (expanded.has(node.id)) {
+        expanded.delete(node.id);
+    } else {
+        expanded.add(node.id);
+    }
+
+    cursor = node.id;
+    render(true);
+}
+
+function createRow({node, level, branch}) {
+    const row = element("div", "", tree);
+    row.className = "row";
+    row.style.setProperty("--level", level);
+    if (branch) {
+        const open = expanded.has(node.id);
+        const fold = element("button", open ? "▾" : "▸", row);
+        fold.className = "fold";
+        fold.setAttribute("aria-label", (open ? "Collapse " : "Expand ") + node.name);
+        fold.setAttribute("aria-expanded", open);
+        fold.tabIndex = -1;
+        fold.onclick = () => toggleBranch(node);
+    }
+
+    const choose = element("button", "", row);
+    choose.className = "choose";
+    choose.dataset.id = node.id;
+    choose.tabIndex = node.id === cursor ? 0 : -1;
+    choose.setAttribute("aria-current", selected === node);
+    element("code", node.code, choose);
+    element("span", node.name, choose);
+    choose.onclick = () => {
+        cursor = node.id;
+        inspect(node);
+        render(true);
+    };
+
+    const saved = stars.has(node.id);
+    const star = element("button", saved ? "★" : "☆", row);
+    star.className = "star";
+    star.tabIndex = choose.tabIndex;
+    star.setAttribute("aria-label", "Favorite " + node.name);
+    star.setAttribute("aria-pressed", saved);
+    star.onclick = () => {
+        cursor = node.id;
+        if (saved) {
+            stars.delete(node.id);
+        } else {
+            stars.add(node.id);
+        }
+
+        render(true);
+    };
+}
+
+function render(focus = false) {
+    const rows = visibleRows();
+    if (!rows.some(row => row.node.id === cursor)) {
+        cursor = rows[0]?.node.id;
+    }
+
+    tree.replaceChildren();
+    rows.forEach(createRow);
+    if (!rows.length) {
+        element("p", onlyFavorites && !stars.size ? "No favorites yet" : "No matching subjects", tree);
+    }
+
+    document.querySelector("#count").textContent = rows.length + " of " + subjects.length + " subjects";
+    document.querySelector("#total").textContent = stars.size + " starred";
+    if (focus) {
+        (tree.querySelector(".choose[tabindex='0']") || query).focus();
+    }
+}
+
+function reveal(node) {
+    query.value = "";
+    onlyFavorites = false;
+    favorites.setAttribute("aria-pressed", false);
+    for (const parent of ancestors(node)) {
+        expanded.add(parent.id);
+    }
+
+    cursor = node.id;
+    inspect(node);
+    render(true);
+}
+
+tree.onkeydown = event => {
+    const row = event.target.closest(".row");
+    if (!row) {
+        return;
+    }
+
+    const choose = row.querySelector(".choose");
+    const node = nodes[choose.dataset.id];
+    const branch = row.querySelector(".fold");
+    let next;
+
+    switch (event.key) {
+        case "ArrowDown":
+            next = row.nextElementSibling;
+            break;
+        case "ArrowUp":
+            next = row.previousElementSibling;
+            break;
+        case "Home":
+            next = tree.firstElementChild;
+            break;
+        case "End":
+            next = tree.lastElementChild;
+            break;
+        case "ArrowRight":
+            if (branch && !expanded.has(node.id)) {
+                toggleBranch(node);
+            } else if (branch) {
+                next = row.nextElementSibling;
+            }
+            break;
+        case "ArrowLeft":
+            if (branch && expanded.has(node.id)) {
+                toggleBranch(node);
+            } else if (node.parent && !query.value.trim() && !onlyFavorites) {
+                next = tree.querySelector('[data-id="' + node.parent + '"]').parentElement;
+            }
+            break;
+        default:
+            return;
+    }
+
+    event.preventDefault();
+    if (next) {
+        for (const item of tree.querySelectorAll('[tabindex="0"]')) {
+            item.tabIndex = -1;
+        }
+
+        const target = next.querySelector(".choose");
+        cursor = target.dataset.id;
+        target.tabIndex = 0;
+        next.querySelector(".star").tabIndex = 0;
+        target.focus();
+    }
+};
+
+query.oninput = () => {
+    cursor = undefined;
+    if (!query.value.trim() && !onlyFavorites) {
+        for (const parent of ancestors(selected)) {
+            expanded.add(parent.id);
+        }
+        cursor = selected.id;
+    }
+
+    render();
+    tree.scrollTop = 0;
+    if (cursor === selected.id) {
+        tree.querySelector('[aria-current="true"]')?.scrollIntoView({block: "nearest"});
+    }
+};
+
+query.onkeydown = event => {
+    if (event.key === "ArrowDown" || event.key === "Enter") {
+        event.preventDefault();
+        const target = tree.querySelector(".choose[tabindex='0']");
+        if (event.key === "Enter") {
+            target?.click();
+        } else {
+            target?.focus();
+        }
+    }
+};
+
+favorites.onclick = () => {
+    onlyFavorites = !onlyFavorites;
+    favorites.setAttribute("aria-pressed", onlyFavorites);
+    tree.scrollTop = 0;
+    render();
+};
+
+document.onkeydown = event => {
+    if (event.key === "Escape") {
+        reveal(selected);
+    }
+};
+
+reveal(selected);
+</script>
+</html>
