@@ -11,6 +11,8 @@ use crate::{
 };
 
 pub(super) const PAGE_SIZE: usize = 25;
+const MAX_ABSTRACT_WORDS: usize = 8_192;
+const MAX_ABSTRACT_BYTES: usize = 64 * 1024;
 const MAX_LOCATIONS: usize = 2;
 const WORKS: &str = "https://api.openalex.org/works";
 const COLUMNS: &str = "id,title,publication_date,authorships,abstract_inverted_index,primary_topic,locations,has_content";
@@ -188,8 +190,15 @@ impl Work {
     fn summary(&self) -> String {
         // Sort the supplied positions instead of allocating by an untrusted maximum.
         let mut words = Vec::new();
+        let mut remaining = MAX_ABSTRACT_BYTES;
         for (word, positions) in self.abstract_inverted_index.iter().flatten() {
             for &position in positions {
+                let length = word.len() + 1;
+                if length > remaining || words.len() == MAX_ABSTRACT_WORDS {
+                    return String::new();
+                }
+
+                remaining -= length;
                 words.push((position, word.as_str()));
             }
         }
@@ -209,4 +218,85 @@ fn clean(text: &str) -> String {
         .filter(|part| !part.is_empty())
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn scopes_keep_both_pdf_filters_and_page_by_raw_offset() {
+        for (code, clause) in [
+            ("domain:4", "primary_topic.domain.id:4"),
+            ("field:35", "primary_topic.field.id:35"),
+            ("subfield:3500", "primary_topic.subfield.id:3500"),
+            ("topic:T11958", "primary_topic.id:T11958"),
+        ] {
+            let query = Query::new(Some(code), "dental care")
+                .unwrap()
+                .page(PAGE_SIZE);
+            assert!(query.uses_openalex());
+            let request = url(&query);
+            let params: HashMap<_, _> = request.query_pairs().collect();
+            let filters: Vec<_> = params["filter"].split(',').collect();
+
+            assert!(filters.contains(&clause));
+            assert!(filters.contains(&"has_pdf_url:true"));
+            assert!(filters.contains(&"has_content.pdf:true"));
+            assert_eq!(params["page"], "2");
+            assert_eq!(params["search"], "dental care");
+        }
+
+        assert!(Query::new(None, "dental care").unwrap().uses_openalex());
+        assert!(
+            !Query::new(Some("cs.AI"), "learning")
+                .unwrap()
+                .uses_openalex()
+        );
+    }
+
+    #[test]
+    fn locations_and_metadata_belong_to_the_verified_work() {
+        let mut work: Work = serde_json::from_value(json!({
+            "id": "https://openalex.org/W123",
+            "has_content": {"pdf": true},
+            "title": " A\n  paper ",
+            "publication_date": "2026-01-04",
+            "primary_topic": {"id": "https://openalex.org/T11958"},
+            "authorships": [
+                {"author": {"display_name": "A Name"}},
+                {"raw_author_name": "B Name"}
+            ],
+            "abstract_inverted_index": {"again": [1, 2], "Here": [0]},
+            "locations": [
+                {"pdf_url": "https://content.openalex.org/W123.pdf", "is_oa": true},
+                {"pdf_url": "https://example.org/restricted", "is_oa": false},
+                {"pdf_url": "https://example.org/copy", "is_oa": true},
+                {"pdf_url": "https://example.org/copy", "is_oa": true}
+            ]
+        }))
+        .unwrap();
+
+        let copies = work.copies();
+        assert_eq!(copies.len(), 1);
+        let digest = blake3::hash(b"copy").to_hex();
+        let id = PaperId::openalex(work.key().unwrap(), &digest).unwrap();
+        let paper = work.paper(id, copies[0].clone());
+
+        assert_eq!(paper.pdf_url, "https://example.org/copy");
+        assert_eq!(paper.title, "A paper");
+        assert_eq!(paper.summary, "Here again again");
+        assert_eq!(paper.categories, ["topic:T11958"]);
+        assert_eq!(paper.authors, ["A Name", "B Name"]);
+        assert_eq!(paper.published_at.unwrap().date().to_string(), "2026-01-04");
+
+        work.has_content = None;
+        assert!(work.copies().is_empty());
+        work.abstract_inverted_index = Some(HashMap::from([(
+            "word".repeat(MAX_ABSTRACT_BYTES),
+            vec![0, 1],
+        )]));
+        assert!(work.summary().is_empty());
+    }
 }

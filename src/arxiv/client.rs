@@ -39,6 +39,9 @@ pub struct Completion {
 
 #[derive(Debug)]
 pub enum FeedResults {
+    Skipped {
+        next: Option<usize>,
+    },
     Verified {
         papers: Vec<Paper>,
         next: Option<usize>,

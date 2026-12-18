@@ -152,7 +152,7 @@ impl Worker {
             for url in work.copies() {
                 attempts += 1;
                 if let Ok(file) = self.cache.stage_external(url.as_str()).await
-                    && let Ok(id) = self.cache.accept_external(key, file)
+                    && let Ok(id) = self.cache.accept_external(key, file).await
                 {
                     return Ok(FeedResults::Verified {
                         papers: vec![work.paper(id, url)],
@@ -161,18 +161,22 @@ impl Worker {
                 }
 
                 if attempts >= MAX_ATTEMPTS {
-                    return Err("No readable PDF among the first accessible links.".into());
+                    return Ok(FeedResults::Skipped {
+                        next: (offset < limit).then_some(offset),
+                    });
                 }
             }
         }
 
-        if offset > query.start && query.start == 0 {
-            return Err("No accessible PDF found for these papers.".into());
+        if offset > query.start {
+            return Ok(FeedResults::Skipped {
+                next: (offset < limit).then_some(offset),
+            });
         }
 
         Ok(FeedResults::Verified {
             papers: Vec::new(),
-            next: (offset > query.start && offset < limit).then_some(offset),
+            next: None,
         })
     }
 
@@ -196,7 +200,11 @@ impl Worker {
                 .and_then(|value| value.parse().ok())
                 .map(Duration::from_secs)
                 .unwrap_or(QUOTA_PAUSE);
-            self.limited_until = Instant::now().checked_add(delay.max(QUOTA_PAUSE));
+            let now = Instant::now();
+            self.limited_until = Some(
+                now.checked_add(delay.max(QUOTA_PAUSE))
+                    .unwrap_or(now + QUOTA_PAUSE),
+            );
 
             return Err(RATE_LIMIT.into());
         }

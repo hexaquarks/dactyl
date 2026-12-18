@@ -14,7 +14,7 @@ use crate::paper_files;
 
 mod external;
 mod preview;
-pub(crate) use external::external_url;
+pub(crate) use external::{check_edition, external_url};
 pub(crate) use preview::PreviewPdf;
 
 const PDF_USER_AGENT: &str = concat!("Didakt/", env!("CARGO_PKG_VERSION"));
@@ -124,7 +124,10 @@ impl PdfCache {
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()?;
-            let staged = runtime.block_on(self.stage_external(url))?;
+            let transfer = runtime.block_on(self.stage_external(url));
+            runtime.shutdown_background();
+
+            let staged = transfer?;
             external::check_edition(id, staged.path())?;
             let dimensions = read_page_dimensions(staged.path())?;
             staged.as_file().sync_all()?;
@@ -228,12 +231,17 @@ pub(crate) fn validate_cached_pdf(path: &Path) -> io::Result<()> {
     read_page_dimensions(path).map(|_| ())
 }
 
-fn read_page_dimensions(path: &Path) -> io::Result<Vec<PageDimensions>> {
+fn page_bounds_script() -> io::Result<NamedTempFile> {
     // mutool run needs a seekable script. Keep the script embedded in the binary
     // and pass the PDF path separately, including for extensionless staged files.
     let mut script = NamedTempFile::new()?;
     script.write_all(include_bytes!("pdf/page_bounds.js"))?;
 
+    Ok(script)
+}
+
+fn read_page_dimensions(path: &Path) -> io::Result<Vec<PageDimensions>> {
+    let script = page_bounds_script()?;
     let output = Command::new("mutool")
         .arg("run")
         .arg(script.path())
@@ -241,6 +249,10 @@ fn read_page_dimensions(path: &Path) -> io::Result<Vec<PageDimensions>> {
         .output()
         .map_err(|error| io::Error::other(format!("Could not run MuPDF (mutool run): {error}")))?;
 
+    parse_page_dimensions(output)
+}
+
+fn parse_page_dimensions(output: std::process::Output) -> io::Result<Vec<PageDimensions>> {
     if !output.status.success() {
         return Err(page_bounds_error(&String::from_utf8_lossy(&output.stderr)));
     }

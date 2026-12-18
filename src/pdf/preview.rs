@@ -103,7 +103,6 @@ impl PdfCache {
     pub(crate) fn local_preview_pdf(&self, paper: &PaperId) -> io::Result<Option<PreviewPdf>> {
         let path = self.cached_path(paper)?;
         if path.try_exists()? {
-            super::external::check_edition(paper, &path)?;
             return Ok(Some(PreviewPdf::Cached(path)));
         }
         if let Some(staged) = self.previews.files.lock().unwrap().get(paper) {
@@ -111,6 +110,17 @@ impl PdfCache {
         }
 
         Ok(None)
+    }
+
+    // Called by thumbnail workers only. The per-frame Saved papers probe must
+    // stay metadata-only, even when a cached document is very large.
+    pub(crate) fn verified_preview(&self, id: &PaperId) -> io::Result<Option<PreviewPdf>> {
+        let preview = self.local_preview_pdf(id)?;
+        if let Some(PreviewPdf::Cached(path)) = &preview {
+            super::external::check_edition(id, path)?;
+        }
+
+        Ok(preview)
     }
 
     pub(crate) fn download_preview_pdf(
@@ -123,7 +133,10 @@ impl PdfCache {
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()?;
-            let staged = runtime.block_on(self.stage_external(url))?;
+            let transfer = runtime.block_on(fetch_cancellable(self.stage_external(url), cancelled));
+            runtime.shutdown_background();
+
+            let staged = transfer?;
             super::external::check_edition(paper, staged.path())?;
 
             return Ok(PreviewPdf::Staged(Arc::new(staged.into_temp_path())));
@@ -143,7 +156,8 @@ impl PdfCache {
             .enable_all()
             .build()?;
 
-        let transfer = runtime.block_on(fetch_cancellable(paper, url, &mut staged, cancelled));
+        let transfer =
+            runtime.block_on(fetch_cancellable(fetch(paper, url, &mut staged), cancelled));
         runtime.shutdown_background();
         transfer?;
 
@@ -167,13 +181,11 @@ impl PreviewPdf {
     }
 }
 
-async fn fetch_cancellable(
-    paper: &PaperId,
-    url: Url,
-    staged: &mut NamedTempFile,
+async fn fetch_cancellable<T>(
+    transfer: impl Future<Output = io::Result<T>>,
     cancelled: &AtomicBool,
-) -> io::Result<()> {
-    let mut pending = std::pin::pin!(fetch(paper, url, staged));
+) -> io::Result<T> {
+    let mut pending = std::pin::pin!(transfer);
     loop {
         if cancelled.load(Ordering::Relaxed) {
             return Err(io::Error::new(

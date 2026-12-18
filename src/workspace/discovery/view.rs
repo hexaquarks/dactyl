@@ -74,6 +74,7 @@ pub(super) const MIN_DETAILS_COLUMNS: u16 = MIN_PAPER_LIST_WIDTH + DETAILS_GUTTE
 const MIN_DETAILS_ROWS: u16 = 16;
 const ALIGNED_HEADING_ROWS: u16 = 1;
 const ALIGNED_HEADING_GAP: u16 = 1;
+const MIN_THUMBNAIL_ROWS: u16 = 6;
 const MAX_THUMBNAIL_ROWS: u16 = 10;
 const MAX_DETAILS_THUMBNAIL_ROWS: u16 = 15;
 const MIN_DETAILS_ABSTRACT_ROWS: u16 = 2;
@@ -776,7 +777,10 @@ fn draw_results(
         && let Results::Loaded { papers, .. } = &discovery.results
         && !papers.is_empty()
     {
-        let count = paper_position(discovery.result_cursor + 1, papers.len());
+        let mut count = paper_position(discovery.result_cursor + 1, papers.len());
+        if discovery.paging.verified && matches!(discovery.pending, Some(super::Fetch::Next)) {
+            count.push_span(Span::styled("…", theme::muted()));
+        }
         if count.width() <= usize::from(position_area.width) {
             frame.render_widget(count.right_aligned(), position_area);
         }
@@ -1261,7 +1265,7 @@ enum PaperPreviewLayout {
 impl PaperPreviewLayout {
     fn inline(area: Rect) -> Self {
         let thumbnail =
-            area.width >= MIN_INLINE_PREVIEW_COLUMNS && area.height >= MAX_THUMBNAIL_ROWS;
+            area.width >= MIN_INLINE_PREVIEW_COLUMNS && area.height >= MIN_THUMBNAIL_ROWS;
 
         // Give the abstract up to a quarter of the body when the page still fits beside the list.
         let excerpt_rows = (area.height / 4).clamp(MIN_EXCERPT_ROWS, MAX_EXCERPT_ROWS);
@@ -1283,7 +1287,7 @@ impl PaperPreviewLayout {
             } => {
                 // Keep two wrapped records, or the rows for a preview when it already fits.
                 let list_rows = if thumbnail {
-                    MAX_THUMBNAIL_ROWS
+                    MIN_THUMBNAIL_ROWS
                 } else {
                     MIN_COMPACT_PAPER_LIST_ROWS
                 };
@@ -1694,7 +1698,12 @@ pub(in crate::workspace) fn footer_controls(workspace: &Workspace, footer: &mut 
     }
 
     if discovery.can_retry() {
-        footer.shortcut(StatusCommand::Key(KeyCode::Char('r')), "r", "Retry");
+        let label = if discovery.has_more() {
+            "Continue"
+        } else {
+            "Retry"
+        };
+        footer.shortcut(StatusCommand::Key(KeyCode::Char('r')), "r", label);
     }
 
     let escape_available = !workspace.prefix.armed && !workspace.overlay_open();

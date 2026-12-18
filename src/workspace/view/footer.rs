@@ -558,6 +558,10 @@ fn browse_footer(workspace: &Workspace, layout: &WorkspaceLayout, content: Rect)
         footer.project_feedback(feedback);
     }
 
+    if let Some(message) = workspace.discovery.page_error() {
+        footer.notice(message, true);
+    }
+
     if layout.browse_note_status.is_empty()
         && let Some((paper, source)) = workspace.action_target()
     {

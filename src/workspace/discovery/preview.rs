@@ -539,7 +539,7 @@ fn load_thumbnail(
     cancelled: &AtomicBool,
 ) -> io::Result<Outcome> {
     let _transfer = cache.reserve_pdf(&key.paper, Some(cancelled))?;
-    let pdf = match cache.local_preview_pdf(&key.paper)? {
+    let pdf = match cache.verified_preview(&key.paper)? {
         Some(pdf) => pdf,
         None if matches!(access, Access::LocalOnly) => return Ok(Outcome::NeedsDownload),
         None => cache.download_preview_pdf(&key.paper, url, cancelled)?,

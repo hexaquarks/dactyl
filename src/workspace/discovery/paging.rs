@@ -17,6 +17,8 @@ pub(super) struct Paging {
     confirmed: usize,
     buffered: Option<Vec<Paper>>,
     approaching: bool,
+    pub(super) verified: bool,
+    pub(super) failure: Option<String>,
 }
 
 impl Paging {
@@ -62,6 +64,29 @@ impl Discovery {
         self.prefetch();
     }
 
+    pub(super) fn skip_unavailable(&mut self, next: Option<usize>) {
+        self.paging.verified = true;
+        self.paging.next = next;
+        if self.selected_paper().is_none() {
+            self.results = Results::Failed("No readable PDF in this group of results.".into());
+        } else if next.is_some() {
+            self.paging.failure = Some("No readable PDF in this group of results.".into());
+        }
+    }
+
+    pub(super) fn retry_page(&mut self) {
+        self.paging.failure = None;
+        if self.selected_paper().is_none() {
+            self.results = Results::Loading;
+        }
+
+        self.prefetch();
+    }
+
+    pub(super) fn has_more(&self) -> bool {
+        self.paging.next.is_some()
+    }
+
     pub(super) fn add_verified(&mut self, mut incoming: Vec<Paper>, next: Option<usize>) {
         let mut papers = match &self.results {
             Results::Loaded { papers, .. } => papers.to_vec(),
@@ -75,6 +100,7 @@ impl Discovery {
         let appended = !incoming.is_empty();
         papers.extend(incoming);
 
+        self.paging.verified = true;
         self.paging.confirmed = papers.len();
         self.paging.next = next;
         self.results = Results::Loaded {
@@ -102,8 +128,8 @@ impl Discovery {
             return;
         }
 
-        if self.active_query.as_ref().is_some_and(Query::uses_openalex) {
-            if end + VERIFIED_LOOKAHEAD >= self.paging.confirmed {
+        if self.paging.verified {
+            if self.paging.failure.is_none() && end + VERIFIED_LOOKAHEAD >= self.paging.confirmed {
                 self.prefetch();
             }
             return;
@@ -117,8 +143,16 @@ impl Discovery {
     }
 
     pub(super) fn finish_page(&mut self, result: Result<FeedResults, String>) -> bool {
-        if let Ok(FeedResults::Verified { papers, next }) = result {
-            self.add_verified(papers, next);
+        if self.paging.verified {
+            match result {
+                Ok(FeedResults::Verified { papers, next }) => self.add_verified(papers, next),
+                Ok(FeedResults::Skipped { next }) => self.skip_unavailable(next),
+                Err(reason) if self.selected_paper().is_some() => {
+                    self.paging.failure = Some(reason)
+                }
+                Err(reason) => self.results = Results::Failed(reason),
+                _ => return false,
+            }
             return true;
         }
 
@@ -220,4 +254,62 @@ fn next_offset(start: usize, count: usize, last: bool) -> Option<usize> {
 fn remove_duplicates(existing: &[Paper], incoming: &mut Vec<Paper>) {
     let mut seen: HashSet<_> = existing.iter().map(|paper| paper.id.clone()).collect();
     incoming.retain(|paper| seen.insert(paper.id.clone()));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::arxiv::{Completion, parse_feed};
+    use crate::paper::PaperId;
+
+    #[test]
+    fn dead_links_advance_and_quota_errors_keep_the_last_readable_selection() {
+        let mut browse = Discovery::default();
+        let query = Query::new(Some("topic:T11958"), "").unwrap();
+        browse.active_query = Some(query.clone());
+        browse.request(Some((Fetch::Initial, query.clone())));
+
+        let request = browse.take_update().unwrap();
+        let skipped = 6;
+        browse.finish(Completion {
+            generation: request.generation,
+            result: Ok(FeedResults::Skipped {
+                next: Some(skipped),
+            }),
+        });
+        assert!(browse.can_retry());
+        assert!(browse.take_update().is_none());
+
+        browse.retry_page();
+        let request = browse.take_update().unwrap();
+        assert_eq!(request.query, Some(query.page(skipped)));
+
+        let mut paper = parse_feed(include_str!("../../../tests/fixtures/arxiv/papers.xml"))
+            .unwrap()
+            .remove(0);
+        let digest = blake3::hash(b"edition").to_hex();
+        paper.id = PaperId::openalex("W123", &digest).unwrap();
+        let next = skipped + 1;
+        browse.finish(Completion {
+            generation: request.generation,
+            result: Ok(FeedResults::Verified {
+                papers: vec![paper.clone()],
+                next: Some(next),
+            }),
+        });
+
+        let request = browse.take_update().unwrap();
+        assert_eq!(request.query, Some(query.page(next)));
+        browse.finish(Completion {
+            generation: request.generation,
+            result: Err("Search limit reached".into()),
+        });
+        assert_eq!(browse.selected_paper(), Some(&paper));
+        assert_eq!(browse.page_error(), Some("Search limit reached"));
+
+        browse.approach_end(1);
+        assert!(browse.take_update().is_none());
+        browse.retry_page();
+        assert_eq!(browse.take_update().unwrap().query, Some(query.page(next)));
+    }
 }

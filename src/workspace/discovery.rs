@@ -682,7 +682,11 @@ impl Discovery {
             }
             KeyCode::Char('r') if self.can_retry() => {
                 self.pane = Pane::Papers;
-                self.queue_query(true);
+                if self.has_more() {
+                    self.retry_page();
+                } else {
+                    self.queue_query(true);
+                }
             }
             KeyCode::PageUp | KeyCode::PageDown if self.pane == Pane::Categories => {
                 self.page_categories(key == KeyCode::PageDown);
@@ -857,6 +861,10 @@ impl Discovery {
         }
 
         self.results = match completion.result {
+            Ok(FeedResults::Skipped { next }) => {
+                self.skip_unavailable(next);
+                return true;
+            }
             Ok(FeedResults::Verified { papers, next }) => {
                 self.add_verified(papers, next);
                 return true;
@@ -950,7 +958,11 @@ impl Discovery {
         changed
     }
 
+    pub(super) fn page_error(&self) -> Option<&str> {
+        self.paging.failure.as_deref()
+    }
+
     fn can_retry(&self) -> bool {
-        matches!(self.results, Results::Failed(_))
+        matches!(self.results, Results::Failed(_)) || self.paging.failure.is_some()
     }
 }

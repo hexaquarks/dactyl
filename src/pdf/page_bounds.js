@@ -35,6 +35,10 @@ function invalidBox(box) {
 
 var bounds = [];
 var count = pdf.countPages();
+if (scriptArgs.length > 1 && count > Number(scriptArgs[1])) {
+    throw new Error("PDF exceeds the discovery page limit");
+}
+
 for (var index = 0; index < count; index++) {
     bounds.push(pageBounds(index));
 }

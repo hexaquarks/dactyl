@@ -11,9 +11,13 @@ use std::{
 use reqwest::{Client, Url, header::LOCATION, redirect::Policy, retry};
 use tempfile::NamedTempFile;
 
-use super::{PDF_USER_AGENT, PdfCache, PreviewPdf, pdf_digest, validate_cached_pdf};
+use super::{
+    PDF_USER_AGENT, PdfCache, PreviewPdf, page_bounds_script, parse_page_dimensions, pdf_digest,
+};
 use crate::paper::PaperId;
 
+const MAX_DISCOVERY_PAGES: usize = 1_000;
+const VALIDATION_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_REDIRECTS: usize = 3;
 const HTTPS_PORT: u16 = 443;
 const TRANSFER_TIMEOUT: Duration = Duration::from_secs(8);
@@ -145,8 +149,25 @@ impl PdfCache {
         Ok(staged)
     }
 
-    pub(crate) fn accept_external(&self, work: &str, staged: NamedTempFile) -> io::Result<PaperId> {
-        validate_cached_pdf(staged.path())?;
+    pub(crate) async fn accept_external(
+        &self,
+        work: &str,
+        staged: NamedTempFile,
+    ) -> io::Result<PaperId> {
+        // A superseded subject drops this future. Stop MuPDF along with the
+        // transfer so one damaged document cannot hold up the next subject.
+        let script = page_bounds_script()?;
+        let validation = tokio::process::Command::new("mutool")
+            .kill_on_drop(true)
+            .arg("run")
+            .arg(script.path())
+            .arg(staged.path())
+            .arg(MAX_DISCOVERY_PAGES.to_string())
+            .stderr(std::process::Stdio::null())
+            .output();
+        let output = tokio::time::timeout(VALIDATION_TIMEOUT, validation).await??;
+        parse_page_dimensions(output)?;
+
         let digest = pdf_digest(staged.path())?;
         let id = PaperId::openalex(work, &digest).ok_or_else(unavailable)?;
 
@@ -156,7 +177,7 @@ impl PdfCache {
     }
 }
 
-pub(super) fn check_edition(id: &PaperId, path: &std::path::Path) -> io::Result<()> {
+pub(crate) fn check_edition(id: &PaperId, path: &std::path::Path) -> io::Result<()> {
     if let PaperId::OpenAlex {
         pdf_digest: expected,
         ..
@@ -212,7 +233,13 @@ mod tests {
         staged
             .write_all(include_bytes!("../../tests/fixtures/physical-pages.pdf"))
             .unwrap();
-        let id = cache.accept_external("W123", staged).unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let id = runtime
+            .block_on(cache.accept_external("W123", staged))
+            .unwrap();
 
         cache.open(&id, "").unwrap();
         let path = cache.cached_path(&id).unwrap();
