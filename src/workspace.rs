@@ -106,6 +106,7 @@ pub struct Workspace {
     all_notes: all_notes::AllNotes,
     notes: Notes,
     notebook: notebook::Notebook,
+    citation: Option<notebook_routes::CitationPdf>,
     notebook_origin: Option<navigation::NotebookOrigin>,
 }
 
@@ -154,6 +155,7 @@ impl Default for Workspace {
             all_notes: all_notes::AllNotes::default(),
             notes: Notes::default(),
             notebook: notebook::Notebook::default(),
+            citation: None,
             notebook_origin: None,
         }
     }
@@ -423,7 +425,8 @@ impl Workspace {
         let preview_changed = preview.poll(now);
         let thumbnails_changed = self.dashboard.thumbnails.get_mut().poll();
         let graphics_changed = self.graphics.get_mut().poll();
-        let reader_changed = self.poll_reader();
+        let citation_changed = self.poll_citation();
+        let reader_changed = self.citation.is_none() && self.poll_reader();
 
         if dashboard_changed || reader_changed {
             self.load_reader_chat(reader_changed);
@@ -451,6 +454,7 @@ impl Workspace {
             || dashboard_changed
             || preview_changed
             || thumbnails_changed
+            || citation_changed
             || reader_changed
             || graphics_changed
             || assistant_changed

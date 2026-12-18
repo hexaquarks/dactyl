@@ -575,9 +575,8 @@ fn notebook_vim_returns_to_insert_after_footer_preview_and_cited_page() {
     assert_eq!(workspace.active_document().unwrap().2.page, 2);
 
     press(&mut workspace, KeyCode::Esc);
-    wait_for_text(&mut workspace, "astro-ph/0601001v1  p. 2");
+    wait_for_text(&mut workspace, "q?opg more Draft");
     press(&mut workspace, KeyCode::Esc);
-    assert!(screen(&workspace).contains("q?opg more Draft"));
     assert!(workspace.vim_insert_cursor());
     type_text(&mut workspace, "text ");
     press(&mut workspace, KeyCode::Esc);
@@ -613,6 +612,84 @@ fn notebook_preview_saves_the_draft_before_following_a_link() {
     press(&mut workspace, KeyCode::Esc);
     assert!(workspace.handle_paste(" continued".into()));
     assert!(screen(&workspace).contains("continued"));
+}
+
+#[test]
+fn notebook_sources_keep_the_draft_and_cursor_through_resize_and_reader_return() {
+    let profile = Profile::new();
+    let project = profile.create_notebook_project();
+    let paper = profile.paper(1);
+    let path = profile.notebook_path(project);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let markdown = concat!(
+        "Draft\n\n",
+        "[First](didakt://arxiv/astro-ph%2F0601001/v1?p=1)\n\n",
+        "[Missing](didakt://arxiv/astro-ph%2F0601001/v1?p=88)\n\n",
+        "[Last](didakt://arxiv/astro-ph%2F0601001/v1?p=3)"
+    );
+    fs::write(&path, markdown).unwrap();
+
+    let mut workspace = profile.workspace();
+    open_notebook(&mut workspace);
+    wait_for_text(&mut workspace, "Draft");
+    press(&mut workspace, KeyCode::Char('e'));
+    assert!(workspace.handle_paste("My ".into()));
+    press_control(&mut workspace, 't');
+
+    let split = screen(&workspace);
+    assert!(split.contains("My Draft"), "{split}");
+    assert!(split.contains("astro-ph/0601001v1  p. 1"), "{split}");
+    assert!(!workspace.handle_paste("Unintended".into()));
+    press(&mut workspace, KeyCode::Down);
+    wait_for_text(&mut workspace, "Page 88 unavailable");
+    assert!(workspace.active_document().is_none());
+
+    let compact = screen_at(&workspace, 58, 18);
+    assert!(compact.contains("Page 88 unavailable"), "{compact}");
+    assert!(screen(&workspace).contains("My Draft"));
+    press(&mut workspace, KeyCode::Down);
+    press(&mut workspace, KeyCode::Enter);
+    wait_for_document(&mut workspace, &paper.id);
+    assert_eq!(workspace.active_document().unwrap().2.page, 3);
+
+    press(&mut workspace, KeyCode::Esc);
+    wait_for_text(&mut workspace, "My Draft");
+    press(&mut workspace, KeyCode::Esc);
+    assert!(workspace.handle_paste("revised ".into()));
+    press(&mut workspace, KeyCode::Esc);
+    wait_for(&mut workspace, |_| {
+        fs::read_to_string(&path).unwrap() == format!("My revised {markdown}")
+    });
+}
+
+#[test]
+fn notebook_sources_preserve_the_scrolled_reading_view() {
+    let profile = Profile::new();
+    let project = profile.create_notebook_project();
+    profile.paper(1);
+    let path = profile.notebook_path(project);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let mut markdown = String::new();
+    for index in 1..=48 {
+        markdown.push_str(&format!("Finding {index}\n\n"));
+    }
+    markdown.push_str("[Last citation](didakt://arxiv/astro-ph%2F0601001/v1?p=2)");
+    fs::write(path, markdown).unwrap();
+
+    let mut workspace = profile.workspace();
+    open_notebook(&mut workspace);
+    wait_for_text(&mut workspace, "Finding 1");
+    press(&mut workspace, KeyCode::End);
+    let scrolled = screen(&workspace);
+    assert!(scrolled.contains("Last citation"));
+
+    press(&mut workspace, KeyCode::Char('g'));
+    let split = screen(&workspace);
+    assert!(split.contains("Last citation"), "{split}");
+    assert!(split.contains("astro-ph/0601001v1  p. 2"), "{split}");
+
+    press(&mut workspace, KeyCode::Esc);
+    assert_eq!(screen(&workspace), scrolled);
 }
 
 #[test]
