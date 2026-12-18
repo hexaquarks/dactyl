@@ -819,7 +819,7 @@ fn inbox_keeps_a_selected_paper_through_refresh_and_toggles_read_independently()
     let initial = render(&workspace, 80, 24);
     assert!(initial.contains("What's new"), "{initial}");
     assert!(initial.contains("• Galaxies"), "{initial}");
-    assert!(initial.contains("astro-ph.GA"), "{initial}");
+    assert!(initial.contains("astro.GA"), "{initial}");
 
     press(&mut workspace, KeyCode::Char('r'), KeyModifiers::NONE);
     let request = next_request(&mut workspace);
@@ -1575,7 +1575,7 @@ fn overlapping_refreshes_show_mixed_results_and_only_commit_complete_coverage() 
         result.contains("Limited coverage / Check failed"),
         "{result}"
     );
-    assert!(result.contains("astro-ph.GA"), "{result}");
+    assert!(result.contains("astro.GA"), "{result}");
     assert_eq!(
         result.matches("Cross-listed transient").count(),
         1,
