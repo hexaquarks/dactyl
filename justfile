@@ -7,6 +7,13 @@ default:
 run:
     cargo run --locked --bin didakt
 
+# Generate the offline subject catalog and standalone HTML review.
+[group('Development')]
+taxonomy:
+    mkdir -p tools/taxonomy/output
+    python3 -B tools/taxonomy/catalog.py tools/taxonomy/output/catalog.json \
+        --html tools/taxonomy/output/Didakt-Unified-Tree.html
+
 # Format Rust sources.
 [group('Development')]
 fmt:
