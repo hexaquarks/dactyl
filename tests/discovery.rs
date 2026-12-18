@@ -5398,6 +5398,25 @@ fn mixed_favorites_keep_their_columns_when_following_and_scrolling() {
 }
 
 #[test]
+fn narrow_favorites_stack_codes_to_keep_field_names_intact() {
+    let mut workspace = Workspace::default();
+    open_shortcut(&mut workspace);
+    for subject in ["cs.LG", "Neuroscience"] {
+        filter_subjects(&mut workspace, subject);
+        press(&mut workspace, KeyCode::Char('s'));
+    }
+
+    filter_subjects(&mut workspace, "");
+    press(&mut workspace, KeyCode::Char('v'));
+
+    let mut terminal = Terminal::new(TestBackend::new(25, 18)).unwrap();
+    let code = find_label_after_draw(&workspace, &mut terminal, "cs.LG");
+    let buffer = terminal.backend().buffer();
+    assert_eq!(find_label(buffer, "Machine").y, code.y + 1);
+    assert_eq!(find_label(buffer, "Neuroscience").x, code.x);
+}
+
+#[test]
 fn folded_topic_filter_in_favorites_keeps_the_exact_paper_scope() {
     let profile = tempfile::tempdir().unwrap();
     let mut workspace = open_historical_favorites(profile.path(), &["d422"]);

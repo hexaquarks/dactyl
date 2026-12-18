@@ -487,17 +487,18 @@ struct SubjectColumns {
 }
 
 impl SubjectColumns {
-    fn measure(code_width: usize, name: &str) -> Self {
-        let longest_word = name
-            .split_whitespace()
+    fn longest_word_width(name: &str) -> usize {
+        name.split_whitespace()
             .map(|word| Span::raw(word).width())
             .max()
-            .unwrap_or_default();
+            .unwrap_or_default()
+    }
 
+    fn measure(code_width: usize, name: &str) -> Self {
         Self {
             shortest_code: code_width,
             longest_code: code_width,
-            longest_word,
+            longest_word: Self::longest_word_width(name),
         }
     }
 
@@ -545,9 +546,15 @@ fn sibling_columns(
     visible: &[usize],
 ) -> HashMap<Option<usize>, SubjectColumns> {
     let mut groups = HashMap::<_, SubjectColumns>::new();
+    let mut longest_field_word = 0;
+
     for &index in visible {
         let node = tree.node(index);
         if node.field() {
+            if tree.list == CategoryList::Favorites {
+                let width = SubjectColumns::longest_word_width(node.name);
+                longest_field_word = longest_field_word.max(width);
+            }
             continue;
         }
 
@@ -557,6 +564,11 @@ fn sibling_columns(
             .entry(column_group(tree, index))
             .and_modify(|group| group.include(columns))
             .or_insert(columns);
+    }
+
+    // Fields influence wrapping only when sharing a column with coded favorites.
+    if let Some(columns) = groups.get_mut(&None) {
+        columns.longest_word = columns.longest_word.max(longest_field_word);
     }
 
     groups
