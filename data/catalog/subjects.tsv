@@ -1,0 +1,420 @@
+id	parent	code	openalex	arxiv	related	name
+d001	-	phySci	domain:3	-	-	Physical Sciences
+d002	d001	cs	field:17	-	-	Computer Science
+d003	d002	cs.AI	subfield:1702	cs.AI	d286	Artificial Intelligence
+d004	d003	cs.LG	-	cs.LG,stat.ML	d209	Machine Learning
+d005	-	life	domain:1	-	-	Life Sciences
+d006	d005	mol	field:13	-	-	Biochemistry, Genetics and Molecular Biology
+d007	d006	mol.CR	subfield:1306	-	d010	Cancer Research
+d008	-	health	domain:4	-	-	Health Sciences
+d009	d008	med	field:27	-	-	Medicine
+d010	d009	med.ONC	subfield:2730	-	d007	Oncology
+d011	d001	phys	field:31	-	-	Physics and Astronomy
+d012	d011	astro	subfield:3103	-	-	Astronomy and Astrophysics
+d013	d012	astro.GA	-	astro-ph.GA	-	Astrophysics of Galaxies
+d014	d008	dent	field:35	-	-	Dentistry
+d015	d014	dent.GD	subfield:3500	-	-	General Dentistry
+d016	d014	dent.OS	subfield:3504	-	-	Oral Surgery
+d017	d014	dent.ORT	subfield:3505	-	-	Orthodontics
+d018	d014	dent.PER	subfield:3506	-	-	Periodontics
+d019	d008	hp	field:36	-	-	Health Professions
+d020	d019	hp.CMT	subfield:3603	-	-	Complementary and Manual Therapy
+d021	d019	hp.EMS	subfield:3604	-	-	Emergency Medical Services
+d022	d019	hp.GHP	subfield:3600	-	-	General Health Professions
+d023	d019	hp.HIM	subfield:3605	-	-	Health Information Management
+d024	d019	hp.MLT	subfield:3607	-	-	Medical Laboratory Technology
+d025	d019	hp.MT	subfield:3608	-	-	Medical Terminology
+d026	d019	hp.OT	subfield:3609	-	-	Occupational Therapy
+d027	d019	hp.PHA	subfield:3611	-	-	Pharmacy
+d028	d019	hp.PTST	subfield:3612	-	-	Physical Therapy, Sports Therapy and Rehabilitation
+d029	d019	hp.SH	subfield:3616	-	-	Speech and Hearing
+d030	d009	med.ANA	subfield:2702	-	-	Anatomy
+d031	d009	med.APM	subfield:2703	-	-	Anesthesiology and Pain Medicine
+d032	d009	med.BM	subfield:2704	-	-	Biochemistry (medical)
+d033	d009	med.CCM	subfield:2705	-	-	Cardiology and Cardiovascular Medicine
+d034	d009	med.CN	subfield:2728	-	d117	Clinical Neurology
+d035	d009	med.CAM	subfield:2707	-	-	Complementary and alternative medicine
+d036	d009	med.CCIC	subfield:2706	-	-	Critical Care and Intensive Care Medicine
+d037	d009	med.DER	subfield:2708	-	-	Dermatology
+d038	d009	med.EM	subfield:2711	-	-	Emergency Medicine
+d039	d009	med.EDM	subfield:2712	-	-	Endocrinology, Diabetes and Metabolism
+d040	d009	med.EPI	subfield:2713	-	-	Epidemiology
+d041	d009	med.FP	subfield:2714	-	-	Family Practice
+d042	d009	med.GAS	subfield:2715	-	-	Gastroenterology
+d043	d009	med.GC	subfield:2716	-	-	Genetics (clinical)
+d044	d009	med.GG	subfield:2717	-	-	Geriatrics and Gerontology
+d045	d009	med.HI	subfield:2718	-	-	Health Informatics
+d046	d009	med.HEM	subfield:2720	-	-	Hematology
+d047	d009	med.HEP	subfield:2721	-	-	Hepatology
+d048	d009	med.IA	subfield:2723	-	-	Immunology and Allergy
+d049	d009	med.ID	subfield:2725	-	-	Infectious Diseases
+d050	d009	med.IM	subfield:2724	-	-	Internal Medicine
+d051	d009	med.MM	subfield:2726	-	-	Microbiology (medical)
+d052	d009	med.NEP	subfield:2727	-	-	Nephrology
+d053	d009	med.OG	subfield:2729	-	-	Obstetrics and Gynecology
+d054	d009	med.OPH	subfield:2731	-	-	Ophthalmology
+d055	d009	med.OSM	subfield:2732	-	-	Orthopedics and Sports Medicine
+d056	d009	med.OTO	subfield:2733	-	-	Otorhinolaryngology
+d057	d009	med.PFM	subfield:2734	-	-	Pathology and Forensic Medicine
+d058	d009	med.PPCH	subfield:2735	-	-	Pediatrics, Perinatology and Child Health
+d059	d009	med.PM	subfield:2736	-	-	Pharmacology (medical)
+d060	d009	med.PHY	subfield:2737	-	-	Physiology (medical)
+d061	d009	med.PMH	subfield:2738	-	-	Psychiatry and Mental health
+d062	d009	med.PHEO	subfield:2739	-	-	Public Health, Environmental and Occupational Health
+d063	d009	med.PRM	subfield:2740	-	-	Pulmonary and Respiratory Medicine
+d064	d009	med.RNMI	subfield:2741	-	-	Radiology, Nuclear Medicine and Imaging
+d065	d009	med.REH	subfield:2742	-	-	Rehabilitation
+d066	d009	med.RM	subfield:2743	-	-	Reproductive Medicine
+d067	d009	med.RHE	subfield:2745	-	-	Rheumatology
+d068	d009	med.SUR	subfield:2746	-	-	Surgery
+d069	d009	med.TRA	subfield:2747	-	-	Transplantation
+d070	d009	med.URO	subfield:2748	-	-	Urology
+d071	d008	nurs	field:29	-	-	Nursing
+d072	d071	nurs.EL	subfield:2910	-	-	Issues, ethics and legal aspects
+d073	d071	nurs.LM	subfield:2911	-	-	Leadership and Management
+d074	d071	nurs.ND	subfield:2916	-	-	Nutrition and Dietetics
+d075	d071	nurs.RT	subfield:2922	-	-	Research and Theory
+d076	d008	vet	field:34	-	-	Veterinary
+d077	d076	vet.EQU	subfield:3402	-	-	Equine
+d078	d076	vet.SA	subfield:3404	-	-	Small Animals
+d079	d005	bio	field:11	-	-	Agricultural and Biological Sciences
+d080	d079	bio.ACS	subfield:1102	-	-	Agronomy and Crop Science
+d081	d079	bio.ASZ	subfield:1103	-	-	Animal Science and Zoology
+d082	d079	bio.AS	subfield:1104	-	-	Aquatic Science
+d083	d079	bio.EEBS	subfield:1105	-	-	Ecology, Evolution, Behavior and Systematics
+d084	d079	bio.FS	subfield:1106	-	-	Food Science
+d085	d079	bio.FOR	subfield:1107	-	-	Forestry
+d086	d079	bio.GABS	subfield:1100	-	-	General Agricultural and Biological Sciences
+d087	d079	bio.HOR	subfield:1108	-	-	Horticulture
+d088	d079	bio.IS	subfield:1109	-	-	Insect Science
+d089	d079	bio.PS	subfield:1110	-	-	Plant Science
+d090	d079	bio.SS	subfield:1111	-	-	Soil Science
+d091	d006	mol.AGI	subfield:1302	-	-	Aging
+d092	d006	mol.BIO	subfield:1303	-	-	Biochemistry
+d093	d006	phys.BIO	subfield:1304	physics.bio-ph	-	Biophysics
+d094	d006	mol.BT	subfield:1305	-	-	Biotechnology
+d095	d006	mol.CB	subfield:1307	-	-	Cell Biology
+d096	d006	mol.CBC	subfield:1308	-	-	Clinical Biochemistry
+d097	d006	mol.DB	subfield:1309	-	-	Developmental Biology
+d098	d006	mol.END	subfield:1310	-	-	Endocrinology
+d099	d006	mol.GEN	subfield:1311	-	-	Genetics
+d100	d006	mol.MB	subfield:1312	-	-	Molecular Biology
+d101	d006	mol.MM	subfield:1313	-	-	Molecular Medicine
+d102	d006	mol.PHY	subfield:1314	-	-	Physiology
+d103	d006	mol.SB	subfield:1315	-	-	Structural Biology
+d104	d005	imm	field:24	-	-	Immunology and Microbiology
+d105	d104	imm.AMB	subfield:2402	-	-	Applied Microbiology and Biotechnology
+d106	d104	imm.IMM	subfield:2403	-	-	Immunology
+d107	d104	imm.MIC	subfield:2404	-	-	Microbiology
+d108	d104	imm.PAR	subfield:2405	-	-	Parasitology
+d109	d104	imm.VIR	subfield:2406	-	-	Virology
+d110	d005	ns	field:28	-	-	Neuroscience
+d111	d110	ns.BN	subfield:2802	-	-	Behavioral Neuroscience
+d112	d110	ns.BP	subfield:2803	-	-	Biological Psychiatry
+d113	d110	ns.CMN	subfield:2804	-	-	Cellular and Molecular Neuroscience
+d114	d110	ns.CN	subfield:2805	-	-	Cognitive Neuroscience
+d115	d110	ns.DN	subfield:2806	-	-	Developmental Neuroscience
+d116	d110	ns.EAS	subfield:2807	-	-	Endocrine and Autonomic Systems
+d117	d110	ns.NEU	subfield:2808	-	d034	Neurology
+d118	d110	ns.SS	subfield:2809	-	-	Sensory Systems
+d119	d005	phar	field:30	-	-	Pharmacology, Toxicology and Pharmaceutics
+d120	d119	phar.DD	subfield:3002	-	-	Drug Discovery
+d121	d119	phar.PS	subfield:3003	-	-	Pharmaceutical Science
+d122	d119	phar.PHA	subfield:3004	-	-	Pharmacology
+d123	d119	phar.TOX	subfield:3005	-	-	Toxicology
+d124	d001	che	field:15	-	-	Chemical Engineering
+d125	d124	che.CAT	subfield:1503	-	-	Catalysis
+d126	d124	che.CHS	subfield:1504	-	-	Chemical Health and Safety
+d127	d124	che.FS	subfield:1506	-	-	Filtration and Separation
+d128	d124	che.FFTP	subfield:1507	-	-	Fluid Flow and Transfer Processes
+d129	d124	che.PCT	subfield:1508	-	-	Process Chemistry and Technology
+d130	d001	chem	field:16	-	-	Chemistry
+d131	d130	chem.AC	subfield:1602	-	-	Analytical Chemistry
+d132	d130	chem.ELE	subfield:1603	-	-	Electrochemistry
+d133	d130	chem.IC	subfield:1604	-	-	Inorganic Chemistry
+d134	d130	chem.OC	subfield:1605	-	-	Organic Chemistry
+d135	d130	chem.PTC	subfield:1606	-	-	Physical and Theoretical Chemistry
+d136	d130	chem.SPE	subfield:1607	-	-	Spectroscopy
+d137	d002	cs.CTM	subfield:1703	-	d210	Computational Theory and Mathematics
+d138	d002	cs.CGCA	subfield:1704	-	-	Computer Graphics and Computer-Aided Design
+d139	d002	cs.CNC	subfield:1705	-	-	Computer Networks and Communications
+d140	d002	cs.CSA	subfield:1706	-	-	Computer Science Applications
+d141	d002	cs.CV	subfield:1707	cs.CV	-	Computer Vision and Pattern Recognition
+d142	d002	cs.AR	subfield:1708	cs.AR	-	Hardware Architecture
+d143	d002	cs.HC	subfield:1709	cs.HC	-	Human-Computer Interaction
+d144	d002	cs.IS	subfield:1710	-	d245	Information Systems
+d145	d002	eess.SP	subfield:1711	eess.SP	-	Signal Processing
+d146	d002	cs.SOF	subfield:1712	-	-	Software
+d147	d001	geo	field:19	-	-	Earth and Planetary Sciences
+d148	d147	geo.AS	subfield:1902	-	d378	Atmospheric Science
+d149	d147	geo.ESP	subfield:1904	-	-	Earth-Surface Processes
+d150	d147	geo.GP	subfield:1906	-	-	Geochemistry and Petrology
+d151	d147	geo.GEO	subfield:1907	-	-	Geology
+d152	d147	phys.GEO	subfield:1908	physics.geo-ph	-	Geophysics
+d153	d147	geo.OCE	subfield:1910	-	-	Oceanography
+d154	d147	geo.PAL	subfield:1911	-	-	Paleontology
+d155	d147	geo.SPS	subfield:1912	-	-	Space and Planetary Science
+d156	d001	enr	field:21	-	-	Energy
+d157	d156	enr.EEPT	subfield:2102	-	-	Energy Engineering and Power Technology
+d158	d156	enr.FT	subfield:2103	-	-	Fuel Technology
+d159	d156	enr.GE	subfield:2100	-	-	General Energy
+d160	d156	enr.NEE	subfield:2104	-	-	Nuclear Energy and Engineering
+d161	d156	enr.RESE	subfield:2105	-	-	Renewable Energy, Sustainability and the Environment
+d162	d001	eng	field:22	-	-	Engineering
+d163	d162	eng.AE	subfield:2202	-	-	Aerospace Engineering
+d164	d162	eng.ARC	subfield:2216	-	-	Architecture
+d165	d162	eng.AUT	subfield:2203	-	-	Automotive Engineering
+d166	d162	eng.BE	subfield:2204	-	-	Biomedical Engineering
+d167	d162	eng.BC	subfield:2215	-	-	Building and Construction
+d168	d162	eng.CSE	subfield:2205	-	-	Civil and Structural Engineering
+d169	d162	eng.CM	subfield:2206	-	-	Computational Mechanics
+d170	d162	eess.SY	subfield:2207	eess.SY,cs.SY	-	Systems and Control
+d171	d162	eng.EEE	subfield:2208	-	-	Electrical and Electronic Engineering
+d172	d162	eng.GE	subfield:2200	-	-	General Engineering
+d173	d162	eng.IME	subfield:2209	-	-	Industrial and Manufacturing Engineering
+d174	d162	eng.ME	subfield:2210	-	-	Mechanical Engineering
+d175	d162	eng.MM	subfield:2211	-	-	Mechanics of Materials
+d176	d162	eng.MT	subfield:2214	-	-	Media Technology
+d177	d162	eng.OE	subfield:2212	-	-	Ocean Engineering
+d178	d162	eng.SRRQ	subfield:2213	-	-	Safety, Risk, Reliability and Quality
+d179	d001	env	field:23	-	-	Environmental Science
+d180	d179	env.EM	subfield:2302	-	-	Ecological Modeling
+d181	d179	env.ECO	subfield:2303	-	-	Ecology
+d182	d179	env.EC	subfield:2304	-	-	Environmental Chemistry
+d183	d179	env.EE	subfield:2305	-	-	Environmental Engineering
+d184	d179	env.GPC	subfield:2306	-	-	Global and Planetary Change
+d185	d179	env.HTM	subfield:2307	-	-	Health, Toxicology and Mutagenesis
+d186	d179	env.MMPL	subfield:2308	-	-	Management, Monitoring, Policy and Law
+d187	d179	env.NLC	subfield:2309	-	-	Nature and Landscape Conservation
+d188	d179	env.POL	subfield:2310	-	-	Pollution
+d189	d179	env.WMD	subfield:2311	-	-	Waste Management and Disposal
+d190	d179	env.WST	subfield:2312	-	-	Water Science and Technology
+d191	d001	mat	field:25	-	d358	Materials Science
+d192	d191	mat.BIO	subfield:2502	-	-	Biomaterials
+d193	d191	mat.CC	subfield:2503	-	-	Ceramics and Composites
+d194	d191	mat.EOMM	subfield:2504	-	-	Electronic, Optical and Magnetic Materials
+d195	d191	mat.GMS	subfield:2500	-	-	General Materials Science
+d196	d191	mat.MC	subfield:2505	-	-	Materials Chemistry
+d197	d191	mat.MA	subfield:2506	-	-	Metals and Alloys
+d198	d191	mat.PP	subfield:2507	-	-	Polymers and Plastics
+d199	d191	mat.SCF	subfield:2508	-	-	Surfaces, Coatings and Films
+d200	d001	math	field:26	-	-	Mathematics
+d201	d200	math.ANT	subfield:2602	-	-	Algebra and Number Theory
+d202	d200	math.AM	subfield:2604	-	-	Applied Mathematics
+d203	d200	math.CM	subfield:2605	-	-	Computational Mathematics
+d204	d200	math.DMC	subfield:2607	-	d292	Discrete Mathematics and Combinatorics
+d205	d200	math.GEO	subfield:2608	-	-	Geometry and Topology
+d206	d200	math-ph	subfield:2610	math.MP,math-ph	-	Mathematical Physics
+d207	d200	math.MS	subfield:2611	-	-	Modeling and Simulation
+d208	d200	math.NA	subfield:2612	cs.NA,math.NA	-	Numerical Analysis
+d209	d200	math.SPR	subfield:2613	-	d247,d004	Statistics and Probability
+d210	d200	math.TCS	subfield:2614	-	d137	Theoretical Computer Science
+d211	d011	phys.AU	subfield:3102	-	-	Acoustics and Ultrasonics
+d212	d011	phys.AMO	subfield:3107	-	-	Atomic and Molecular Physics, and Optics
+d213	d011	cm	subfield:3104	-	-	Condensed Matter Physics
+d214	d011	phys.INS	subfield:3105	-	-	Instrumentation
+d215	d011	phys.NHE	subfield:3106	-	-	Nuclear and High Energy Physics
+d216	d011	phys.RAD	subfield:3108	-	-	Radiation
+d217	d011	phys.SNP	subfield:3109	-	-	Statistical and Nonlinear Physics
+d218	-	social	domain:2	-	-	Social Sciences
+d219	d218	arts	field:12	-	-	Arts and Humanities
+d220	d219	arts.AAH	subfield:1204	-	d262	Archeology (arts and humanities)
+d221	d219	arts.CLA	subfield:1205	-	-	Classics
+d222	d219	arts.CON	subfield:1206	-	-	Conservation
+d223	d219	arts.GAH	subfield:1200	-	-	General Arts and Humanities
+d224	d219	arts.HIS	subfield:1202	-	-	History
+d225	d219	arts.HPS	subfield:1207	-	-	History and Philosophy of Science
+d226	d219	arts.LL	subfield:1203	-	d276	Language and Linguistics
+d227	d219	arts.LLT	subfield:1208	-	-	Literature and Literary Theory
+d228	d219	arts.MUS	subfield:1209	-	-	Museology
+d229	d219	arts.MSC	subfield:1210	-	-	Music
+d230	d219	arts.PHI	subfield:1211	-	-	Philosophy
+d231	d219	arts.RS	subfield:1212	-	-	Religious studies
+d232	d219	arts.VPA	subfield:1213	-	-	Visual Arts and Performing Arts
+d233	d218	biz	field:14	-	-	Business, Management and Accounting
+d234	d233	biz.ACC	subfield:1402	-	-	Accounting
+d235	d233	biz.BIM	subfield:1403	-	-	Business and International Management
+d236	d233	biz.IR	subfield:1410	-	-	Industrial relations
+d237	d233	biz.MIS	subfield:1404	-	-	Management Information Systems
+d238	d233	biz.MTI	subfield:1405	-	-	Management of Technology and Innovation
+d239	d233	biz.MAR	subfield:1406	-	-	Marketing
+d240	d233	biz.OBHR	subfield:1407	-	-	Organizational Behavior and Human Resource Management
+d241	d233	biz.SM	subfield:1408	-	-	Strategy and Management
+d242	d233	biz.TLHM	subfield:1409	-	-	Tourism, Leisure and Hospitality Management
+d243	d218	dec	field:18	-	-	Decision Sciences
+d244	d243	dec.GDS	subfield:1800	-	-	General Decision Sciences
+d245	d243	dec.ISM	subfield:1802	-	d144	Information Systems and Management
+d246	d243	dec.MSOR	subfield:1803	-	-	Management Science and Operations Research
+d247	d243	dec.SPU	subfield:1804	-	d209	Statistics, Probability and Uncertainty
+d248	d218	econ	field:20	-	-	Economics, Econometrics and Finance
+d249	d248	econ.EE	subfield:2002	-	-	Economics and Econometrics
+d250	d248	econ.FIN	subfield:2003	-	d410	Finance
+d251	d248	econ.GEN	subfield:2000	-	-	General Economics, Econometrics and Finance
+d252	d218	psych	field:32	-	-	Psychology
+d253	d252	psy.AP	subfield:3202	-	-	Applied Psychology
+d254	d252	psy.CP	subfield:3203	-	-	Clinical Psychology
+d255	d252	psy.DEP	subfield:3204	-	-	Developmental and Educational Psychology
+d256	d252	psy.ECP	subfield:3205	-	-	Experimental and Cognitive Psychology
+d257	d252	psy.GP	subfield:3200	-	-	General Psychology
+d258	d252	psy.NPP	subfield:3206	-	-	Neuropsychology and Physiological Psychology
+d259	d252	psy.SP	subfield:3207	-	-	Social Psychology
+d260	d218	soc	field:33	-	-	Social Science Disciplines
+d261	d260	soc.ANT	subfield:3314	-	-	Anthropology
+d262	d260	soc.ARC	subfield:3302	-	d220	Archeology
+d263	d260	soc.COM	subfield:3315	-	-	Communication
+d264	d260	soc.CS	subfield:3316	-	-	Cultural Studies
+d265	d260	soc.DEM	subfield:3317	-	-	Demography
+d266	d260	soc.DEV	subfield:3303	-	-	Development
+d267	d260	soc.EDU	subfield:3304	-	-	Education
+d268	d260	soc.GS	subfield:3318	-	-	Gender Studies
+d269	d260	soc.GSS	subfield:3300	-	-	General Social Sciences
+d270	d260	soc.GPD	subfield:3305	-	-	Geography, Planning and Development
+d271	d260	soc.HEA	subfield:3306	-	-	Health
+d272	d260	soc.HFE	subfield:3307	-	-	Human Factors and Ergonomics
+d273	d260	soc.LAW	subfield:3308	-	-	Law
+d274	d260	soc.LIS	subfield:3309	-	d291	Library and Information Sciences
+d275	d260	soc.LSLC	subfield:3319	-	-	Life-span and Life-course Studies
+d276	d260	soc.LL	subfield:3310	-	d226,d286	Linguistics and Language (social sciences)
+d277	d260	soc.PSIR	subfield:3320	-	-	Political Science and International Relations
+d278	d260	soc.PA	subfield:3321	-	-	Public Administration
+d279	d260	soc.SR	subfield:3311	-	-	Safety Research
+d280	d260	soc.SPS	subfield:3312	-	-	Sociology and Political Science
+d281	d260	soc.TRA	subfield:3313	-	-	Transportation
+d282	d260	soc.US	subfield:3322	-	-	Urban Studies
+d283	d137	cs.CC	-	cs.CC	-	Computational Complexity
+d284	d140	cs.CE	-	cs.CE	-	Computational Engineering, Finance, and Science
+d285	d137	cs.CG	-	cs.CG	-	Computational Geometry
+d286	d002	cs.CL	-	cs.CL	d003,d276	Computation and Language
+d287	d002	cs.CR	-	cs.CR	-	Cryptography and Security
+d288	d140	cs.CY	-	cs.CY	-	Computers and Society
+d289	d144	cs.DB	-	cs.DB	-	Databases
+d290	d002	cs.DC	-	cs.DC	-	Distributed, Parallel, and Cluster Computing
+d291	d144	cs.DL	-	cs.DL	d274	Digital Libraries
+d292	d137	cs.DM	-	cs.DM	d204	Discrete Mathematics
+d293	d137	cs.DS	-	cs.DS	-	Data Structures and Algorithms
+d294	d002	cs.ET	-	cs.ET	-	Emerging Technologies
+d295	d137	cs.FL	-	cs.FL	-	Formal Languages and Automata Theory
+d296	d002	cs.GL	-	cs.GL	-	General Literature
+d297	d138	cs.GR	-	cs.GR	-	Graphics
+d298	d002	cs.GT	-	cs.GT	-	Computer Science and Game Theory
+d299	d144	cs.IR	-	cs.IR	-	Information Retrieval
+d300	d002	cs.IT	-	cs.IT,math.IT	-	Information Theory
+d301	d137	cs.LO	-	cs.LO	-	Logic in Computer Science
+d302	d003	cs.MA	-	cs.MA	-	Multiagent Systems
+d303	d002	cs.MM	-	cs.MM	-	Multimedia
+d304	d146	cs.MS	-	cs.MS	-	Mathematical Software
+d305	d003	cs.NE	-	cs.NE	-	Neural and Evolutionary Computing
+d306	d139	cs.NI	-	cs.NI	-	Networking and Internet Architecture
+d307	d002	cs.OH	-	cs.OH	-	Other Computer Science
+d308	d146	cs.OS	-	cs.OS	-	Operating Systems
+d309	d002	cs.PF	-	cs.PF	-	Performance
+d310	d146	cs.PL	-	cs.PL	-	Programming Languages
+d311	d002	cs.RO	-	cs.RO	-	Robotics
+d312	d002	cs.SC	-	cs.SC	-	Symbolic Computation
+d313	d145	cs.SD	-	cs.SD	-	Sound
+d314	d146	cs.SE	-	cs.SE	-	Software Engineering
+d315	d002	cs.SI	-	cs.SI	-	Social and Information Networks
+d317	d249	econ.EM	-	econ.EM	-	Econometrics
+d318	d249	econ.GN	-	econ.GN	-	General Economics
+d319	d249	econ.TH	-	econ.TH	-	Theoretical Economics
+d320	d145	eess.AS	-	eess.AS	-	Audio and Speech Processing
+d321	d145	eess.IV	-	eess.IV	-	Image and Video Processing
+d322	d201	math.AC	-	math.AC	-	Commutative Algebra
+d323	d205	math.AG	-	math.AG	-	Algebraic Geometry
+d324	d200	math.AP	-	math.AP	-	Analysis of PDEs
+d325	d205	math.AT	-	math.AT	-	Algebraic Topology
+d326	d200	math.CA	-	math.CA	-	Classical Analysis and ODEs
+d327	d204	math.CO	-	math.CO	-	Combinatorics
+d328	d200	math.CT	-	math.CT	-	Category Theory
+d329	d200	math.CV	-	math.CV	-	Complex Variables
+d330	d205	math.DG	-	math.DG	-	Differential Geometry
+d331	d200	math.DS	-	math.DS	-	Dynamical Systems
+d332	d200	math.FA	-	math.FA	-	Functional Analysis
+d333	d200	math.GM	-	math.GM	-	General Mathematics
+d334	d205	math.GN	-	math.GN	-	General Topology
+d335	d201	math.GR	-	math.GR	-	Group Theory
+d336	d205	math.GT	-	math.GT	-	Geometric Topology
+d337	d200	math.HO	-	math.HO	-	History and Overview
+d338	d200	math.KT	-	math.KT	-	K-Theory and Homology
+d339	d200	math.LO	-	math.LO	-	Logic
+d340	d205	math.MG	-	math.MG	-	Metric Geometry
+d341	d201	math.NT	-	math.NT	-	Number Theory
+d342	d200	math.OA	-	math.OA	-	Operator Algebras
+d343	d200	math.OC	-	math.OC	-	Optimization and Control
+d344	d209	math.PR	-	math.PR	-	Probability
+d345	d201	math.QA	-	math.QA	-	Quantum Algebra
+d346	d201	math.RA	-	math.RA	-	Rings and Algebras
+d347	d201	math.RT	-	math.RT	-	Representation Theory
+d348	d205	math.SG	-	math.SG	-	Symplectic Geometry
+d349	d200	math.SP	-	math.SP	-	Spectral Theory
+d350	d209	stat.TH	-	stat.TH,math.ST	-	Statistics Theory
+d351	d012	astro.CO	-	astro-ph.CO	-	Cosmology and Nongalactic Astrophysics
+d352	d012	astro.EP	-	astro-ph.EP	-	Earth and Planetary Astrophysics
+d353	d012	astro.HE	-	astro-ph.HE	-	High Energy Astrophysical Phenomena
+d354	d012	astro.IM	-	astro-ph.IM	-	Instrumentation and Methods for Astrophysics
+d355	d012	astro.SR	-	astro-ph.SR	-	Solar and Stellar Astrophysics
+d356	d213	cm.DNN	-	cond-mat.dis-nn	-	Disordered Systems and Neural Networks
+d357	d213	cm.MES	-	cond-mat.mes-hall	-	Mesoscale and Nanoscale Physics
+d358	d213	cm.MAT	-	cond-mat.mtrl-sci	d191	Condensed Matter Materials Science
+d359	d213	cm.OTH	-	cond-mat.other	-	Other Condensed Matter
+d360	d213	cm.QG	-	cond-mat.quant-gas	-	Quantum Gases
+d361	d213	cm.SOFT	-	cond-mat.soft	-	Soft Condensed Matter
+d362	d213	cm.SM	-	cond-mat.stat-mech	-	Statistical Mechanics
+d363	d213	cm.SCE	-	cond-mat.str-el	-	Strongly Correlated Electrons
+d364	d213	cm.SC	-	cond-mat.supr-con	-	Superconductivity
+d365	d011	gr-qc	-	gr-qc	-	General Relativity and Quantum Cosmology
+d366	d215	hep-ex	-	hep-ex	-	High Energy Physics - Experiment
+d367	d215	hep-lat	-	hep-lat	-	High Energy Physics - Lattice
+d368	d215	hep-ph	-	hep-ph	-	High Energy Physics - Phenomenology
+d369	d215	hep-th	-	hep-th	-	High Energy Physics - Theory
+d370	d217	nlin.AO	-	nlin.AO	-	Adaptation and Self-Organizing Systems
+d371	d217	nlin.CD	-	nlin.CD	-	Chaotic Dynamics
+d372	d217	nlin.CG	-	nlin.CG	-	Cellular Automata and Lattice Gases
+d373	d217	nlin.PS	-	nlin.PS	-	Pattern Formation and Solitons
+d374	d217	nlin.SI	-	nlin.SI	-	Exactly Solvable and Integrable Systems
+d375	d215	nucl-ex	-	nucl-ex	-	Nuclear Experiment
+d376	d215	nucl-th	-	nucl-th	-	Nuclear Theory
+d377	d011	phys.ACC	-	physics.acc-ph	-	Accelerator Physics
+d378	d011	phys.AO	-	physics.ao-ph	d148	Atmospheric and Oceanic Physics
+d379	d011	phys.APP	-	physics.app-ph	-	Applied Physics
+d380	d212	phys.CLU	-	physics.atm-clus	-	Atomic and Molecular Clusters
+d381	d212	phys.ATM	-	physics.atom-ph	-	Atomic Physics
+d383	d135	phys.CHM	-	physics.chem-ph	-	Chemical Physics
+d384	d011	phys.CLS	-	physics.class-ph	-	Classical Physics
+d385	d011	phys.COM	-	physics.comp-ph	-	Computational Physics
+d386	d011	phys.DA	-	physics.data-an	-	Data Analysis, Statistics and Probability
+d387	d011	phys.ED	-	physics.ed-ph	-	Physics Education
+d388	d011	phys.FD	-	physics.flu-dyn	-	Fluid Dynamics
+d389	d011	phys.GEN	-	physics.gen-ph	-	General Physics
+d390	d011	phys.HIS	-	physics.hist-ph	-	History and Philosophy of Physics
+d391	d214	phys.DET	-	physics.ins-det	-	Instrumentation and Detectors
+d392	d011	phys.MED	-	physics.med-ph	-	Medical Physics
+d393	d212	phys.OPT	-	physics.optics	-	Optics
+d394	d011	phys.PLS	-	physics.plasm-ph	-	Plasma Physics
+d395	d011	phys.POP	-	physics.pop-ph	-	Popular Physics
+d396	d011	phys.SOC	-	physics.soc-ph	-	Physics and Society
+d397	d011	phys.SPC	-	physics.space-ph	-	Space Physics
+d398	d011	quant-ph	-	quant-ph	-	Quantum Physics
+d399	d006	q-bio.BM	-	q-bio.BM	-	Biomolecules
+d400	d095	q-bio.CB	-	q-bio.CB	-	Cell Behavior
+d401	d099	q-bio.GN	-	q-bio.GN	-	Genomics
+d402	d006	q-bio.MN	-	q-bio.MN	-	Molecular Networks
+d403	d110	q-bio.NC	-	q-bio.NC	-	Neurons and Cognition
+d404	d079	q-bio.OT	-	q-bio.OT	-	Other Quantitative Biology
+d405	d083	q-bio.PE	-	q-bio.PE	-	Populations and Evolution
+d406	d079	q-bio.QM	-	q-bio.QM	-	Quantitative Methods
+d407	d095	q-bio.SC	-	q-bio.SC	-	Subcellular Processes
+d408	d079	q-bio.TO	-	q-bio.TO	-	Tissues and Organs
+d409	d250	q-fin.CP	-	q-fin.CP	-	Computational Finance
+d410	d249	q-fin.EC	-	q-fin.EC	d250	Economics in Quantitative Finance
+d411	d250	q-fin.GN	-	q-fin.GN	-	General Finance
+d412	d250	q-fin.MF	-	q-fin.MF	-	Mathematical Finance
+d413	d250	q-fin.PM	-	q-fin.PM	-	Portfolio Management
+d414	d250	q-fin.PR	-	q-fin.PR	-	Pricing of Securities
+d415	d250	q-fin.RM	-	q-fin.RM	-	Risk Management
+d416	d250	q-fin.ST	-	q-fin.ST	-	Statistical Finance
+d417	d250	q-fin.TR	-	q-fin.TR	-	Trading and Market Microstructure
+d418	d209	stat.AP	-	stat.AP	-	Applied Statistics
+d419	d209	stat.CO	-	stat.CO	-	Statistical Computation
+d420	d209	stat.ME	-	stat.ME	-	Statistical Methodology
+d421	d209	stat.OT	-	stat.OT	-	Other Statistics
