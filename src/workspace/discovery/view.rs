@@ -1,4 +1,4 @@
-use std::borrow::Cow;
+use std::{borrow::Cow, collections::HashMap};
 
 use crossterm::event::KeyCode;
 use ratatui::{
@@ -21,6 +21,7 @@ use crate::{
         Workspace,
         library::row::publication_line,
         pdf_loading::{PdfLoading, Surface},
+        sidebar::Destination,
         terminal_icons::ghostty_icons_available,
         text::{trailing_excerpt, wrapped_excerpt},
         view::{PaneFooter, StatusCommand, below_header, draw_empty_state},
@@ -32,18 +33,18 @@ use super::{
     form::{FormLayout, SUBJECT_SCROLLBAR_COLUMNS, SearchControl, draw_rule},
     mouse::{ChoiceHit, HitAreas, Panel},
     preview::{ResultList, Status},
-    tree::CategoryList,
+    tree::{CategoryList, SubjectTree},
 };
 
-const TREE_INDENT: usize = 2;
+const DISCLOSURE_COLUMNS: usize = 2;
 const FAVORITE_ROW_INSET: usize = 1;
 const STAR_TARGET_COLUMNS: u16 = 2;
 const STAR_COLUMNS: usize = STAR_TARGET_COLUMNS as usize + 1;
 const MIN_SUBJECT_CODE_COLUMNS: usize = 5;
 const SUBJECT_CODE_GAP: usize = 2;
-const MAX_SUBJECT_NAME_ROWS: usize = 2;
-// A narrow split may fit just one discipline per line in a compound field name.
-const MAX_FIELD_NAME_ROWS: usize = 3;
+// Stacking a code above its name still counts toward the same row budget.
+const MAX_TREE_ITEM_ROWS: usize = 3;
+const MAX_FAVORITE_NAME_ROWS: usize = 2;
 const MIN_SUBJECT_NAME_COLUMNS: usize = 10;
 // Ghostty bundles the matching filled and outlined Material Design stars.
 const GHOSTTY_FAVORITE_STAR: &str = "󰓎";
@@ -367,6 +368,8 @@ fn draw_tree(
         tree.cursor.or(discovery.subject)
     };
     let cursor = anchor.and_then(|index| visible.iter().position(|&node| node == index));
+    let siblings = sibling_columns(tree, &visible);
+
     let items = |area: Rect| {
         visible
             .iter()
@@ -397,7 +400,8 @@ fn draw_tree(
                     Some("+ ")
                 };
 
-                let lines = tree_item(discovery, index, disclosure, area, selected);
+                let columns = siblings.get(&node.parent);
+                let lines = tree_item(discovery, index, disclosure, area, selected, columns);
                 Choice::new(index, lines, 0)
             })
             .collect()
@@ -422,11 +426,11 @@ fn draw_tree(
         let mut column = indent as u16;
         if first_line_visible && branch {
             if !filtering {
-                let disclosure = Rect::new(row.x + column, row.y, TREE_INDENT as u16, 1);
+                let disclosure = Rect::new(row.x + column, row.y, DISCLOSURE_COLUMNS as u16, 1);
                 hits.branches.push((disclosure, index));
             }
 
-            column += TREE_INDENT as u16;
+            column += DISCLOSURE_COLUMNS as u16;
         }
 
         if first_line_visible && column + STAR_TARGET_COLUMNS <= row.width {
@@ -489,6 +493,68 @@ fn draw_category_tabs(
     *body = remaining;
 }
 
+#[derive(Clone, Copy)]
+struct SubjectColumns {
+    shortest_code: usize,
+    longest_code: usize,
+    longest_word: usize,
+}
+
+impl SubjectColumns {
+    fn measure(code_width: usize, name: &str) -> Self {
+        let longest_word = name
+            .split_whitespace()
+            .map(|word| Span::raw(word).width())
+            .max()
+            .unwrap_or_default();
+
+        Self {
+            shortest_code: code_width,
+            longest_code: code_width,
+            longest_word,
+        }
+    }
+
+    fn include(&mut self, other: Self) {
+        self.shortest_code = self.shortest_code.min(other.shortest_code);
+        self.longest_code = self.longest_code.max(other.longest_code);
+        self.longest_word = self.longest_word.max(other.longest_word);
+    }
+
+    fn name_offset(self) -> usize {
+        // Longer codes can borrow one gap cell before moving every name.
+        let usual = self.shortest_code.max(MIN_SUBJECT_CODE_COLUMNS) + SUBJECT_CODE_GAP;
+        usual.max(self.longest_code + 1)
+    }
+}
+
+// Measure siblings before scrolling clips the list. Descendants and unrelated
+// fields must not widen the code column when another branch opens.
+fn sibling_columns(
+    tree: &SubjectTree,
+    visible: &[usize],
+) -> HashMap<Option<usize>, SubjectColumns> {
+    let mut groups = HashMap::<_, SubjectColumns>::new();
+    if tree.list == CategoryList::Favorites {
+        return groups;
+    }
+
+    for &index in visible {
+        let node = tree.node(index);
+        if node.field() || node.folded() {
+            continue;
+        }
+
+        let columns = SubjectColumns::measure(Span::raw(node.code).width(), node.name);
+        groups
+            .entry(node.parent)
+            .and_modify(|group| group.include(columns))
+            .or_insert(columns);
+    }
+
+    groups
+}
+
 fn category_layout(discovery: &Discovery, index: usize) -> (usize, bool) {
     let tree = &discovery.tree;
     if tree.list == CategoryList::Favorites {
@@ -497,8 +563,12 @@ fn category_layout(discovery: &Discovery, index: usize) -> (usize, bool) {
 
     // Leaves reserve the disclosure slot so stars and codes line up with siblings.
     let branch = tree.has_children(index);
-    let indent = tree.depth(index) * TREE_INDENT;
-    let leading = if branch { indent } else { indent + TREE_INDENT };
+    let indent = tree.depth(index);
+    let leading = if branch {
+        indent
+    } else {
+        indent + DISCLOSURE_COLUMNS
+    };
     (leading, branch)
 }
 
@@ -519,6 +589,7 @@ fn tree_item(
     disclosure: Option<&'static str>,
     area: Rect,
     active: bool,
+    siblings: Option<&SubjectColumns>,
 ) -> Vec<Line<'static>> {
     let tree = &discovery.tree;
     let node = tree.node(index);
@@ -538,17 +609,25 @@ fn tree_item(
         prefix.spans.push(Span::raw(disclosure.unwrap_or("  ")));
     }
 
+    // Keep the two-cell star target clear. The last padding cell is status only.
     prefix.spans.push(subject_star(favorite));
-    prefix.spans.push(Span::raw(" ".repeat(STAR_COLUMNS - 1)));
+    prefix.push_span(" ");
+    if tree.is_followed(index) {
+        prefix.push_span(Span::styled(
+            Destination::Inbox.icon(),
+            theme::text().fg(theme::GREEN),
+        ));
+    } else {
+        prefix.push_span(" ");
+    }
 
-    let label_column = prefix.width();
     let native = if tree.list == CategoryList::Favorites {
         tree.requested_route(index)
     } else {
         None
     };
     let name = node.scope_name(native);
-    let mut max_rows = usize::from(area.height);
+    let mut max_rows = usize::from(area.height).min(MAX_TREE_ITEM_ROWS);
     let mut lines = Vec::new();
     if !node.field() {
         let code = Span::styled(
@@ -556,17 +635,16 @@ fn tree_item(
             Style::new().fg(theme::ACCENT).bold(),
         );
         let code_width = code.width();
-        let code_columns = MIN_SUBJECT_CODE_COLUMNS.max(code_width) + SUBJECT_CODE_GAP;
         let available = usize::from(area.width).saturating_sub(prefix.width());
+        let columns = siblings
+            .copied()
+            .unwrap_or_else(|| SubjectColumns::measure(code_width, name));
+        let code_columns = columns.name_offset();
 
-        // Stack the code when keeping it inline would split a word that fits below it.
+        // Stack the whole group only if a word needs the wider line below the code.
         let inline_width = available.saturating_sub(code_columns);
-        let splits_word = name.split_whitespace().any(|word| {
-            let width = Span::raw(word).width();
-            width > inline_width && width <= available
-        });
-
-        if inline_width >= MIN_SUBJECT_NAME_COLUMNS && (max_rows == 1 || !splits_word) {
+        let fits_inline = inline_width >= columns.longest_word;
+        if inline_width >= MIN_SUBJECT_NAME_COLUMNS && (max_rows == 1 || fits_inline) {
             prefix.spans.push(code);
             prefix
                 .spans
@@ -581,12 +659,9 @@ fn tree_item(
         }
     }
 
-    let name_limit = if node.field() {
-        MAX_FIELD_NAME_ROWS
-    } else {
-        MAX_SUBJECT_NAME_ROWS
-    };
-    max_rows = max_rows.min(name_limit);
+    if tree.list == CategoryList::Favorites && !node.field() {
+        max_rows = max_rows.min(MAX_FAVORITE_NAME_ROWS);
+    }
 
     let name_column = prefix.width();
     let width = usize::from(area.width).saturating_sub(name_column);
@@ -598,33 +673,7 @@ fn tree_item(
     lines
         .extend(wrapped_name.map(|name| Line::styled(format!("{:name_column$}{name}", ""), style)));
 
-    if tree
-        .follow_category(index)
-        .is_some_and(|key| tree.follows(key))
-    {
-        show_following(&mut lines, area, label_column);
-    }
-
     lines
-}
-
-// Keep the name and code intact. Narrow columns can use a continuation
-// line in the same list item, so scrolling and clicks stay with the subject.
-fn show_following(lines: &mut Vec<Line<'static>>, area: Rect, label_column: usize) {
-    let label = Span::styled("Following", theme::text().fg(theme::GREEN));
-    let width = usize::from(area.width);
-    let gap = "  ";
-
-    if let Some(line) = lines
-        .iter_mut()
-        .find(|line| line.width() + gap.len() + label.width() <= width)
-    {
-        line.push_span(gap);
-        line.push_span(label);
-    } else if lines.len() < usize::from(area.height) && width >= label.width() {
-        let indent = label_column.min(width - label.width());
-        lines.push(Line::from(vec![Span::raw(" ".repeat(indent)), label]));
-    }
 }
 
 #[derive(Clone, Copy)]

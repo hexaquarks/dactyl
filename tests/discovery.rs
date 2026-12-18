@@ -594,7 +594,7 @@ fn reopening_browse_remembers_a_favorite_until_it_is_unstarred() {
 
     press(&mut workspace, KeyCode::Tab);
     press(&mut workspace, KeyCode::Char('s'));
-    wait_for_discovery_text(&mut workspace, "☆  astro.GA");
+    wait_for_discovery_text(&mut workspace, "☆ ✦astro.GA");
     assert!(workspace.take_discovery_update().is_none());
 
     assert!(mouse_at(
@@ -1827,6 +1827,7 @@ fn render(workspace: &Workspace, width: u16, height: u16) -> String {
         .to_string()
         .replace('󰓎', "★")
         .replace('󰓒', "☆")
+        .replace('', "✦")
 }
 
 #[test]
@@ -3026,6 +3027,7 @@ fn find_label(buffer: &Buffer, label: &str) -> Position {
                 .map(|glyph| match glyph {
                     '󰓎' => '★',
                     '󰓒' => '☆',
+                    '' => '✦',
                     fallback => fallback,
                 })
                 .eq(label.chars());
@@ -3836,7 +3838,7 @@ fn opening_followed_subject_reveals_its_tree_row_and_keeps_paper_focus() {
         assert_eq!(parameter(&request, "search_query"), format!("cat:{code}"));
         complete(&mut workspace, request, PAPERS);
 
-        let tree_row = format!("★  {display}");
+        let tree_row = format!("★ ✦{display}");
         let position = find_label_after_draw(&workspace, &mut terminal, &tree_row);
         assert_ne!(terminal.backend().buffer()[position].bg, theme::SELECTION);
 
@@ -5512,13 +5514,27 @@ fn follow_and_star_mouse_controls_change_only_the_named_membership() {
             LEFT_CLICK
         ));
         let following = render(&workspace, width, height);
-        assert!(following.contains("☆  cs.AI"), "{following}");
+        assert!(following.contains("☆ ✦cs.AI"), "{following}");
         assert!(
             screen_text(&following).contains("w Unfollow"),
             "{following}"
         );
 
-        press(&mut workspace, KeyCode::Char('s'));
+        let star = find_label_after_draw(&workspace, &mut terminal, "☆ ✦cs.AI");
+        let screen = terminal.backend().buffer().area;
+        let padding = Position::new(star.x + 1, star.y);
+        for point in [star, padding, star] {
+            assert!(send_mouse(&mut workspace, screen, point, LEFT_CLICK));
+            let row = render(&workspace, width, height);
+            let expected = if point == star {
+                "★ ✦cs.AI"
+            } else {
+                "☆ ✦cs.AI"
+            };
+            assert!(row.contains(expected), "{row}");
+            assert!(screen_text(&row).contains("w Unfollow"), "{row}");
+        }
+
         assert!(mouse_at(
             &mut workspace,
             &mut terminal,
@@ -5853,7 +5869,7 @@ fn follow_openalex_from_browse_and_reopen_the_exact_scope_from_following() {
 #[test]
 fn subjects_show_independent_following_and_star_states_and_both_footer_actions() {
     for (width, height, sidebar_visible) in [(141, 35, true), (58, 18, false)] {
-        for subject in ["Medicine", "cs.AI", "astro.CO", "med.CCM"] {
+        for subject in ["Medicine", "cs.AI", "cs.CTM", "astro.CO", "med.CCM"] {
             let mut workspace = Workspace::default();
             open_shortcut(&mut workspace);
             filter_subjects(&mut workspace, subject);
@@ -5871,13 +5887,12 @@ fn subjects_show_independent_following_and_star_states_and_both_footer_actions()
 
                 let screen = render(&workspace, width, height);
                 let marker = if starred { "★" } else { "☆" };
-                assert!(screen.contains(&format!("{marker}  {subject}")), "{screen}");
-
-                let expected_labels =
-                    usize::from(followed) + usize::from(followed && sidebar_visible);
+                let inbox = if followed { "✦" } else { " " };
+                let row = format!("{marker} {inbox}{subject}");
+                assert!(screen.contains(&row), "{screen}");
                 assert_eq!(
                     screen.matches("Following").count(),
-                    expected_labels,
+                    usize::from(followed && sidebar_visible),
                     "{screen}"
                 );
 
@@ -5892,7 +5907,87 @@ fn subjects_show_independent_following_and_star_states_and_both_footer_actions()
 }
 
 #[test]
-fn following_label_tracks_the_exact_native_scope_in_favorites_and_after_restart() {
+fn computer_science_siblings_keep_their_name_column_when_expanding_and_following() {
+    for (width, height) in [(141, 35), (58, 18)] {
+        let mut workspace = Workspace::default();
+        open_shortcut(&mut workspace);
+        expand_computer_science(&mut workspace);
+        press(&mut workspace, KeyCode::Down);
+
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        let name = find_label_after_draw(&workspace, &mut terminal, "Artificial");
+        press(&mut workspace, KeyCode::Right);
+        let expanded = find_label_after_draw(&workspace, &mut terminal, "Artificial");
+        assert_eq!(expanded.x, name.x);
+        press(&mut workspace, KeyCode::Left);
+
+        for code in [
+            "cs.CL", "cs.CTM", "cs.CGCA", "cs.CNC", "cs.GT", "cs.CSA", "cs.CV", "cs.CR",
+        ] {
+            press(&mut workspace, KeyCode::Down);
+            let position = find_label_after_draw(&workspace, &mut terminal, code);
+            let buffer = terminal.backend().buffer();
+            assert_eq!(buffer[position].bg, theme::SELECTION, "{code}");
+
+            assert_eq!(buffer[(name.x, position.y)].bg, theme::SELECTION);
+            if width == 58 && code == "cs.CV" {
+                let title = find_label(buffer, "Computer Vision and Pattern Recognition");
+                assert_eq!(title, Position::new(name.x, position.y));
+            }
+
+            for y in position.y..buffer.area.bottom() {
+                if buffer[(name.x, y)].bg != theme::SELECTION {
+                    break;
+                }
+                assert_eq!(buffer[(name.x - 1, y)].symbol(), " ", "{code}");
+                assert_ne!(buffer[(name.x, y)].symbol(), " ", "{code}");
+            }
+
+            let before = buffer.clone();
+            press(&mut workspace, KeyCode::Char('w'));
+            let followed = find_label_after_draw(&workspace, &mut terminal, code);
+            assert_eq!(followed, position, "{code}");
+            let after = terminal.backend().buffer();
+            assert!(["", "✦"].contains(&after[(position.x - 1, position.y)].symbol()));
+
+            let footer = find_label(after, "Unfollow");
+            for y in position.y..footer.y {
+                assert_eq!(before[(name.x, y)], after[(name.x, y)], "{code}");
+            }
+        }
+    }
+}
+
+#[test]
+fn medicine_siblings_stack_together_only_when_the_long_name_needs_the_space() {
+    for (width, height) in [(141, 35), (58, 18)] {
+        let mut workspace = Workspace::default();
+        open_shortcut(&mut workspace);
+        filter_subjects(&mut workspace, "med.");
+
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        let anatomy = find_label_after_draw(&workspace, &mut terminal, "Anatomy");
+        let buffer = terminal.backend().buffer();
+        let anesthesia = find_label(buffer, "Anesthesiology");
+        let short_code = find_label(buffer, "med.ANA");
+        let long_code = find_label(buffer, "med.APM");
+        assert_eq!(anatomy.x, anesthesia.x);
+
+        if width == 141 {
+            assert_eq!(anatomy.x, short_code.x);
+            assert_eq!(anatomy.y, short_code.y + 1);
+            assert_eq!(anesthesia.y, long_code.y + 1);
+            assert_eq!(find_label(buffer, "Pain Medicine").x, anatomy.x);
+        } else {
+            assert_eq!(anatomy.y, short_code.y);
+            assert_eq!(anesthesia.y, long_code.y);
+            find_label(buffer, "Anesthesiology and Pain Medicine");
+        }
+    }
+}
+
+#[test]
+fn following_marker_tracks_the_exact_native_scope_in_favorites_and_after_restart() {
     let profile = tempfile::tempdir().unwrap();
     let reopen = || {
         Workspace::with_profile(profile.path().join("library"), profile.path().join("pdf")).unwrap()
@@ -5911,12 +6006,12 @@ fn following_label_tracks_the_exact_native_scope_in_favorites_and_after_restart(
     wait_for_discovery_text(&mut restarted, "Loading papers");
     filter_subjects(&mut restarted, "cs.LG");
     let primary = render(&restarted, 58, 18);
-    assert!(!primary.contains("Following"), "{primary}");
+    assert!(!primary.contains("✦"), "{primary}");
 
     filter_subjects(&mut restarted, "stat.ML");
     press(&mut restarted, KeyCode::Char('v'));
     let favorite = render(&restarted, 58, 18);
-    assert!(favorite.contains("Following"), "{favorite}");
+    assert!(favorite.contains("★ ✦stat.ML"), "{favorite}");
     assert!(
         screen_text(&favorite).contains("w Unfollow stat.ML"),
         "{favorite}"
