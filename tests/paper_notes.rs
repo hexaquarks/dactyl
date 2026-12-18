@@ -1978,6 +1978,40 @@ fn open_all_notes(workspace: &mut Workspace) {
 }
 
 #[test]
+fn compact_tree_hides_all_notes_shortcuts_and_their_mouse_targets() {
+    let profile = Profile::new();
+    fs::write(profile.notes_path(1), "Survey findings").unwrap();
+    let mut workspace = profile.workspace();
+    open_all_notes(&mut workspace);
+
+    let area = Rect::new(0, 0, 58, 18);
+    let notes = screen_at(&workspace, area.width, area.height);
+    assert!(notes.contains("Edit"), "{notes}");
+
+    press(&mut workspace, KeyCode::Esc);
+    press(&mut workspace, KeyCode::Home);
+    let tree = screen_at(&workspace, area.width, area.height);
+    assert!(!tree.contains("Edit"), "{tree}");
+    assert!(!tree.contains("p  Paper"), "{tree}");
+
+    // Click the former Edit button on the row immediately above the status bar.
+    let click = MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: 11,
+        row: area.bottom() - 2,
+        modifiers: KeyModifiers::NONE,
+    };
+    workspace.handle_mouse(click, area);
+    press(&mut workspace, KeyCode::Char('p'));
+    assert_eq!(screen_at(&workspace, area.width, area.height), tree);
+
+    press(&mut workspace, KeyCode::Enter);
+    let saved = screen_at(&workspace, area.width, area.height);
+    assert!(saved.contains("Show tree"), "{saved}");
+    assert!(saved.contains("Saved papers"), "{saved}");
+}
+
+#[test]
 fn all_notes_enter_without_a_selection_keeps_the_empty_list() {
     let profile = Profile::new();
     let mut workspace = profile.workspace();
