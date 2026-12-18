@@ -216,7 +216,9 @@ fn subject_search_and_date_jump_find_deduplicated_cross_listings() {
     press(&mut workspace, KeyCode::Home, KeyModifiers::NONE);
     press(&mut workspace, KeyCode::Enter, KeyModifiers::NONE);
     press(&mut workspace, KeyCode::Char('g'), KeyModifiers::NONE);
-    assert!(render(&workspace, width, height).contains("Jump to date"));
+    let picker = render(&workspace, width, height);
+    assert!(picker.contains("Jump to date"), "{picker}");
+    assert!(picker.contains("Search by date"), "{picker}");
     for character in "2025-01-12".chars() {
         press(&mut workspace, KeyCode::Char(character), KeyModifiers::NONE);
     }

@@ -140,7 +140,7 @@ impl Picker {
             })
             .collect();
 
-        Self::new("Jump to date", "Search by arrival date", entries, 0)
+        Self::new("Jump to date", "Search by date", entries, 0)
     }
 
     fn new(
