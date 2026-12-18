@@ -1,4 +1,4 @@
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::fmt;
 use std::future::{Future, ready};
@@ -65,6 +65,7 @@ type FindingsCache = Arc<Mutex<LruCache<String, RenderedAnswer>>>;
 pub struct Assistant {
     findings_cache: Option<FindingsCache>,
     active_paper: Option<PaperId>,
+    pub(super) citations: RefCell<super::citations::Citations>,
     conversations: HashMap<PaperId, Conversation>,
     pending: Option<PendingReply>,
     reply_updates: Vec<ReplyUpdate>,
@@ -111,6 +112,7 @@ impl Assistant {
 
         self.cancel();
         self.active_paper = paper.cloned();
+        self.citations.take();
         self.suggestions = Suggestions::default();
 
         if let Some(id) = paper {
@@ -177,6 +179,7 @@ impl Assistant {
     }
 
     pub(crate) fn paste_into_draft(&mut self, text: &str) {
+        self.clear_citation_focus();
         self.edit(|conversation| conversation.insert_paste(text));
     }
 
@@ -530,12 +533,23 @@ impl Assistant {
         self.suggestions = Suggestions::default();
     }
 
-    pub(crate) fn scroll_chat(&mut self, down: bool) {
+    pub(crate) fn citation_paper(&self) -> Option<&PaperId> {
+        self.active_paper.as_ref()
+    }
+
+    pub(super) fn set_chat_scroll(&mut self, offset: u16) {
         if let Some(pending) = &mut self.pending {
             pending.scrolled = true;
         }
 
-        if let Some(conversation) = self.conversation_mut() {
+        if let Some(conversation) = self.conversation() {
+            conversation.scroll.set(Some(offset));
+        }
+    }
+
+    pub(crate) fn scroll_chat(&mut self, down: bool) {
+        self.clear_citation_focus();
+        if let Some(conversation) = self.conversation() {
             let offset = conversation.scroll.get().unwrap_or_default();
             let offset = if down {
                 offset
@@ -545,7 +559,7 @@ impl Assistant {
                 offset.saturating_sub(1)
             };
 
-            conversation.scroll.set(Some(offset));
+            self.set_chat_scroll(offset);
         }
     }
 

@@ -6,7 +6,7 @@ use crossterm::event::{
 use ratatui::layout::{Position, Rect};
 use zeroize::Zeroize;
 
-use crate::{paper::Paper, scrollbar::is_wheel};
+use crate::{assistant::CitationKey, paper::Paper, scrollbar::is_wheel};
 
 use super::{
     Destination, Focus, Workspace,
@@ -424,7 +424,14 @@ impl Workspace {
             self.ensure_noted_paper();
             handled
         } else {
-            self.handle_assistant_key(key)
+            match self.assistant.citation_key(key) {
+                CitationKey::Pass => self.handle_assistant_key(key),
+                CitationKey::Handled => true,
+                CitationKey::Open(page) => {
+                    self.follow_chat_citation(page);
+                    true
+                }
+            }
         }
     }
 
@@ -453,6 +460,7 @@ impl Workspace {
         }
 
         if mode != self.paper_side_mode() {
+            self.assistant.clear_citation_focus();
             self.notes.visible = mode == paper_side::PaperSideMode::Notes;
             self.attach_notes();
         }
@@ -670,6 +678,20 @@ impl Workspace {
         }
         let content = layout.content_pane(layout.paper);
         if self.handle_question_mouse(mouse, content) || self.handle_project_mouse(mouse, content) {
+            return true;
+        }
+
+        // Activate only on release over the same link so a drag can select text.
+        if mouse.kind == MouseEventKind::Drag(MouseButton::Left) {
+            self.assistant.clear_citation_focus();
+        }
+        if mouse.kind == MouseEventKind::Up(MouseButton::Left)
+            && let Some(page) = self.assistant.release_citation(point)
+            && self.screen.get() == screen
+            && layout.chat.contains(point)
+            && !self.notes.visible
+        {
+            self.follow_chat_citation(page);
             return true;
         }
 
@@ -957,6 +979,7 @@ impl Workspace {
                     }
                 } else if self.active_document().is_some() {
                     let inner = view::chat_pane_content(self, area);
+                    self.assistant.press_citation(point);
                     self.assistant.place_draft_caret(inner, point);
                 }
             }

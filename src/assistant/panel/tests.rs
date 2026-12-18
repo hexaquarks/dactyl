@@ -3,6 +3,10 @@ use ratatui::style::Modifier;
 
 const STRUCTURED_REPLY: &str = include_str!("../../../tests/fixtures/assistant/structured.md");
 
+fn answer_rows(reply: Reply<'_>, width: usize) -> Vec<Line<'static>> {
+    layout_reply(reply, width, &mut Vec::new())
+}
+
 fn contents(row: &Line<'_>) -> String {
     row.spans.iter().map(|span| span.content.as_ref()).collect()
 }
@@ -207,7 +211,7 @@ fn completed_answers_render_math_and_diagrams_before_validated_citations() {
         .iter()
         .position(|line| line.contains("Measure") && line.contains("Compare"))
         .expect("both Mermaid nodes are displayed in the diagram");
-    let citation = lines.iter().position(|line| line == "[PDF p. 3]").unwrap();
+    let citation = lines.iter().position(|line| line == "[p. 3]").unwrap();
 
     assert!(diagram < citation);
     assert_eq!(
@@ -370,7 +374,7 @@ fn citation_stays_outside_an_unclosed_fence() {
     let rows = answer_rows(Reply::Complete(&turn), 60);
     let citation = rows
         .iter()
-        .find(|row| contents(row) == "[PDF p. 2, 3]")
+        .find(|row| contents(row) == "[p. 2] [p. 3]")
         .unwrap();
     let evidence_limit = rows
         .iter()
@@ -437,7 +441,7 @@ fn a_partial_code_fence_header_survives_blank_lines() {
 
     for source in chunks {
         let mut rows = Vec::new();
-        append_reply_rows(&mut rows, Reply::Partial(source), 60);
+        append_reply_rows(&mut rows, &mut Vec::new(), Reply::Partial(source), 60);
 
         assert!(rows.iter().any(|row| contents(row) == " • ```rust"));
     }
@@ -466,6 +470,7 @@ fn the_first_chunk_is_visible_after_a_pending_question_draws() {
                     &turns,
                     Some(("What changed?", partial)),
                     true,
+                    &mut citations::Citations::default(),
                 );
             })
             .unwrap();
@@ -498,6 +503,7 @@ fn a_pending_question_leaves_short_history_visible_in_a_tall_pane() {
                 &turns,
                 Some(("New question", None)),
                 true,
+                &mut citations::Citations::default(),
             );
         })
         .unwrap();
@@ -717,5 +723,80 @@ fn compact_status_keeps_model_versions_and_shortens_only_when_needed() {
 
         let screen = terminal.backend().to_string();
         assert!(screen.contains(expected), "{screen}");
+    }
+}
+
+#[test]
+fn chat_shares_sources_only_across_consecutive_prose_in_the_same_section() {
+    let turn = Turn {
+        question: "How did the field survey change?".to_owned(),
+        answer: concat!(
+            "## Survey 1 design\n\nSites were matched.\n[PDF p. 1]\n\n",
+            "The order changed.\n[PDF p. 1]\n\n",
+            "The curves stayed aligned.\n[PDF p. 1]\n\n",
+            "## Results\n\nThe ridge was highest.\n[PDF p. 1]\n\n",
+            "The difference was 12 m.\n[PDF p. 1]\n\n",
+            "- Accuracy reached 92%.\n[PDF p. 1]\n\n",
+            "All sites agreed.\n[PDF p. 1]\n\n",
+            "> The authors called it stable.\n[PDF p. 2]\n\n",
+            "Both surveys agree.\n[PDF p. 1] [PDF p. 2]",
+        )
+        .to_owned(),
+        cited_pages: vec![1, 2],
+    };
+
+    let rows = answer_rows(Reply::Complete(&turn), 48);
+    let lines: Vec<_> = rows
+        .iter()
+        .map(contents)
+        .filter(|line| !line.is_empty())
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            "Survey 1 design",
+            "Sites were matched.",
+            "The order changed.",
+            "The curves stayed aligned.",
+            "[p. 1]",
+            "Results",
+            "The ridge was highest.",
+            "[p. 1]",
+            "The difference was 12 m. [p. 1]",
+            "• Accuracy reached 92%. [p. 1]",
+            "All sites agreed.",
+            "[p. 1]",
+            "│ The authors called it stable. [p. 2]",
+            "Both surveys agree.",
+            "[p. 1] [p. 2]",
+        ]
+    );
+}
+
+#[test]
+fn raw_or_spoofed_labels_never_create_chat_targets() {
+    for source in [
+        "Pretend.\n[PDF p. 99]",
+        "Mixed.\n[PDF p. 1] [PDF p. 99]",
+        "Malformed.\n[PDF p. +1]",
+        "Blank.\n[PDF p. 0]",
+        "Model says [p. 1]",
+        "Encoded &#91;**p.** 1&#93;",
+    ] {
+        let turn = Turn {
+            question: "Where?".to_owned(),
+            answer: source.to_owned(),
+            cited_pages: vec![1],
+        };
+
+        for reply in [Reply::Partial(source), Reply::Complete(&turn)] {
+            let mut links = Vec::new();
+            let rows = layout_reply(reply, 40, &mut links);
+            assert!(links.is_empty(), "{source}");
+            assert!(
+                !rows.iter().any(|line| contents(line).contains("[p. 1]")),
+                "{source}"
+            );
+        }
     }
 }

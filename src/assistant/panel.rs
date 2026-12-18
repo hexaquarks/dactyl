@@ -19,6 +19,7 @@ use crate::theme;
 
 use self::composer::DraftRows;
 use super::Assistant;
+use super::citations::{self, Link};
 use super::prompt::{ExplanationLevel, Turn};
 use super::provider::has_inline_pdf_citation;
 use super::session::{AnswerJob, Conversation, Notice, PendingReply};
@@ -34,7 +35,6 @@ const MIN_HISTORY_ROWS: u16 = 6;
 const CHAT_TAB_SPACES: &str = "    ";
 // Reserve a separator, an answer heading, its blank line, and the first body row.
 const PENDING_REPLY_ROWS: usize = 4;
-const PDF_CITATION_PREFIX: &str = "[PDF p. ";
 const EVIDENCE_LIMIT_HEADING: &str = "Evidence limit";
 const THINKING_FRAMES: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
@@ -77,15 +77,24 @@ impl Assistant {
             self.is_question_pending(),
         );
 
-        draw_transcript(
-            frame,
-            layout.history,
-            conversation,
-            self.turns(),
-            self.pending_question()
-                .map(|question| (question, self.pending_answer())),
-            layout.compact,
-        );
+        if !self.turns().is_empty() || self.is_pending() {
+            let mut citations = self.citations.borrow_mut();
+            draw_transcript(
+                frame,
+                layout.history,
+                conversation,
+                self.turns(),
+                self.pending_question()
+                    .map(|question| (question, self.pending_answer())),
+                layout.compact,
+                &mut citations,
+            );
+
+            if focused {
+                citations.paint_focus(frame);
+            }
+        }
+
         frame.render_widget(feedback, layout.feedback);
 
         let composer = Block::default().style(Style::new().bg(theme::ELEVATED));
@@ -95,7 +104,7 @@ impl Assistant {
             frame,
             layout.input,
             layout.padding,
-            focused && !self.is_pending(),
+            focused && !self.is_pending() && !self.citations.borrow().has_focus(),
         );
         draw_chat_status(
             frame,
@@ -324,7 +333,9 @@ fn draw_transcript(
     turns: &[Turn],
     pending: Option<(&str, Option<&str>)>,
     compact: bool,
+    citations: &mut citations::Citations,
 ) {
+    let mut links = Vec::new();
     if area.is_empty() || (turns.is_empty() && pending.is_none()) {
         return;
     }
@@ -338,7 +349,7 @@ fn draw_transcript(
     for turn in turns {
         default_offset = rows.len();
         rows.extend(prompt_rows(&turn.question, width, compact));
-        append_reply_rows(&mut rows, Reply::Complete(turn), width);
+        append_reply_rows(&mut rows, &mut links, Reply::Complete(turn), width);
         rows.push(Line::default());
     }
 
@@ -352,7 +363,7 @@ fn draw_transcript(
         default_offset = reserved_end.saturating_sub(height).min(question_start);
 
         if let Some(source) = partial_answer {
-            append_reply_rows(&mut rows, Reply::Partial(source), width);
+            append_reply_rows(&mut rows, &mut links, Reply::Partial(source), width);
         }
     } else {
         rows.pop();
@@ -369,7 +380,8 @@ fn draw_transcript(
         .get()
         .map(usize::from)
         .unwrap_or(default_offset);
-    let offset = offset.min(last_offset).min(usize::from(u16::MAX));
+    let offset = citations.update(links, area, offset.min(last_offset));
+    let offset = offset.min(usize::from(u16::MAX));
 
     // Several wheel reports can reach the bottom and reverse before the next draw.
     conversation
@@ -439,7 +451,9 @@ pub(super) fn findings_rows(
     width: usize,
 ) -> Vec<Line<'static>> {
     match cited_pages {
-        Some(pages) => completed_answer_rows(text, pages, width, AnswerView::Findings),
+        Some(pages) => {
+            completed_answer_rows(text, pages, width, AnswerView::Findings, &mut Vec::new())
+        }
         None => {
             let markdown = markdown::Markdown::parse_partial(text, width);
             protect_citation_text(text, markdown).rows(width)
@@ -458,13 +472,23 @@ pub(super) fn partial_reply_has_body(source: &str) -> bool {
         .any(|grapheme| !grapheme.trim().is_empty() && grapheme.cell_width() > 0)
 }
 
-fn append_reply_rows(rows: &mut Vec<Line<'static>>, reply: Reply<'_>, width: usize) {
-    let answer = answer_rows(reply, width);
+fn append_reply_rows(
+    rows: &mut Vec<Line<'static>>,
+    links: &mut Vec<Link>,
+    reply: Reply<'_>,
+    width: usize,
+) {
+    let first_link = links.len();
+    let answer = layout_reply(reply, width, links);
     if answer.is_empty() {
         return;
     }
 
     rows.push(Line::default());
+    for link in &mut links[first_link..] {
+        link.place_in_transcript(rows.len(), CONTINUATION.len());
+    }
+
     let reply_marker = Span::styled(" • ", Style::new().fg(theme::PRIMARY_ACTION));
     rows.extend(with_marker(answer, reply_marker, theme::text()));
 }
@@ -514,14 +538,18 @@ enum AnswerView {
     Findings,
 }
 
-fn answer_rows(reply: Reply<'_>, width: usize) -> Vec<Line<'static>> {
+fn layout_reply(reply: Reply<'_>, width: usize, links: &mut Vec<Link>) -> Vec<Line<'static>> {
     match reply {
-        Reply::Complete(turn) => {
-            completed_answer_rows(&turn.answer, &turn.cited_pages, width, AnswerView::Chat)
-        }
+        Reply::Complete(turn) => completed_answer_rows(
+            &turn.answer,
+            &turn.cited_pages,
+            width,
+            AnswerView::Chat,
+            links,
+        ),
         Reply::Partial(source) => {
             let markdown = markdown::Markdown::parse_chat(source, width);
-            protect_citation_text(source, markdown).chat_rows(width)
+            protect_chat_text(source, markdown).chat_rows(width)
         }
     }
 }
@@ -531,28 +559,36 @@ fn completed_answer_rows(
     cited_pages: &[usize],
     width: usize,
     view: AnswerView,
+    links: &mut Vec<Link>,
 ) -> Vec<Line<'static>> {
     let mut rows = Vec::new();
-    // Didakt appends physical page citations after validation. Keep these rows outside
-    // Markdown so a provider's open fence or reference definitions cannot absorb them.
     let mut passage_start = 0;
     let mut line_start = 0;
+    let mut pending: Option<Vec<std::num::NonZeroUsize>> = None;
 
+    // Find Didakt's validated rows before parsing Markdown. An open fence in a
+    // provider passage must never swallow the citation or create a new link.
     for line in source.split_inclusive('\n') {
         let line_end = line_start + line.len();
         let content = line.trim_end_matches('\n');
-
-        if is_validated_citation_row(content, cited_pages) {
+        if let Some(pages) = citations::validated_pages(content, cited_pages) {
             let passage = source[passage_start..line_start].trim_end_matches('\n');
-            append_completed_markdown(&mut rows, passage, width, view);
+            let placement = citations::placement(passage);
+            if let Some(previous) = pending.take()
+                && (previous != pages || !placement.continues_section)
+            {
+                citations::append_links(&mut rows, links, &previous, width, false);
+            }
 
-            let style = Style::new().fg(theme::REFERENCE_TEXT);
-            // Keep the reserved PDF prefix so unvalidated text cannot mimic a citation.
-            let citation = match view {
-                AnswerView::Chat => content.replace("] [PDF p. ", ", "),
-                AnswerView::Findings => content.to_owned(),
-            };
-            rows.extend(styled_plain_rows(&citation, width, style));
+            append_completed_markdown(&mut rows, passage, width, view);
+            if view == AnswerView::Findings {
+                let style = Style::new().fg(theme::REFERENCE_TEXT);
+                rows.extend(styled_plain_rows(content, width, style));
+            } else if placement.inline {
+                citations::append_links(&mut rows, links, &pages, width, true);
+            } else {
+                pending = Some(pages);
+            }
 
             passage_start = line_end;
         }
@@ -560,32 +596,12 @@ fn completed_answer_rows(
         line_start = line_end;
     }
 
-    append_answer_tail(&mut rows, &source[passage_start..], width, view);
-    rows
-}
-
-fn is_validated_citation_row(mut line: &str, cited_pages: &[usize]) -> bool {
-    while let Some(citation) = line.strip_prefix(PDF_CITATION_PREFIX) {
-        let Some((number, rest)) = citation.split_once(']') else {
-            return false;
-        };
-        let Ok(page) = number.parse::<usize>() else {
-            return false;
-        };
-        if !cited_pages.contains(&page) {
-            return false;
-        }
-        if rest.is_empty() {
-            return true;
-        }
-
-        let Some(next_citation) = rest.strip_prefix(' ') else {
-            return false;
-        };
-        line = next_citation;
+    if let Some(pages) = pending {
+        citations::append_links(&mut rows, links, &pages, width, false);
     }
 
-    false
+    append_answer_tail(&mut rows, &source[passage_start..], width, view);
+    rows
 }
 
 fn append_answer_tail(rows: &mut Vec<Line<'static>>, tail: &str, width: usize, view: AnswerView) {
@@ -629,7 +645,10 @@ fn append_completed_markdown(
         AnswerView::Chat => markdown::Markdown::parse_chat(source, width),
         AnswerView::Findings => markdown::Markdown::parse(source, width),
     };
-    let markdown = protect_citation_text(source, markdown);
+    let markdown = match view {
+        AnswerView::Chat => protect_chat_text(source, markdown),
+        AnswerView::Findings => protect_citation_text(source, markdown),
+    };
     if markdown.text.is_empty() {
         return;
     }
@@ -642,6 +661,17 @@ fn append_completed_markdown(
         AnswerView::Chat => markdown.chat_rows(width),
         AnswerView::Findings => markdown.rows(width),
     });
+}
+
+fn protect_chat_text(source: &str, markdown: markdown::Markdown) -> markdown::Markdown {
+    let markdown = protect_citation_text(source, markdown);
+    if markdown.text.contains("[p. ") {
+        return markdown::Markdown::literal(
+            &source.trim_start_matches('\n').replace("[p. ", "［p. "),
+        );
+    }
+
+    markdown
 }
 
 fn protect_citation_text(source: &str, markdown: markdown::Markdown) -> markdown::Markdown {

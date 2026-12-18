@@ -474,11 +474,22 @@ impl Workspace {
     }
 
     pub(super) fn follow_page_link(&mut self, paper: &PaperId, page: NonZeroUsize) {
+        if self.notes.can_link_page(paper) {
+            self.follow_reader_page(paper, page);
+        }
+    }
+
+    pub(super) fn follow_chat_citation(&mut self, page: NonZeroUsize) {
+        if let Some(paper) = self.assistant.citation_paper().cloned() {
+            self.follow_reader_page(&paper, page);
+        }
+    }
+
+    fn follow_reader_page(&mut self, paper: &PaperId, page: NonZeroUsize) {
         let Some(reader) = &mut self.reader else {
             return;
         };
         if &reader.paper.id != paper
-            || !self.notes.can_link_page(paper)
             || reader
                 .document()
                 .is_none_or(|pdf| page.get() > pdf.page_count())

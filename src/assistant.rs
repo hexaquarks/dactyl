@@ -1,8 +1,10 @@
 mod answer_progress;
+mod citations;
 mod commands;
 mod findings;
 mod prompt;
 
+pub(crate) use citations::CitationKey;
 pub(crate) use findings::Findings;
 
 #[cfg(test)]
