@@ -18,7 +18,7 @@ use ratatui::{
 use tempfile::TempDir;
 use time::OffsetDateTime;
 
-const PDF: &[u8] = include_bytes!("fixtures/physical-pages.pdf");
+const PDF: &[u8] = include_bytes!("../fixtures/physical-pages.pdf");
 const PAGE_ONE: &str = "Page 1 / 3";
 const WAIT_FOR_WORKER: Duration = Duration::from_secs(5);
 const POLL_INTERVAL: Duration = Duration::from_millis(5);
@@ -1517,7 +1517,7 @@ fn dashboard_refreshes_a_warm_thumbnail_after_the_local_pdf_is_replaced() {
     let original = wait_for_thumbnail(&mut workspace, &thumbnail_path(&profile, PDF), None);
 
     let pdf = profile.cache_dir().join("2501.01234v1.pdf");
-    let replacement = include_bytes!("fixtures/graphics-pages.pdf");
+    let replacement = include_bytes!("../fixtures/graphics-pages.pdf");
     fs::write(&pdf, replacement).unwrap();
 
     let updated = wait_for_thumbnail(
@@ -1532,7 +1532,7 @@ fn dashboard_refreshes_a_warm_thumbnail_after_the_local_pdf_is_replaced() {
 fn dashboard_disregards_an_older_cover_after_restarting_with_a_replaced_pdf() {
     let profile = TestProfile::new();
     let replacement = profile.cache_dir().join("replacement.pdf");
-    let contents = include_bytes!("fixtures/graphics-pages.pdf");
+    let contents = include_bytes!("../fixtures/graphics-pages.pdf");
     fs::write(&replacement, contents).unwrap();
     fs::File::open(&replacement)
         .unwrap()

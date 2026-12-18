@@ -1,0 +1,22 @@
+// Share one test executable to avoid linking and launching each small suite separately.
+mod arxiv;
+mod conversation_storage;
+mod inbox;
+mod library_storage;
+mod paper;
+mod paper_assistant;
+mod pdf_cache;
+mod project_question_flow;
+mod project_questions;
+mod project_storage;
+mod project_workspace;
+mod projects;
+mod question_workspace;
+mod queue_actions;
+mod queue_workspace;
+mod reading_queue;
+mod saved_paper_chat;
+mod saved_reader;
+mod taxonomy;
+mod theme;
+mod workspace;
