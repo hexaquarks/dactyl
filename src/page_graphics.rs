@@ -34,6 +34,9 @@ use worker::RasterJob;
 const PREPARED_HISTORY_PAGES: usize = 2;
 // One visible render can start while a cancelled worker finishes and reaps its child.
 const MAX_RASTER_JOBS: usize = 2;
+// Give tmux time to verify the next upload while the last few rows scroll by.
+const SEAM_UPLOAD_LEAD_ROWS: u16 = 6;
+const SEAM_PREFETCH_DELAY: Duration = Duration::from_millis(40);
 const PAN_STEP_COLUMNS: i32 = 4;
 
 // Uploading an intermediate page can block later placements in Herdr for
@@ -51,6 +54,12 @@ pub enum GraphicsStatus {
 pub(crate) struct PdfViewport {
     path: PathBuf,
     layout: DocumentLayout,
+}
+
+struct StagedUpload {
+    key: PageKey,
+    required: bool,
+    start_at: Instant,
 }
 
 pub struct PageGraphics {
@@ -71,7 +80,7 @@ pub struct PageGraphics {
     jobs: Vec<RasterJob>,
     last_requested: ReadingPosition,
     prefetch_previous: bool,
-    staged_upload: Option<PageKey>,
+    staged_upload: Option<StagedUpload>,
     retired: Vec<NonZeroU32>,
     herdr_screen: Size,
     herdr_placements: Vec<HerdrPlacement>,
@@ -459,6 +468,7 @@ impl PageGraphics {
         } else {
             self.zoom_preview_until = None;
             if ready {
+                self.stage_approaching_page(&desired);
                 self.displayed = Some(desired);
             }
         }
@@ -532,10 +542,76 @@ impl PageGraphics {
         Some(preview)
     }
 
+    fn stage_approaching_page(&mut self, desired: &Viewport) {
+        if !self.uses_ghostty_tmux() || self.staged_upload.is_some() {
+            return;
+        }
+
+        let Some(displayed) = &self.displayed else {
+            return;
+        };
+
+        let ([previous], [current]) = (displayed.slices.as_slice(), desired.slices.as_slice())
+        else {
+            return;
+        };
+
+        if previous.key != current.key || displayed.size != desired.size {
+            return;
+        }
+
+        let remaining = current.key.cells.height - current.skip - current.rows;
+        let neighbor = if current.skip > previous.skip && remaining <= SEAM_UPLOAD_LEAD_ROWS {
+            current.key.page + 1
+        } else if current.skip < previous.skip && current.skip <= SEAM_UPLOAD_LEAD_ROWS {
+            current.key.page - 1
+        } else {
+            return;
+        };
+
+        if let Some(key) = self.layout.as_ref().and_then(|layout| layout.key(neighbor))
+            && self
+                .prepared
+                .peek(&key)
+                .is_some_and(PreparedPage::needs_staged_upload)
+        {
+            // Give queued input and the visible frame priority over a speculative transfer.
+            self.staged_upload = Some(StagedUpload {
+                key,
+                required: false,
+                start_at: Instant::now() + SEAM_PREFETCH_DELAY,
+            });
+        }
+    }
+
     fn can_present(&mut self, desired: &Viewport) -> bool {
-        if desired.slices.iter().any(|slice| {
-            self.staged_upload == Some(slice.key) || !self.prepared.contains(&slice.key)
-        }) {
+        if let Some(upload) = &mut self.staged_upload {
+            let key = upload.key;
+            let visible = desired.slices.iter().any(|slice| slice.key == key);
+
+            if visible && desired.slices.len() > 1 {
+                upload.required = true;
+                return false;
+            }
+
+            if visible {
+                // A full-page turn uses normal visible-page recovery, even mid-upload.
+                self.staged_upload = None;
+            } else if desired.slices.len() > 1 {
+                // A reversal needs the staging slot for the opposite seam. Never
+                // reuse a transfer that did not finish its discard check.
+                self.staged_upload = None;
+                self.retire_page(key);
+            } else {
+                upload.required = false;
+            }
+        }
+
+        if desired
+            .slices
+            .iter()
+            .any(|slice| !self.prepared.contains(&slice.key))
+        {
             return false;
         }
 
@@ -553,9 +629,11 @@ impl PageGraphics {
                     .is_some_and(PreparedPage::needs_staged_upload)
             })
         {
-            if self.staged_upload.is_none() {
-                self.staged_upload = Some(incoming.key);
-            }
+            self.staged_upload = Some(StagedUpload {
+                key: incoming.key,
+                required: true,
+                start_at: Instant::now(),
+            });
             return false;
         }
 
@@ -663,21 +741,31 @@ impl PageGraphics {
             keep.extend(displayed.slices.iter().map(|slice| slice.prepared_key));
         }
 
-        let evicted: Vec<_> = self
+        let mut history: Vec<_> = self
             .prepared
             .iter()
-            .map(|(key, _)| *key)
-            .filter(|key| !keep.contains(key))
-            .skip(PREPARED_HISTORY_PAGES)
+            .filter(|(key, _)| !keep.contains(key))
+            .map(|(key, page)| (*key, page.uploaded_id().is_some()))
             .collect();
 
-        for key in evicted {
-            if self.staged_upload == Some(key) {
+        // Neighbor prefetch finishes after the visible page. Keep recently used
+        // tmux uploads ahead of those speculative pages when reversing zoom.
+        if let GraphicsBackend::Kitty(terminal) = &self.backend
+            && terminal.tmux
+        {
+            history.sort_by_key(|(_, uploaded)| !uploaded);
+        }
+
+        for (key, _) in history.into_iter().skip(PREPARED_HISTORY_PAGES) {
+            if self
+                .staged_upload
+                .as_ref()
+                .is_some_and(|upload| upload.key == key)
+            {
                 self.staged_upload = None;
             }
-            if let Some(id) = self.prepared.pop(&key).and_then(|page| page.uploaded_id()) {
-                self.retired.push(id);
-            }
+
+            self.retire_page(key);
         }
 
         // Keep one source per physical page across widths. A speculative completion
@@ -687,6 +775,12 @@ impl PageGraphics {
         self.rasters.retain(|page, _| source_pages.contains(page));
 
         self.failed.retain(|key| keep.contains(key));
+    }
+
+    fn retire_page(&mut self, key: PageKey) {
+        if let Some(id) = self.prepared.pop(&key).and_then(|page| page.uploaded_id()) {
+            self.retired.push(id);
+        }
     }
 
     pub fn poll(&mut self) -> bool {
@@ -764,16 +858,6 @@ impl PageGraphics {
 
     /// Called in the synchronized frame after Ratatui publishes the terminal buffer.
     pub fn flush(&mut self, writer: &mut impl Write) -> io::Result<()> {
-        if !self.occluded
-            && !self.displayed_area.is_empty()
-            && let Some(key) = self.staged_upload
-        {
-            self.prepared
-                .peek_mut(&key)
-                .expect("staged page retained")
-                .stage_upload(writer)?;
-        }
-
         if matches!(self.backend, GraphicsBackend::Herdr(_)) {
             self.flush_herdr_placements(writer)?;
         }
@@ -855,8 +939,20 @@ impl PageGraphics {
             }
         }
 
-        if let Some(key) = self.staged_upload {
+        // Send off-screen pixels after the synchronized frame. A large transfer
+        // must not hold the visible scroll behind it or lose the frame terminator.
+        if let Some(upload) = &self.staged_upload
+            && (upload.required || now >= upload.start_at)
+        {
+            let key = upload.key;
+            let required = upload.required;
             let page = self.prepared.peek_mut(&key).expect("staged page retained");
+
+            if page.needs_staged_upload() {
+                page.stage_upload(writer)?;
+                writer.flush()?;
+            }
+
             match page.check_upload(writer, now)? {
                 UploadCheck::Waiting => {}
                 UploadCheck::Replayed => replayed = true,
@@ -866,10 +962,10 @@ impl PageGraphics {
                 }
                 UploadCheck::Failed => {
                     self.staged_upload = None;
-                    if let Some(id) = self.prepared.pop(&key).and_then(|page| page.uploaded_id()) {
-                        self.retired.push(id);
+                    self.retire_page(key);
+                    if required {
+                        self.failed.insert(key);
                     }
-                    self.failed.insert(key);
                     staging_finished = true;
                 }
             }
