@@ -16,7 +16,7 @@ use didakt::{
         Answer, AnswerFuture, AnswerProgress, AssistantError, AssistantPrompt, AssistantTransport,
         Passage,
     },
-    discovery::{Completion, FeedResults, Request, Route},
+    discovery::{Completion, DiscoveryError, FeedResults, Request, Route},
     library::{Library, ReadingPosition},
     paper::PaperId,
     theme,
@@ -1765,7 +1765,7 @@ fn complete(workspace: &mut Workspace, request: Request, fixture: &str) {
         generation: request.generation,
         result: parse_feed(fixture)
             .map(FeedResults::Papers)
-            .map_err(|error| error.to_string()),
+            .map_err(|error| DiscoveryError::Failed(error.to_string())),
     });
 }
 

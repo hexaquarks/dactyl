@@ -13,7 +13,7 @@ use time::{Date, Month};
 
 use super::{Client, FeedResults, MIN_REQUEST_INTERVAL, Request};
 use crate::{
-    discovery::{Feed, PublicationWindow, Query, Route},
+    discovery::{DiscoveryError, Feed, PublicationWindow, Query, Route},
     workspace::Workspace,
 };
 
@@ -76,7 +76,7 @@ fn queued_searches_share_one_rate_limit_and_only_the_latest_is_sent() {
     assert_eq!(latest.generation, 3);
     assert_eq!(
         latest.result.unwrap_err(),
-        "arXiv rejected the query: Invalid search query"
+        DiscoveryError::Failed("arXiv rejected the query: Invalid search query".into())
     );
 }
 
@@ -91,7 +91,7 @@ fn a_non_atom_http_error_reports_the_status() {
     let completion = browser.completions.recv_timeout(FIXTURE_TIMEOUT).unwrap();
     assert_eq!(
         completion.result.unwrap_err(),
-        "arXiv returned HTTP 503 Service Unavailable"
+        DiscoveryError::Unavailable("arXiv returned HTTP 503 Service Unavailable".into())
     );
 }
 
@@ -206,7 +206,7 @@ fn a_forbidden_search_or_date_filter_keeps_the_search_error() {
         let completion = browser.completions.recv_timeout(FIXTURE_TIMEOUT).unwrap();
         assert_eq!(
             completion.result.unwrap_err(),
-            "arXiv returned HTTP 403 Forbidden"
+            DiscoveryError::Failed("arXiv returned HTTP 403 Forbidden".into())
         );
         let (request, _) = requests.recv_timeout(FIXTURE_TIMEOUT).unwrap();
         assert!(

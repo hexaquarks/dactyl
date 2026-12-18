@@ -1,18 +1,9 @@
 use super::*;
 use time::OffsetDateTime;
 
-// Test-only approvals. The live tree still has one route per selectable node.
 fn subject_route(id: &str, feed: Feed, enabled: &[Provider]) -> Option<Route> {
-    let approved = match (id, feed) {
-        ("d003", Feed::Popular) => Route::OpenAlex(Some(OpenAlexFilter::Subfield("1702"))),
-        ("d003", _) => Route::Arxiv(Some("cs.AI")),
-        ("d377", _) => Route::Arxiv(Some("physics.acc-ph")),
-        ("d010", _) => Route::OpenAlex(Some(OpenAlexFilter::Subfield("2730"))),
-        _ => return None,
-    };
-
-    let provider = approved.provider();
-    (enabled.contains(&provider) && provider.supports(feed)).then_some(approved)
+    let subject = crate::catalog::Catalog::bundled().by_id(id)?;
+    subject.route_with(feed, |provider| enabled.contains(&provider))
 }
 
 #[test]
@@ -42,7 +33,7 @@ fn display_codes_never_replace_native_filters_on_search_or_paging() {
         assert_eq!(parameters[0].1, format!(r#"cat:{native} AND (all:"beam")"#));
     }
 
-    let popular = subject_route("d003", Feed::Popular, &enabled).unwrap();
+    let popular = subject_route("d003", Feed::Popular, &[Provider::OpenAlex]).unwrap();
     assert_eq!(
         popular,
         Route::OpenAlex(Some(OpenAlexFilter::Subfield("1702")))
@@ -53,8 +44,13 @@ fn display_codes_never_replace_native_filters_on_search_or_paging() {
 fn disabled_and_unsupported_routes_do_not_broaden_scope() {
     let arxiv_only = [Provider::Arxiv];
     let openalex_only = [Provider::OpenAlex];
-    assert_eq!(subject_route("d003", Feed::Popular, &arxiv_only), None);
-    assert_eq!(subject_route("d003", Feed::Recent, &openalex_only), None);
+    let arxiv = subject_route("d003", Feed::Popular, &arxiv_only);
+    assert_eq!(arxiv, Some(Route::Arxiv(Some("cs.AI"))));
+
+    let openalex = subject_route("d003", Feed::Recent, &openalex_only);
+    let ai = OpenAlexFilter::Subfield("1702");
+    assert_eq!(openalex, Some(Route::OpenAlex(Some(ai))));
+
     assert_eq!(subject_route("d377", Feed::Recent, &[]), None);
     assert_eq!(subject_route("d010", Feed::Hot, &openalex_only), None);
     assert_eq!(subject_route("unmapped", Feed::Recent, &arxiv_only), None);
@@ -129,5 +125,8 @@ fn missing_verifier_rejects_the_request_instead_of_using_arxiv() {
     };
     let failed = client.submit(request).unwrap_err();
     assert_eq!(failed.generation, 1);
-    assert!(failed.result.unwrap_err().contains("PDF cache"));
+    assert_eq!(
+        failed.result.unwrap_err(),
+        DiscoveryError::Unavailable("OpenAlex requires a PDF cache".into())
+    );
 }

@@ -6,7 +6,7 @@ use time::{Date, OffsetDateTime, UtcOffset, format_description::well_known::Rfc3
 
 use super::query::{MAX_RESULTS, RANKING_SAMPLE_SIZE};
 use crate::{
-    discovery::{Feed, Query},
+    discovery::{DiscoveryError, Feed, Query},
     paper::Paper,
 };
 
@@ -37,7 +37,7 @@ impl Ranking {
         endpoint: &Url,
         query: &Query,
         mut superseded: impl FnMut() -> bool,
-    ) -> Result<Option<Self>, String> {
+    ) -> Result<Option<Self>, DiscoveryError> {
         let (period_key, period) = match query.feed {
             Feed::Popular => (
                 "month",
@@ -125,7 +125,7 @@ fn fetch_page(
     period_key: &str,
     period: &str,
     page: usize,
-) -> Result<Vec<DailyEntry>, String> {
+) -> Result<Vec<DailyEntry>, DiscoveryError> {
     let response = http
         .get(endpoint.clone())
         .query(&[
@@ -135,21 +135,20 @@ fn fetch_page(
         ])
         .send()
         .map_err(|error| {
-            format!(
-                "Could not request Hugging Face Daily Papers: {}",
-                error.without_url()
-            )
+            let error = error.without_url();
+            let message = format!("Could not request Hugging Face Daily Papers: {error}");
+            DiscoveryError::transport(&error, message)
         })?;
+
     if !response.status().is_success() {
-        return Err(format!(
-            "Hugging Face Daily Papers returned HTTP {}",
-            response.status()
-        ));
+        let status = response.status();
+        let message = format!("Hugging Face Daily Papers returned HTTP {status}");
+        return Err(DiscoveryError::http(status, message));
     }
 
-    response
-        .json()
-        .map_err(|_| "Invalid Hugging Face Daily Papers response".to_owned())
+    response.json().map_err(|error| {
+        DiscoveryError::transport(&error, "Invalid Hugging Face Daily Papers response".into())
+    })
 }
 
 impl DailyPaper {

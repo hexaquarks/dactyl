@@ -8,7 +8,9 @@ use std::{
 
 use reqwest::{StatusCode, Url, blocking::Client as HttpClient, redirect::Policy, retry};
 
-use crate::discovery::{Completion, Feed, FeedResults, MAX_RESULTS, Query, Request};
+use crate::discovery::{
+    Completion, DiscoveryError, Feed, FeedResults, MAX_RESULTS, Query, Request,
+};
 
 use super::{
     CoverageCompletion, CoverageRequest, CoverageResult, FeedError, Search, announcements,
@@ -262,9 +264,9 @@ fn check_discovery(
             last_start,
             &mut superseded,
         ),
-        Err(error) => Err(format!(
+        Err(error) => Err(DiscoveryError::Unavailable(format!(
             "Could not initialize discovery HTTP client: {error}"
-        )),
+        ))),
     };
     let result = outcome.transpose()?;
 
@@ -382,7 +384,7 @@ fn discover(
     daily_papers: &Url,
     last_start: &mut Option<Instant>,
     superseded: &mut impl FnMut(Duration) -> bool,
-) -> Result<Option<FeedResults>, String> {
+) -> Result<Option<FeedResults>, DiscoveryError> {
     let search = Search::new(query).ok_or("Expected an arXiv route")?;
     if query.feed == Feed::Recent {
         return discover_recent(
@@ -406,7 +408,8 @@ fn discover(
         return Ok(Some(FeedResults::ScoresUnavailable));
     };
 
-    let papers = legacy_request(http, url, last_start, parse_feed).map_err(FetchError::message)?;
+    let papers =
+        legacy_request(http, url, last_start, parse_feed).map_err(FetchError::discovery_error)?;
     let papers = ranking.order(papers);
     if !papers.is_empty() || !search.has_scope() {
         return Ok(Some(FeedResults::Papers(papers)));
@@ -418,8 +421,10 @@ fn discover(
         return Ok(None);
     }
 
+    // The ranked query already succeeded. A diagnostic probe cannot trigger recovery.
     let url = search.probe_url(endpoint);
-    let matches = legacy_request(http, url, last_start, parse_feed).map_err(FetchError::message)?;
+    let matches = legacy_request(http, url, last_start, parse_feed)
+        .map_err(|error| DiscoveryError::Failed(error.message()))?;
     let result = if matches.is_empty() {
         FeedResults::Papers(matches)
     } else {
@@ -436,7 +441,7 @@ fn discover_recent(
     announcements: &Url,
     last_start: &mut Option<Instant>,
     superseded: &mut impl FnMut(Duration) -> bool,
-) -> Result<Option<FeedResults>, String> {
+) -> Result<Option<FeedResults>, DiscoveryError> {
     let query = search.query;
     let url = search.url(endpoint);
     let parse = |xml: &str| super::atom::browse_page(xml, query.start);
@@ -452,7 +457,7 @@ fn discover_recent(
     let (FetchError::Http(StatusCode::FORBIDDEN), Some(category)) =
         (&search_error, query.announcement_category())
     else {
-        return Err(search_error.message());
+        return Err(search_error.discovery_error());
     };
 
     let url = announcement_url(announcements, category);
@@ -463,11 +468,11 @@ fn discover_recent(
 
     let mut papers =
         legacy_request(http, url, last_start, announcements::parse_feed).map_err(|error| {
-            format!(
+            DiscoveryError::Failed(format!(
                 "{} / Daily announcements failed ({})",
                 search_error.message(),
                 error.message()
-            )
+            ))
         })?;
     papers.truncate(MAX_RESULTS);
 
@@ -478,15 +483,25 @@ enum FetchError {
     Http(StatusCode),
     Feed(FeedError),
     Connection(String),
-    Other(String),
+    Transport(DiscoveryError),
 }
 
 impl FetchError {
+    fn discovery_error(self) -> DiscoveryError {
+        match self {
+            Self::Http(status) => DiscoveryError::http(status, self.message()),
+            Self::Connection(message) => DiscoveryError::Unavailable(message),
+            Self::Transport(error) => error,
+            _ => DiscoveryError::Failed(self.message()),
+        }
+    }
+
     fn message(self) -> String {
         match self {
             Self::Http(status) => format!("arXiv returned HTTP {status}"),
             Self::Feed(error) => error.to_string(),
-            Self::Connection(message) | Self::Other(message) => message,
+            Self::Connection(message) => message,
+            Self::Transport(error) => error.into_message(),
         }
     }
 }
@@ -500,12 +515,12 @@ fn legacy_request<T>(
 ) -> Result<T, FetchError> {
     *last_start = Some(Instant::now());
     let response = http.get(url).send().map_err(|error| {
-        let unreachable = error.is_connect();
-        let message = format!("Could not request arXiv: {}", error.without_url());
-        if unreachable {
+        let error = error.without_url();
+        let message = format!("Could not request arXiv: {error}");
+        if error.is_connect() {
             FetchError::Connection(message)
         } else {
-            FetchError::Other(message)
+            FetchError::Transport(DiscoveryError::transport(&error, message))
         }
     })?;
 
@@ -522,10 +537,9 @@ fn legacy_request<T>(
     }
 
     let xml = body.map_err(|error| {
-        FetchError::Other(format!(
-            "Could not read arXiv response: {}",
-            error.without_url()
-        ))
+        let error = error.without_url();
+        let message = format!("Could not read arXiv response: {error}");
+        FetchError::Transport(DiscoveryError::transport(&error, message))
     })?;
     parse(&xml).map_err(FetchError::Feed)
 }

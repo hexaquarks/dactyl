@@ -22,7 +22,9 @@ use time::OffsetDateTime;
 
 use crate::{
     assistant::Findings,
-    discovery::{Completion, Feed, FeedResults, PublicationWindow, Query, Request, Route},
+    discovery::{
+        Completion, DiscoveryError, Feed, FeedResults, PublicationWindow, Query, Request, Route,
+    },
     paper::{Paper, PaperId},
     scrollbar::{ListPosition, ListScroll, Scroll, clamp_selection},
     taxonomy::{Kind, Taxonomy},
@@ -857,7 +859,9 @@ impl Discovery {
 
         match self.pending.take() {
             None => return false,
-            Some(Fetch::Next) => return self.finish_page(completion.result),
+            Some(Fetch::Next) => {
+                return self.finish_page(completion.result.map_err(DiscoveryError::into_message));
+            }
             Some(Fetch::Refresh) => {
                 match completion.result {
                     Ok(FeedResults::Papers(page)) => self.refresh_page(page, false),
@@ -896,7 +900,7 @@ impl Discovery {
             },
             Ok(FeedResults::ScoresUnavailable) => Results::ScoresUnavailable,
             Ok(FeedResults::NoRankedMatches) => Results::NoRankedMatches,
-            Err(error) => Results::Failed(error),
+            Err(error) => Results::Failed(error.into_message()),
         };
         true
     }

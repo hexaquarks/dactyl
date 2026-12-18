@@ -112,12 +112,12 @@ def with_offline_browse(source):
     end = source.index("\n}\n", start) + len("\n}\n")
     fixture = """fn update_discovery(workspace: &mut Workspace, _client: &Client) -> bool {
     use didakt::arxiv::parse_feed;
-    use didakt::discovery::{Completion, FeedResults};
+    use didakt::discovery::{Completion, DiscoveryError, FeedResults};
 
     workspace.take_discovery_update().is_some_and(|request| {
         let result = parse_feed(include_str!("discovery.xml"))
             .map(FeedResults::Papers)
-            .map_err(|error| error.to_string());
+            .map_err(|error| DiscoveryError::Failed(error.to_string()));
 
         workspace.finish_discovery(Completion {
             generation: request.generation,
