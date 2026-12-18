@@ -13,7 +13,7 @@ use time::{Date, Month};
 
 use super::{Client, FeedResults, MIN_REQUEST_INTERVAL, Request};
 use crate::{
-    discovery::{Feed, PublicationWindow, Query, Route},
+    discovery::{DiscoveryError, Feed, OpenAlexFilter, PublicationWindow, Query, Route},
     workspace::Workspace,
 };
 
@@ -76,7 +76,7 @@ fn queued_searches_share_one_rate_limit_and_only_the_latest_is_sent() {
     assert_eq!(latest.generation, 3);
     assert_eq!(
         latest.result.unwrap_err(),
-        "arXiv rejected the query: Invalid search query"
+        DiscoveryError::Failed("arXiv rejected the query: Invalid search query".into())
     );
 }
 
@@ -91,8 +91,39 @@ fn a_non_atom_http_error_reports_the_status() {
     let completion = browser.completions.recv_timeout(FIXTURE_TIMEOUT).unwrap();
     assert_eq!(
         completion.result.unwrap_err(),
-        "arXiv returned HTTP 503 Service Unavailable"
+        DiscoveryError::Unavailable("arXiv returned HTTP 503 Service Unavailable".into())
     );
+}
+
+#[test]
+fn popular_recovery_credits_the_active_ranking_source() {
+    static RATE_LIMIT: Mutex<Option<Instant>> = Mutex::new(None);
+    let (endpoint, requests) = serve([("503 Service Unavailable", "Offline")]);
+    let client = spawn_client(endpoint.clone(), endpoint, &RATE_LIMIT).unwrap();
+    let mut workspace = Workspace::default();
+
+    let shortcut = KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL);
+    assert!(workspace.handle_key(shortcut).is_continue());
+    let filter = "fcs.AI".chars().map(KeyCode::Char);
+    for code in filter.chain([KeyCode::Enter, KeyCode::Enter, KeyCode::Char('s')]) {
+        let key = KeyEvent::new(code, KeyModifiers::NONE);
+        assert!(workspace.handle_key(key).is_continue());
+    }
+
+    send_and_complete(&client, &mut workspace);
+    let (request, _) = requests.recv_timeout(FIXTURE_TIMEOUT).unwrap();
+    assert!(request.contains("month="), "{request}");
+
+    let recovery = workspace.take_discovery_update().unwrap().query.unwrap();
+    let expected = Route::OpenAlex(Some(OpenAlexFilter::Subfield("1702")));
+    assert_eq!(recovery.route(), expected);
+    assert_eq!(recovery.feed, Feed::Popular);
+
+    for (width, height) in [(141, 35), (58, 18)] {
+        let screen = render_picker(&workspace, width, height);
+        assert!(screen.contains("Most cited"), "{screen}");
+        assert!(!screen.contains("Hugging Face"), "{screen}");
+    }
 }
 
 #[test]
@@ -206,7 +237,7 @@ fn a_forbidden_search_or_date_filter_keeps_the_search_error() {
         let completion = browser.completions.recv_timeout(FIXTURE_TIMEOUT).unwrap();
         assert_eq!(
             completion.result.unwrap_err(),
-            "arXiv returned HTTP 403 Forbidden"
+            DiscoveryError::Failed("arXiv returned HTTP 403 Forbidden".into())
         );
         let (request, _) = requests.recv_timeout(FIXTURE_TIMEOUT).unwrap();
         assert!(

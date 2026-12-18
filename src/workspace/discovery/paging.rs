@@ -35,6 +35,7 @@ impl Paging {
 
 pub(super) enum Fetch {
     Initial,
+    Resume,
     Refresh,
     Next,
 }

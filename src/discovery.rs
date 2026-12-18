@@ -63,7 +63,45 @@ pub struct Request {
 #[derive(Debug)]
 pub struct Completion {
     pub generation: u64,
-    pub result: Result<FeedResults, String>,
+    pub result: Result<FeedResults, DiscoveryError>,
+}
+
+/// Only a provider outage may change the route. Quota, validation and query
+/// failures must reach the reader without another provider request.
+#[derive(Debug, PartialEq, Eq)]
+pub enum DiscoveryError {
+    Unavailable(String),
+    Failed(String),
+}
+
+impl DiscoveryError {
+    pub(crate) fn http(status: reqwest::StatusCode, message: String) -> Self {
+        if status.is_server_error() || status == reqwest::StatusCode::REQUEST_TIMEOUT {
+            Self::Unavailable(message)
+        } else {
+            Self::Failed(message)
+        }
+    }
+
+    pub(crate) fn transport(error: &reqwest::Error, message: String) -> Self {
+        if error.is_connect() || error.is_timeout() {
+            Self::Unavailable(message)
+        } else {
+            Self::Failed(message)
+        }
+    }
+
+    pub(crate) fn into_message(self) -> String {
+        match self {
+            Self::Unavailable(message) | Self::Failed(message) => message,
+        }
+    }
+}
+
+impl From<&str> for DiscoveryError {
+    fn from(message: &str) -> Self {
+        Self::Failed(message.to_owned())
+    }
 }
 
 #[derive(Debug)]
@@ -102,7 +140,9 @@ impl Client {
         let generation = request.generation;
         let stopped = |_| Completion {
             generation,
-            result: Err("Discovery worker stopped".into()),
+            result: Err(DiscoveryError::Unavailable(
+                "Discovery worker stopped".into(),
+            )),
         };
 
         let provider = request.query.as_ref().map(|query| query.route().provider());
@@ -116,7 +156,9 @@ impl Client {
             let Some(client) = &self.openalex else {
                 return Err(Completion {
                     generation,
-                    result: Err("OpenAlex requires a PDF cache".into()),
+                    result: Err(DiscoveryError::Unavailable(
+                        "OpenAlex requires a PDF cache".into(),
+                    )),
                 });
             };
 

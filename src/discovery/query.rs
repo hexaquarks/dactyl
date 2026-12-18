@@ -60,7 +60,8 @@ pub struct Query {
     pub(crate) start: usize,
     // Only the outgoing request carries the viewport hint. It never enters a provider URL.
     pub(crate) verification_target: Option<usize>,
-    route: Route,
+    primary: Route,
+    alternate: Option<Route>,
     pub(crate) terms: Vec<String>,
     pub(crate) feed: Feed,
     pub(crate) today: Date,
@@ -107,7 +108,8 @@ impl Query {
         Some(Self {
             start: 0,
             verification_target: None,
-            route,
+            primary: route,
+            alternate: None,
             terms,
             feed,
             today,
@@ -116,7 +118,26 @@ impl Query {
     }
 
     pub fn route(&self) -> Route {
-        self.route
+        self.alternate.unwrap_or(self.primary)
+    }
+
+    pub(crate) fn recover(&mut self) -> bool {
+        if self.start != 0 || self.alternate.is_some() {
+            return false;
+        }
+
+        self.alternate = crate::catalog::Catalog::bundled().alternate(self.primary, self.feed);
+        self.alternate.is_some()
+    }
+
+    // Reselecting the current subject keeps its recovered pages. Cache keys,
+    // in contrast, must still distinguish the two native routes.
+    pub(crate) fn matches_selection(&self, selection: &Self) -> bool {
+        self.primary == selection.primary
+            && self.terms == selection.terms
+            && self.feed == selection.feed
+            && self.today == selection.today
+            && self.window == selection.window
     }
 
     pub fn terms(&self) -> &[String] {
@@ -139,7 +160,7 @@ impl Query {
             && self.feed == Feed::Recent
             && self.terms.is_empty()
             && self.window == PublicationWindow::Any
-            && let Route::Arxiv(category) = self.route
+            && let Route::Arxiv(category) = self.route()
         {
             return category;
         }

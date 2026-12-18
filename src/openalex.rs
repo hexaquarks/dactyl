@@ -11,7 +11,7 @@ use reqwest::{StatusCode, Url, redirect::Policy, retry};
 use tokio::{sync::watch, time::Instant};
 
 use crate::{
-    discovery::{Completion, FeedResults, Query, Request},
+    discovery::{Completion, DiscoveryError, FeedResults, Query, Request},
     paper::Paper,
     pdf::PdfCache,
 };
@@ -138,7 +138,7 @@ impl Worker {
         &mut self,
         query: Query,
         mut publish: impl FnMut(Paper),
-    ) -> Result<FeedResults, String> {
+    ) -> Result<FeedResults, DiscoveryError> {
         let url = works::url(&query).ok_or("Expected an OpenAlex route")?;
         if !self.pages.contains(&url) {
             if query.start == 0 {
@@ -207,7 +207,7 @@ impl Worker {
         Ok(FeedResults::Verified { next })
     }
 
-    async fn load_page(&mut self, url: Url) -> Result<Page, String> {
+    async fn load_page(&mut self, url: Url) -> Result<Page, DiscoveryError> {
         if self
             .limited_until
             .is_some_and(|until| until > Instant::now())
@@ -217,7 +217,12 @@ impl Worker {
 
         tokio::time::sleep_until(self.next_request).await;
         self.next_request = Instant::now() + REQUEST_INTERVAL;
-        let mut response = self.http.get(url).send().await.map_err(|_| UNAVAILABLE)?;
+        let mut response = self
+            .http
+            .get(url)
+            .send()
+            .await
+            .map_err(|error| DiscoveryError::transport(&error, UNAVAILABLE.into()))?;
 
         if response.status() == StatusCode::TOO_MANY_REQUESTS {
             let delay = response
@@ -237,14 +242,17 @@ impl Worker {
         }
 
         if !response.status().is_success() {
-            return Err(format!(
-                "Search failed (HTTP {}).",
-                response.status().as_u16()
-            ));
+            let status = response.status();
+            let message = format!("Search failed (HTTP {}).", status.as_u16());
+            return Err(DiscoveryError::http(status, message));
         }
 
         let mut bytes = Vec::new();
-        while let Some(chunk) = response.chunk().await.map_err(|_| UNAVAILABLE)? {
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|error| DiscoveryError::transport(&error, UNAVAILABLE.into()))?
+        {
             if chunk.len() > MAX_RESPONSE_BYTES - bytes.len() {
                 return Err("Search response exceeds the size limit.".into());
             }
@@ -344,7 +352,7 @@ mod tests {
         let error = runtime
             .block_on(worker.discover(query.page(PAGE_SIZE), |_| panic!("unexpected paper")))
             .unwrap_err();
-        assert_eq!(error, RATE_LIMIT);
+        assert_eq!(error, DiscoveryError::Failed(RATE_LIMIT.into()));
     }
 
     #[test]
