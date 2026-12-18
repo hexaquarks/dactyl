@@ -497,8 +497,10 @@ mod tests {
 
     #[test]
     fn restarring_a_secondary_category_retains_the_original_subscription() {
-        let mut tree = SubjectTree::default();
-        tree.native_route = Some(Route::Arxiv(Some("stat.ML")));
+        let mut tree = SubjectTree {
+            native_route: Some(Route::Arxiv(Some("stat.ML"))),
+            ..SubjectTree::default()
+        };
         let index = tree.index("stat.ML").unwrap();
 
         tree.toggle_favorite(index);
