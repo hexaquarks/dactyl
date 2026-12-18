@@ -21,6 +21,9 @@ class Screen:
     def __init__(self, directory):
         self.command = ["tmux", "-S", directory / "terminal.sock", "-f", "/dev/null"]
         self.environment = terminal_environment("xterm-256color")
+
+        # Detached tmux checks the portable star even when launched from Ghostty.
+        self.environment.pop("GHOSTTY_RESOURCES_DIR", None)
         for name in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "CODEX_API_KEY"):
             self.environment.pop(name, None)
 
