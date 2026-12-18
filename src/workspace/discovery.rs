@@ -49,7 +49,7 @@ pub(super) struct Discovery {
     pub(super) subject_width: Option<u16>,
     pane: Pane,
     subject: Option<usize>,
-    manually_chosen_unfollowed_subject: bool,
+    manually_chosen_unstarred_subject: bool,
     text: String,
     input: Option<Input>,
     feed: Feed,
@@ -79,7 +79,7 @@ pub(super) struct Origin {
     tree: tree::Origin,
     pane: Pane,
     subject_id: Option<&'static str>,
-    manually_chosen_unfollowed_subject: bool,
+    manually_chosen_unstarred_subject: bool,
     text: String,
     input: Option<Input>,
     feed: Feed,
@@ -148,7 +148,7 @@ impl Discovery {
             tree: self.tree.origin(),
             pane: self.pane,
             subject_id: self.subject.map(|index| self.tree.node(index).id),
-            manually_chosen_unfollowed_subject: self.manually_chosen_unfollowed_subject,
+            manually_chosen_unstarred_subject: self.manually_chosen_unstarred_subject,
             text: self.text.clone(),
             input: self.input.clone(),
             feed: self.feed,
@@ -180,7 +180,7 @@ impl Discovery {
         self.tree.restore(origin.tree);
         self.pane = origin.pane;
         self.subject = origin.subject_id.and_then(|id| self.tree.index(id));
-        self.manually_chosen_unfollowed_subject = origin.manually_chosen_unfollowed_subject;
+        self.manually_chosen_unstarred_subject = origin.manually_chosen_unstarred_subject;
         self.text = origin.text;
         self.input = origin.input;
         self.feed = origin.feed;
@@ -246,25 +246,20 @@ impl Discovery {
         }
     }
 
-    pub(super) fn favorite_subjects(&self) -> Vec<&'static str> {
-        self.tree.favorite_codes().collect()
+    pub(super) fn followed_subjects(&self) -> Vec<&'static str> {
+        self.tree.followed_codes().collect()
     }
 
     pub(super) fn take_follow_change(&mut self) -> Option<String> {
         let code = self.tree.take_follow_change()?;
-        if !self.tree.favorite_codes().any(|favorite| favorite == code) {
+        if !self.tree.follows(&code) {
             self.cache.forget_favorite(&code);
         }
         Some(code)
     }
 
-    pub(super) fn show_inbox_subjects(&mut self, followed: bool) {
-        let list = if followed {
-            CategoryList::Favorites
-        } else {
-            CategoryList::All
-        };
-        self.show_category_list(list);
+    pub(super) fn show_inbox_subjects(&mut self) {
+        self.show_category_list(CategoryList::All);
     }
 
     pub(super) fn focus_papers(&mut self) {
@@ -295,7 +290,7 @@ impl Discovery {
             || !self.tree.filter.is_empty()
             || self.feed != Feed::default()
             || self.publication_window != PublicationWindow::default()
-            || (self.subject.is_some() && self.manually_chosen_unfollowed_subject)
+            || (self.subject.is_some() && self.manually_chosen_unstarred_subject)
         {
             return;
         }
@@ -305,7 +300,7 @@ impl Discovery {
             .preferred_favorite()
             .or(use_default_subject.then_some(DEFAULT_BROWSE_SUBJECT));
         if let Some(code) = subject
-            && self.route(self.feed) != Route::Arxiv(Some(code))
+            && self.subject_code() != Some(code)
         {
             self.open_recent_subject(code);
         }
@@ -329,7 +324,7 @@ impl Discovery {
         // A historical cross-list can differ from the catalog's preferred filter.
         let native = self.tree.node(index).native_route(code);
         self.choose_subject(index, native);
-        self.manually_chosen_unfollowed_subject = false;
+        self.manually_chosen_unstarred_subject = false;
     }
 
     fn swap_scope(&mut self, scope: Option<&'static str>) -> Option<Origin> {
@@ -457,7 +452,7 @@ impl Discovery {
             }
             (KeyCode::Char('v'), _) if key.kind == KeyEventKind::Repeat => {}
             (KeyCode::Char('i'), _) if key.kind != KeyEventKind::Press => {}
-            (KeyCode::Char('s'), _)
+            (KeyCode::Char('s' | 'w'), _)
                 if self.pane == Pane::Categories && key.kind == KeyEventKind::Repeat => {}
             (code, KeyModifiers::NONE | KeyModifiers::SHIFT) => {
                 return self.handle_picker_key(code);
@@ -578,14 +573,12 @@ impl Discovery {
         (true, action)
     }
 
-    fn subject_for_follow_shortcut(&self) -> Option<usize> {
-        if self.pane != Pane::Categories {
-            return None;
+    fn subject_for_star(&self) -> Option<usize> {
+        if self.pane == Pane::Categories {
+            self.tree.cursor
+        } else {
+            None
         }
-
-        self.tree
-            .cursor
-            .filter(|&index| self.tree.node(index).can_follow())
     }
 
     fn route(&self, feed: Feed) -> Route {
@@ -683,8 +676,13 @@ impl Discovery {
             KeyCode::Char('/') => self.begin_input(Pane::Papers),
             KeyCode::Char('f') => self.begin_input(Pane::Categories),
             KeyCode::Char('v') => self.show_category_list(self.tree.list.other()),
+            KeyCode::Char('w') => {
+                if let Some(index) = self.subject_for_star() {
+                    self.tree.toggle_follow(index);
+                }
+            }
             KeyCode::Char('s') => {
-                if let Some(index) = self.subject_for_follow_shortcut() {
+                if let Some(index) = self.subject_for_star() {
                     self.tree.toggle_favorite(index);
                 } else {
                     self.cycle_feed();
@@ -746,10 +744,7 @@ impl Discovery {
         self.tree.remember_browsed_subject(index);
         self.subject = Some(index);
 
-        self.manually_chosen_unfollowed_subject = match self.route(Feed::Recent) {
-            Route::Arxiv(Some(code)) => !self.tree.follows(code),
-            _ => true,
-        };
+        self.manually_chosen_unstarred_subject = !self.tree.is_favorite(index);
 
         if !self.route(self.feed).provider().supports(self.feed) {
             self.feed = Feed::Recent;

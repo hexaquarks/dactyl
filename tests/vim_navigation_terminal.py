@@ -56,11 +56,7 @@ class Screen:
 
 
 def exercise_workspace(screen, save):
-    screen.expect("Saved papers", "Browse", "Following")
-    screen.press("j", "j", "l")
-    screen.expect("▼  Following", "Star subjects")
-    screen.press("h")
-    screen.expect("▶  Following", absent=("Star subjects",))
+    screen.expect("Saved papers", "Browse", absent=("Following",))
     screen.press("Home", "Enter")
     screen.expect("PDF terminal fixture")
     screen.press("f")
@@ -130,19 +126,19 @@ def exercise_selectors(screen, save):
 
 def exercise_discover_and_help(screen, save):
     screen.press("C-x", "n")
-    screen.expect("+ health", absent=("› +",))
+    screen.expect("+ ☆  health", absent=("› +",))
     screen.press("l")
-    screen.expect("− health")
+    screen.expect("− ☆  health")
     screen.press("j")
     screen.expect("Dentistry", absent=("cs.AI",))
     screen.press("h", "h")
-    screen.expect("+ health", absent=("› +", "cs.AI"))
+    screen.expect("+ ☆  health", absent=("› +", "cs.AI"))
 
     screen.press("f")
     screen.type_text(EDIT_TEXT)
     screen.expect(EDIT_TEXT)
     screen.press("Escape")
-    screen.expect("+ health", absent=("› +",))
+    screen.expect("+ ☆  health", absent=("› +",))
     screen.press("/")
     screen.type_text(EDIT_TEXT)
     screen.expect(EDIT_TEXT)

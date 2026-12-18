@@ -103,7 +103,12 @@ const BINDINGS: &[(&str, &str, &str)] = &[
     (
         "Browse",
         "s",
-        "Follow or unfollow a subject, or change the paper feed",
+        "Star or unstar a subject, or change the paper feed",
+    ),
+    (
+        "Browse",
+        "w",
+        "Follow or unfollow an arXiv category in What's new",
     ),
     ("Browse", "d", "Change the publication date filter"),
     ("Browse", ABSTRACT_HINT, "Open Abstract"),

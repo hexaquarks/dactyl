@@ -38,6 +38,7 @@ use super::{
 const TREE_INDENT: usize = 2;
 const FAVORITE_ROW_INSET: usize = 1;
 const STAR_TARGET_COLUMNS: u16 = 2;
+const STAR_COLUMNS: usize = STAR_TARGET_COLUMNS as usize + 1;
 const MIN_SUBJECT_CODE_COLUMNS: usize = 5;
 const SUBJECT_CODE_GAP: usize = 2;
 const MAX_SUBJECT_NAME_ROWS: usize = 2;
@@ -383,6 +384,7 @@ fn draw_tree(
                         area,
                         selected,
                         discovery.subject == Some(index),
+                        tree.is_favorite(index),
                     );
                 }
 
@@ -409,14 +411,13 @@ fn draw_tree(
         } = *hit;
         let (indent, branch) = category_layout(discovery, index, filter);
         let mut column = indent as u16;
-        let node = tree.node(index);
         if first_line_visible && branch {
             let disclosure = Rect::new(row.x + column, row.y, TREE_INDENT as u16, 1);
             hits.branches.push((disclosure, index));
             column += TREE_INDENT as u16;
         }
 
-        if first_line_visible && node.can_follow() && column + STAR_TARGET_COLUMNS <= row.width {
+        if first_line_visible && column + STAR_TARGET_COLUMNS <= row.width {
             let star = Rect::new(row.x + column, row.y, STAR_TARGET_COLUMNS, 1);
             hits.stars.push((star, index));
         }
@@ -482,7 +483,11 @@ fn category_layout(discovery: &Discovery, index: usize, filter: &str) -> (usize,
         return (FAVORITE_ROW_INSET, false);
     }
 
-    (tree.depth(index) * TREE_INDENT, tree.has_children(index))
+    // Leaves reserve the disclosure slot so stars and codes line up with siblings.
+    let branch = tree.has_children(index);
+    let indent = tree.depth(index) * TREE_INDENT;
+    let leading = if branch { indent } else { indent + TREE_INDENT };
+    (leading, branch)
 }
 
 fn subject_star(favorite: bool) -> Span<'static> {
@@ -529,17 +534,21 @@ fn tree_item(
         prefix.spans.push(Span::raw(disclosure));
     }
 
-    if node.can_follow() {
-        let star = subject_star(favorite);
-        let padding = usize::from(STAR_TARGET_COLUMNS).saturating_sub(star.width()) + 1;
-        prefix.spans.push(star);
-        prefix.spans.push(Span::raw(" ".repeat(padding)));
-    }
+    prefix.spans.push(subject_star(favorite));
+    prefix.spans.push(Span::raw(" ".repeat(STAR_COLUMNS - 1)));
 
-    let name = node.name;
+    let native = if tree.list == CategoryList::Favorites {
+        tree.requested_route(index)
+    } else {
+        None
+    };
+    let name = node.scope_name(native);
     let mut max_rows = usize::from(area.height.saturating_sub(gap));
     let mut lines = Vec::new();
-    let code = Span::styled(node.code, Style::new().fg(theme::ACCENT).bold());
+    let code = Span::styled(
+        node.scope_code(native),
+        Style::new().fg(theme::ACCENT).bold(),
+    );
     let code_width = code.width();
     let code_columns = MIN_SUBJECT_CODE_COLUMNS.max(code_width) + SUBJECT_CODE_GAP;
     let available = usize::from(area.width).saturating_sub(prefix.width());
@@ -893,7 +902,7 @@ fn draw_results_header(
         section_title(Pane::Papers)
     };
 
-    let sort_key_available = focused && discovery.subject_for_follow_shortcut().is_none();
+    let sort_key_available = focused && discovery.subject_for_star().is_none();
     let [feed, date] = feed_controls(discovery, sort_key_available);
     let controls_width = feed.width() + usize::from(FEED_CONTROL_GAP) + date.width();
     let hidden_sort_key = if sort_key_available {
@@ -1462,6 +1471,7 @@ enum ChoiceContent<'a> {
         code: &'static str,
         name: &'static str,
         style: Style,
+        favorite: bool,
         rows: usize,
     },
 }
@@ -1477,7 +1487,14 @@ impl<'a> Choice<'a> {
 
     // A broad search can match thousands of topics. Measure them cheaply and
     // wrap only those in the viewport, keeping scrollbar and mouse rows exact.
-    fn topic(node: &BrowseNode, index: usize, area: Rect, selected: bool, current: bool) -> Self {
+    fn topic(
+        node: &BrowseNode,
+        index: usize,
+        area: Rect,
+        selected: bool,
+        current: bool,
+        favorite: bool,
+    ) -> Self {
         let code = node.code.strip_prefix("topic:").unwrap_or(node.code);
         let style = if selected {
             theme::title(true)
@@ -1487,8 +1504,11 @@ impl<'a> Choice<'a> {
             theme::title(false)
         };
 
-        let columns =
-            FAVORITE_ROW_INSET + code.len() + SUBJECT_CODE_GAP + Span::raw(node.name).width();
+        let columns = FAVORITE_ROW_INSET
+            + STAR_COLUMNS
+            + code.len()
+            + SUBJECT_CODE_GAP
+            + Span::raw(node.name).width();
         let rows = if columns > usize::from(area.width) && area.height > 1 {
             2
         } else {
@@ -1498,6 +1518,7 @@ impl<'a> Choice<'a> {
             code,
             name: node.name,
             style,
+            favorite,
             rows,
         };
         Self {
@@ -1515,21 +1536,24 @@ impl<'a> Choice<'a> {
     }
 
     fn into_lines(self, width: u16) -> Vec<Line<'a>> {
-        let (code, name, style, rows) = match self.content {
+        let (code, name, style, favorite, rows) = match self.content {
             ChoiceContent::Lines(lines) => return lines,
             ChoiceContent::Topic {
                 code,
                 name,
                 style,
+                favorite,
                 rows,
-            } => (code, name, style, rows),
+            } => (code, name, style, favorite, rows),
         };
 
-        let indent = FAVORITE_ROW_INSET + code.len() + SUBJECT_CODE_GAP;
+        let indent = FAVORITE_ROW_INSET + STAR_COLUMNS + code.len() + SUBJECT_CODE_GAP;
         let available = usize::from(width).saturating_sub(indent);
         let mut lines = wrapped_excerpt(name, available, rows).into_iter();
         let first = Line::from(vec![
             Span::raw(" ".repeat(FAVORITE_ROW_INSET)),
+            subject_star(favorite),
+            Span::raw(" ".repeat(STAR_COLUMNS - 1)),
             Span::styled(code, Style::new().fg(theme::ACCENT).bold()),
             Span::raw(" ".repeat(SUBJECT_CODE_GAP)),
             Span::raw(lines.next().unwrap_or_default()),
@@ -1796,6 +1820,29 @@ fn draw_abstract(
     scroll
 }
 
+fn follow_label(discovery: &Discovery, index: usize) -> Option<String> {
+    let tree = &discovery.tree;
+    let code = tree.follow_category(index)?;
+    let action = if tree.follows(code) {
+        "Unfollow"
+    } else {
+        "Follow"
+    };
+
+    if tree.node(index).arxiv.len() > 1 {
+        return Some(format!("{action} {code}"));
+    }
+
+    if matches!(
+        tree.requested_route(index),
+        Some(crate::discovery::Route::OpenAlex(_))
+    ) {
+        return Some(format!("{action} arXiv"));
+    }
+
+    Some(action.to_owned())
+}
+
 pub(in crate::workspace) fn footer_controls(workspace: &Workspace, footer: &mut PaneFooter) {
     let discovery = &workspace.discovery;
     let escape = StatusCommand::Key(KeyCode::Esc);
@@ -1851,22 +1898,18 @@ pub(in crate::workspace) fn footer_controls(workspace: &Workspace, footer: &mut 
         }
 
         if discovery.pane == Pane::Categories {
-            if discovery.tree.cursor.is_some() {
-                footer.open_shortcut("Choose");
-            }
-
-            if let Some(index) = discovery.subject_for_follow_shortcut() {
-                let label = if discovery.tree.is_favorite(index) {
-                    "Unfollow"
+            if let Some(index) = discovery.subject_for_star() {
+                let star = if discovery.tree.is_favorite(index) {
+                    "Unstar"
                 } else {
-                    "Follow"
+                    "Star"
                 };
-
-                footer.shortcut(StatusCommand::Key(KeyCode::Char('s')), "s", label);
+                let follow = follow_label(discovery, index);
+                footer.subject_controls(star, follow.as_deref());
+            } else {
+                footer.shortcut(StatusCommand::Key(KeyCode::Char('f')), "f", "Filter");
+                footer.shortcut(StatusCommand::Key(KeyCode::Char('v')), "v", "Lists");
             }
-
-            footer.shortcut(StatusCommand::Key(KeyCode::Char('f')), "f", "Filter");
-            footer.shortcut(StatusCommand::Key(KeyCode::Char('v')), "v", "Lists");
         }
     }
 

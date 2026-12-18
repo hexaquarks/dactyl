@@ -261,6 +261,62 @@ impl PaneFooter {
         }
     }
 
+    pub(in crate::workspace) fn subject_controls(&mut self, star: &str, follow: Option<&str>) {
+        let mut controls = vec![('s', star)];
+        if let Some(label) = follow {
+            controls.push(('w', label));
+        }
+        controls.extend([('f', "Filter"), ('v', "Lists")]);
+
+        let choose = theme::keycap_action("Enter", "Choose", theme::primary_action());
+        let full_width = choose.width()
+            + controls
+                .iter()
+                .map(|(key, label)| {
+                    CONTROL_GAP + theme::shortcuts(&[(&key.to_string(), label)]).width()
+                })
+                .sum::<usize>();
+        if self.fits_width(full_width) {
+            self.open_shortcut("Choose");
+            for (key, label) in controls {
+                self.shortcut(
+                    StatusCommand::Key(KeyCode::Char(key)),
+                    &key.to_string(),
+                    label,
+                );
+            }
+            return;
+        }
+
+        // Keep the native category and the Lists key visible together in a split terminal.
+        self.gap = 1;
+        let compact: Vec<_> = controls
+            .into_iter()
+            .map(|(key, label)| {
+                let line = Line::from(vec![
+                    Span::styled(key.to_string(), theme::text().bg(theme::KEYCAP)),
+                    Span::styled(format!(" {label}"), theme::muted()),
+                ]);
+                (StatusCommand::Key(KeyCode::Char(key)), line)
+            })
+            .collect();
+
+        let reserved = compact
+            .iter()
+            .map(|(_, line)| self.gap + line.width())
+            .sum::<usize>();
+        if follow.is_some() && !self.fits_width(choose.width() + reserved) {
+            let enter = theme::action_label("Enter", theme::primary_action());
+            self.push(Line::from(enter), Some(StatusCommand::Key(KeyCode::Enter)));
+        } else {
+            self.open_shortcut("Choose");
+        }
+
+        for (command, line) in compact {
+            self.push(line, Some(command));
+        }
+    }
+
     pub(in crate::workspace) fn browse_paper_controls(
         &mut self,
         dismiss: Option<&'static str>,

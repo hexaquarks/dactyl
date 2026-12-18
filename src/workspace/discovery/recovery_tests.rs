@@ -230,3 +230,29 @@ fn returning_to_an_unanswered_primary_allows_only_the_fresh_request_to_recover()
     assert!(browse.finish(outage(recovery.generation)));
     assert!(browse.take_update().is_none());
 }
+
+#[test]
+fn unavailable_sources_do_not_hide_stars_or_create_follows() {
+    let client = Client::start(None).unwrap();
+    let mut browse = Discovery::default();
+
+    for key in ["bio.PS", "topic:T12618"] {
+        browse.open_recent_subject(key);
+        let index = browse.subject.unwrap();
+        browse.tree.toggle_favorite(index);
+        browse.tree.toggle_follow(index);
+
+        let request = browse.take_update().unwrap();
+        let unavailable = client.submit(request).unwrap_err();
+        assert!(browse.finish(unavailable));
+        assert!(matches!(browse.results, Results::Failed(_)));
+        assert!(browse.take_update().is_none());
+        assert!(browse.take_follow_change().is_none());
+    }
+
+    browse.show_category_list(CategoryList::Favorites);
+    let visible = browse.tree.visible("");
+    assert_eq!(visible.len(), 2);
+    assert!(visible.contains(&browse.tree.index("bio.PS").unwrap()));
+    assert!(visible.contains(&browse.tree.index("topic:T12618").unwrap()));
+}

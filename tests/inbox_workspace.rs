@@ -1623,6 +1623,66 @@ fn overlapping_refreshes_show_mixed_results_and_only_commit_complete_coverage() 
 }
 
 #[test]
+fn browse_stars_never_request_announcement_coverage_even_after_restart() {
+    let profile = tempfile::tempdir().unwrap();
+    let library = profile.path().join("library");
+    let pdf = profile.path().join("pdf");
+    let mut workspace = Workspace::with_profile(library.clone(), pdf.clone()).unwrap();
+
+    press(&mut workspace, KeyCode::Char('d'), KeyModifiers::CONTROL);
+    for code in ["cs.AI", "phySci", "bio.PS", "T12618"] {
+        press(&mut workspace, KeyCode::Char('f'), KeyModifiers::NONE);
+        press(&mut workspace, KeyCode::Char('u'), KeyModifiers::CONTROL);
+        for letter in code.chars() {
+            press(&mut workspace, KeyCode::Char(letter), KeyModifiers::NONE);
+        }
+
+        press(&mut workspace, KeyCode::Enter, KeyModifiers::NONE);
+        press(&mut workspace, KeyCode::Char('s'), KeyModifiers::NONE);
+        wait(&mut workspace, |workspace| {
+            render(workspace, 141, 35).contains("Unstar")
+        });
+        assert!(workspace.take_inbox_request().is_none());
+    }
+    drop(workspace);
+
+    let path = library.join("workspace/discover-favorites.json");
+    let saved: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    let stars = saved["stars"].as_object().unwrap();
+    let ids: Vec<_> = stars.keys().map(String::as_str).collect();
+    assert_eq!(ids, ["d001", "d003", "d089", "d1416"]);
+
+    let mut restarted = Workspace::with_profile(library, pdf).unwrap();
+    open_inbox(&mut restarted);
+    wait(&mut restarted, |workspace| {
+        render(workspace, 141, 35).contains("No followed subjects")
+    });
+    assert!(restarted.take_inbox_request().is_none());
+}
+
+#[test]
+fn following_without_a_star_is_available_in_the_inbox_subject_picker() {
+    let profile = tempfile::tempdir().unwrap();
+    let library = profile.path().join("library");
+    let pdf = profile.path().join("pdf");
+    let mut workspace = Workspace::with_profile(library, pdf).unwrap();
+
+    follow_galaxies(&mut workspace);
+    let request = next_request(&mut workspace);
+    assert_eq!(request.subject(), "astro-ph.GA");
+
+    press(&mut workspace, KeyCode::Char('v'), KeyModifiers::NONE);
+    assert!(render(&workspace, 141, 35).contains("No favorites yet"));
+    press(&mut workspace, KeyCode::Esc, KeyModifiers::NONE);
+
+    open_inbox(&mut workspace);
+    press(&mut workspace, KeyCode::Char('s'), KeyModifiers::NONE);
+    let picker = render(&workspace, 141, 35);
+    assert!(picker.contains("Followed subjects"), "{picker}");
+    assert!(picker.contains("astro-ph.GA"), "{picker}");
+}
+
+#[test]
 fn following_a_subject_queues_a_baseline_before_the_reader_visits_the_inbox() {
     let profile = tempfile::tempdir().unwrap();
     let library = profile.path().join("library");
@@ -1785,7 +1845,7 @@ fn follow_galaxies(workspace: &mut Workspace) {
         press(workspace, KeyCode::Char(letter), KeyModifiers::NONE);
     }
     press(workspace, KeyCode::Enter, KeyModifiers::NONE);
-    press(workspace, KeyCode::Char('s'), KeyModifiers::NONE);
+    press(workspace, KeyCode::Char('w'), KeyModifiers::NONE);
 }
 
 fn next_request(workspace: &mut Workspace) -> CoverageRequest {
