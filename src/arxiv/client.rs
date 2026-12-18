@@ -8,13 +8,12 @@ use std::{
 
 use reqwest::{StatusCode, Url, blocking::Client as HttpClient, redirect::Policy, retry};
 
-use crate::paper::Paper;
+use crate::discovery::{Completion, Feed, FeedResults, MAX_RESULTS, Query, Request};
 
 use super::{
-    CoverageCompletion, CoverageRequest, CoverageResult, Feed, FeedError, Query, announcements,
+    CoverageCompletion, CoverageRequest, CoverageResult, FeedError, Search, announcements,
     coverage::CoverageJob,
     parse_feed, parse_search_page,
-    query::MAX_RESULTS,
     ranking::{DAILY_PAPERS_ENDPOINT, Ranking},
 };
 
@@ -25,41 +24,14 @@ const MIN_REQUEST_INTERVAL: Duration = Duration::from_secs(3);
 // arXiv applies one legacy API limit to search and announcements together.
 static LAST_REQUEST: Mutex<Option<Instant>> = Mutex::new(None);
 
-#[derive(Clone, Debug)]
-pub struct Request {
-    pub generation: u64,
-    pub query: Option<Query>,
-}
-
-#[derive(Debug)]
-pub struct Completion {
-    pub generation: u64,
-    pub result: Result<FeedResults, String>,
-}
-
-#[derive(Debug)]
-pub enum FeedResults {
-    // A verified copy can be shown while other candidates are still in flight.
-    Readable(Box<Paper>),
-    Skipped { next: Option<usize> },
-    Verified { next: Option<usize> },
-    Papers(Vec<Paper>),
-    // A full page can still be the last when the total is an exact multiple of the limit.
-    LastPage(Vec<Paper>),
-    Announcements(Vec<Paper>),
-    ScoresUnavailable,
-    NoRankedMatches,
-}
-
 pub struct Client {
-    openalex: Option<crate::openalex::Client>,
     updates: mpsc::Sender<Work>,
     completions: mpsc::Receiver<Completion>,
     coverage_completions: mpsc::Receiver<CoverageCompletion>,
 }
 
 impl Client {
-    pub fn start() -> io::Result<Self> {
+    pub(crate) fn start() -> io::Result<Self> {
         let endpoint = Url::parse(API_ENDPOINT).expect("arXiv endpoint is a valid URL");
         let announcements =
             Url::parse(announcements::ENDPOINT).expect("Announcing endpoint is a valid URL");
@@ -68,28 +40,7 @@ impl Client {
         Self::spawn(endpoint, announcements, daily_papers, &LAST_REQUEST)
     }
 
-    pub(crate) fn enable_openalex(&mut self, cache: crate::pdf::PdfCache) -> io::Result<()> {
-        self.openalex = Some(crate::openalex::Client::start(cache)?);
-        Ok(())
-    }
-
-    pub fn submit(&self, request: Request) -> Result<(), mpsc::SendError<Request>> {
-        if let Some(client) = &self.openalex {
-            if request.query.as_ref().is_some_and(Query::uses_openalex) {
-                // Supersede queued arXiv work without waiting on its legacy rate limit.
-                self.updates
-                    .send(Work::Discover(Request {
-                        generation: request.generation,
-                        query: None,
-                    }))
-                    .ok();
-
-                return client.submit(request);
-            }
-
-            client.cancel();
-        }
-
+    pub(crate) fn submit(&self, request: Request) -> Result<(), mpsc::SendError<Request>> {
         self.updates.send(Work::Discover(request)).map_err(|error| {
             let Work::Discover(request) = error.0 else {
                 unreachable!("send error returns the discovery request");
@@ -115,11 +66,8 @@ impl Client {
         self.coverage_completions.try_recv().ok()
     }
 
-    pub fn try_completion(&self) -> Option<Completion> {
-        self.completions
-            .try_recv()
-            .ok()
-            .or_else(|| self.openalex.as_ref()?.try_completion())
+    pub(crate) fn try_completion(&self) -> Option<Completion> {
+        self.completions.try_recv().ok()
     }
 
     fn spawn(
@@ -150,7 +98,6 @@ impl Client {
             })?;
 
         Ok(Self {
-            openalex: None,
             updates,
             completions,
             coverage_completions,
@@ -436,8 +383,16 @@ fn discover(
     last_start: &mut Option<Instant>,
     superseded: &mut impl FnMut(Duration) -> bool,
 ) -> Result<Option<FeedResults>, String> {
+    let search = Search::new(query).ok_or("Expected an arXiv route")?;
     if query.feed == Feed::Recent {
-        return discover_recent(http, query, endpoint, announcements, last_start, superseded);
+        return discover_recent(
+            http,
+            &search,
+            endpoint,
+            announcements,
+            last_start,
+            superseded,
+        );
     }
 
     let Some(ranking) = Ranking::fetch(http, daily_papers, query, || superseded(Duration::ZERO))?
@@ -447,13 +402,13 @@ fn discover(
     if superseded(Duration::ZERO) {
         return Ok(None);
     }
-    let Some(url) = ranking.metadata_url(query, endpoint) else {
+    let Some(url) = ranking.metadata_url(&search, endpoint) else {
         return Ok(Some(FeedResults::ScoresUnavailable));
     };
 
     let papers = legacy_request(http, url, last_start, parse_feed).map_err(FetchError::message)?;
     let papers = ranking.order(papers);
-    if !papers.is_empty() || !query.has_scope() {
+    if !papers.is_empty() || !search.has_scope() {
         return Ok(Some(FeedResults::Papers(papers)));
     }
 
@@ -463,7 +418,7 @@ fn discover(
         return Ok(None);
     }
 
-    let url = query.probe_url(endpoint);
+    let url = search.probe_url(endpoint);
     let matches = legacy_request(http, url, last_start, parse_feed).map_err(FetchError::message)?;
     let result = if matches.is_empty() {
         FeedResults::Papers(matches)
@@ -476,13 +431,14 @@ fn discover(
 
 fn discover_recent(
     http: &HttpClient,
-    query: &Query,
+    search: &Search<'_>,
     endpoint: &Url,
     announcements: &Url,
     last_start: &mut Option<Instant>,
     superseded: &mut impl FnMut(Duration) -> bool,
 ) -> Result<Option<FeedResults>, String> {
-    let url = query.url(endpoint);
+    let query = search.query;
+    let url = search.url(endpoint);
     let parse = |xml: &str| super::atom::browse_page(xml, query.start);
     let search_error = match legacy_request(http, url, last_start, parse) {
         Ok((papers, true)) if papers.len() == MAX_RESULTS => {

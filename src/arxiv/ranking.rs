@@ -4,11 +4,11 @@ use reqwest::{Url, blocking::Client};
 use serde::Deserialize;
 use time::{Date, OffsetDateTime, UtcOffset, format_description::well_known::Rfc3339};
 
-use super::{
-    Feed, Query,
-    query::{MAX_RESULTS, RANKING_SAMPLE_SIZE},
+use super::query::{MAX_RESULTS, RANKING_SAMPLE_SIZE};
+use crate::{
+    discovery::{Feed, Query},
+    paper::Paper,
 };
-use crate::paper::Paper;
 
 const PAGE_SIZE: usize = 50;
 
@@ -94,12 +94,12 @@ impl Ranking {
         Self { ids }
     }
 
-    pub(super) fn metadata_url(&self, query: &Query, endpoint: &Url) -> Option<Url> {
+    pub(super) fn metadata_url(&self, search: &super::Search<'_>, endpoint: &Url) -> Option<Url> {
         if self.ids.is_empty() {
             return None;
         }
 
-        let mut url = query.url(endpoint);
+        let mut url = search.url(endpoint);
         url.query_pairs_mut()
             .append_pair("id_list", &self.ids.join(","));
         Some(url)

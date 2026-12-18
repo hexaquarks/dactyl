@@ -6,8 +6,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
-use didakt::arxiv::{Completion, FeedResults};
 use didakt::assistant::{Answer, AnswerFuture, AssistantPrompt, AssistantTransport, Passage};
+use didakt::discovery::{Completion, FeedResults};
 use didakt::library::{Library, ReadingPosition};
 use didakt::paper::{Paper, PaperId};
 use didakt::paper_notes::PaperNotes;

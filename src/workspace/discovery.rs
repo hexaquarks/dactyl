@@ -21,8 +21,8 @@ use ratatui::layout::Rect;
 use time::OffsetDateTime;
 
 use crate::{
-    arxiv::{Completion, Feed, FeedResults, PublicationWindow, Query, Request},
     assistant::Findings,
+    discovery::{Completion, Feed, FeedResults, PublicationWindow, Query, Request, Route},
     paper::{Paper, PaperId},
     scrollbar::{ListPosition, ListScroll, Scroll, clamp_selection},
     taxonomy::{Kind, Taxonomy},
@@ -575,17 +575,21 @@ impl Discovery {
             .filter(|&index| self.tree.node(index).can_follow())
     }
 
-    fn openalex_subject(&self) -> bool {
-        self.subject
-            .is_some_and(|index| self.tree.node(index).is_openalex())
+    fn route(&self, feed: Feed) -> Route {
+        match self.subject {
+            Some(index) => self.tree.node(index).route,
+            None => Route::global(feed),
+        }
     }
 
     fn cycle_feed(&mut self) {
-        self.feed = if self.openalex_subject() && self.feed == Feed::Popular {
-            Feed::Recent
+        let next = self.feed.next();
+        self.feed = if self.route(next).provider().supports(next) {
+            next
         } else {
-            self.feed.next()
+            Feed::Recent
         };
+
         self.pane = Pane::Papers;
         self.queue_query(false);
     }
@@ -719,7 +723,8 @@ impl Discovery {
         self.tree.remember_browsed_subject(index);
         self.manually_chosen_unfollowed_subject = !self.tree.is_favorite(index);
         self.subject = Some(index);
-        if self.openalex_subject() && self.feed == Feed::Hot {
+
+        if !self.route(self.feed).provider().supports(self.feed) {
             self.feed = Feed::Recent;
         }
 
@@ -795,12 +800,13 @@ impl Discovery {
 
     fn queue_query(&mut self, retry: bool) {
         let query = Query::for_feed(
-            self.subject_code(),
+            self.route(self.feed),
             &self.text,
             self.feed,
             self.publication_window,
             OffsetDateTime::now_utc().date(),
         );
+
         if !retry && self.active_query == query {
             self.resume_query();
             return;
@@ -837,7 +843,7 @@ impl Discovery {
     pub(super) fn take_update(&mut self) -> Option<Request> {
         let mut request = self.update.take()?;
         if let Some(query) = &mut request.query
-            && query.uses_openalex()
+            && query.route().provider().verifies_pdfs()
         {
             query.verification_target = self.verification_target();
         }

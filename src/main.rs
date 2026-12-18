@@ -14,7 +14,8 @@ use crossterm::{
     execute,
 };
 use didakt::{
-    arxiv::{Client, Completion, CoverageCompletion, CoverageResult},
+    arxiv::{CoverageCompletion, CoverageResult},
+    discovery::Client,
     workspace::Workspace,
 };
 use ratatui::{DefaultTerminal, layout::Rect};
@@ -80,7 +81,7 @@ fn run_events(
     shutdown_requested: &AtomicBool,
     input_mode: &mut InputMode,
 ) -> io::Result<()> {
-    let arxiv = workspace.discovery_client()?;
+    let discovery = workspace.discovery_client()?;
     let mut redraw = true;
     let mut bracketed_paste = false;
     let mut provider_paste_active = false;
@@ -97,8 +98,8 @@ fn run_events(
             redraw = true;
         }
 
-        let discovery_changed = update_discovery(workspace, &arxiv);
-        let inbox_changed = update_inbox(workspace, &arxiv);
+        let discovery_changed = update_discovery(workspace, &discovery);
+        let inbox_changed = update_inbox(workspace, discovery.arxiv());
         redraw |= workspace.poll() || discovery_changed || inbox_changed;
         if workspace.quit_confirmed() {
             break;
@@ -343,25 +344,22 @@ fn update_bracketed_paste(
     Ok(())
 }
 
-fn update_discovery(workspace: &mut Workspace, arxiv: &Client) -> bool {
+fn update_discovery(workspace: &mut Workspace, client: &Client) -> bool {
     let mut changed = false;
     if let Some(request) = workspace.take_discovery_update()
-        && let Err(error) = arxiv.submit(request)
+        && let Err(completion) = client.submit(request)
     {
-        changed = workspace.finish_discovery(Completion {
-            generation: error.0.generation,
-            result: Err("Discovery worker stopped".into()),
-        });
+        changed = workspace.finish_discovery(completion);
     }
 
-    while let Some(completion) = arxiv.try_completion() {
+    while let Some(completion) = client.try_completion() {
         changed |= workspace.finish_discovery(completion);
     }
 
     changed
 }
 
-fn update_inbox(workspace: &mut Workspace, arxiv: &Client) -> bool {
+fn update_inbox(workspace: &mut Workspace, arxiv: &didakt::arxiv::Client) -> bool {
     let mut changed = false;
     while let Some(request) = workspace.take_inbox_cancellation() {
         let _ = arxiv.cancel_coverage(request);

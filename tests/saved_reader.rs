@@ -4,6 +4,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use didakt::arxiv::Search;
 use didakt::library::{Library, ReadingPosition};
 use didakt::paper::{Paper, PaperId};
 use didakt::theme;
@@ -1694,7 +1695,7 @@ fn following_scrollbar_accepts_track_click_drag_wheel_and_resize() {
     click(&mut workspace, taller, visible);
     let query = workspace.take_discovery_update().unwrap().query.unwrap();
     assert_eq!(
-        query.parameters()[0],
+        Search::new(&query).unwrap().parameters()[0],
         ("search_query", "cat:cs.AI".to_owned())
     );
 }
@@ -2137,7 +2138,7 @@ fn short_sidebar_expansion_leaves_room_for_the_first_subject() {
 
         let query = workspace.take_discovery_update().unwrap().query.unwrap();
         assert_eq!(
-            query.parameters()[0],
+            Search::new(&query).unwrap().parameters()[0],
             ("search_query", "cat:astro-ph.GA".to_owned())
         );
     }

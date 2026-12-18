@@ -492,7 +492,7 @@ fn an_unreachable_metadata_endpoint_reports_offline_coverage() {
 #[test]
 fn prefetch_shares_the_queue_with_inbox_and_yields_to_new_searches() {
     use super::super::{Work, WorkQueue};
-    use crate::arxiv::Query;
+    use crate::discovery::{Query, Route};
 
     let mut inbox = InboxState::default();
     inbox.follow("cs.AI", timestamp("2026-10-01T08:00:30Z"));
@@ -503,7 +503,7 @@ fn prefetch_shares_the_queue_with_inbox_and_yields_to_new_searches() {
     let mut queue = WorkQueue::new(incoming);
     queue.push(Work::Coverage(check));
 
-    let subject = Query::new(Some("cs.AI"), "").unwrap();
+    let subject = Query::new(Route::Arxiv(Some("cs.AI")), "").unwrap();
     queue.push(Work::Discover(Request {
         generation: 1,
         query: Some(subject.page(25)),
@@ -521,7 +521,7 @@ fn prefetch_shares_the_queue_with_inbox_and_yields_to_new_searches() {
 
     queue.push(Work::Discover(Request {
         generation: 3,
-        query: Query::new(None, "stars"),
+        query: Query::new(Route::Arxiv(None), "stars"),
     }));
     assert_eq!(queue.next_discovery().unwrap().generation, 3);
     assert!(queue.discovery.is_none());

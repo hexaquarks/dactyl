@@ -11,7 +11,7 @@ use reqwest::{StatusCode, Url, redirect::Policy, retry};
 use tokio::{sync::watch, time::Instant};
 
 use crate::{
-    arxiv::{Completion, FeedResults, Query, Request},
+    discovery::{Completion, FeedResults, Query, Request},
     paper::Paper,
     pdf::PdfCache,
 };
@@ -139,7 +139,7 @@ impl Worker {
         query: Query,
         mut publish: impl FnMut(Paper),
     ) -> Result<FeedResults, String> {
-        let url = works::url(&query);
+        let url = works::url(&query).ok_or("Expected an OpenAlex route")?;
         if !self.pages.contains(&url) {
             if query.start == 0 {
                 tokio::time::sleep(DEBOUNCE).await;
@@ -282,7 +282,20 @@ async fn verify(cache: &PdfCache, work: &mut Work, copies: Vec<Url>) -> (Option<
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::discovery::Route;
     use serde_json::json;
+
+    impl Client {
+        pub(crate) fn capture_requests() -> (Self, watch::Receiver<Option<Request>>) {
+            let (updates, incoming) = watch::channel(None);
+            let client = Self {
+                updates,
+                completions: mpsc::channel().1,
+            };
+
+            (client, incoming)
+        }
+    }
 
     #[test]
     fn revisits_reuse_metadata_and_verified_editions_during_cooldown() {
@@ -306,7 +319,7 @@ mod tests {
         let work = &mut page.results[0];
         work.verified = Some(work.paper(id.clone(), work.copies().remove(0)));
 
-        let mut query = Query::new(None, "botany").unwrap();
+        let mut query = Query::new(Route::OpenAlex(None), "botany").unwrap();
         let mut worker = Worker {
             cache,
             http: reqwest::Client::new(),
@@ -314,7 +327,7 @@ mod tests {
             next_request: Instant::now(),
             limited_until: Some(Instant::now() + QUOTA_PAUSE),
         };
-        worker.pages.put(works::url(&query), page);
+        worker.pages.put(works::url(&query).unwrap(), page);
         query.verification_target = Some(2);
 
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -356,7 +369,7 @@ mod tests {
 
         // Start one work into a cached page. Using a file for the cache
         // directory makes every location fail before any network access.
-        let query = Query::new(None, "botany").unwrap().page(1);
+        let query = Query::new(Route::OpenAlex(None), "botany").unwrap().page(1);
         let blocked = tempfile::NamedTempFile::new().unwrap();
         let mut worker = Worker {
             cache: PdfCache::new(blocked.path().to_owned()),
@@ -366,7 +379,7 @@ mod tests {
             limited_until: None,
         };
 
-        worker.pages.put(works::url(&query), page);
+        worker.pages.put(works::url(&query).unwrap(), page);
         let runtime = tokio::runtime::Builder::new_current_thread()
             .build()
             .unwrap();

@@ -1,6 +1,7 @@
 pub mod arxiv;
 pub mod assistant;
 pub mod conversation_storage;
+pub mod discovery;
 pub mod library;
 mod markdown;
 mod math;
