@@ -10,6 +10,7 @@ use super::{Pane, findings_view::Viewport, form::SubjectSplit, tree::CategoryLis
 
 pub(super) enum Target {
     TogglePane,
+    Focus(Pane),
     Feed,
     Date,
     ClearQuery,
@@ -252,7 +253,17 @@ impl HitAreas {
             }
         }
 
-        None
+        // Controls and records own their clicks. Only the space left over
+        // in a split view can switch panes without activating anything.
+        let split = self.subject_split?;
+        if split.subjects.contains(position) {
+            return Some(Target::Focus(Pane::Categories));
+        }
+
+        split
+            .papers
+            .contains(position)
+            .then_some(Target::Focus(Pane::Papers))
     }
 
     fn panels(&self) -> [(Pane, &Panel); 2] {
