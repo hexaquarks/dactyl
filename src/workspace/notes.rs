@@ -598,6 +598,17 @@ fn error_message(error: String, area: Rect, reserved: u16) -> (Paragraph<'static
 }
 
 impl Preview {
+    // A narrower citation split rewraps the text and clamps its own scroll offset.
+    pub(super) fn reading_context(&self) -> Self {
+        Self {
+            source: self.source.clone(),
+            offset: self.offset,
+            paper: self.paper.clone(),
+            follow_link: self.follow_link,
+            ..Self::default()
+        }
+    }
+
     pub(super) fn for_paper(paper: &Paper) -> Self {
         Self {
             paper: Some(LinkedPaper::new(paper, None)),
@@ -756,6 +767,14 @@ impl MarkdownEditor {
         Self {
             widget: RefCell::new(widget),
             hybrid: RefCell::new(hybrid),
+            vim: vim::Vim::default(),
+        }
+    }
+
+    pub(super) fn snapshot(&self) -> Self {
+        Self {
+            widget: RefCell::new(self.widget.borrow().clone()),
+            hybrid: RefCell::default(),
             vim: vim::Vim::default(),
         }
     }

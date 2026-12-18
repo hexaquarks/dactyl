@@ -364,6 +364,44 @@ impl PageGraphics {
         self.occluded
     }
 
+    /// A citation must never show the previous page under a new reference.
+    pub(crate) fn draw_citation(
+        &mut self,
+        frame: &mut Frame,
+        area: Rect,
+        document: &PdfDocument,
+        page: usize,
+    ) -> GraphicsStatus {
+        if area.is_empty() {
+            return GraphicsStatus::Pdf;
+        }
+
+        if self
+            .displayed_position()
+            .is_some_and(|position| position.page != page)
+        {
+            self.displayed = None;
+        }
+        self.set_document(document);
+        if self.occluded {
+            return self.paint_displayed(frame, area);
+        }
+
+        self.reflow(document, area.as_size(), page, Zoom::FitPage);
+        self.poll();
+
+        let position = ReadingPosition {
+            page,
+            ..ReadingPosition::default()
+        };
+        let layout = self.layout.as_ref().expect("layout for the citation");
+        let mut desired = layout.viewport(position);
+        // The continuous reader can fit part of the next page below a short page.
+        desired.slices.truncate(1);
+        let candidates = [desired.slices[0].key];
+        self.draw_viewport(frame, area, document, desired, &candidates)
+    }
+
     /// Draw all visible page slices together. A cold page never partially replaces a frame.
     pub(crate) fn draw(
         &mut self,
@@ -548,12 +586,15 @@ impl PageGraphics {
         GraphicsStatus::Pdf
     }
 
-    fn update_layout(&mut self, area: Rect, document: &PdfDocument, page: usize) {
+    fn set_document(&mut self, document: &PdfDocument) {
         if self.path.as_deref() != Some(document.path()) {
             self.clear();
             self.path = Some(document.path().to_owned());
         }
+    }
 
+    fn update_layout(&mut self, area: Rect, document: &PdfDocument, page: usize) {
+        self.set_document(document);
         let zoom = self
             .layout
             .as_ref()

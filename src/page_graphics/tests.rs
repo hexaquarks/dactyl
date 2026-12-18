@@ -463,6 +463,36 @@ fn fallback_draws_both_image_only_pages_in_one_frame() {
 }
 
 #[test]
+fn citation_preview_only_paints_the_selected_page_even_when_two_fit() {
+    let pdf = load_fixture();
+    let mut terminal = Terminal::new(TestBackend::new(20, 40)).unwrap();
+    let mut graphics = PageGraphics::default();
+
+    for page in [1, 2, 1] {
+        let deadline = Instant::now() + WAIT_FOR_RASTER;
+        loop {
+            terminal
+                .draw(|frame| {
+                    graphics.draw_citation(frame, frame.area(), &pdf.document, page);
+                })
+                .unwrap();
+
+            if let Some(displayed) = &graphics.displayed {
+                assert_eq!(displayed.slices.len(), 1);
+                assert_eq!(displayed.slices[0].key.page, page);
+                break;
+            }
+
+            assert!(
+                Instant::now() < deadline,
+                "Citation page {page} never rendered"
+            );
+            thread::sleep(POLL_INTERVAL);
+        }
+    }
+}
+
+#[test]
 fn overlay_shows_cell_pixels_and_restores_the_same_native_images() {
     let pdf = load_fixture();
     let mut terminal = new_terminal();

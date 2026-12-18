@@ -1,9 +1,11 @@
 use crossterm::event::{KeyEvent, MouseEvent};
-use ratatui::layout::Rect;
+use ratatui::{Frame, layout::Rect};
 
 use crate::{
+    page_graphics::GraphicsStatus,
     paper::{Paper, PaperId},
     paper_source::PaperSource,
+    pdf::PdfDocument,
     project_questions::ProjectQuestion,
     projects::ProjectId,
 };
@@ -13,10 +15,108 @@ use super::{
     notebook::{Navigation, ReaderAction},
     notebook_capture::{Capture, Command, Target},
     notebook_sources::SourceLink,
+    pdf_loading::Surface,
+    pdf_loads::LoadMode,
     sidebar::Destination,
+    view::draw_empty_state,
 };
 
+pub(super) struct CitationPdf {
+    id: PaperId,
+    result: Option<std::io::Result<PdfDocument>>,
+}
+
 impl Workspace {
+    // Sources and the reader are mutually exclusive. Share the bounded PDF workers
+    // without marking a preview as opened or updating the paper's reading position.
+    pub(super) fn poll_citation(&mut self) -> bool {
+        let source = self
+            .notebook
+            .selected_source()
+            .filter(|_| self.notebook_screen());
+        let Some(source) = source else {
+            if self.citation.take().is_some() && self.reader.is_none() {
+                self.graphics.get_mut().clear();
+                if let Some(loads) = &mut self.pdf_loads {
+                    loads.cancel_queued();
+                }
+            }
+            return false;
+        };
+
+        let Some(loads) = &mut self.pdf_loads else {
+            return false;
+        };
+
+        let id = source.paper_id();
+        if self.citation.as_ref().is_none_or(|pdf| &pdf.id != id) {
+            self.graphics.get_mut().clear();
+            loads.request(&arxiv_paper(id), LoadMode::Open);
+            self.citation = Some(CitationPdf {
+                id: id.clone(),
+                result: None,
+            });
+        }
+
+        let pdf = self.citation.as_mut().expect("selected edition");
+        if pdf.result.is_none() {
+            pdf.result = loads.poll(Some(id));
+            return pdf.result.is_some();
+        }
+
+        false
+    }
+
+    pub(super) fn draw_citation(&self, frame: &mut Frame, area: Rect) {
+        let Some(source) = self.notebook.selected_source() else {
+            return;
+        };
+        let id = source.paper_id();
+        let result = self
+            .citation
+            .as_ref()
+            .filter(|pdf| &pdf.id == id)
+            .and_then(|pdf| pdf.result.as_ref());
+
+        let mut graphics = self.graphics.borrow_mut();
+        let message = match result {
+            None => "Opening PDF…",
+            Some(Err(_)) => {
+                draw_empty_state(frame, area, "PDF unavailable");
+                return;
+            }
+            Some(Ok(document)) => {
+                let count = document.page_count();
+                let page = source.page().map_or_else(
+                    || self.dashboard.position(id).page.clamp(1, count),
+                    |page| page.get(),
+                );
+                if page > count {
+                    draw_empty_state(
+                        frame,
+                        area,
+                        &format!("Page {page} unavailable. PDF has {count} physical pages."),
+                    );
+                    return;
+                }
+
+                match graphics.draw_citation(frame, area, document, page) {
+                    GraphicsStatus::Pdf => return,
+                    GraphicsStatus::Loading => "Rendering PDF…",
+                    GraphicsStatus::Failed => {
+                        draw_empty_state(frame, area, "Could not render PDF.");
+                        return;
+                    }
+                }
+            }
+        };
+
+        if !graphics.is_occluded() {
+            self.pdf_loading
+                .draw(frame, area, Surface::Reader, id, Some(message));
+        }
+    }
+
     pub(super) fn notebook_screen(&self) -> bool {
         self.reader.is_none()
             && self.browse.is_none()

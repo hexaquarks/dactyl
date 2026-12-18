@@ -427,13 +427,17 @@ fn draw_paper(frame: &mut Frame, layout: &WorkspaceLayout, workspace: &Workspace
     } else if workspace.notebook_screen() {
         workspace.dashboard.hide();
         let notebook_focused = focused && allow_hover;
-        workspace
-            .notebook
-            .draw(frame, pane_with_shortcuts(inner), notebook_focused, |id| {
+        workspace.notebook.draw(
+            frame,
+            pane_with_shortcuts(inner),
+            notebook_focused,
+            |id| {
                 workspace
                     .notebook_paper(id)
                     .map(|paper| paper.title.clone())
-            });
+            },
+            |frame, area| workspace.draw_citation(frame, area),
+        );
         if allow_hover {
             workspace.notebook.hover_actions(frame, &hover);
         }

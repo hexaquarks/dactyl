@@ -8,7 +8,7 @@ use std::time::Instant;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::{
     Frame,
-    layout::{Position, Rect},
+    layout::{Constraint, Layout, Position, Rect},
     style::Style,
     text::{Line, Span},
     widgets::{Paragraph, Wrap},
@@ -38,6 +38,14 @@ use super::{
     view::below_header,
 };
 
+const MIN_WRITING_COLUMNS: u16 = 32;
+const MIN_SOURCE_COLUMNS: u16 = 36;
+const SOURCE_GUTTER: u16 = 2;
+const COMPACT_REFERENCE_COLUMNS: u16 = 29;
+const MIN_PAGE_COLUMNS: u16 = 20;
+const MAX_SOURCE_ROWS: u16 = 3;
+const MIN_PAGE_ROWS: u16 = 4;
+const MIN_STACKED_ROWS: u16 = 14;
 const CONTROL_GAP: u16 = 2;
 const COMPACT_CONTROL_GAP: u16 = 1;
 
@@ -75,6 +83,14 @@ pub(super) struct Document {
 struct Sources {
     entries: Vec<SourceLink>,
     state: RefCell<SourceRows>,
+    context: WritingContext,
+}
+
+// Rendering at split width changes the widget's viewport. Keep the original
+// editor and reading scroll untouched until the user leaves Sources.
+enum WritingContext {
+    Draft(Box<MarkdownEditor>),
+    Reading(Box<RefCell<Preview>>),
 }
 
 #[derive(Default)]
@@ -442,6 +458,15 @@ impl Notebook {
             })
     }
 
+    pub(super) fn selected_source(&self) -> Option<&SourceLink> {
+        let doc = self
+            .document
+            .as_ref()
+            .filter(|doc| doc.loaded && self.visible)?;
+        let sources = doc.sources.as_ref()?;
+        sources.entries.get(sources.state.borrow().selection)
+    }
+
     pub(super) fn sources_open(&self) -> bool {
         self.document
             .as_ref()
@@ -745,6 +770,7 @@ impl Notebook {
         area: Rect,
         focused: bool,
         title: impl Fn(&PaperId) -> Option<String>,
+        draw_page: impl FnOnce(&mut Frame, Rect),
     ) {
         let mut controls = self.controls.borrow_mut();
         controls.clear();
@@ -756,6 +782,26 @@ impl Notebook {
             return;
         }
 
+        let mut writing = area;
+        if doc.loaded
+            && let Some(sources) = &doc.sources
+        {
+            if area.width < MIN_WRITING_COLUMNS + SOURCE_GUTTER + MIN_SOURCE_COLUMNS {
+                sources.draw(frame, area, focused, title, draw_page);
+                return;
+            }
+
+            let [left, _, right] = Layout::horizontal([
+                Constraint::Fill(1),
+                Constraint::Length(SOURCE_GUTTER),
+                Constraint::Length((area.width / 2).max(MIN_SOURCE_COLUMNS)),
+            ])
+            .areas(area);
+            writing = left;
+            sources.draw(frame, right, focused, title, draw_page);
+        }
+
+        let area = writing;
         let heading = project_heading(
             &doc.target.name,
             " / ",
@@ -765,14 +811,16 @@ impl Notebook {
         );
         frame.render_widget(heading, Rect { height: 1, ..area });
         let gap = u16::from(area.height > 3 + u16::from(doc.feedback.is_some()));
-        let mut body = below_header(area, 1 + gap);
+        let body = below_header(area, 1 + gap);
         if doc.loaded
             && let Some(sources) = &doc.sources
         {
-            if area.height <= 4 {
-                body = below_header(area, 1);
+            match &sources.context {
+                WritingContext::Draft(editor) => {
+                    editor.draw(frame, body, false, EditorInputMode::Standard, false)
+                }
+                WritingContext::Reading(preview) => preview.borrow_mut().draw(frame, body, false),
             }
-            sources.draw(frame, body, focused, title);
             return;
         }
         if body.is_empty() {
@@ -1036,20 +1084,33 @@ impl Document {
         self.preview.get_mut().replace_source(visible);
     }
 
+    fn writing_context(&self) -> WritingContext {
+        if let Some(editor) = &self.edit
+            && !self.edit_preview
+        {
+            return WritingContext::Draft(Box::new(editor.snapshot()));
+        }
+
+        let preview = self.preview.borrow().reading_context();
+        WritingContext::Reading(Box::new(RefCell::new(preview)))
+    }
+
     fn open_sources(&mut self) {
         self.typing = self.edit.is_some();
         self.sources = Some(Sources {
             entries: notebook_sources::extract(&self.text()),
             state: RefCell::default(),
+            context: self.writing_context(),
         });
     }
 
     fn refresh_sources(&mut self) {
-        let Some(sources) = &mut self.sources else {
+        let Some(mut sources) = self.sources.take() else {
             return;
         };
 
         let entries = notebook_sources::extract(self.baseline.as_deref().unwrap_or_default());
+        sources.context = self.writing_context();
         let state = sources.state.get_mut();
         let selected = sources.entries.get(state.selection);
         let retained =
@@ -1060,6 +1121,7 @@ impl Document {
         state.selection =
             retained.unwrap_or_else(|| state.selection.min(entries.len().saturating_sub(1)));
         sources.entries = entries;
+        self.sources = Some(sources);
     }
 
     fn source_key(&mut self, key: KeyEvent) -> Navigation {
@@ -1223,12 +1285,43 @@ impl Document {
 }
 
 impl Sources {
+    fn draw_preview(
+        &self,
+        frame: &mut Frame,
+        body: Rect,
+        draw_page: impl FnOnce(&mut Frame, Rect),
+    ) -> Rect {
+        // In a short pane, put the list beside the page to keep the PDF legible.
+        let beside = COMPACT_REFERENCE_COLUMNS + SOURCE_GUTTER + MIN_PAGE_COLUMNS;
+        if !self.entries.is_empty() && body.width >= beside && body.height < MIN_STACKED_ROWS {
+            let [references, _, page] = Layout::horizontal([
+                Constraint::Length(COMPACT_REFERENCE_COLUMNS),
+                Constraint::Length(SOURCE_GUTTER),
+                Constraint::Fill(1),
+            ])
+            .areas(body);
+            draw_page(frame, page);
+            return references;
+        }
+
+        let available = body.height.saturating_sub(MIN_PAGE_ROWS + 1);
+        let list_height = usize::from(available.min(MAX_SOURCE_ROWS)).min(self.entries.len());
+        if list_height == 0 {
+            return body;
+        }
+
+        let height = list_height as u16;
+        draw_page(frame, below_header(body, height + 1));
+        Rect { height, ..body }
+    }
+
     fn draw(
         &self,
         frame: &mut Frame,
         area: Rect,
         focused: bool,
         title: impl Fn(&PaperId) -> Option<String>,
+        draw_page: impl FnOnce(&mut Frame, Rect),
     ) {
         if area.height < 2 {
             return;
@@ -1243,6 +1336,7 @@ impl Sources {
         let [body, rule, footer] = shortcut_rows(list, 1, 1);
         draw_footer_rule(frame, rule);
 
+        let body = self.draw_preview(frame, body, draw_page);
         let mut state = self.state.borrow_mut();
         let mut controls = Vec::new();
         let buttons = [
@@ -1277,7 +1371,11 @@ impl Sources {
                 .page()
                 .map_or_else(|| "Paper only".into(), |page| format!("p. {page}"));
             let row = Rect::new(list_body.x, list_body.y + row as u16, list_body.width, 1);
-            let name = title(id);
+            let name = if row.width > COMPACT_REFERENCE_COLUMNS {
+                title(id)
+            } else {
+                None
+            };
             let selected = index == selection;
             let line = notebook_source_line(
                 &format!("{id}  {location}"),
@@ -1328,7 +1426,6 @@ impl Sources {
         if let Some(&(_, index)) = state.hits.iter().find(|(area, _)| area.contains(point)) {
             state.selection = index;
             state.scroll.reveal_selection();
-            return Navigation::OpenSource(self.entries[index].clone());
         }
 
         Navigation::Stay
