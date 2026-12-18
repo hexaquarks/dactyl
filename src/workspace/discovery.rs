@@ -5,6 +5,8 @@ mod form;
 mod mouse;
 mod paging;
 pub(super) mod preview;
+#[cfg(test)]
+mod recovery_tests;
 mod tree;
 pub(super) mod view;
 
@@ -85,6 +87,7 @@ pub(super) struct Origin {
     feed: Feed,
     publication_window: PublicationWindow,
     query: Option<Query>,
+    awaiting_initial: bool,
     results: Results,
     paging: paging::Paging,
     selected: Option<PaperId>,
@@ -153,6 +156,7 @@ impl Discovery {
             feed: self.feed,
             publication_window: self.publication_window,
             query: self.active_query.clone(),
+            awaiting_initial: matches!(self.pending, Some(Fetch::Initial)),
             results: self.results.clone(),
             paging: self.paging.clone(),
             selected: self.selected_paper().map(|paper| paper.id.clone()),
@@ -218,11 +222,21 @@ impl Discovery {
         hits.papers.scroll = ListScroll::at(papers_top);
         *self.hits.get_mut() = hits;
 
-        if matches!(self.results, Results::Loading) {
-            // The shared arXiv client only serves the newest request.
-            self.queue_query(true);
-        } else {
+        if !matches!(self.results, Results::Loading) {
             self.resume_query();
+        } else if self.has_more() {
+            // An interrupted PDF retry must skip the candidates already checked.
+            self.prefetch();
+        } else if let Some(query) = self.active_query.clone() {
+            // Only a still-unanswered primary can switch. A large history can
+            // discard its rows while retaining the route that produced them.
+            let fetch = if origin.awaiting_initial {
+                Fetch::Initial
+            } else {
+                Fetch::Resume
+            };
+
+            self.request(Some((fetch, query)));
         }
     }
 
@@ -809,7 +823,13 @@ impl Discovery {
             OffsetDateTime::now_utc().date(),
         );
 
-        if !retry && self.active_query == query {
+        let same_selection = match (&self.active_query, &query) {
+            (Some(active), Some(selection)) => active.matches_selection(selection),
+            (None, None) => true,
+            _ => false,
+        };
+
+        if !retry && same_selection {
             self.resume_query();
             return;
         }
@@ -873,7 +893,17 @@ impl Discovery {
                 }
                 return true;
             }
-            Some(Fetch::Initial) => {}
+            Some(Fetch::Initial) => {
+                if matches!(completion.result, Err(DiscoveryError::Unavailable(_)))
+                    && let Some(query) = &mut self.active_query
+                    && query.recover()
+                {
+                    let alternate = query.clone();
+                    self.request(Some((Fetch::Resume, alternate)));
+                    return true;
+                }
+            }
+            Some(Fetch::Resume) => {}
         }
 
         self.results = match completion.result {

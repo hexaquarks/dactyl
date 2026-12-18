@@ -747,7 +747,7 @@ fn draw_results(
         };
         let mut paragraph = scope_text_paragraph(scope);
         if discovery.feed == Feed::Popular
-            && discovery.route(discovery.feed).provider() == Provider::Arxiv
+            && discovery.results_provider() == Provider::Arxiv
             && !announcements
             && scope_rows == 2
         {
@@ -1143,17 +1143,28 @@ fn popular_attribution(width: u16) -> Span<'static> {
     Span::styled(label, theme::muted())
 }
 
+impl Discovery {
+    fn results_provider(&self) -> Provider {
+        self.active_query
+            .as_ref()
+            .map_or_else(|| self.route(self.feed), |query| query.route())
+            .provider()
+    }
+}
+
 fn scope_line(discovery: &Discovery, announcements: bool) -> Line<'static> {
     let scope = scope_label(discovery);
     let heading_style = theme::title(true);
     let heading = Span::styled(scope, heading_style);
-    let provider = discovery.route(discovery.feed).provider();
+
+    let provider = discovery.results_provider();
     let ranking = match discovery.feed {
         Feed::Recent => None,
         Feed::Popular if provider == Provider::OpenAlex => None,
         Feed::Popular => Some(POPULAR_SOURCE),
         Feed::Hot => Some("Hugging Face weekly picks by votes/day"),
     };
+
     let mut line = Line::from(heading);
     if announcements {
         line.push_span(format!(" / {ANNOUNCEMENTS_SOURCE}"));
