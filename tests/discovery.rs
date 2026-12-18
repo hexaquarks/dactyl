@@ -5759,3 +5759,72 @@ fn filtered_field_opens_when_clicking_the_reserved_disclosure_space() {
         );
     }
 }
+
+#[test]
+fn follow_openalex_from_browse_and_reopen_the_exact_scope_from_following() {
+    for (key, subtitle, filter) in [
+        ("field:17", "cs", OpenAlexFilter::Field("17")),
+        ("med.ONC", "med.ONC", OpenAlexFilter::Subfield("2730")),
+        (
+            "subfield:2207",
+            "OpenAlex",
+            OpenAlexFilter::Subfield("2207"),
+        ),
+    ] {
+        let profile = tempfile::tempdir().unwrap();
+        let reopen = || {
+            Workspace::with_profile(profile.path().join("library"), profile.path().join("pdf"))
+                .unwrap()
+        };
+
+        let mut workspace = reopen();
+        open_shortcut(&mut workspace);
+        filter_subjects(&mut workspace, key);
+        press(&mut workspace, KeyCode::Char('w'));
+        wait_for_discovery_text(&mut workspace, "Unfollow");
+        let compact = screen_text(&render(&workspace, 58, 18));
+        assert!(compact.contains("w Unfollow"), "{compact}");
+        assert!(compact.contains("v Lists"), "{compact}");
+        assert!(workspace.take_inbox_request().is_none());
+        drop(workspace);
+
+        let mut restarted = reopen();
+        let mut terminal = Terminal::new(TestBackend::new(141, 35)).unwrap();
+        prefix(&mut restarted, 'r');
+        assert!(mouse_at(
+            &mut restarted,
+            &mut terminal,
+            "Following",
+            LEFT_CLICK
+        ));
+        assert!(mouse_at(
+            &mut restarted,
+            &mut terminal,
+            subtitle,
+            LEFT_CLICK
+        ));
+
+        let expected = Route::OpenAlex(Some(filter));
+        let request = restarted.take_discovery_update().unwrap();
+        assert_eq!(request.query.unwrap().route(), expected);
+
+        press(&mut restarted, KeyCode::Tab);
+        let controls = screen_text(&render(&restarted, 58, 18));
+        assert!(controls.contains("s Star"), "{controls}");
+        assert!(controls.contains("w Unfollow"), "{controls}");
+
+        // Selecting the same scope reuses its pending request. Cycling the
+        // feed must stay on OpenAlex and skip the arXiv-only Hot feed.
+        press(&mut restarted, KeyCode::Enter);
+        assert!(restarted.take_discovery_update().is_none());
+
+        for feed in ["Popular", "Recent"] {
+            press(&mut restarted, KeyCode::Char('s'));
+            let request = restarted.take_discovery_update().unwrap();
+            assert_eq!(request.query.unwrap().route(), expected);
+
+            let screen = render(&restarted, 141, 35);
+            assert!(screen.contains(feed), "{screen}");
+        }
+    }
+}

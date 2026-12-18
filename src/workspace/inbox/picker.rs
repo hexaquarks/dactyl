@@ -16,7 +16,7 @@ use time::Date;
 use crate::workspace::view::{dialog_content, draw_footer_rule, shortcut_rows};
 use crate::{
     scrollbar::{ListRows, ListScroll, Scroll, clamp_selection},
-    taxonomy::Taxonomy,
+    taxonomy::{BrowseTree, subscription_details},
     theme,
     workspace::input::move_list_selection,
 };
@@ -49,6 +49,20 @@ impl Entry {
             label,
             searchable,
         }
+    }
+
+    fn subject(key: &str) -> Self {
+        let (code, label) = subscription_details(key);
+        let mut entry = Self::new(Choice::Subject(Some(key.into())), code.into(), label);
+
+        // A shared row can have a different name in each provider. Readers
+        // should still find both subscriptions by the code and name in Browse.
+        if let Some(node) = BrowseTree::bundled().lookup(key) {
+            let aliases = format!(" {key} {} {}", node.code, node.name);
+            entry.searchable.push_str(&aliases.to_lowercase());
+        }
+
+        entry
     }
 
     fn line(&self) -> Line<'_> {
@@ -97,21 +111,21 @@ impl Picker {
             String::new(),
             "All subjects".into(),
         )];
-        let taxonomy = Taxonomy::bundled();
-        entries.extend(subjects.into_iter().map(|code| {
-            Entry::new(
-                Choice::Subject(Some(code.into())),
-                code.into(),
-                taxonomy.subject_label(code).into_owned(),
-            )
-        }));
 
-        let selected = active.and_then(|code| entries.iter().position(|entry| entry.code == code));
+        let mut selected = 0;
+        for key in subjects {
+            if active == Some(key) {
+                selected = entries.len();
+            }
+
+            entries.push(Entry::subject(key));
+        }
+
         Self::new(
             "Followed subjects",
             "Search by name or code",
             entries,
-            selected.unwrap_or(0),
+            selected,
         )
     }
 
@@ -414,6 +428,42 @@ impl Picker {
 mod tests {
     use super::*;
     use ratatui::{Terminal, backend::TestBackend, buffer::Buffer};
+
+    #[test]
+    fn mixed_picker_displays_names_and_returns_the_exact_subscription() {
+        let subjects = vec!["cs.AI", "field:17", "subfield:1702"];
+        let mut picker = Picker::subjects(subjects, Some("subfield:1702"));
+
+        let entry = &picker.entries[picker.selected];
+        assert_eq!(entry.code, "OpenAlex");
+        assert_eq!(entry.label, "Artificial Intelligence");
+        assert!(matches!(
+            picker.choose(),
+            Result::Choose(Choice::Subject(Some(key))) if key == "subfield:1702"
+        ));
+
+        picker.handle(Event::Paste("Computer Science".into()));
+        assert_eq!(picker.matches.len(), 1);
+        assert!(matches!(
+            picker.choose(),
+            Result::Choose(Choice::Subject(Some(key))) if key == "field:17"
+        ));
+    }
+
+    #[test]
+    fn mixed_picker_finds_both_native_scopes_by_their_shared_browse_name_and_code() {
+        for term in ["eess.SY", "Systems and Control"] {
+            let mut picker = Picker::subjects(vec!["eess.SY", "subfield:2207"], None);
+            picker.handle(Event::Paste(term.into()));
+            assert_eq!(picker.matches.len(), 2);
+
+            press(&mut picker, KeyCode::Down);
+            assert!(matches!(
+                picker.choose(),
+                Result::Choose(Choice::Subject(Some(key))) if key == "subfield:2207"
+            ));
+        }
+    }
 
     #[test]
     fn subject_focus_switches_between_navigation_and_literal_search() {

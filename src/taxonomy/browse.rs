@@ -36,8 +36,23 @@ enum Scope {
 }
 
 impl BrowseNode {
-    pub fn can_follow(&self) -> bool {
-        !self.arxiv.is_empty()
+    // A Browse alias may cover several independent subscriptions. Store the
+    // exact native key, even when the row normally displays a shorter code.
+    pub fn subscription_key(&self, route: Route) -> Option<&'static str> {
+        match route {
+            Route::Arxiv(Some(code)) if self.arxiv.contains(&code) => Some(code),
+            Route::OpenAlex(Some(filter)) if self.openalex_filter() == Some(filter) => {
+                self.openalex_subscription()
+            }
+            _ => None,
+        }
+    }
+
+    fn openalex_subscription(&self) -> Option<&'static str> {
+        match self.scope {
+            Scope::Subject(subject) if !self.domain() => subject.openalex_key,
+            _ => None,
+        }
     }
 
     fn openalex_filter(&self) -> Option<OpenAlexFilter> {
@@ -201,6 +216,12 @@ impl BrowseTree {
             branches,
             tree_order,
         }
+    }
+
+    pub fn openalex_subscriptions(&self) -> impl Iterator<Item = &'static str> + '_ {
+        self.tree_order
+            .iter()
+            .filter_map(|&index| self.node(index).openalex_subscription())
     }
 
     pub fn first_root(&self) -> Option<usize> {

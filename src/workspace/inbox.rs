@@ -199,6 +199,12 @@ impl InboxState {
         subject: &str,
         through: OffsetDateTime,
     ) -> Option<CoverageRequest> {
+        // Only arXiv categories have announcement coverage checkpoints.
+        let crate::discovery::Route::Arxiv(Some(_)) = crate::taxonomy::subscription_route(subject)?
+        else {
+            return None;
+        };
+
         let follow = self.follows.get(subject)?;
         let previous = follow.checkpoint.unwrap_or(follow.followed_at);
         if through < previous || follow.checkpoint == Some(through) {

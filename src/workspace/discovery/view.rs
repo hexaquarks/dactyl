@@ -1836,15 +1836,13 @@ fn follow_label(discovery: &Discovery, index: usize) -> Option<String> {
         "Follow"
     };
 
-    if tree.node(index).arxiv.len() > 1 {
-        return Some(format!("{action} {code}"));
+    let node = tree.node(index);
+    if !node.arxiv.is_empty() && !node.arxiv.contains(&code) {
+        return Some(format!("{action} OpenAlex"));
     }
 
-    if matches!(
-        tree.requested_route(index),
-        Some(crate::discovery::Route::OpenAlex(_))
-    ) {
-        return Some(format!("{action} arXiv"));
+    if node.arxiv.len() > 1 {
+        return Some(format!("{action} {code}"));
     }
 
     Some(action.to_owned())

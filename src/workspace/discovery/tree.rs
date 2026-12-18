@@ -176,6 +176,11 @@ impl SubjectTree {
             .iter()
             .filter(|node| node.kind == Kind::Subject && self.follows(node.code))
             .map(|node| node.code)
+            .chain(
+                self.taxonomy
+                    .openalex_subscriptions()
+                    .filter(|key| self.follows(key)),
+            )
     }
 
     pub(super) fn follows(&self, code: &str) -> bool {
@@ -198,45 +203,22 @@ impl SubjectTree {
             return self.saved_route(index);
         }
 
-        // Following can open a secondary subscription on a shared All row.
-        if self.list == CategoryList::All
-            && self.filter.is_empty()
-            && let Some(Route::Arxiv(Some(code))) = self.native_route
-            && node.arxiv.contains(&code)
-        {
-            return self.native_route;
+        // Re-selecting a shared row opened from Following must keep its
+        // exact provider and category until the reader chooses another scope.
+        if self.list == CategoryList::All && self.filter.is_empty() {
+            let route = self.native_route?;
+            return node.subscription_key(route).map(|_| route);
         }
 
         None
     }
 
-    // Only reuse a prior native scope when it belongs to this row.
-    fn selected_route(&self, index: usize) -> Option<Route> {
-        let node = self.node(index);
-        if self.list == CategoryList::Favorites || !self.filter.is_empty() {
-            return self.requested_route(index);
-        }
-
-        let route = self.native_route?;
-        let key = node.scope_code(Some(route));
-        node.native_route(key)
-            .filter(|candidate| *candidate == route)
-    }
-
     pub(super) fn follow_category(&self, index: usize) -> Option<&'static str> {
         let node = self.node(index);
-        if !node.can_follow() {
-            return None;
-        }
-
-        if let Some(Route::Arxiv(Some(code))) = self.selected_route(index) {
-            return Some(code);
-        }
-
-        match node.route(Feed::Recent) {
-            Some(Route::Arxiv(code)) => code,
-            _ => None,
-        }
+        let route = self
+            .requested_route(index)
+            .or_else(|| node.route(Feed::Recent))?;
+        node.subscription_key(route)
     }
 
     pub(super) fn is_favorite(&self, index: usize) -> bool {
@@ -292,7 +274,7 @@ impl SubjectTree {
         let node = self.node(index);
         let id = node.id;
         let native_key = self
-            .selected_route(index)
+            .requested_route(index)
             .filter(|route| Some(*route) != node.route(Feed::Recent))
             .map(|route| node.scope_code(Some(route)));
 
@@ -452,6 +434,70 @@ impl SubjectTree {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_visible_subject_has_an_independent_round_trip_subscription() {
+        use crate::taxonomy::subscription_route;
+
+        const VISIBLE_SUBJECTS: usize = 415;
+
+        let mut tree = SubjectTree::default();
+        tree.expanded
+            .extend(0..crate::catalog::Catalog::bundled().subjects().len());
+        let rows = tree.visible("");
+        assert_eq!(rows.len(), VISIBLE_SUBJECTS);
+
+        for &index in &rows {
+            let node = tree.node(index);
+            let key = tree.follow_category(index).expect(node.name);
+            assert_eq!(subscription_route(key), node.route(Feed::Recent));
+            assert_eq!(tree.index(key), Some(index));
+
+            tree.toggle_follow(index);
+            assert!(tree.follows(key));
+            assert!(!tree.is_favorite(index));
+        }
+
+        assert_eq!(tree.followed_codes().count(), rows.len());
+        for index in rows {
+            tree.toggle_follow(index);
+        }
+        assert_eq!(tree.followed_codes().count(), 0);
+    }
+
+    #[test]
+    fn shared_subjects_keep_explicit_native_follows_separate_after_restart() {
+        let library = tempfile::tempdir().unwrap();
+        let mut tree = SubjectTree::with_profile(library.path());
+
+        for key in ["field:17", "cs.AI", "subfield:1702", "cs.LG", "stat.ML"] {
+            tree.set_filter(key.to_owned());
+            let index = tree.cursor.unwrap();
+            assert_eq!(tree.follow_category(index), Some(key));
+            tree.toggle_follow(index);
+        }
+
+        let ai = tree.index("cs.AI").unwrap();
+        tree.set_filter("subfield:1702".into());
+        tree.toggle_favorite(ai);
+        drop(tree);
+
+        let mut tree = SubjectTree::with_profile(library.path());
+        assert_eq!(tree.followed_codes().count(), 5);
+        tree.show_list(CategoryList::Favorites);
+        assert_eq!(tree.visible(""), [ai]);
+        assert_eq!(tree.follow_category(ai), Some("subfield:1702"));
+
+        tree.toggle_follow(ai);
+        drop(tree);
+
+        let tree = SubjectTree::with_profile(library.path());
+        assert!(tree.is_favorite(ai));
+        assert!(!tree.follows("subfield:1702"));
+        for key in ["field:17", "cs.AI", "cs.LG", "stat.ML"] {
+            assert!(tree.follows(key));
+        }
+    }
 
     #[test]
     fn restored_domain_stays_reachable_without_becoming_a_field() {

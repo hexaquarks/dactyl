@@ -12,7 +12,7 @@ use ratatui::{
 use crate::{
     projects::{ProjectId, Projects},
     scrollbar::{ListPosition, ListRows, ListScroll, Scroll, clamp_selection},
-    taxonomy::Taxonomy,
+    taxonomy::subscription_details,
     theme,
 };
 
@@ -796,10 +796,10 @@ impl Entry {
                 [branch.title_line(width, "Notebook", None), Line::default()]
             }
             Self::Leaf(Destination::Followed(code)) => {
-                let label = Taxonomy::bundled().subject_label(code);
+                let (subtitle, label) = subscription_details(code);
                 let code_style = secondary.fg(theme::ACCENT);
                 TreeBranch::sibling(favorites.last() == Some(&code))
-                    .lines(width, &label, code, 0, code_style)
+                    .lines(width, &label, subtitle, 0, code_style)
             }
         }
     }

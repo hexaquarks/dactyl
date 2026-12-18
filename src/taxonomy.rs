@@ -1,8 +1,46 @@
 use std::{borrow::Cow, collections::HashSet, iter, sync::LazyLock};
 
+use crate::discovery::Route;
+
 mod browse;
 
 pub(crate) use browse::{BrowseNode, BrowseTree};
+
+/// Only canonical membership keys can schedule a check. Browse also accepts
+/// aliases, folded topics and case-insensitive input for navigation.
+fn subscription(key: &str) -> Option<(&'static BrowseNode, Route)> {
+    let node = BrowseTree::bundled().lookup(key)?;
+    let route = node.native_route(key)?;
+    (node.subscription_key(route)? == key).then_some((node, route))
+}
+
+pub(crate) fn subscription_route(key: &str) -> Option<Route> {
+    subscription(key).map(|(_, route)| route)
+}
+
+pub(crate) fn subscription_label(key: &str) -> String {
+    match subscription(key) {
+        Some((_, Route::Arxiv(Some(code)))) => code.to_owned(),
+        Some((node, route @ Route::OpenAlex(_))) => node.scope_name(Some(route)).to_owned(),
+        _ => "Unknown subject".to_owned(),
+    }
+}
+
+/// Shared rows need a source label to distinguish their OpenAlex subscription
+/// from the arXiv category that uses the same Browse code.
+pub(crate) fn subscription_details(key: &str) -> (&str, String) {
+    if let Some((node, Route::OpenAlex(_))) = subscription(key) {
+        let code = if node.arxiv.is_empty() {
+            node.code
+        } else {
+            "OpenAlex"
+        };
+
+        return (code, subscription_label(key));
+    }
+
+    (key, Taxonomy::bundled().subject_label(key).into_owned())
+}
 
 const OFFICIAL_TAXONOMY: &str = include_str!("../data/arxiv-taxonomy.tsv");
 
