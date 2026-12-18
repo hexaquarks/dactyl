@@ -263,7 +263,7 @@ fn subject_identity_keeps_a_readable_topic_in_the_compact_saved_filter() {
 }
 
 #[test]
-fn saved_topics_show_their_names_and_keep_the_original_paper_and_filter_keys() {
+fn saved_topics_show_catalog_tags_and_keep_the_original_paper_and_filter_keys() {
     let profile = TestProfile::new();
     let library = Library::new(profile.library_dir());
     let mut paper = profile.paper("Enamel study", 1);
@@ -275,9 +275,12 @@ fn saved_topics_show_their_names_and_keep_the_original_paper_and_filter_keys() {
     press(&mut workspace, KeyCode::Tab);
     wait_for_screen(&mut workspace, "Enamel study");
 
-    let cards = render_at(&workspace, 141, 35);
-    assert!(cards.contains("Dental Erosion and Treatment"), "{cards}");
-    assert!(cards.contains("topic:unknown"), "{cards}");
+    for (width, height) in [(141, 35), (58, 18)] {
+        let cards = render_at(&workspace, width, height);
+        assert!(cards.contains("dent.GD"), "{cards}");
+        assert!(!cards.contains("Dental Erosion and Treatment"), "{cards}");
+        assert!(!cards.contains("topic:"), "{cards}");
+    }
 
     press(&mut workspace, KeyCode::Char('f'));
     let checklist = render_at(&workspace, 58, 18);
@@ -294,7 +297,37 @@ fn saved_topics_show_their_names_and_keep_the_original_paper_and_filter_keys() {
 }
 
 #[test]
-fn saved_subject_codes_share_the_accent_in_cards_and_filters() {
+fn saved_paper_tags_fold_related_topics_once_and_omit_ambiguous_scopes() {
+    let profile = TestProfile::new();
+    let library = Library::new(profile.library_dir());
+    let mut paper = profile.paper("Graph theory", 1);
+    paper.id = PaperId::OpenAlex {
+        openalex_id: "W1703".into(),
+        pdf_digest: blake3::hash(PDF).to_string(),
+    };
+    paper.categories = vec![
+        "topic:T11727".into(),
+        "topic:T10374".into(),
+        "subfield:1708".into(),
+        "topic:T10540".into(),
+    ];
+    library.save(paper, ReadingPosition::default()).unwrap();
+
+    let mut workspace = profile.workspace();
+    press(&mut workspace, KeyCode::Tab);
+    wait_for_screen(&mut workspace, "Graph theory");
+
+    for (width, height) in [(141, 35), (58, 18)] {
+        let cards = render_at(&workspace, width, height);
+        assert_eq!(cards.matches("cs.CTM").count(), 1, "{cards}");
+        for invalid in ["cs.AR", "phys.BIO", "topic:", "subfield:"] {
+            assert!(!cards.contains(invalid), "{cards}");
+        }
+    }
+}
+
+#[test]
+fn saved_cards_accent_known_codes_and_filters_retain_unlisted_keys() {
     let profile = TestProfile::new();
     let library = Library::new(profile.library_dir());
     let mut paper = profile.paper("Cross-listed paper", 1);
@@ -315,7 +348,7 @@ fn saved_subject_codes_share_the_accent_in_cards_and_filters() {
         assert_eq!(terminal.backend().buffer()[position].fg, color, "{label}");
     };
 
-    check(&workspace, unlisted_code, theme::ACCENT);
+    assert!(!render_at(&workspace, 48, 18).contains(unlisted_code));
     check(&workspace, "cs.AI", theme::ACCENT);
 
     press(&mut workspace, KeyCode::Char('f'));
@@ -1215,8 +1248,8 @@ fn dashboard_reopens_the_saved_version_offline_with_page_and_scroll_position() {
     press(&mut workspace, KeyCode::Esc);
 
     let dashboard = render(&workspace);
-    assert!(dashboard.contains("astro-ph.GA"));
-    assert!(dashboard.contains("astro-ph.CO"));
+    assert!(dashboard.contains("astro.GA"));
+    assert!(dashboard.contains("astro.CO"));
     assert_eq!(dashboard.matches("Galaxy paper").count(), 1);
     drop(workspace);
 
@@ -1420,7 +1453,7 @@ fn compact_dashboard_distinguishes_versions_of_a_long_title() {
 
     let mut workspace = profile.workspace();
     press(&mut workspace, KeyCode::Tab);
-    wait_for_screen(&mut workspace, "astro-ph.GA");
+    wait_for_screen(&mut workspace, "astro.GA");
 
     let first = render_at(&workspace, 40, 12);
     assert!(first.contains("2501.01234v1"), "{first}");
@@ -1981,10 +2014,7 @@ fn dashboard_insets_card_text_and_draws_the_selection_rail_at_full_height() {
     }
     assert_eq!(buffer[Position::new(rail.x, second_title.y)].symbol(), " ");
     let rendered = render_at(&workspace, wide.width, wide.height);
-    assert!(
-        rendered.contains("astro-ph.GA  |  astro-ph.CO"),
-        "{rendered}"
-    );
+    assert!(rendered.contains("astro.GA  |  astro.CO"), "{rendered}");
 }
 
 #[test]
@@ -2363,7 +2393,7 @@ fn remove_from_library_confirms_the_selected_version_and_preserves_the_other_ver
     drop(workspace);
     let mut workspace = profile.workspace();
     press(&mut workspace, KeyCode::Tab);
-    wait_for_screen(&mut workspace, "astro-ph.GA");
+    wait_for_screen(&mut workspace, "astro.GA");
     let second = dashboard_label(&workspace, wide, "2501.01234v2");
     click(&mut workspace, wide, second);
 
@@ -2374,7 +2404,7 @@ fn remove_from_library_confirms_the_selected_version_and_preserves_the_other_ver
 
     let mut restarted = profile.workspace();
     press(&mut restarted, KeyCode::Tab);
-    wait_for_screen(&mut restarted, "astro-ph.GA");
+    wait_for_screen(&mut restarted, "astro.GA");
     let list = render(&restarted);
     assert!(!list.contains("2501.01234v2"));
     assert_eq!(list.matches("2501.01234v1").count(), 1);
@@ -2463,7 +2493,7 @@ fn saved_dashboard(profile: &TestProfile, titles: &[&str]) -> Workspace {
 
     let mut workspace = profile.workspace();
     press(&mut workspace, KeyCode::Tab);
-    wait_for_screen(&mut workspace, "astro-ph.GA");
+    wait_for_screen(&mut workspace, "astro.GA");
     workspace
 }
 

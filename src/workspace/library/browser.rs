@@ -20,7 +20,7 @@ use crate::{
     math::render_prose,
     paper::{Paper, PaperId},
     scrollbar::{ListPosition, ListRows, ListScroll, Scroll, clamp_selection},
-    taxonomy::Taxonomy,
+    taxonomy::BrowseTree,
     theme,
     workspace::{
         input::{is_list_navigation, move_list_selection},
@@ -548,21 +548,29 @@ fn draw_paper_card(
 
     let mut subjects = String::new();
     let mut code_ranges = Vec::new();
-    for (index, code) in categories(paper).enumerate() {
-        if index > 0 {
+    let mut seen = HashSet::new();
+    for key in &paper.categories {
+        let Some(tag) = BrowseTree::bundled().paper_tag(key) else {
+            continue;
+        };
+
+        if !seen.insert(tag) {
+            continue;
+        }
+
+        if !subjects.is_empty() {
             subjects.push_str(METADATA_SEPARATOR);
         }
 
         let start = subjects.len();
-        if code.starts_with("topic:") {
-            subjects.push_str(&Taxonomy::bundled().subject_label(code));
-        } else {
-            subjects.push_str(code);
-        }
-        if code != UNCATEGORIZED {
-            code_ranges.push(start..subjects.len());
-        }
+        subjects.push_str(tag);
+        code_ranges.push(start..subjects.len());
     }
+
+    if paper.categories.is_empty() {
+        subjects.push_str(UNCATEGORIZED);
+    }
+
     lines.extend(subject_excerpt(
         &subjects,
         &code_ranges,

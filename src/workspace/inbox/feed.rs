@@ -7,6 +7,7 @@ use ratatui::{
 use time::{Date, UtcOffset};
 
 use crate::{
+    taxonomy::BrowseTree,
     theme,
     workspace::{discovery::view::paper_title_lines, library::row::metadata_line, text::truncate},
 };
@@ -221,7 +222,7 @@ pub(super) fn paper_lines(
     if metadata_rows > 0 {
         let subject = subject_filter
             .or_else(|| display_subject(state, event))
-            .map(crate::taxonomy::subscription_label);
+            .and_then(|key| BrowseTree::bundled().paper_tag(key));
         let date = event
             .paper
             .published_at
@@ -229,7 +230,7 @@ pub(super) fn paper_lines(
             .unwrap_or_else(|| "Date unavailable".into());
         let mut metadata = metadata_line(
             &event.paper,
-            subject.as_deref(),
+            subject,
             Some(date),
             "Authors unavailable",
             columns,

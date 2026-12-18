@@ -131,7 +131,7 @@ fn mixed_checks_reuse_verified_editions_and_keep_selection_and_flags_after_resta
     let feed = render(&workspace, 95, 24);
     assert!(feed.contains("▌   Native paper"), "{feed}");
     assert!(feed.contains("2 papers"), "{feed}");
-    assert!(feed.contains("Computer Science"), "{feed}");
+    assert!(feed.contains("cs  Fixture author"), "{feed}");
     assert!(!feed.contains("field:17"), "{feed}");
     assert!(store.load().unwrap().events()["W123"].is_read());
 
@@ -661,4 +661,45 @@ fn check_paging_actions(width: u16, height: u16, mouse: bool) {
         key(&mut workspace, KeyCode::Enter);
     }
     assert_eq!(next(&mut workspace).start, 7);
+}
+
+#[test]
+fn compact_paper_tags_keep_the_subject_filter_descriptive() {
+    let profile = tempfile::tempdir().unwrap();
+    subscriptions(profile.path(), &["subfield:1703"]);
+    let mut workspace = launch(profile.path());
+    let request = next(&mut workspace);
+    assert_eq!(request.filter, OpenAlexFilter::Subfield("1703"));
+
+    let mut paper = arrival("W1703", "A bound for finite graphs");
+    paper.categories = vec!["topic:T11727".into()];
+    deliver(
+        &mut workspace,
+        &request,
+        ArrivalBatch {
+            papers: vec![paper],
+            ..ArrivalBatch::default()
+        },
+    );
+    wait(&mut workspace, |app| {
+        render(app, 58, 18).contains("A bound for finite graphs")
+    });
+
+    for (width, height) in [(141, 35), (58, 18)] {
+        let screen = render(&workspace, width, height);
+        assert!(screen.contains("cs.CTM  Fixture author"), "{screen}");
+        assert!(screen.contains("2025-01-12"), "{screen}");
+        assert!(!screen.contains("subfield:"), "{screen}");
+        assert!(!screen.contains("topic:"), "{screen}");
+    }
+
+    key(&mut workspace, KeyCode::Char('s'));
+    key(&mut workspace, KeyCode::Down);
+    key(&mut workspace, KeyCode::Enter);
+    let filtered = render(&workspace, 141, 35);
+    assert!(
+        filtered.contains("Computational Theory and Mathematics ▾"),
+        "{filtered}"
+    );
+    assert!(filtered.contains("cs.CTM  Fixture author"), "{filtered}");
 }

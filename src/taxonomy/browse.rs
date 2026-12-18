@@ -236,6 +236,41 @@ impl BrowseTree {
         self.index(code).map(|index| self.node(index))
     }
 
+    /// Use the catalog spelling for a paper tag. Preserve distinct native
+    /// categories on shared arXiv rows so stat.ML never becomes cs.LG.
+    pub fn paper_tag(&self, key: &str) -> Option<&'static str> {
+        let node = self.lookup(key)?;
+        if let Some(Route::Arxiv(Some(code))) = node.native_route(key) {
+            return Some(if node.arxiv.len() > 1 {
+                code
+            } else {
+                node.code
+            });
+        }
+        if key == node.code && !node.folded() {
+            return Some(node.code);
+        }
+
+        // A folded topic has a catalog subject, but no compact code of its own.
+        let subject = if node.folded() {
+            self.node(node.parent?)
+        } else {
+            node
+        };
+
+        let Scope::Subject(entry) = subject.scope else {
+            return None;
+        };
+
+        // Some shared rows cover distinct native scopes. Their arXiv tag
+        // would misrepresent a paper matched only by the OpenAlex scope.
+        if !entry.arxiv.is_empty() && !entry.interchangeable() && entry.openalex.is_some() {
+            return None;
+        }
+
+        Some(entry.code)
+    }
+
     pub fn index(&self, key: &str) -> Option<usize> {
         self.by_id
             .get(key)
@@ -362,6 +397,45 @@ fn ordered_branches(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paper_tags_keep_exact_categories_and_use_only_known_catalog_mappings() {
+        let tree = BrowseTree::bundled();
+        for (key, expected) in [
+            ("subfield:1703", "cs.CTM"),
+            ("subfield:2614", "math.TCS"),
+            ("topic:T11727", "cs.CTM"),
+            ("d2062", "cs.CTM"),
+            ("field:17", "cs"),
+            ("subfield:1702", "cs.AI"),
+            ("cs.CC", "cs.CC"),
+            ("astro-ph.GA", "astro.GA"),
+            ("math.GeoTop", "math.GEO"),
+            ("phys.BIO", "phys.BIO"),
+            ("physics.bio-ph", "phys.BIO"),
+            ("stat.ML", "stat.ML"),
+            ("cs.LG", "cs.LG"),
+            ("cs.SY", "cs.SY"),
+            ("physics.acc-ph", "phys.ACC"),
+            ("cs.AR", "cs.AR"),
+        ] {
+            assert_eq!(tree.paper_tag(key), Some(expected), "{key}");
+        }
+
+        for key in [
+            "subfield:1708",
+            "subfield:1304",
+            "topic:T10540",
+            "subfield:2207",
+            "topic:unknown",
+            "field:999",
+            "comp.CTM",
+            "cs.Fixture",
+            "Computational Theory and Mathematics",
+        ] {
+            assert_eq!(tree.paper_tag(key), None, "{key}");
+        }
+    }
 
     #[test]
     fn expanded_tree_reaches_every_non_domain_subject_once() {

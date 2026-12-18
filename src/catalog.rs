@@ -155,7 +155,7 @@ impl Subject {
         None
     }
 
-    fn interchangeable(&self) -> bool {
+    pub(crate) fn interchangeable(&self) -> bool {
         // Hardware and Architecture includes cloud computing. Biological Physics extends
         // beyond molecular biophysics, and control engineering covers only part of Systems
         // and Control. Keep these and unreviewed pairs available only by direct lookup.
