@@ -6,7 +6,7 @@ import json
 import re
 from pathlib import Path
 
-DATA = Path(__file__).resolve().parents[1] / "data"
+DATA = Path(__file__).resolve().parents[2] / "data"
 REGISTRY = DATA / "catalog"
 MAX_DEPTH = 4
 MAX_CODE_LENGTH = 8

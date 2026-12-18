@@ -1,9 +1,14 @@
+import importlib.util
 import shutil
 import tempfile
 import unittest
 from pathlib import Path
 
-from src import catalog
+# Load this checkout's generator even if a package named tools is installed.
+GENERATOR = Path(__file__).resolve().parents[1] / "tools" / "taxonomy" / "catalog.py"
+spec = importlib.util.spec_from_file_location("didakt_catalog", GENERATOR)
+catalog = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(catalog)
 
 
 class CatalogTests(unittest.TestCase):
