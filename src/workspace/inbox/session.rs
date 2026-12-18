@@ -10,11 +10,14 @@ use time::{Duration, OffsetDateTime, UtcOffset};
 
 use crate::{
     arxiv::{CoverageCompletion, CoverageRequest, CoverageResult},
+    discovery::{ArrivalBatch, ArrivalCompletion, DiscoveryError, OpenAlexQuota},
+    taxonomy::subscription_label,
     workspace::discovery::favorites::Membership,
 };
 
 use super::{
     EventId, Follow, InboxState, RefreshStatus,
+    arrivals::{CHECKS_PER_VISIT, Check, Checks},
     store::InboxStore,
     view::{BROWSE_CURRENT, InboxView, Status},
 };
@@ -25,6 +28,8 @@ const STALE_AFTER: Duration = Duration::minutes(15);
 pub(in crate::workspace) struct Inbox {
     pub state: InboxState,
     pub view: InboxView,
+    pub(super) arrivals: Checks,
+    quota: Option<OpenAlexQuota>,
     worker: Option<Worker>,
     loading: bool,
     acknowledge_after_load: bool,
@@ -53,6 +58,7 @@ enum Work {
     Load,
     Refresh { at: OffsetDateTime, force: bool },
     Edit(Edit),
+    Arrivals(Check, Result<ArrivalBatch, RefreshStatus>, OffsetDateTime),
     Apply(CoverageCompletion, OffsetDateTime),
 }
 
@@ -67,6 +73,7 @@ enum Reply {
         edit: Edit,
         data: io::Result<(InboxState, ())>,
     },
+    Arrivals(io::Result<(InboxState, RefreshStatus)>),
     Applied {
         request: CoverageRequest,
         data: io::Result<(InboxState, RefreshStatus)>,
@@ -227,6 +234,27 @@ impl Inbox {
                     self.refresh(true);
                 }
             }
+            Reply::Arrivals(data) => {
+                let check = self
+                    .arrivals
+                    .saving
+                    .take()
+                    .expect("one pending arrival commit");
+                match data {
+                    Ok((state, status)) => {
+                        if check.requested_more && status == RefreshStatus::Complete {
+                            self.view.reveal_arrivals(&state, &self.state);
+                        }
+                        self.replace_state(state);
+                        if status != RefreshStatus::Stale {
+                            self.record_result(&check.subject, status);
+                        }
+                    }
+                    Err(error) => {
+                        self.write_failures.insert(check.subject, error.to_string());
+                    }
+                }
+            }
             Reply::Edited { edit, data } => self.finish_edit(edit, data),
             Reply::Applied { request, data } => match data {
                 Ok((state, status)) => {
@@ -270,7 +298,12 @@ impl Inbox {
                 self.replace_state(state);
 
                 if let Edit::Follow(subject) = edit {
-                    self.queue_subject(&subject, OffsetDateTime::now_utc());
+                    let now = OffsetDateTime::now_utc();
+                    if let Some(check) = Check::new(&self.state, &subject, now, false) {
+                        self.queue_arrival(check);
+                    } else {
+                        self.queue_subject(&subject, now);
+                    }
                 }
             }
             Err(error) => {
@@ -303,6 +336,22 @@ impl Inbox {
         self.write_failures
             .retain(|subject, _| same_follow(subject));
 
+        for (subject, follow) in &state.follows {
+            if follow.failed_at.is_none()
+                && previous
+                    .get(subject)
+                    .is_some_and(|old| old.failed_at.is_some())
+            {
+                self.problems.remove(subject);
+            }
+            if follow.failed_at.is_some() {
+                self.problems.entry(subject.clone()).or_insert_with(|| {
+                    RefreshStatus::Failed("Previous OpenAlex check failed".into())
+                });
+            }
+        }
+
+        self.arrivals.retain_current(&state);
         self.state = state;
         self.view.update(&self.state);
         if self.retriable_edits.is_empty() {
@@ -321,14 +370,93 @@ impl Inbox {
                 force
                     || follow
                         .checkpoint
+                        .max(follow.failed_at)
                         .is_none_or(|last| at - last >= STALE_AFTER)
             })
             .map(|(subject, _)| subject.clone())
             .collect();
 
+        let mut arrivals = Vec::new();
         for subject in subjects {
-            self.queue_subject(&subject, at);
+            if let Some(check) = Check::new(&self.state, &subject, at, false) {
+                if !self.arrivals.running().any(|job| job.subject == subject) {
+                    arrivals.push(check);
+                }
+            } else {
+                self.queue_subject(&subject, at);
+            }
         }
+
+        // Prefer unattempted subjects, even if every request in the last visit failed.
+        arrivals.sort_by_key(|check| {
+            let follow = &self.state.follows[&check.subject];
+            follow.checkpoint.max(follow.failed_at)
+        });
+        let available = CHECKS_PER_VISIT.saturating_sub(self.arrivals.running().count());
+        self.view.deferred.clear();
+        for (index, check) in arrivals.into_iter().enumerate() {
+            if index < available {
+                self.queue_arrival(check);
+            } else {
+                self.view.deferred.insert(check.subject);
+            }
+        }
+        self.view.update(&self.state);
+    }
+
+    fn queue_arrival(&mut self, check: Check) {
+        if self
+            .arrivals
+            .running()
+            .any(|job| job.subject == check.subject)
+        {
+            return;
+        }
+
+        if !self.checking() {
+            self.batch.clear();
+        }
+        self.batch
+            .insert(check.subject.clone(), OffsetDateTime::now_utc());
+        self.arrivals.pending.push_back(check);
+    }
+
+    fn checking(&self) -> bool {
+        !self.running.is_empty() || self.arrivals.running().next().is_some()
+    }
+
+    pub(super) fn load_more(&mut self) {
+        let paused = self.quota.is_some_and(|quota| quota.retry_in.is_some());
+        if paused || self.arrivals.running().next().is_some() {
+            return;
+        }
+
+        if let Some(subject) = self.view.next_subject(&self.state) {
+            let more = !self.view.deferred.remove(&subject);
+            if let Some(mut check) =
+                Check::new(&self.state, &subject, OffsetDateTime::now_utc(), more)
+            {
+                check.requested_more = true;
+                self.queue_arrival(check);
+            }
+        }
+    }
+
+    pub(super) fn finish_arrivals(&mut self, completion: ArrivalCompletion) -> bool {
+        let Some(check) = self.arrivals.finish(completion.generation) else {
+            return false;
+        };
+
+        let result = completion.result.map_err(|error| match error {
+            DiscoveryError::Unavailable(reason) => RefreshStatus::Offline(reason),
+            DiscoveryError::Failed(reason) => RefreshStatus::Failed(reason),
+        });
+        let work = Work::Arrivals(check.clone(), result, OffsetDateTime::now_utc());
+        if self.submit(work) {
+            self.arrivals.saving = Some(check);
+        }
+
+        true
     }
 
     fn queue_subject(&mut self, subject: &str, at: OffsetDateTime) {
@@ -340,7 +468,7 @@ impl Inbox {
             return;
         };
 
-        if self.running.is_empty() {
+        if !self.checking() {
             self.batch.clear();
         }
 
@@ -378,13 +506,17 @@ impl Inbox {
             return;
         }
 
+        self.record_result(request.subject(), status);
+    }
+
+    fn record_result(&mut self, subject: &str, status: RefreshStatus) {
         match status {
             RefreshStatus::Complete | RefreshStatus::Stale => {
-                self.problems.remove(request.subject());
-                self.write_failures.remove(request.subject());
+                self.problems.remove(subject);
+                self.write_failures.remove(subject);
             }
             failure => {
-                self.problems.insert(request.subject().to_owned(), failure);
+                self.problems.insert(subject.to_owned(), failure);
             }
         }
     }
@@ -397,6 +529,27 @@ impl Inbox {
 
     fn report_storage(&mut self, error: io::Error) {
         self.storage_error = Some(format!("Inbox storage: {error}"));
+    }
+
+    pub(super) fn update_quota(&mut self, quota: OpenAlexQuota) -> bool {
+        let previous = self.quota.replace(quota);
+        let changed = previous.is_none_or(|old| {
+            old.remaining != quota.remaining
+                || old.estimated != quota.estimated
+                || old.retry_in.map(retry_minutes) != quota.retry_in.map(retry_minutes)
+        });
+
+        if quota.retry_in.is_some() && !self.arrivals.pending.is_empty() {
+            for check in self.arrivals.pending.drain(..) {
+                if !check.continuation() {
+                    self.view.deferred.insert(check.subject);
+                }
+            }
+            self.view.update(&self.state);
+            return true;
+        }
+
+        changed
     }
 
     pub fn status(&self) -> Status {
@@ -413,10 +566,11 @@ impl Inbox {
             errors.push(error.clone());
         }
 
-        let checking_subjects = !self.running.is_empty();
+        let checking_subjects = self.checking();
         let checking = if checking_subjects {
             let batch_total = self.batch.len();
-            let checking = batch_total.saturating_sub(self.running.len()) + 1;
+            let running = self.running.len() + self.arrivals.running().count();
+            let checking = batch_total.saturating_sub(running) + 1;
             Some(format!("Checking {checking} of {batch_total} subjects"))
         } else {
             self.refresh_pending.map(|_| "Preparing check".into())
@@ -428,7 +582,7 @@ impl Inbox {
             .values()
             .any(|follow| follow.checkpoint.is_none());
         if pending {
-            let message = if self.running.is_empty() {
+            let message = if !self.checking() {
                 "Waiting for first check"
             } else {
                 "First check pending"
@@ -442,7 +596,9 @@ impl Inbox {
         let mut problems: Vec<_> = self
             .write_failures
             .iter()
-            .map(|(subject, reason)| format!("Check failed for {subject}. {reason}"))
+            .map(|(subject, reason)| {
+                format!("Check failed for {}. {reason}", subscription_label(subject))
+            })
             .collect();
         for (subject, problem) in &self.problems {
             let (kind, reason) = match problem {
@@ -464,14 +620,41 @@ impl Inbox {
                 }
                 _ => unreachable!("only failures are kept as problems"),
             };
-            problems.push(format!("{kind} for {subject}. {reason}"));
+            problems.push(format!(
+                "{kind} for {}. {reason}",
+                subscription_label(subject)
+            ));
         }
 
-        if self.imported {
+        let has_openalex = self.state.follows.keys().any(|subject| {
+            matches!(
+                crate::taxonomy::subscription_route(subject),
+                Some(crate::discovery::Route::OpenAlex(_))
+            )
+        });
+        let mut quota_warning = None;
+        if has_openalex && let Some(quota) = self.quota {
+            let estimate = if quota.estimated { "~" } else { "" };
+            status.insert(
+                0,
+                format!(
+                    "OpenAlex {estimate}{}/{} credits left",
+                    quota.remaining, quota.limit
+                ),
+            );
+            if let Some(wait) = quota.retry_in {
+                quota_warning = Some(format!(
+                    "OpenAlex limit. Retry in {} min",
+                    retry_minutes(wait)
+                ));
+            }
+        }
+
+        if self.imported && !self.state.follows.is_empty() {
             status.push("Existing follows are tracked from this check".into());
         }
 
-        let last_success = if let Some(last) = self
+        let mut last_success = if let Some(last) = self
             .state
             .follows
             .values()
@@ -505,7 +688,17 @@ impl Inbox {
             None
         };
 
+        if has_openalex && self.view.next_subject(&self.state).is_some() {
+            last_success = Some("Partial results".into());
+        }
+        let quota_paused = quota_warning.is_some();
+        if let Some(warning) = quota_warning {
+            problems.insert(0, warning);
+            limited = true;
+        }
+
         Status {
+            quota_paused,
             lines: status,
             errors,
             problems,
@@ -515,11 +708,17 @@ impl Inbox {
             checking,
             checking_subjects,
             last_success,
-            retry: self.storage_error.is_some()
+            retry: limited
+                || self.storage_error.is_some()
                 || !self.problems.is_empty()
                 || !self.write_failures.is_empty(),
         }
     }
+}
+
+fn retry_minutes(wait: std::time::Duration) -> u64 {
+    const SECONDS_PER_MINUTE: u64 = 60;
+    wait.as_secs().div_ceil(SECONDS_PER_MINUTE).max(1)
 }
 
 fn date_and_minute(at: OffsetDateTime) -> String {
@@ -615,6 +814,13 @@ fn handle_work(store: &InboxStore, work: Work) -> Reply {
             };
             Reply::Edited { edit, data }
         }
+        Work::Arrivals(check, result, observed_at) => {
+            let data = store.update_with_following(|state, membership| {
+                sync_follows(state, membership, None);
+                state.apply_arrivals(&check, result, observed_at)
+            });
+            Reply::Arrivals(data)
+        }
         Work::Apply(completion, observed_at) => {
             let request = completion.request.clone();
             let data = store.update_with_following(|state, membership| {
@@ -648,6 +854,8 @@ fn sync_follows(
                         id: stamp.id,
                         followed_at: stamp.at,
                         checkpoint: None,
+                        cursor: None,
+                        failed_at: None,
                     },
                 );
             }

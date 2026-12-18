@@ -24,6 +24,7 @@ pub(super) enum Key {
     Day(Date),
     Paper(EventId),
     More(Date),
+    Fetch,
 }
 
 #[derive(Clone, Eq, PartialEq)]
@@ -41,6 +42,7 @@ pub(super) enum Kind {
         unread: usize,
     },
     Paper,
+    Fetch,
     More {
         remaining: usize,
     },
@@ -56,6 +58,7 @@ pub(super) fn days(state: &InboxState, unread_only: bool, subject: Option<&str>)
     let mut events: Vec<_> = state
         .events()
         .iter()
+        .filter(|(_, event)| state.visible(event))
         .filter(|(_, event)| !unread_only || !event.is_read())
         .filter(|(_, event)| {
             subject.is_none_or(|code| state.matching_subjects(event).contains(code))
@@ -123,6 +126,13 @@ pub(super) fn rows(days: &[Day], expanded: &BTreeMap<Date, usize>) -> Vec<Row> {
 }
 
 impl Day {
+    pub fn first_new_paper(&self, previous: &InboxState) -> Option<EventId> {
+        self.papers
+            .iter()
+            .find(|id| previous.event(id).is_none())
+            .cloned()
+    }
+
     pub fn rank(&self, key: &Key) -> Option<usize> {
         let Key::Paper(id) = key else {
             return None;
@@ -209,7 +219,9 @@ pub(super) fn paper_lines(
         .collect();
 
     if metadata_rows > 0 {
-        let subject = subject_filter.or_else(|| display_subject(state, event));
+        let subject = subject_filter
+            .or_else(|| display_subject(state, event))
+            .map(crate::taxonomy::subscription_label);
         let date = event
             .paper
             .published_at
@@ -217,7 +229,7 @@ pub(super) fn paper_lines(
             .unwrap_or_else(|| "Date unavailable".into());
         let mut metadata = metadata_line(
             &event.paper,
-            subject,
+            subject.as_deref(),
             Some(date),
             "Authors unavailable",
             columns,
@@ -236,6 +248,14 @@ pub(super) fn paper_lines(
 }
 
 fn display_subject<'a>(state: &InboxState, event: &'a InboxEvent) -> Option<&'a str> {
+    if matches!(event.paper.id, crate::paper::PaperId::OpenAlex { .. }) {
+        return event
+            .subjects
+            .iter()
+            .find(|key| state.follows.contains_key(*key))
+            .map(String::as_str);
+    }
+
     let matches = state.matching_subjects(event);
     event
         .paper
@@ -247,10 +267,18 @@ fn display_subject<'a>(state: &InboxState, event: &'a InboxEvent) -> Option<&'a 
         .or_else(|| event.paper.categories.first().map(String::as_str))
 }
 
-pub(super) fn draw_more_line(remaining: usize, selected: bool, focused: bool) -> Line<'static> {
+pub(super) fn draw_more_line(
+    remaining: Option<usize>,
+    selected: bool,
+    focused: bool,
+) -> Line<'static> {
     let key = if selected { "↵" } else { "+" };
-    let count = remaining.min(PAPERS_PER_EXPANSION);
-    let label = format!("Show {count} more");
+    let label = if let Some(remaining) = remaining {
+        let count = remaining.min(PAPERS_PER_EXPANSION);
+        format!("Show {count} more")
+    } else {
+        "Show more".to_owned()
+    };
 
     if selected && focused {
         theme::keycap_action(key, &label, theme::primary_action())

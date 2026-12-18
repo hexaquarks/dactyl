@@ -2159,3 +2159,6 @@ fn render(workspace: &Workspace, width: u16, height: u16) -> String {
     terminal.draw(|frame| workspace.draw(frame)).unwrap();
     terminal.backend().to_string()
 }
+
+#[path = "inbox_workspace/arrivals.rs"]
+mod arrivals;
