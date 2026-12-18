@@ -22,6 +22,46 @@ const DEADLINE: Duration = Duration::from_secs(8);
 const PDF: &[u8] = include_bytes!("fixtures/raster-retention.pdf");
 
 #[test]
+fn paper_identity_is_visible_only_for_matching_continue_reading_titles() {
+    let profile = Profile::new();
+    let first = profile.save("2611.10001", "Shared title", 2, true);
+
+    let mut second = first.clone();
+    second.id = PaperId::new("2611.10001", NonZeroU32::new(2).unwrap());
+    Library::new(profile.library())
+        .save(second.clone(), ReadingPosition::default())
+        .unwrap();
+
+    fs::write(profile.pdf().join(format!("{}.pdf", second.id)), PDF).unwrap();
+
+    let unique = profile.save("2611.10002", "Distinct title", 1, true);
+
+    let note = profile.notes().join(format!("{}.notes.md", first.id));
+    fs::write(note, "Check this edition").unwrap();
+
+    let store = ResearchStore::new(profile.library());
+    for paper in [&first, &second, &unique] {
+        store
+            .apply_queue(QueueCommand::Add {
+                id: paper.id.clone(),
+                queued_at: OffsetDateTime::UNIX_EPOCH,
+                opened_at: Some(OffsetDateTime::UNIX_EPOCH),
+            })
+            .unwrap();
+    }
+
+    let mut workspace = profile.workspace();
+    enter_queue(&mut workspace);
+    for (width, height) in [(141, 35), (58, 18)] {
+        let screen = wait_at(&mut workspace, "Notes  3 words", width, height);
+        assert!(screen.contains("Distinct title"), "{screen}");
+        assert!(screen.contains("2611.10001v1"), "{screen}");
+        assert!(screen.contains("2611.10001v2"), "{screen}");
+        assert!(!screen.contains("2611.10002"), "{screen}");
+    }
+}
+
+#[test]
 fn up_next_stays_visible_until_the_two_sections_meet() {
     let profile = Profile::new();
     let store = ResearchStore::new(profile.library());

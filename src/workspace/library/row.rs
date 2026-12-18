@@ -241,7 +241,7 @@ fn publication_date(paper: &Paper) -> Option<String> {
 }
 
 /// Keep short bylines readable and move the entire edition to the status row if needed.
-pub(super) fn saved_publication_line(
+pub(in crate::workspace) fn saved_publication_line(
     paper: &Paper,
     width: usize,
 ) -> (Line<'static>, Option<String>) {

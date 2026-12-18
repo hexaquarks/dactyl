@@ -326,6 +326,7 @@ impl Workspace {
     }
 
     fn start_reader_instance(&mut self, mut reader: reader::Reader, origin: ReaderOrigin) {
+        self.project_ui.clear_feedback();
         self.page_visit = None;
         self.reader_origin = Some(origin);
         self.zoom = None;
@@ -674,6 +675,7 @@ impl Workspace {
     }
 
     fn reset_reader(&mut self) {
+        self.project_ui.clear_feedback();
         self.reader = None;
         self.last_work_pane = Focus::Content;
         self.zoom = None;

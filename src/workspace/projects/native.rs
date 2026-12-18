@@ -46,7 +46,6 @@ impl Workspace {
         }
 
         self.dashboard.queue.depart();
-        self.project_ui.clear_feedback();
         self.browse = None;
         self.reader_origin = None;
         self.discovery.clear_findings();
