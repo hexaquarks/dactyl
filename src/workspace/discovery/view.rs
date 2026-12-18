@@ -541,6 +541,7 @@ fn tree_item(
     prefix.spans.push(subject_star(favorite));
     prefix.spans.push(Span::raw(" ".repeat(STAR_COLUMNS - 1)));
 
+    let label_column = prefix.width();
     let native = if tree.list == CategoryList::Favorites {
         tree.requested_route(index)
     } else {
@@ -597,7 +598,33 @@ fn tree_item(
     lines
         .extend(wrapped_name.map(|name| Line::styled(format!("{:name_column$}{name}", ""), style)));
 
+    if tree
+        .follow_category(index)
+        .is_some_and(|key| tree.follows(key))
+    {
+        show_following(&mut lines, area, label_column);
+    }
+
     lines
+}
+
+// Keep the name and code intact. Narrow columns can use a continuation
+// line in the same list item, so scrolling and clicks stay with the subject.
+fn show_following(lines: &mut Vec<Line<'static>>, area: Rect, label_column: usize) {
+    let label = Span::styled("Following", theme::text().fg(theme::GREEN));
+    let width = usize::from(area.width);
+    let gap = "  ";
+
+    if let Some(line) = lines
+        .iter_mut()
+        .find(|line| line.width() + gap.len() + label.width() <= width)
+    {
+        line.push_span(gap);
+        line.push_span(label);
+    } else if lines.len() < usize::from(area.height) && width >= label.width() {
+        let indent = label_column.min(width - label.width());
+        lines.push(Line::from(vec![Span::raw(" ".repeat(indent)), label]));
+    }
 }
 
 #[derive(Clone, Copy)]

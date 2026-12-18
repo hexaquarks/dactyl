@@ -5828,3 +5828,76 @@ fn follow_openalex_from_browse_and_reopen_the_exact_scope_from_following() {
         }
     }
 }
+
+#[test]
+fn subjects_show_independent_following_and_star_states_and_both_footer_actions() {
+    for (width, height, sidebar_visible) in [(141, 35, true), (58, 18, false)] {
+        for subject in ["Medicine", "cs.AI", "astro.CO", "med.CCM"] {
+            let mut workspace = Workspace::default();
+            open_shortcut(&mut workspace);
+            filter_subjects(&mut workspace, subject);
+
+            for (key, starred, followed) in [
+                (None, false, false),
+                (Some('s'), true, false),
+                (Some('w'), true, true),
+                (Some('s'), false, true),
+                (Some('w'), false, false),
+            ] {
+                if let Some(key) = key {
+                    press(&mut workspace, KeyCode::Char(key));
+                }
+
+                let screen = render(&workspace, width, height);
+                let marker = if starred { "★" } else { "☆" };
+                assert!(screen.contains(&format!("{marker}  {subject}")), "{screen}");
+
+                let expected_labels =
+                    usize::from(followed) + usize::from(followed && sidebar_visible);
+                assert_eq!(
+                    screen.matches("Following").count(),
+                    expected_labels,
+                    "{screen}"
+                );
+
+                let controls = screen_text(&screen);
+                let star = if starred { "s Unstar" } else { "s Star" };
+                let follow = if followed { "w Unfollow" } else { "w Follow" };
+                assert!(controls.contains(star), "{screen}");
+                assert!(controls.contains(follow), "{screen}");
+            }
+        }
+    }
+}
+
+#[test]
+fn following_label_tracks_the_exact_native_scope_in_favorites_and_after_restart() {
+    let profile = tempfile::tempdir().unwrap();
+    let reopen = || {
+        Workspace::with_profile(profile.path().join("library"), profile.path().join("pdf")).unwrap()
+    };
+
+    let mut workspace = reopen();
+    open_shortcut(&mut workspace);
+    filter_subjects(&mut workspace, "stat.ML");
+    press(&mut workspace, KeyCode::Char('w'));
+    wait_for_discovery_text(&mut workspace, "Unfollow");
+    press(&mut workspace, KeyCode::Char('s'));
+    wait_for_discovery_text(&mut workspace, "Unstar");
+    drop(workspace);
+
+    let mut restarted = reopen();
+    wait_for_discovery_text(&mut restarted, "Loading papers");
+    filter_subjects(&mut restarted, "cs.LG");
+    let primary = render(&restarted, 58, 18);
+    assert!(!primary.contains("Following"), "{primary}");
+
+    filter_subjects(&mut restarted, "stat.ML");
+    press(&mut restarted, KeyCode::Char('v'));
+    let favorite = render(&restarted, 58, 18);
+    assert!(favorite.contains("Following"), "{favorite}");
+    assert!(
+        screen_text(&favorite).contains("w Unfollow stat.ML"),
+        "{favorite}"
+    );
+}
