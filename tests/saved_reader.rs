@@ -235,6 +235,37 @@ fn saved_subject_checklist_combines_subjects_with_search_and_cancels_draft_chang
 }
 
 #[test]
+fn saved_topics_show_their_names_and_keep_the_original_paper_and_filter_keys() {
+    let profile = TestProfile::new();
+    let library = Library::new(profile.library_dir());
+    let mut paper = profile.paper("Enamel study", 1);
+    let id = paper.id.clone();
+    paper.categories = vec!["topic:T11958".into(), "topic:unknown".into()];
+    library.save(paper, ReadingPosition::default()).unwrap();
+
+    let mut workspace = profile.workspace();
+    press(&mut workspace, KeyCode::Tab);
+    wait_for_screen(&mut workspace, "Enamel study");
+
+    let cards = render_at(&workspace, 141, 35);
+    assert!(cards.contains("Dental Erosion and Treatment"), "{cards}");
+    assert!(cards.contains("topic:unknown"), "{cards}");
+
+    press(&mut workspace, KeyCode::Char('f'));
+    let checklist = render_at(&workspace, 58, 18);
+    assert!(
+        checklist.contains("Dental Erosion and Treatment"),
+        "{checklist}"
+    );
+    assert!(checklist.contains("topic:unknown"), "{checklist}");
+
+    let saved = library.load().unwrap();
+    let stored = &saved.entries()[0].paper;
+    assert_eq!(stored.id, id);
+    assert_eq!(stored.categories, ["topic:T11958", "topic:unknown"]);
+}
+
+#[test]
 fn saved_subject_codes_share_the_accent_in_cards_and_filters() {
     let profile = TestProfile::new();
     let library = Library::new(profile.library_dir());

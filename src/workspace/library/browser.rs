@@ -20,6 +20,7 @@ use crate::{
     math::render_prose,
     paper::{Paper, PaperId},
     scrollbar::{ListPosition, ListRows, ListScroll, Scroll, clamp_selection},
+    taxonomy::Taxonomy,
     theme,
     workspace::{
         input::{is_list_navigation, move_list_selection},
@@ -553,7 +554,11 @@ fn draw_paper_card(
         }
 
         let start = subjects.len();
-        subjects.push_str(code);
+        if code.starts_with("topic:") {
+            subjects.push_str(&Taxonomy::bundled().subject_label(code));
+        } else {
+            subjects.push_str(code);
+        }
         if code != UNCATEGORIZED {
             code_ranges.push(start..subjects.len());
         }
