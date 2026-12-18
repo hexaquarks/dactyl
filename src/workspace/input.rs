@@ -151,6 +151,10 @@ impl Workspace {
         false
     }
 
+    fn compact_tree_visible(&self, screen: Rect) -> bool {
+        self.focus.get() == Focus::Navigation && !view::fits_wide_panes(screen)
+    }
+
     fn library_field_has_focus(&self) -> bool {
         self.destination == Destination::Saved
             && self.focus.get() == Focus::Content
@@ -225,6 +229,11 @@ impl Workspace {
             }
             PrefixInput::Action(_) => return ControlFlow::Continue(()),
             PrefixInput::Pass => {}
+        }
+
+        // Escape belongs to the visible tree. A hidden Browse draft or reader must stay open.
+        if key.code == KeyCode::Esc && self.compact_tree_visible(self.screen.get()) {
+            return ControlFlow::Continue(());
         }
 
         if self.notes_focused() && self.all_notes.typing() {
@@ -619,6 +628,12 @@ impl Workspace {
             return true;
         }
 
+        // A status press can replace the entire content pane before its release arrives.
+        // Route even drags and releases to the visible tree, never to the previous pane.
+        if self.compact_tree_visible(screen) {
+            return self.handle_compact_tree_mouse(mouse, screen);
+        }
+
         if self.browse.is_some() && self.discovery.drag_subjects(mouse, screen) {
             self.focus_pane(Focus::Content);
             return true;
@@ -696,6 +711,29 @@ impl Workspace {
         }
 
         self.handle_pdf_drag(mouse) || self.handle_workspace_mouse(mouse, &layout)
+    }
+
+    fn handle_compact_tree_mouse(&mut self, mouse: MouseEvent, screen: Rect) -> bool {
+        if self.screen.get() != screen {
+            self.cancel_list_drags();
+            return false;
+        }
+
+        if self
+            .sidebar
+            .scroll_mouse(mouse, &self.discovery.followed_subjects())
+        {
+            return true;
+        }
+
+        if mouse.kind != MouseEventKind::Down(MouseButton::Left) {
+            return false;
+        }
+
+        let point = Position::new(mouse.column, mouse.row);
+        let mut layout = self.workspace_layout(screen);
+        self.handle_status_click(&mut layout, point, screen)
+            || self.handle_workspace_mouse(mouse, &layout)
     }
 
     fn handle_library_field_mouse(

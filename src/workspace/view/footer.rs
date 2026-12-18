@@ -532,6 +532,12 @@ pub(super) fn place(workspace: &Workspace, layout: &mut WorkspaceLayout) {
         return;
     }
 
+    // Saved can still report library errors and offer Retry in the tree.
+    let saved = workspace.saved_landing();
+    if layout.paper.is_empty() && !saved {
+        return;
+    }
+
     if workspace.project_screen() && workspace.destination == Destination::ManageProjects {
         place_project_manager(workspace, layout);
         return;
@@ -539,9 +545,6 @@ pub(super) fn place(workspace: &Workspace, layout: &mut WorkspaceLayout) {
 
     let project_papers = workspace.project_screen()
         && matches!(workspace.destination, Destination::ProjectPapers(_));
-    if project_papers && layout.paper.is_empty() {
-        return;
-    }
 
     let (pane, framed) = if layout.paper.is_empty() {
         (layout.tree, false)
@@ -549,7 +552,6 @@ pub(super) fn place(workspace: &Workspace, layout: &mut WorkspaceLayout) {
         (layout.paper, true)
     };
     let content = if framed { pane_content(pane) } else { pane };
-    let saved = workspace.saved_landing();
     let paper_list = saved || project_papers || workspace.notes_screen();
     let min_body_rows = if saved && workspace.dashboard.scope_visible() {
         SAVED_SCOPE_ROWS

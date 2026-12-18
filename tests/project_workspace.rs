@@ -102,6 +102,52 @@ fn project_manager_docks_controls_and_selects_both_lines_of_a_project() {
 }
 
 #[test]
+fn compact_tree_keeps_focus_after_show_tree_release_from_project_papers() {
+    let mut app = Fixture::with_projects(|store, id| {
+        store
+            .apply_project(ProjectCommand::Create {
+                name: "Ecology".into(),
+                papers: vec![id.clone()],
+            })
+            .unwrap();
+    });
+    app.wait("Ecology");
+    app.click("Ecology", 0);
+    app.wait("Ecology / Papers");
+    app.terminal.backend_mut().resize(58, 18);
+
+    let (row, column) = click_position(&app.screen(), "Show tree", 0);
+    app.click("Show tree", 0);
+    let release = MouseEvent {
+        kind: MouseEventKind::Up(MouseButton::Left),
+        column,
+        row,
+        modifiers: KeyModifiers::NONE,
+    };
+    app.workspace
+        .handle_mouse(release, app.terminal.get_frame().area());
+
+    let tree = app.screen();
+    assert!(tree.contains("Hide tree"), "{tree}");
+    app.press(KeyCode::Home);
+    app.press(KeyCode::Down);
+    app.press(KeyCode::Enter);
+    app.wait("No papers in the reading queue");
+
+    app.click("Show tree", 0);
+    let tree = app.screen();
+    assert!(!tree.contains("Browse saved papers"), "{tree}");
+    app.click("Ecology", 0);
+    app.wait("Ecology / Papers");
+
+    app.click("Show tree", 0);
+    app.workspace
+        .handle_mouse(release, app.terminal.get_frame().area());
+    app.click("Reading queue", 0);
+    app.wait("No papers in the reading queue");
+}
+
+#[test]
 fn project_papers_align_with_saved_papers_at_wide_and_compact_sizes() {
     let mut app = Fixture::with_projects(|store, id| {
         store
