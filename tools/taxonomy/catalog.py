@@ -176,6 +176,19 @@ def searchable_aliases(registry, nodes, codes, arxiv, retired):
     return aliases
 
 
+def browse_fields(nodes, openalex):
+    domains = {value for key, value in openalex.items() if key.startswith("domain:")}
+    fields = {value for key, value in openalex.items() if key.startswith("field:")}
+    for subject_id, node in nodes.items():
+        if node["parent"] is None and subject_id not in domains:
+            raise ValueError(f"Missing domain or field ancestor for {subject_id}")
+
+        if node["parent"] in domains and subject_id not in fields:
+            raise ValueError(f"Non-field directly under a domain: {subject_id}")
+
+    return sorted(fields, key=lambda subject_id: nodes[subject_id]["name"].lower())
+
+
 def build(registry=REGISTRY):
     labels, parents = snapshots()
     routes = {provider: {} for provider in labels}
@@ -200,6 +213,7 @@ def build(registry=REGISTRY):
 
     return {
         "nodes": nodes,
+        "fields": browse_fields(nodes, routes["openalex"]),
         "routes": routes,
         "codes": codes,
         "aliases": aliases,

@@ -4,12 +4,12 @@ d002	d001	cs	field:17	-	-	Computer Science
 d003	d002	cs.AI	subfield:1702	cs.AI	d286	Artificial Intelligence
 d004	d003	cs.LG	-	cs.LG,stat.ML	d209	Machine Learning
 d005	-	life	domain:1	-	-	Life Sciences
-d006	d005	mol	field:13	-	-	Biochemistry, Genetics and Molecular Biology
+d006	d005	mol	field:13	-	-	Biochemistry, Genetics & Molecular Biology
 d007	d006	mol.CR	subfield:1306	-	d010	Cancer Research
 d008	-	health	domain:4	-	-	Health Sciences
 d009	d008	med	field:27	-	-	Medicine
 d010	d009	med.ONC	subfield:2730	-	d007	Oncology
-d011	d001	phys	field:31	-	-	Physics and Astronomy
+d011	d001	phys	field:31	-	-	Physics & Astronomy
 d012	d011	astro	subfield:3103	-	-	Astronomy and Astrophysics
 d013	d012	astro.GA	-	astro-ph.GA	-	Astrophysics of Galaxies
 d014	d008	dent	field:35	-	-	Dentistry
@@ -74,10 +74,10 @@ d072	d071	nurs.EL	subfield:2910	-	-	Issues, ethics and legal aspects
 d073	d071	nurs.LM	subfield:2911	-	-	Leadership and Management
 d074	d071	nurs.ND	subfield:2916	-	-	Nutrition and Dietetics
 d075	d071	nurs.RT	subfield:2922	-	-	Research and Theory
-d076	d008	vet	field:34	-	-	Veterinary
+d076	d008	vet	field:34	-	-	Veterinary Medicine
 d077	d076	vet.EQU	subfield:3402	-	-	Equine
 d078	d076	vet.SA	subfield:3404	-	-	Small Animals
-d079	d005	bio	field:11	-	-	Agricultural and Biological Sciences
+d079	d005	bio	field:11	-	-	Agriculture & Biology
 d080	d079	bio.ACS	subfield:1102	-	-	Agronomy and Crop Science
 d081	d079	bio.ASZ	subfield:1103	-	-	Animal Science and Zoology
 d082	d079	bio.AS	subfield:1104	-	-	Aquatic Science
@@ -102,7 +102,7 @@ d100	d006	mol.MB	subfield:1312	-	-	Molecular Biology
 d101	d006	mol.MM	subfield:1313	-	-	Molecular Medicine
 d102	d006	mol.PHY	subfield:1314	-	-	Physiology
 d103	d006	mol.SB	subfield:1315	-	-	Structural Biology
-d104	d005	imm	field:24	-	-	Immunology and Microbiology
+d104	d005	imm	field:24	-	-	Immunology & Microbiology
 d105	d104	imm.AMB	subfield:2402	-	-	Applied Microbiology and Biotechnology
 d106	d104	imm.IMM	subfield:2403	-	-	Immunology
 d107	d104	imm.MIC	subfield:2404	-	-	Microbiology
@@ -117,7 +117,7 @@ d115	d110	ns.DN	subfield:2806	-	-	Developmental Neuroscience
 d116	d110	ns.EAS	subfield:2807	-	-	Endocrine and Autonomic Systems
 d117	d110	ns.NEU	subfield:2808	-	d034	Neurology
 d118	d110	ns.SS	subfield:2809	-	-	Sensory Systems
-d119	d005	phar	field:30	-	-	Pharmacology, Toxicology and Pharmaceutics
+d119	d005	phar	field:30	-	-	Pharmacology, Toxicology & Pharmaceutics
 d120	d119	phar.DD	subfield:3002	-	-	Drug Discovery
 d121	d119	phar.PS	subfield:3003	-	-	Pharmaceutical Science
 d122	d119	phar.PHA	subfield:3004	-	-	Pharmacology
@@ -145,7 +145,7 @@ d143	d002	cs.HC	subfield:1709	cs.HC	-	Human-Computer Interaction
 d144	d002	cs.IS	subfield:1710	-	d245	Information Systems
 d145	d002	eess.SP	subfield:1711	eess.SP	-	Signal Processing
 d146	d002	cs.SOF	subfield:1712	-	-	Software
-d147	d001	geo	field:19	-	-	Earth and Planetary Sciences
+d147	d001	geo	field:19	-	-	Earth & Planetary Sciences
 d148	d147	geo.AS	subfield:1902	-	d378	Atmospheric Science
 d149	d147	geo.ESP	subfield:1904	-	-	Earth-Surface Processes
 d150	d147	geo.GP	subfield:1906	-	-	Geochemistry and Petrology
@@ -217,7 +217,7 @@ d215	d011	phys.NHE	subfield:3106	-	-	Nuclear and High Energy Physics
 d216	d011	phys.RAD	subfield:3108	-	-	Radiation
 d217	d011	phys.SNP	subfield:3109	-	-	Statistical and Nonlinear Physics
 d218	-	social	domain:2	-	-	Social Sciences
-d219	d218	arts	field:12	-	-	Arts and Humanities
+d219	d218	arts	field:12	-	-	Arts & Humanities
 d220	d219	arts.AAH	subfield:1204	-	d262	Archeology (arts and humanities)
 d221	d219	arts.CLA	subfield:1205	-	-	Classics
 d222	d219	arts.CON	subfield:1206	-	-	Conservation
@@ -231,7 +231,7 @@ d229	d219	arts.MSC	subfield:1210	-	-	Music
 d230	d219	arts.PHI	subfield:1211	-	-	Philosophy
 d231	d219	arts.RS	subfield:1212	-	-	Religious studies
 d232	d219	arts.VPA	subfield:1213	-	-	Visual Arts and Performing Arts
-d233	d218	biz	field:14	-	-	Business, Management and Accounting
+d233	d218	biz	field:14	-	-	Business, Management & Accounting
 d234	d233	biz.ACC	subfield:1402	-	-	Accounting
 d235	d233	biz.BIM	subfield:1403	-	-	Business and International Management
 d236	d233	biz.IR	subfield:1410	-	-	Industrial relations
@@ -246,7 +246,7 @@ d244	d243	dec.GDS	subfield:1800	-	-	General Decision Sciences
 d245	d243	dec.ISM	subfield:1802	-	d144	Information Systems and Management
 d246	d243	dec.MSOR	subfield:1803	-	-	Management Science and Operations Research
 d247	d243	dec.SPU	subfield:1804	-	d209	Statistics, Probability and Uncertainty
-d248	d218	econ	field:20	-	-	Economics, Econometrics and Finance
+d248	d218	econ	field:20	-	-	Economics, Econometrics & Finance
 d249	d248	econ.EE	subfield:2002	-	-	Economics and Econometrics
 d250	d248	econ.FIN	subfield:2003	-	d410	Finance
 d251	d248	econ.GEN	subfield:2000	-	-	General Economics, Econometrics and Finance
