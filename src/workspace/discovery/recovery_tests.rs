@@ -232,11 +232,11 @@ fn returning_to_an_unanswered_primary_allows_only_the_fresh_request_to_recover()
 }
 
 #[test]
-fn unavailable_sources_do_not_hide_stars_or_create_follows() {
+fn unavailable_sources_keep_stars_and_visible_subject_follows() {
     let client = Client::start(None).unwrap();
     let mut browse = Discovery::default();
 
-    for key in ["bio.PS", "topic:T12618"] {
+    for (key, subscription) in [("bio.PS", Some("subfield:1110")), ("topic:T12618", None)] {
         browse.open_recent_subject(key);
         let index = browse.subject.unwrap();
         browse.tree.toggle_favorite(index);
@@ -247,7 +247,7 @@ fn unavailable_sources_do_not_hide_stars_or_create_follows() {
         assert!(browse.finish(unavailable));
         assert!(matches!(browse.results, Results::Failed(_)));
         assert!(browse.take_update().is_none());
-        assert!(browse.take_follow_change().is_none());
+        assert_eq!(browse.take_follow_change().as_deref(), subscription);
     }
 
     browse.show_category_list(CategoryList::Favorites);

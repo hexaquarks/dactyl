@@ -13,7 +13,7 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::catalog::Catalog;
-use crate::taxonomy::{Kind, Taxonomy};
+use crate::taxonomy::{Kind, Taxonomy, subscription_route};
 use crate::workspace::inbox::store::with_inbox_write_lock;
 
 const FAVORITES_FILE: &str = "discover-favorites.json";
@@ -292,13 +292,9 @@ impl Drop for Writer {
 
 pub(in crate::workspace) fn read_membership(directory: &Path) -> io::Result<Membership> {
     let mut following = read_preferences(directory)?.following;
-    // Preserve unknown keys on disk, but never send them to the announcements worker.
-    let catalog = Catalog::bundled();
-    following.retain(|code, _| {
-        catalog
-            .by_code(code)
-            .is_some_and(|subject| subject.arxiv.contains(&code.as_str()))
-    });
+
+    // Preserve unknown keys on disk without scheduling a provider check.
+    following.retain(|code, _| subscription_route(code).is_some());
 
     Ok(following)
 }

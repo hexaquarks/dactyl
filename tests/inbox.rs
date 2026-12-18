@@ -381,3 +381,26 @@ fn locked_inbox_updates_merge_coverage_with_a_read_from_another_session() {
     assert!(library.join("workspace/inbox.json").is_file());
     assert_eq!(pdf.read_dir().unwrap().count(), 0);
 }
+
+#[test]
+fn only_canonical_arxiv_subscriptions_can_request_announcement_coverage() {
+    let mut inbox = InboxState::default();
+    let now = OffsetDateTime::now_utc();
+    for key in [
+        "field:17",
+        "subfield:1702",
+        "cs.ai",
+        "phys.ACC",
+        "d004",
+        "topic:T12618",
+    ] {
+        inbox.follow(key, now);
+        assert!(inbox.refresh_request(key, now).is_none(), "{key}");
+    }
+
+    inbox.follow("stat.ML", now);
+    assert_eq!(
+        inbox.refresh_request("stat.ML", now).unwrap().subject(),
+        "stat.ML"
+    );
+}
