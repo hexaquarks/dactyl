@@ -5255,6 +5255,27 @@ fn folded_topic_search_and_clear_keep_the_exact_paper_scope() {
 }
 
 #[test]
+fn applied_subject_filter_marks_overflow_without_changing_the_native_code() {
+    let mut workspace = Workspace::default();
+    open_shortcut(&mut workspace);
+    filter_subjects(&mut workspace, "physics.acc-ph");
+
+    let wide = render(&workspace, 141, 35);
+    let filter = wide.lines().find(|line| line.contains("Filter")).unwrap();
+    assert!(filter.contains('…') && filter.contains("acc-ph"), "{wide}");
+    assert!(wide.contains("phys.ACC"), "{wide}");
+
+    press(&mut workspace, KeyCode::Char('f'));
+    let editing = render(&workspace, 58, 18);
+    assert!(editing.contains("physics.acc-ph▏"), "{editing}");
+
+    press(&mut workspace, KeyCode::Enter);
+    press(&mut workspace, KeyCode::Enter);
+    let query = workspace.take_discovery_update().unwrap().query.unwrap();
+    assert_eq!(query.route(), Route::Arxiv(Some("physics.acc-ph")));
+}
+
+#[test]
 fn display_codes_and_native_filters_share_a_row_but_request_distinct_scopes() {
     let mut workspace = Workspace::default();
     open_shortcut(&mut workspace);

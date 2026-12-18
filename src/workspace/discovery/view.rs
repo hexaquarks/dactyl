@@ -22,7 +22,7 @@ use crate::{
         library::row::publication_line,
         pdf_loading::{PdfLoading, Surface},
         terminal_icons::ghostty_icons_available,
-        text::wrapped_excerpt,
+        text::{trailing_excerpt, wrapped_excerpt},
         view::{PaneFooter, StatusCommand, below_header, draw_empty_state},
     },
 };
@@ -99,6 +99,7 @@ const MAX_DETAILS_TITLE_ROWS: usize = 3;
 const ABSTRACT_MEASURE: u16 = 76;
 const ABSTRACT_TITLE_ROWS: u16 = 3;
 pub(super) const MIN_DRAFT_COLUMNS: u16 = 6;
+const FILTER_PROMPT: &str = "Filter";
 const PROMPT_GAP: &str = "  ";
 const MAX_BROWSE_SCOPE_ROWS: u16 = 2;
 const POPULAR_SOURCE: &str = "Hugging Face monthly picks by votes";
@@ -332,7 +333,7 @@ fn draw_tree(
             field.width -= offset;
         }
         hits.categories.field = field;
-        draw_input(frame, field, "Filter", filter, editing && focused);
+        draw_input(frame, field, FILTER_PROMPT, filter, editing && focused);
     }
 
     if let Some(error) = error {
@@ -1078,6 +1079,13 @@ fn draw_input(frame: &mut Frame, area: Rect, prompt: &str, value: &str, editing:
     let line = Line::styled(value, style);
     let length = u16::try_from(line.width()).unwrap_or(u16::MAX);
     let last_column = draft.width.saturating_sub(1);
+    if !editing && prompt == FILTER_PROMPT && length > draft.width {
+        // Native codes often differ only at the end, as in physics.acc-ph and physics.bio-ph.
+        let suffix = trailing_excerpt(value, usize::from(last_column));
+        frame.render_widget(Line::styled(format!("…{suffix}"), style), draft);
+        return;
+    }
+
     let offset = if editing {
         length.saturating_sub(last_column)
     } else {
