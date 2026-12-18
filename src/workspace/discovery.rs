@@ -29,7 +29,6 @@ use crate::{
     },
     paper::{Paper, PaperId},
     scrollbar::{ListPosition, ListScroll, Scroll, clamp_selection},
-    taxonomy::{Kind, Taxonomy},
 };
 
 use self::{
@@ -40,7 +39,6 @@ use self::{
 
 use super::keybindings::ABSTRACT_KEY;
 
-// Artificial Intelligence is the first subject in the bundled taxonomy.
 const DEFAULT_BROWSE_SUBJECT: &str = "cs.AI";
 
 #[derive(Default)]
@@ -80,7 +78,7 @@ pub(super) struct Origin {
     scope: Option<&'static str>,
     tree: tree::Origin,
     pane: Pane,
-    subject: Option<usize>,
+    subject_id: Option<&'static str>,
     manually_chosen_unfollowed_subject: bool,
     text: String,
     input: Option<Input>,
@@ -149,7 +147,7 @@ impl Discovery {
             scope: self.scope,
             tree: self.tree.origin(),
             pane: self.pane,
-            subject: self.subject,
+            subject_id: self.subject.map(|index| self.tree.node(index).id),
             manually_chosen_unfollowed_subject: self.manually_chosen_unfollowed_subject,
             text: self.text.clone(),
             input: self.input.clone(),
@@ -181,7 +179,7 @@ impl Discovery {
         self.scope = origin.scope;
         self.tree.restore(origin.tree);
         self.pane = origin.pane;
-        self.subject = origin.subject;
+        self.subject = origin.subject_id.and_then(|id| self.tree.index(id));
         self.manually_chosen_unfollowed_subject = origin.manually_chosen_unfollowed_subject;
         self.text = origin.text;
         self.input = origin.input;
@@ -307,18 +305,14 @@ impl Discovery {
             .preferred_favorite()
             .or(use_default_subject.then_some(DEFAULT_BROWSE_SUBJECT));
         if let Some(code) = subject
-            && self.subject_code() != Some(code)
+            && self.route(self.feed) != Route::Arxiv(Some(code))
         {
             self.open_recent_subject(code);
         }
     }
 
     fn open_recent_subject(&mut self, code: &'static str) {
-        let Some(index) = Taxonomy::bundled()
-            .nodes()
-            .iter()
-            .position(|node| node.kind == Kind::Subject && node.code == code)
-        else {
+        let Some(index) = self.tree.index(code) else {
             return;
         };
 
@@ -331,7 +325,10 @@ impl Discovery {
         self.text.clear();
         self.feed = Feed::default();
         self.publication_window = PublicationWindow::default();
-        self.choose_subject(index);
+
+        // A historical cross-list can differ from the catalog's preferred filter.
+        let native = self.tree.node(index).native_route(code);
+        self.choose_subject(index, native);
         self.manually_chosen_unfollowed_subject = false;
     }
 
@@ -593,7 +590,14 @@ impl Discovery {
 
     fn route(&self, feed: Feed) -> Route {
         match self.subject {
-            Some(index) => self.tree.node(index).route,
+            Some(index) => {
+                let node = self.tree.node(index);
+                self.tree
+                    .native_route
+                    .or_else(|| node.route(feed))
+                    .or_else(|| node.route(Feed::Recent))
+                    .expect("selected subjects support Recent")
+            }
             None => Route::global(feed),
         }
     }
@@ -693,6 +697,7 @@ impl Discovery {
             }
             KeyCode::Char('g') => {
                 self.subject = None;
+                self.tree.native_route = None;
                 self.pane = Pane::Papers;
                 self.queue_query(false);
             }
@@ -726,7 +731,8 @@ impl Discovery {
                     self.hits.get_mut().categories.scroll.reveal_selection();
                 }
                 if let Some(index) = self.tree.handle_key(key) {
-                    self.choose_subject(index);
+                    let native = self.tree.requested_route(index);
+                    self.choose_subject(index, native);
                 }
             }
             _ => return self.handle_results_key(key),
@@ -735,10 +741,15 @@ impl Discovery {
         None
     }
 
-    fn choose_subject(&mut self, index: usize) {
+    fn choose_subject(&mut self, index: usize, native: Option<Route>) {
+        self.tree.native_route = native;
         self.tree.remember_browsed_subject(index);
-        self.manually_chosen_unfollowed_subject = !self.tree.is_favorite(index);
         self.subject = Some(index);
+
+        self.manually_chosen_unfollowed_subject = match self.route(Feed::Recent) {
+            Route::Arxiv(Some(code)) => !self.tree.follows(code),
+            _ => true,
+        };
 
         if !self.route(self.feed).provider().supports(self.feed) {
             self.feed = Feed::Recent;
@@ -811,7 +822,8 @@ impl Discovery {
     }
 
     fn subject_code(&self) -> Option<&'static str> {
-        self.subject.map(|index| self.tree.node(index).code)
+        self.subject
+            .map(|index| self.tree.node(index).scope_code(self.tree.native_route))
     }
 
     fn queue_query(&mut self, retry: bool) {

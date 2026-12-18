@@ -161,11 +161,11 @@ fn resizing_browse_keeps_its_active_side() {
 
     let compact = render(&workspace, COMPACT_COLUMNS, ROWS);
     assert!(compact.contains("Loading papers"), "{compact}");
-    assert!(!compact.contains("Computer Science"), "{compact}");
+    assert!(!compact.contains("cs.AI"), "{compact}");
 
     press(&mut workspace, KeyCode::BackTab);
     let categories = render(&workspace, COMPACT_COLUMNS, ROWS);
-    assert!(categories.contains("Computer Science"), "{categories}");
+    assert!(categories.contains("cs.AI"), "{categories}");
 }
 
 #[test]

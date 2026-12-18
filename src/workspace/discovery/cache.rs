@@ -175,7 +175,7 @@ impl Discovery {
 
     fn followed_subject(&self) -> Option<&str> {
         let code = self.active_query.as_ref()?.announcement_category()?;
-        self.tree.is_favorite(self.subject?).then_some(code)
+        self.tree.follows(code).then_some(code)
     }
 
     pub(super) fn save_favorite(&mut self) {
@@ -243,6 +243,90 @@ mod tests {
             generation: request.generation,
             result: Ok(FeedResults::Papers(papers)),
         });
+    }
+
+    #[test]
+    fn a_cross_listed_favorite_reopens_its_own_native_cache() {
+        let profile = tempfile::tempdir().unwrap();
+        let workspace = profile.path().join("workspace");
+        fs::create_dir_all(&workspace).unwrap();
+        fs::write(workspace.join("discover-favorites.json"), r#"["stat.ML"]"#).unwrap();
+
+        let mut first = Discovery::with_profile(profile.path());
+        first.open_recent_subject("stat.ML");
+        respond(&mut first, 0, page(1));
+        let selected = first.selected_paper().unwrap().id.clone();
+        drop(first);
+
+        let mut browse = Discovery::with_profile(profile.path());
+        browse.show_inbox_subjects(true);
+        browse.handle_picker_key(crossterm::event::KeyCode::Enter);
+        assert_eq!(browse.followed_subject(), Some("stat.ML"));
+        assert_eq!(browse.selected_paper().unwrap().id, selected);
+
+        browse.open_recent_subject("cs.LG");
+        assert!(browse.followed_subject().is_none());
+        assert!(browse.selected_paper().is_none());
+    }
+
+    #[test]
+    fn reopening_a_secondary_category_restores_its_native_route() {
+        let mut browse = Discovery::default();
+        let index = browse.tree.index("cs.LG").unwrap();
+        browse.tree.toggle_favorite(index);
+        browse.open_recent_subject("stat.ML");
+        let origin = browse.origin();
+
+        browse.open_recent_subject("cs.AI");
+        browse.restore(origin);
+        assert_eq!(
+            browse.active_query.unwrap().route(),
+            Route::Arxiv(Some("stat.ML"))
+        );
+        assert_eq!(
+            browse.tree.native_route,
+            Some(Route::Arxiv(Some("stat.ML")))
+        );
+    }
+
+    #[test]
+    fn explicit_scopes_replay_the_requested_route_after_a_detour() {
+        for (key, route) in [
+            (
+                "subfield:1304",
+                Route::OpenAlex(Some(OpenAlexFilter::Subfield("1304"))),
+            ),
+            (
+                "subfield:1708",
+                Route::OpenAlex(Some(OpenAlexFilter::Subfield("1708"))),
+            ),
+            (
+                "subfield:2207",
+                Route::OpenAlex(Some(OpenAlexFilter::Subfield("2207"))),
+            ),
+            (
+                "topic:T11958",
+                Route::OpenAlex(Some(OpenAlexFilter::Topic("T11958"))),
+            ),
+            ("cs.SY", Route::Arxiv(Some("cs.SY"))),
+            ("stat.ML", Route::Arxiv(Some("stat.ML"))),
+        ] {
+            let mut browse = Discovery::default();
+            browse.open_recent_subject(key);
+            let saved = browse.origin();
+            assert_eq!(browse.subject_code(), Some(key));
+            assert_eq!(browse.take_update().unwrap().query.unwrap().route(), route);
+
+            browse.open_recent_subject("cs.AI");
+            browse.restore(saved);
+            assert_eq!(browse.take_update().unwrap().query.unwrap().route(), route);
+
+            browse.text = "control".into();
+            browse.queue_query(false);
+            let scoped = browse.take_update().unwrap().query.unwrap();
+            assert_eq!(scoped.route(), route);
+            assert_eq!(scoped.terms(), ["control"]);
+        }
     }
 
     #[test]
