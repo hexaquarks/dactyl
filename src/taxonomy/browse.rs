@@ -16,7 +16,6 @@ pub(crate) struct BrowseTree {
     by_id: HashMap<&'static str, usize>,
     by_code: HashMap<String, usize>,
     branches: HashSet<usize>,
-    alphabetical: Vec<usize>,
     tree_order: Vec<usize>,
 }
 
@@ -142,15 +141,19 @@ impl BrowseTree {
             };
             by_id.insert(subject.id, index);
 
-            let mut terms = vec![subject.name, subject.id];
+            let mut terms = vec![subject.name];
             for code in iter::once(subject.code)
                 .chain(subject.aliases.iter().copied())
                 .chain(subject.openalex_key)
             {
-                terms.push(code);
+                if Some(code) != subject.openalex_key {
+                    terms.push(code);
+                }
+
                 if let Some(&name) = native_names.get(code) {
                     terms.push(name);
                 }
+
                 by_code.insert(code.to_lowercase(), index);
             }
 
@@ -170,7 +173,7 @@ impl BrowseTree {
             nodes.push(node);
         }
 
-        // Folded topics are exact search destinations outside the expanded tree.
+        // Keep folded topics addressable for saved scopes and Favorites.
         for topic in catalog.topics() {
             let index = nodes.len();
             by_id.insert(topic.id, index);
@@ -188,9 +191,6 @@ impl BrowseTree {
             });
         }
 
-        let mut alphabetical: Vec<_> = (0..nodes.len()).collect();
-        alphabetical.sort_by_cached_key(|&index| nodes[index].name.to_lowercase());
-
         let branches = children.keys().filter_map(|&parent| parent).collect();
         let tree_order = ordered_branches(&nodes, children);
 
@@ -199,7 +199,6 @@ impl BrowseTree {
             by_id,
             by_code,
             branches,
-            alphabetical,
             tree_order,
         }
     }
@@ -246,50 +245,60 @@ impl BrowseTree {
         }
 
         let words: Vec<_> = term.split_whitespace().collect();
-        let mut matches = Vec::new();
-        let mut exact = self.index(&term);
-        let mut native_field = None;
+        let mut included = HashSet::new();
+        for &index in &self.tree_order {
+            if self.matches(index, &words) {
+                included.insert(index);
+                included.extend(self.ancestors(index));
+            }
+        }
 
-        for &index in &self.alphabetical {
+        self.tree_order
+            .iter()
+            .copied()
+            .filter(|index| included.contains(index))
+            .collect()
+    }
+
+    pub fn matches(&self, index: usize, words: &[&str]) -> bool {
+        let node = self.node(index);
+
+        // A full provider key selects a native scope. Its numeric fragments aren't subject names.
+        if let [key] = words
+            && let Scope::Subject(subject) = node.scope
+            && subject
+                .openalex_key
+                .is_some_and(|code| code.eq_ignore_ascii_case(key))
+        {
+            return true;
+        }
+
+        words.iter().all(|word| node.terms.contains(word))
+    }
+
+    // Exact names and aliases focus their own row without reordering the path.
+    pub fn preferred_match(&self, rows: &[usize], filter: &str) -> Option<usize> {
+        let term = filter.trim().to_lowercase();
+        if let Some(index) = self.index(&term)
+            && rows.contains(&index)
+        {
+            return Some(index);
+        }
+
+        let words: Vec<_> = term.split_whitespace().collect();
+        let mut first = None;
+        for &index in rows {
             let node = self.node(index);
-            if !words.iter().all(|word| node.terms.contains(word)) {
-                continue;
+            if node.name.eq_ignore_ascii_case(&term) {
+                return Some(index);
             }
 
-            if exact.is_none() && node.name.eq_ignore_ascii_case(&term) {
-                exact = Some(index);
-            }
-            if node.field()
-                && node
-                    .openalex_name
-                    .is_some_and(|name| name.eq_ignore_ascii_case(&term))
-            {
-                native_field = Some(index);
-            }
-
-            matches.push(index);
-        }
-
-        // “Social Sciences” names a domain as well as the native field behind a different label.
-        let Some(exact) = exact.or(native_field) else {
-            return matches;
-        };
-
-        // Keep the exact code first, even when it occurs in other names.
-        matches.retain(|&index| index != exact);
-        matches.insert(0, exact);
-
-        // A related result is a separate choice and never changes the matched route.
-        if let Scope::Subject(subject) = self.node(exact).scope {
-            for id in &subject.related {
-                let related = self.by_id[id];
-                if !matches.contains(&related) {
-                    matches.push(related);
-                }
+            if first.is_none() && self.matches(index, &words) {
+                first = Some(index);
             }
         }
 
-        matches
+        first
     }
 }
 
@@ -405,7 +414,7 @@ mod tests {
         }
 
         for alias in ["phys.ACC", "physics.acc-ph", "PHYS.ACC"] {
-            let index = search(alias)[0];
+            let index = *search(alias).last().unwrap();
             assert_eq!(tree.node(index).id, "d377");
             assert_eq!(
                 tree.node(index).route(Feed::Recent),
@@ -414,7 +423,46 @@ mod tests {
         }
 
         let cancer = search("mol.CR");
-        assert_eq!(tree.node(cancer[0]).code, "mol.CR");
-        assert_eq!(tree.node(cancer[1]).code, "med.ONC");
+        assert_eq!(tree.node(*cancer.last().unwrap()).code, "mol.CR");
+        assert!(!cancer.contains(&tree.index("med.ONC").unwrap()));
+    }
+
+    #[test]
+    fn filtered_paths_are_complete_ordered_subsets_of_the_ordinary_tree() {
+        let tree = BrowseTree::bundled();
+        let folded = HashSet::new();
+        let ordinary = tree.visible(&tree.branches, "");
+
+        for &index in &ordinary {
+            let node = tree.node(index);
+            for term in [node.name, node.code] {
+                let rows = tree.visible(&folded, term);
+                assert!(rows.contains(&index), "{term}");
+
+                let included: HashSet<_> = rows.iter().copied().collect();
+                let expected: Vec<_> = ordinary
+                    .iter()
+                    .copied()
+                    .filter(|row| included.contains(row))
+                    .collect();
+                assert_eq!(rows, expected, "{term}");
+
+                for row in rows {
+                    assert!(
+                        tree.ancestors(row).all(|parent| included.contains(&parent)),
+                        "{term}"
+                    );
+                }
+            }
+        }
+
+        let path = ["cs", "cs.AI", "cs.LG"].map(|code| tree.index(code).unwrap());
+        for term in ["Machine Learning", "cs.LG", "stat.ML"] {
+            assert_eq!(tree.visible(&folded, term), path);
+        }
+
+        for term in ["T13608", "domain:2", "d004", "1708", "phySci", "zznothing"] {
+            assert!(tree.visible(&folded, term).is_empty(), "{term}");
+        }
     }
 }

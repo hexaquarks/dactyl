@@ -360,7 +360,8 @@ fn draw_tree(
         return;
     }
 
-    let anchor = if editing && !filter.trim().is_empty() {
+    let filtering = !filter.trim().is_empty();
+    let anchor = if editing && filtering {
         visible.first().copied()
     } else {
         tree.cursor.or(discovery.subject)
@@ -369,7 +370,8 @@ fn draw_tree(
     let items = |area: Rect| {
         visible
             .iter()
-            .map(|&index| {
+            .enumerate()
+            .map(|(position, &index)| {
                 let selected = active && tree.cursor == Some(index);
                 let node = tree.node(index);
                 if node.folded() {
@@ -383,7 +385,19 @@ fn draw_tree(
                     );
                 }
 
-                let lines = tree_item(discovery, index, filter, area, selected);
+                let disclosure = if filtering {
+                    // Filtering reveals only branches with a matching descendant.
+                    let next = visible.get(position + 1);
+                    let has_visible_child =
+                        next.is_some_and(|&next| tree.node(next).parent == Some(index));
+                    has_visible_child.then_some("− ")
+                } else if tree.is_expanded(index) {
+                    Some("− ")
+                } else {
+                    Some("+ ")
+                };
+
+                let lines = tree_item(discovery, index, disclosure, area, selected);
                 Choice::new(index, lines, 0)
             })
             .collect()
@@ -404,11 +418,14 @@ fn draw_tree(
             index,
             first_line_visible,
         } = *hit;
-        let (indent, branch) = category_layout(discovery, index, filter);
+        let (indent, branch) = category_layout(discovery, index);
         let mut column = indent as u16;
         if first_line_visible && branch {
-            let disclosure = Rect::new(row.x + column, row.y, TREE_INDENT as u16, 1);
-            hits.branches.push((disclosure, index));
+            if !filtering {
+                let disclosure = Rect::new(row.x + column, row.y, TREE_INDENT as u16, 1);
+                hits.branches.push((disclosure, index));
+            }
+
             column += TREE_INDENT as u16;
         }
 
@@ -472,9 +489,9 @@ fn draw_category_tabs(
     *body = remaining;
 }
 
-fn category_layout(discovery: &Discovery, index: usize, filter: &str) -> (usize, bool) {
+fn category_layout(discovery: &Discovery, index: usize) -> (usize, bool) {
     let tree = &discovery.tree;
-    if tree.list == CategoryList::Favorites || !filter.trim().is_empty() {
+    if tree.list == CategoryList::Favorites {
         return (FAVORITE_ROW_INSET, false);
     }
 
@@ -499,7 +516,7 @@ fn subject_star(favorite: bool) -> Span<'static> {
 fn tree_item(
     discovery: &Discovery,
     index: usize,
-    filter: &str,
+    disclosure: Option<&'static str>,
     area: Rect,
     active: bool,
 ) -> Vec<Line<'static>> {
@@ -507,7 +524,7 @@ fn tree_item(
     let node = tree.node(index);
     let current = discovery.subject == Some(index);
     let favorite = tree.is_favorite(index);
-    let (indent, branch) = category_layout(discovery, index, filter);
+    let (indent, branch) = category_layout(discovery, index);
     let style = if active {
         theme::title(true)
     } else if current {
@@ -518,12 +535,7 @@ fn tree_item(
 
     let mut prefix = Line::styled(" ".repeat(indent), style);
     if branch {
-        let disclosure = if tree.is_expanded(index) {
-            "− "
-        } else {
-            "+ "
-        };
-        prefix.spans.push(Span::raw(disclosure));
+        prefix.spans.push(Span::raw(disclosure.unwrap_or("  ")));
     }
 
     prefix.spans.push(subject_star(favorite));

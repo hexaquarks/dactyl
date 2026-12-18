@@ -210,6 +210,7 @@ const byKey = new Map(Object.entries({...codes, ...aliases}));
 let selected = nodes[fields[0]];
 let cursor = selected.id;
 let onlyFavorites = false;
+let unfilteredAll;
 
 function compareNames(a, b) {
     const left = a.name.toLowerCase();
@@ -227,14 +228,16 @@ for (const node of subjects) {
     }
     children.get(node.parent).push(node);
 
-    byKey.set(node.id, node.id);
-    const words = [node.id, node.name];
+    const words = [node.name];
     if (node.code) {
         words.push(node.code);
     }
     for (const [source, keys] of Object.entries(node.native)) {
         for (const key of keys) {
-            words.push(key, labels[source][key]);
+            if (source === "arxiv") {
+                words.push(key);
+            }
+            words.push(labels[source][key]);
             byKey.set(key.toLowerCase(), node.id);
         }
     }
@@ -312,41 +315,36 @@ function inspect(node) {
     details.parentElement.scrollTop = 0;
 }
 
-function search(term) {
-    const words = term.split(/\s+/);
-    const matches = subjects.filter(node => words.every(word => searchTerms.get(node.id).includes(word)));
-    const exact = nodes[byKey.get(term)]
-        || matches.find(node => node.name.toLowerCase() === term)
-        || matches.find(node => roots.has(node.id) && labels.openalex[node.native.openalex[0]].toLowerCase() === term);
-    if (!exact) {
-        return matches;
-    }
-
-    // Put the exact destination first and append distinct related choices.
-    const results = new Set([exact, ...matches]);
-    for (const id of exact.related) {
-        results.add(nodes[id]);
-    }
-    return [...results];
-}
-
 function visibleRows() {
     const term = query.value.trim().toLowerCase();
-    if (term || onlyFavorites) {
-        let matches = term ? search(term) : subjects;
-        if (onlyFavorites) {
-            matches = matches.filter(node => stars.has(node.id));
-        }
-        return matches.map(node => ({node, level: 0, branch: false}));
+    const words = term.split(/\s+/);
+    const exact = byKey.get(term);
+    const matches = node => node.id === exact || words.every(word => searchTerms.get(node.id).includes(word));
+
+    if (onlyFavorites) {
+        return subjects
+            .filter(node => stars.has(node.id) && matches(node))
+            .map(node => ({node, level: 0, branch: false, matched: true}));
     }
 
     const rows = [];
     function visit(node, level) {
         const branches = (children.get(node.id) || []).filter(child => child.code);
-        rows.push({node, level, branch: branches.length > 0});
-        if (expanded.has(node.id)) {
+        const row = {node, level, branch: branches.length > 0, matched: matches(node)};
+        rows.push(row);
+        const afterNode = rows.length;
+
+        if (term || expanded.has(node.id)) {
             for (const child of branches) {
                 visit(child, level + 1);
+            }
+        }
+
+        // Drop a nonmatching branch only after checking all of its descendants.
+        if (term) {
+            row.branch = rows.length > afterNode;
+            if (!row.matched && !row.branch) {
+                rows.pop();
             }
         }
     }
@@ -372,7 +370,9 @@ function createRow({node, level, branch}) {
     const row = element("div", "", tree);
     row.className = "row";
     row.style.setProperty("--level", level);
-    if (branch) {
+    if (branch && query.value.trim()) {
+        element("span", "▾", row).className = "fold";
+    } else if (branch) {
         const open = expanded.has(node.id);
         const fold = element("button", open ? "▾" : "▸", row);
         fold.className = "fold";
@@ -419,7 +419,12 @@ function createRow({node, level, branch}) {
 function render(focus = false) {
     const rows = visibleRows();
     if (!rows.some(row => row.node.id === cursor)) {
-        cursor = rows[0]?.node.id;
+        const term = query.value.trim().toLowerCase();
+        const exact = byKey.get(term);
+        const preferred = rows.find(({node}) => node.id === exact)
+            || rows.find(({node}) => node.name.toLowerCase() === term)
+            || rows.find(row => row.matched);
+        cursor = preferred?.node.id;
     }
 
     tree.replaceChildren();
@@ -436,7 +441,8 @@ function render(focus = false) {
 }
 
 function reveal(node) {
-    query.value = node.parent ? "" : node.code;
+    unfilteredAll = undefined;
+    query.value = "";
     onlyFavorites = false;
     favorites.setAttribute("aria-pressed", false);
     for (const parent of ancestors(node)) {
@@ -473,16 +479,16 @@ tree.onkeydown = event => {
             next = tree.lastElementChild;
             break;
         case "ArrowRight":
-            if (branch && !expanded.has(node.id)) {
+            if (branch && !query.value.trim() && !expanded.has(node.id)) {
                 toggleBranch(node);
             } else if (branch) {
                 next = row.nextElementSibling;
             }
             break;
         case "ArrowLeft":
-            if (branch && expanded.has(node.id)) {
+            if (branch && !query.value.trim() && expanded.has(node.id)) {
                 toggleBranch(node);
-            } else if (node.parent && !roots.has(node.id) && !query.value.trim() && !onlyFavorites) {
+            } else if (node.parent && !roots.has(node.id) && !onlyFavorites) {
                 next = tree.querySelector('[data-id="' + node.parent + '"]').parentElement;
             }
             break;
@@ -504,20 +510,30 @@ tree.onkeydown = event => {
     }
 };
 
-query.oninput = () => {
-    cursor = undefined;
-    if (!query.value.trim() && !onlyFavorites) {
-        for (const parent of ancestors(selected)) {
-            expanded.add(parent.id);
-        }
-        cursor = selected.code ? selected.id : selected.parent;
+function rememberAll() {
+    if (!onlyFavorites) {
+        unfilteredAll ??= {cursor, selected, top: tree.scrollTop};
+    }
+}
+
+function renderList() {
+    if (!query.value.trim() && !onlyFavorites && unfilteredAll) {
+        cursor = unfilteredAll.cursor;
+        inspect(unfilteredAll.selected);
+        render();
+        tree.scrollTop = unfilteredAll.top;
+        unfilteredAll = undefined;
+        return;
     }
 
+    cursor = undefined;
     render();
     tree.scrollTop = 0;
-    if (!query.value.trim()) {
-        tree.querySelector('.choose[tabindex="0"]')?.scrollIntoView({block: "nearest"});
-    }
+}
+
+query.oninput = () => {
+    rememberAll();
+    renderList();
 };
 
 query.onkeydown = event => {
@@ -533,14 +549,19 @@ query.onkeydown = event => {
 };
 
 favorites.onclick = () => {
+    rememberAll();
     onlyFavorites = !onlyFavorites;
     favorites.setAttribute("aria-pressed", onlyFavorites);
-    tree.scrollTop = 0;
-    render();
+    renderList();
 };
 
 document.onkeydown = event => {
-    if (event.key === "Escape") {
+    if (event.key === "Escape" && query.value.trim()) {
+        event.preventDefault();
+        query.value = "";
+        query.oninput();
+        tree.querySelector('.choose[tabindex="0"]')?.focus({preventScroll: true});
+    } else if (event.key === "Escape") {
         reveal(selected);
     }
 };

@@ -134,16 +134,15 @@ impl SubjectTree {
             return self.taxonomy.visible(&self.expanded, filter);
         }
 
-        if !filter.trim().is_empty() {
-            return self
-                .taxonomy
-                .visible(&self.expanded, filter)
-                .into_iter()
-                .filter(|&index| self.is_favorite(index))
-                .collect();
+        // Historical stars can point outside the ordinary field tree.
+        let mut starred = self.starred_indices();
+        let term = filter.trim().to_lowercase();
+        if !term.is_empty() {
+            let words: Vec<_> = term.split_whitespace().collect();
+            starred.retain(|&index| self.taxonomy.matches(index, &words));
         }
 
-        self.starred_indices()
+        starred
     }
 
     fn starred_indices(&self) -> Vec<usize> {
@@ -285,7 +284,7 @@ impl SubjectTree {
 
         let visible = self.visible(&self.filter);
         if self.cursor.is_none_or(|index| !visible.contains(&index)) {
-            self.cursor = visible.first().copied();
+            self.cursor = self.taxonomy.preferred_match(&visible, &self.filter);
         }
     }
 
@@ -348,7 +347,12 @@ impl SubjectTree {
     }
 
     pub(super) fn set_filter(&mut self, filter: String) {
-        self.filter = filter.trim().to_owned();
+        let filter = filter.trim();
+        if self.list == CategoryList::Favorites && self.filter != filter {
+            self.all_cursor = None;
+        }
+
+        self.filter = filter.to_owned();
         let visible = self.visible(&self.filter);
 
         if self.filter.is_empty() {
@@ -358,27 +362,24 @@ impl SubjectTree {
                     .find(|ancestor| visible.contains(ancestor))
             });
         } else {
-            self.cursor = visible.first().copied();
+            self.cursor = self.taxonomy.preferred_match(&visible, &self.filter);
         }
 
         self.cursor = self.cursor.or_else(|| visible.first().copied());
     }
 
     pub(super) fn reveal_subject(&mut self, index: usize) {
-        // A restored domain is searchable but has no row in the unfiltered tree.
-        if self.list == CategoryList::All && self.filter.is_empty() && self.node(index).domain() {
-            self.filter = self.node(index).code.to_owned();
+        // Historical scopes remain active in Papers without introducing hidden rows in All.
+        if self.node(index).domain() || self.node(index).folded() {
+            let visible = self.visible("");
+            if self.cursor.is_none_or(|cursor| !visible.contains(&cursor)) {
+                self.cursor = visible.first().copied();
+            }
+            return;
         }
 
         self.expanded.extend(self.taxonomy.ancestors(index));
-        self.cursor = if self.list == CategoryList::All
-            && self.filter.is_empty()
-            && self.node(index).folded()
-        {
-            self.node(index).parent
-        } else {
-            Some(index)
-        };
+        self.cursor = Some(index);
     }
 
     pub(super) fn toggle_branch(&mut self, index: usize) {
@@ -410,8 +411,6 @@ impl SubjectTree {
             KeyCode::Enter => {
                 let index = self.cursor?;
                 if self.node(index).route(Feed::Recent).is_some() {
-                    // The chosen subject stays reachable after clearing a filter.
-                    self.reveal_subject(index);
                     return Some(index);
                 }
 
@@ -461,17 +460,16 @@ mod tests {
         tree.toggle_favorite(domain);
         tree.reveal_subject(domain);
 
-        assert_eq!(tree.visible(&tree.filter)[0], domain);
-        assert_eq!(tree.handle_key(KeyCode::Enter), Some(domain));
-        assert_eq!(tree.follow_category(domain), None);
-        let saved = tree.origin();
-
-        tree.set_filter(String::new());
+        assert!(tree.filter.is_empty());
         assert!(!tree.visible("").contains(&domain));
         assert!(tree.node(tree.cursor.unwrap()).field());
+        assert_eq!(tree.follow_category(domain), None);
+
         tree.show_list(CategoryList::Favorites);
+        let saved = tree.origin();
         assert_eq!(tree.visible(""), [domain]);
 
+        tree.show_list(CategoryList::All);
         tree.restore(saved);
         assert_eq!(tree.cursor, Some(domain));
         assert_eq!(tree.visible(&tree.filter)[0], domain);
@@ -506,6 +504,23 @@ mod tests {
 
         tree.toggle_favorite(index);
         assert_eq!(tree.followed_codes().collect::<Vec<_>>(), ["stat.ML"]);
+    }
+
+    #[test]
+    fn changing_the_filter_in_favorites_focuses_the_match_in_all() {
+        let mut tree = SubjectTree::default();
+        tree.reveal_subject(tree.index("cs.AI").unwrap());
+        tree.toggle_favorite(tree.index("cs.LG").unwrap());
+
+        tree.show_list(CategoryList::Favorites);
+        tree.set_filter("stat.ML".into());
+        tree.show_list(CategoryList::All);
+
+        let chosen = tree.handle_key(KeyCode::Enter).unwrap();
+        assert_eq!(
+            tree.requested_route(chosen),
+            Some(Route::Arxiv(Some("stat.ML")))
+        );
     }
 
     #[test]
