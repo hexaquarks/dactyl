@@ -274,15 +274,25 @@ mod tests {
         use crossterm::event::KeyCode;
 
         let mut browse = Discovery::default();
-        browse.open_recent_subject("stat.ML");
         let index = browse.tree.index("cs.LG").unwrap();
+        browse.tree.toggle_follow(index);
+
+        browse.open_recent_subject("stat.ML");
         assert_eq!(browse.tree.cursor, Some(index));
+        browse.tree.toggle_follow(index);
+        browse.tree.toggle_favorite(index);
 
         browse.handle_key(KeyCode::Tab.into());
         browse.handle_key(KeyCode::Enter.into());
 
         assert_eq!(browse.subject_code(), Some("stat.ML"));
         assert_eq!(browse.tree.follow_category(index), Some("stat.ML"));
+
+        browse.handle_key(KeyCode::Tab.into());
+        browse.handle_key(KeyCode::Char('w').into());
+        assert!(!browse.tree.follows("stat.ML"));
+        assert!(browse.tree.follows("cs.LG"));
+        assert!(browse.tree.is_favorite(index));
     }
 
     #[test]

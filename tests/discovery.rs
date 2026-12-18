@@ -5628,6 +5628,8 @@ fn browsable_branches_use_the_same_text_color_as_leaves() {
         let branch = find_label(buffer, "Computational");
         let leaf = find_label(buffer, "Computation");
 
+        assert_eq!(leaf.y, find_label(buffer, "cs.CL").y);
+        assert_ne!(leaf.y, branch.y);
         assert_eq!(buffer[code].fg, theme::ACCENT);
         assert_eq!(buffer[disclosure].fg, theme::TEXT);
         assert_eq!(buffer[branch].fg, theme::TEXT);
