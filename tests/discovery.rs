@@ -5331,6 +5331,28 @@ fn applied_subject_filter_marks_overflow_without_changing_the_native_code() {
 }
 
 #[test]
+fn subject_identity_distinguishes_native_field_and_domain_headings() {
+    let mut workspace = Workspace::default();
+    open_shortcut(&mut workspace);
+
+    for (key, title) in [
+        ("field:33", "Social Science Disciplines"),
+        ("domain:2", "Social Sciences"),
+    ] {
+        filter_subjects(&mut workspace, key);
+        press(&mut workspace, KeyCode::Enter);
+
+        let papers = render(&workspace, 58, 18);
+        assert!(papers.contains(title), "{papers}");
+
+        press(&mut workspace, KeyCode::Char('/'));
+        let search = render(&workspace, 58, 18);
+        assert!(search.contains(title), "{search}");
+        press(&mut workspace, KeyCode::Esc);
+    }
+}
+
+#[test]
 fn display_codes_and_native_filters_share_a_row_but_request_distinct_scopes() {
     let mut workspace = Workspace::default();
     open_shortcut(&mut workspace);

@@ -270,6 +270,22 @@ mod tests {
     }
 
     #[test]
+    fn subject_identity_survives_reselecting_a_cross_list_in_all_subjects() {
+        use crossterm::event::KeyCode;
+
+        let mut browse = Discovery::default();
+        browse.open_recent_subject("stat.ML");
+        let index = browse.tree.index("cs.LG").unwrap();
+        assert_eq!(browse.tree.cursor, Some(index));
+
+        browse.handle_key(KeyCode::Tab.into());
+        browse.handle_key(KeyCode::Enter.into());
+
+        assert_eq!(browse.subject_code(), Some("stat.ML"));
+        assert_eq!(browse.tree.follow_category(index), Some("stat.ML"));
+    }
+
+    #[test]
     fn reopening_a_secondary_category_restores_its_native_route() {
         let mut browse = Discovery::default();
         let index = browse.tree.index("cs.LG").unwrap();
