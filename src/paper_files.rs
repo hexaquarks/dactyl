@@ -3,7 +3,19 @@ use std::io;
 use crate::paper::PaperId;
 
 pub(crate) fn file_stem(id: &PaperId) -> io::Result<String> {
-    let valid = id.arxiv_id().split('/').all(|part| {
+    if let PaperId::OpenAlex {
+        openalex_id,
+        pdf_digest,
+    } = id
+    {
+        PaperId::openalex(openalex_id, pdf_digest).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "Invalid OpenAlex edition")
+        })?;
+
+        return Ok(format!("openalex-{openalex_id}-{pdf_digest}"));
+    }
+
+    let valid = id.work_id().split('/').all(|part| {
         part.starts_with(|character: char| character.is_ascii_alphanumeric())
             && part
                 .bytes()
@@ -13,7 +25,7 @@ pub(crate) fn file_stem(id: &PaperId) -> io::Result<String> {
     if !valid {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            format!("Invalid arXiv identifier: {}", id.arxiv_id()),
+            format!("Invalid arXiv identifier: {}", id.work_id()),
         ));
     }
 

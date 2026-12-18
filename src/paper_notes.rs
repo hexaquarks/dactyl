@@ -179,7 +179,7 @@ fn read_entry(path: &Path) -> io::Result<(String, OffsetDateTime)> {
 fn unidentified_paper(id: PaperId) -> Paper {
     Paper {
         title: id.to_string(),
-        pdf_url: format!("https://arxiv.org{}", id.pdf_path()),
+        pdf_url: id.fallback_url(),
         id,
         authors: Vec::new(),
         categories: Vec::new(),
@@ -202,6 +202,13 @@ fn filename(id: &PaperId) -> io::Result<String> {
 
 fn edition(name: &str) -> Option<PaperId> {
     let stem = name.strip_suffix(SUFFIX)?;
+    if let Some(edition) = stem.strip_prefix("openalex-")
+        && let Some((work, digest)) = edition.split_once('-')
+        && let Some(id) = PaperId::openalex(work, digest)
+    {
+        return Some(id);
+    }
+
     let (archive, version) = stem.rsplit_once('v')?;
     let id = PaperId::new(archive.replace('_', "/"), version.parse().ok()?);
 

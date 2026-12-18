@@ -810,7 +810,7 @@ fn unsaved_browse_selection_is_saved_only_when_project_add_is_confirmed() {
     let request = app.workspace.take_discovery_update().unwrap();
     let saved = app.library.load().unwrap();
     let initial = &saved.entries()[0].paper;
-    let edition = PaperId::new(initial.id.arxiv_id(), NonZeroU32::new(2).unwrap());
+    let edition = PaperId::new(initial.id.work_id(), NonZeroU32::new(2).unwrap());
     let result = Paper {
         id: edition.clone(),
         title: "Replication evidence".into(),
@@ -1133,7 +1133,7 @@ impl Fixture {
         let saved = self.library.load().unwrap();
         let initial = &saved.entries()[0].paper;
         let paper = Paper {
-            id: PaperId::new(initial.id.arxiv_id(), NonZeroU32::new(2).unwrap()),
+            id: PaperId::new(initial.id.work_id(), NonZeroU32::new(2).unwrap()),
             title: title.to_owned(),
             ..initial.clone()
         };

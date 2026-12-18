@@ -368,7 +368,7 @@ fn searching_a_legacy_id_ignores_case_and_the_caret_follows_focus() {
     let profile = TestProfile::new();
     let library = Library::new(profile.library_dir());
     let mut paper = profile.paper("Legacy archive", 2);
-    let id = PaperId::new("Hep-Th/9901234", paper.id.version());
+    let id = PaperId::new("Hep-Th/9901234", paper.id.version().unwrap());
     paper.id = id.clone();
     library.save(paper, ReadingPosition::default()).unwrap();
 

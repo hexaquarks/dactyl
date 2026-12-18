@@ -298,11 +298,7 @@ impl QueueView {
         let pending_open = self
             .selected_id()
             .and_then(|id| self.open_retries.get_key_value(id))
-            .or_else(|| {
-                self.open_retries
-                    .iter()
-                    .max_by_key(|(id, at)| (**at, id.arxiv_id(), id.version()))
-            });
+            .or_else(|| self.open_retries.iter().max_by_key(|(id, at)| (**at, *id)));
         if let Some((id, at)) = pending_open {
             // An open can be recorded as soon as the worker finishes an existing refresh.
             return Some(QueueJob::Opened(id.clone(), *at));

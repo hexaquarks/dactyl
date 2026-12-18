@@ -88,7 +88,7 @@ fn save_and_queue_from_browse_starts_the_exact_live_reader_at_its_displayed_page
     let cache = profile.path().join("pdf");
     let paper = paper();
     let mut other_edition = paper.clone();
-    other_edition.id = PaperId::new(paper.id.arxiv_id(), NonZeroU32::new(2).unwrap());
+    other_edition.id = PaperId::new(paper.id.work_id(), NonZeroU32::new(2).unwrap());
     other_edition.title = "Revised inference budgets".into();
     fs::create_dir_all(&cache).unwrap();
     fs::write(
@@ -265,7 +265,7 @@ fn reopening_the_same_edition_from_browse_returns_to_the_selected_queue_row() {
 
     let first = paper();
     let mut second = first.clone();
-    second.id = PaperId::new(first.id.arxiv_id(), NonZeroU32::new(2).unwrap());
+    second.id = PaperId::new(first.id.work_id(), NonZeroU32::new(2).unwrap());
     second.title = "Revised inference budgets".into();
     let pdf = include_bytes!("fixtures/raster-retention.pdf");
     let library = Library::new(library_path.clone());

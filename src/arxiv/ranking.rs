@@ -108,7 +108,7 @@ impl Ranking {
     pub(super) fn order(&self, papers: Vec<Paper>) -> Vec<Paper> {
         let mut by_id: HashMap<_, _> = papers
             .into_iter()
-            .map(|paper| (paper.id.arxiv_id().to_owned(), paper))
+            .map(|paper| (paper.id.work_id().to_owned(), paper))
             .collect();
 
         self.ids

@@ -4,27 +4,73 @@ use reqwest::Url;
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 
-#[derive(Clone, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
-pub struct PaperId {
-    arxiv_id: String,
-    version: NonZeroU32,
+// Untagged keeps the existing arXiv record and every embedded reference intact.
+#[derive(Clone, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum PaperId {
+    Arxiv {
+        arxiv_id: String,
+        version: NonZeroU32,
+    },
+    OpenAlex {
+        openalex_id: String,
+        pdf_digest: String,
+    },
 }
 
 impl PaperId {
     /// Supply the arXiv identifier without its version suffix, including the archive prefix for legacy IDs.
     pub fn new(arxiv_id: impl Into<String>, version: NonZeroU32) -> Self {
-        Self {
+        Self::Arxiv {
             arxiv_id: arxiv_id.into(),
             version,
         }
     }
 
-    pub fn arxiv_id(&self) -> &str {
-        &self.arxiv_id
+    // A work can have several copies with different pagination.
+    pub(crate) fn openalex(work: &str, digest: &str) -> Option<Self> {
+        let number = work
+            .strip_prefix('W')?
+            .parse::<std::num::NonZeroU64>()
+            .ok()?;
+        let hash = blake3::Hash::from_hex(digest).ok()?;
+
+        if format!("W{number}") != work || hash.to_hex().as_str() != digest {
+            return None;
+        }
+
+        Some(Self::OpenAlex {
+            openalex_id: work.to_owned(),
+            pdf_digest: digest.to_owned(),
+        })
     }
 
-    pub fn version(&self) -> NonZeroU32 {
-        self.version
+    pub fn work_id(&self) -> &str {
+        match self {
+            Self::Arxiv { arxiv_id, .. } => arxiv_id,
+            Self::OpenAlex { openalex_id, .. } => openalex_id,
+        }
+    }
+
+    pub fn version(&self) -> Option<NonZeroU32> {
+        match self {
+            Self::Arxiv { version, .. } => Some(*version),
+            Self::OpenAlex { .. } => None,
+        }
+    }
+
+    pub(crate) fn label(&self) -> String {
+        match self {
+            Self::Arxiv { .. } => format!("arXiv {self}"),
+            Self::OpenAlex { .. } => format!("OpenAlex {self}"),
+        }
+    }
+
+    pub(crate) fn fallback_url(&self) -> String {
+        match self {
+            Self::Arxiv { .. } => format!("https://arxiv.org{}", self.pdf_path()),
+            Self::OpenAlex { .. } => String::new(),
+        }
     }
 
     pub(crate) fn pdf_path(&self) -> String {
@@ -61,7 +107,15 @@ impl PaperId {
 
 impl fmt::Display for PaperId {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(formatter, "{}v{}", self.arxiv_id, self.version)
+        match self {
+            Self::Arxiv { arxiv_id, version } => write!(formatter, "{arxiv_id}v{version}"),
+            Self::OpenAlex {
+                openalex_id,
+                pdf_digest,
+            } => {
+                write!(formatter, "{openalex_id}@{pdf_digest:.8}")
+            }
+        }
     }
 }
 
@@ -79,6 +133,10 @@ pub struct Paper {
 
 impl Paper {
     pub(crate) fn with_exact_pdf_url(mut self) -> Self {
+        if matches!(self.id, PaperId::OpenAlex { .. }) {
+            return self;
+        }
+
         let pinned = Url::parse(&self.pdf_url)
             .ok()
             .map(|url| self.id.pin_arxiv_pdf_url(url))

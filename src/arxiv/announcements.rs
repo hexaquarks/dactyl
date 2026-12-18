@@ -52,7 +52,7 @@ fn parse_entry(entry: Node<'_, '_>) -> Result<Paper, FeedError> {
 }
 
 fn validate_abstract_link(entry: Node<'_, '_>, id: &PaperId) -> Result<(), FeedError> {
-    let bare_path = format!("/abs/{}", id.arxiv_id());
+    let bare_path = format!("/abs/{}", id.work_id());
     let versioned_path = format!("/abs/{id}");
     let matches_id = entry
         .children()

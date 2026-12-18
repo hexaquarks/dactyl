@@ -44,14 +44,15 @@ impl Workspace {
             return false;
         };
 
-        let Some(loads) = &mut self.pdf_loads else {
-            return false;
-        };
-
         let id = source.paper_id();
         if self.citation.as_ref().is_none_or(|pdf| &pdf.id != id) {
+            let paper = self.paper_for_source(source).with_exact_pdf_url();
+            let Some(loads) = &mut self.pdf_loads else {
+                return false;
+            };
+
             self.graphics.get_mut().clear();
-            loads.request(&arxiv_paper(id), LoadMode::Open);
+            loads.request(&paper, LoadMode::Open);
             self.citation = Some(CitationPdf {
                 id: id.clone(),
                 result: None,
@@ -60,7 +61,10 @@ impl Workspace {
 
         let pdf = self.citation.as_mut().expect("selected edition");
         if pdf.result.is_none() {
-            pdf.result = loads.poll(Some(id));
+            pdf.result = self
+                .pdf_loads
+                .as_mut()
+                .and_then(|loads| loads.poll(Some(id)));
             return pdf.result.is_some();
         }
 
@@ -283,7 +287,7 @@ impl Workspace {
         let id = source.paper_id();
         self.notebook_paper(id)
             .cloned()
-            .unwrap_or_else(|| arxiv_paper(id))
+            .unwrap_or_else(|| source_snapshot(id))
     }
 
     pub(super) fn notebook_paper(&self, id: &PaperId) -> Option<&Paper> {
@@ -308,14 +312,14 @@ impl Workspace {
     }
 }
 
-fn arxiv_paper(id: &PaperId) -> Paper {
+fn source_snapshot(id: &PaperId) -> Paper {
     Paper {
         id: id.clone(),
-        title: format!("arXiv {id}"),
+        title: id.label(),
         authors: Vec::new(),
         summary: String::new(),
         categories: Vec::new(),
-        pdf_url: format!("https://arxiv.org{}", id.pdf_path()),
+        pdf_url: id.fallback_url(),
         published_at: None,
     }
 }
@@ -350,7 +354,7 @@ mod tests {
             .unwrap()
             .id;
         let source = SourceLink::parse_destination("didakt://arxiv/2610.90002/v1").unwrap();
-        let mut paper = arxiv_paper(source.paper_id());
+        let mut paper = source_snapshot(source.paper_id());
         paper.pdf_url = "https://example.org/pdf/2610.90002v2".into();
         Library::new(library.clone())
             .save(paper, ReadingPosition::default())

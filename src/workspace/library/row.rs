@@ -251,7 +251,7 @@ pub(super) fn saved_publication_line(
     let date_columns = date
         .as_ref()
         .map_or(0, |date| date.len() + METADATA_RIGHT_INSET + METADATA_GAP);
-    let edition = format!("arXiv {}", paper.id);
+    let edition = paper.id.label();
     let reserved = MIN_AUTHOR_COLUMNS_WITH_EDITION + METADATA_GAP + date_columns;
     let id = paper.id.to_string();
     let label = if reserved + edition.len() <= width {

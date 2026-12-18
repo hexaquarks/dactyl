@@ -110,7 +110,7 @@ impl CoverageJob {
             self.overlap_id = page
                 .papers
                 .last()
-                .map(|paper| paper.id.arxiv_id().to_owned());
+                .map(|paper| paper.id.work_id().to_owned());
             self.offset = end_offset - 1;
             self.collect_papers(page.papers);
             return None;
@@ -149,7 +149,7 @@ impl CoverageJob {
             return Err("The arXiv response did not cover the requested page");
         }
 
-        let first_id = page.papers.first().map(|paper| paper.id.arxiv_id());
+        let first_id = page.papers.first().map(|paper| paper.id.work_id());
         if let Some(overlap_id) = self.overlap_id.as_deref()
             && first_id != Some(overlap_id)
         {
@@ -173,7 +173,7 @@ impl CoverageJob {
 
     fn collect_papers(&mut self, papers: Vec<Paper>) {
         for paper in papers {
-            let base_id = paper.id.arxiv_id().to_owned();
+            let base_id = paper.id.work_id().to_owned();
             self.window_ids.insert(base_id.clone());
 
             // The upper query minute can include later seconds than this check covers.

@@ -327,7 +327,7 @@ fn evidence_picker_keeps_same_title_editions_distinguishable_in_compact_layouts(
     let mut first = paper.paper().clone();
     first.title = "A long study title shared by both editions and clipped at small widths".into();
     let mut second = first.clone();
-    second.id = PaperId::new(first.id.arxiv_id(), NonZeroU32::new(2).unwrap());
+    second.id = PaperId::new(first.id.work_id(), NonZeroU32::new(2).unwrap());
     let papers = [&first, &second];
     let mut project = project(PROJECT, std::slice::from_ref(&saved));
     project.papers = &papers;

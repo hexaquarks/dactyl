@@ -244,7 +244,7 @@ impl InboxState {
 
             let published_at = paper.published_at;
             let submitted_after_follow = published_at.is_some_and(|date| date > follow.followed_at);
-            let event = match self.events.entry(paper.id.arxiv_id().to_owned()) {
+            let event = match self.events.entry(paper.id.work_id().to_owned()) {
                 Entry::Vacant(entry) => entry.insert(InboxEvent {
                     paper,
                     subjects: BTreeSet::new(),

@@ -1300,8 +1300,8 @@ mod tests {
         let paper = parse_feed(feed).unwrap().remove(0);
         let id = &paper.id;
         let mut next_edition = paper.clone();
-        let next_version = std::num::NonZeroU32::new(id.version().get() + 1).unwrap();
-        next_edition.id = PaperId::new(id.arxiv_id(), next_version);
+        let next_version = std::num::NonZeroU32::new(id.version().unwrap().get() + 1).unwrap();
+        next_edition.id = PaperId::new(id.work_id(), next_version);
 
         let start = ReadingPosition::default();
         let intermediate = ReadingPosition { page: 2, ..start };

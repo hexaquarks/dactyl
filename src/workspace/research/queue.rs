@@ -180,8 +180,7 @@ impl ReadingQueue {
             second
                 .last_opened
                 .cmp(&first.last_opened)
-                .then_with(|| first.id.arxiv_id().cmp(second.id.arxiv_id()))
-                .then_with(|| first.id.version().cmp(&second.id.version()))
+                .then_with(|| first.id.cmp(&second.id))
         });
     }
 

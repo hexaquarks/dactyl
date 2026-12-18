@@ -119,7 +119,7 @@ fn stale_mutations_cannot_edit_an_archived_project() {
         projects.rename(project, "Reliability"),
         Err(ProjectError::Archived)
     );
-    let other_edition = PaperId::new(edition.arxiv_id(), NonZeroU32::new(2).unwrap());
+    let other_edition = PaperId::new(edition.work_id(), NonZeroU32::new(2).unwrap());
     assert_eq!(
         projects.add_papers(project, [other_edition]),
         Err(ProjectError::Archived)
@@ -169,7 +169,7 @@ fn unlink_preserves_the_other_project_and_the_saved_edition_at_page_nine() {
     fs::create_dir(&pdf_dir).unwrap();
 
     let v1 = PaperId::new("2611.34934", NonZeroU32::MIN);
-    let v2 = PaperId::new(v1.arxiv_id(), NonZeroU32::new(2).unwrap());
+    let v2 = PaperId::new(v1.work_id(), NonZeroU32::new(2).unwrap());
     let pdf = include_bytes!("fixtures/raster-retention.pdf");
     let pdf_path = pdf_dir.join(format!("{v1}.pdf"));
     let notes_path = pdf_path.with_extension("notes.md");
@@ -258,7 +258,7 @@ fn confirmed_creation_and_add_expose_the_complete_exact_version_selection() {
     use didakt::projects::ProjectCommand;
 
     let v1 = PaperId::new("2611.34934", NonZeroU32::MIN);
-    let v2 = PaperId::new(v1.arxiv_id(), NonZeroU32::new(2).unwrap());
+    let v2 = PaperId::new(v1.work_id(), NonZeroU32::new(2).unwrap());
     let command = ProjectCommand::Create {
         name: " Agent evaluations ".into(),
         papers: vec![v1.clone(), v2.clone()],
@@ -274,7 +274,7 @@ fn confirmed_creation_and_add_expose_the_complete_exact_version_selection() {
 #[test]
 fn saved_unlink_counts_and_removes_exact_memberships_even_in_archived_projects() {
     let v1 = PaperId::new("2611.34934", NonZeroU32::MIN);
-    let v2 = PaperId::new(v1.arxiv_id(), NonZeroU32::new(2).unwrap());
+    let v2 = PaperId::new(v1.work_id(), NonZeroU32::new(2).unwrap());
     let mut projects = Projects::default();
     let active = projects.create("Agent evaluations").unwrap();
     let archived = projects.create("Replication").unwrap();
