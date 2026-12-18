@@ -5606,6 +5606,36 @@ fn compact_retry_stays_with_papers_and_leaves_room_for_subject_controls() {
 }
 
 #[test]
+fn browsable_branches_use_the_same_text_color_as_leaves() {
+    for (width, height) in [(141, 35), (58, 18)] {
+        let mut workspace = Workspace::default();
+        open_shortcut(&mut workspace);
+        expand_computer_science(&mut workspace);
+        press(&mut workspace, KeyCode::Down);
+        press(&mut workspace, KeyCode::Right);
+
+        // Move past cs.CTM so the branch and its neighboring leaf are both unselected.
+        for _ in 0..7 {
+            press(&mut workspace, KeyCode::Down);
+        }
+
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal.draw(|frame| workspace.draw(frame)).unwrap();
+        let buffer = terminal.backend().buffer();
+
+        let disclosure = find_label(buffer, "+ ☆  cs.CTM");
+        let code = find_label(buffer, "cs.CTM");
+        let branch = find_label(buffer, "Computational");
+        let leaf = find_label(buffer, "Computation");
+
+        assert_eq!(buffer[code].fg, theme::ACCENT);
+        assert_eq!(buffer[disclosure].fg, theme::TEXT);
+        assert_eq!(buffer[branch].fg, theme::TEXT);
+        assert_eq!(buffer[leaf].fg, theme::TEXT);
+    }
+}
+
+#[test]
 fn sibling_branches_and_leaves_share_the_same_clickable_star_column() {
     for (width, height) in [(141, 35), (58, 18)] {
         let mut workspace = Workspace::default();
