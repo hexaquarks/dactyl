@@ -635,6 +635,15 @@ impl Workspace {
         reader.set_downloading(loads.is_downloading(&reader.paper.id))
     }
 
+    pub fn discovery_client(&self) -> io::Result<crate::arxiv::Client> {
+        let mut client = crate::arxiv::Client::start()?;
+        if let Some(loads) = &self.pdf_loads {
+            client.enable_openalex(loads.cache().clone())?;
+        }
+
+        Ok(client)
+    }
+
     pub fn take_discovery_update(&mut self) -> Option<Request> {
         self.discovery.take_update()
     }

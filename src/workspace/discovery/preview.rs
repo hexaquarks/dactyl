@@ -214,6 +214,10 @@ impl Preview {
             return;
         };
 
+        if matches!(demand.key.paper, PaperId::OpenAlex { .. }) {
+            return;
+        }
+
         let bounds = demand.key.bounds;
         match &self.position {
             Some(previous) if previous.list == list => {

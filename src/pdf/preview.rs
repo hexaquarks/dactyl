@@ -103,6 +103,7 @@ impl PdfCache {
     pub(crate) fn local_preview_pdf(&self, paper: &PaperId) -> io::Result<Option<PreviewPdf>> {
         let path = self.cached_path(paper)?;
         if path.try_exists()? {
+            super::external::check_edition(paper, &path)?;
             return Ok(Some(PreviewPdf::Cached(path)));
         }
         if let Some(staged) = self.previews.files.lock().unwrap().get(paper) {
@@ -118,6 +119,16 @@ impl PdfCache {
         url: &str,
         cancelled: &AtomicBool,
     ) -> io::Result<PreviewPdf> {
+        if matches!(paper, PaperId::OpenAlex { .. }) {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?;
+            let staged = runtime.block_on(self.stage_external(url))?;
+            super::external::check_edition(paper, staged.path())?;
+
+            return Ok(PreviewPdf::Staged(Arc::new(staged.into_temp_path())));
+        }
+
         let url = versioned_url(paper, url)?;
         if !paper.matches_pdf_url(&url) {
             return Err(io::Error::new(

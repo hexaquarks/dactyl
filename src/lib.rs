@@ -4,6 +4,7 @@ pub mod conversation_storage;
 pub mod library;
 mod markdown;
 mod math;
+mod openalex;
 mod page_graphics;
 pub mod paper;
 mod paper_files;

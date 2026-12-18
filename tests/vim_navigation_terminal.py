@@ -56,7 +56,7 @@ class Screen:
 
 
 def exercise_workspace(screen, save):
-    screen.expect("Saved papers", "Browse arXiv", "Following")
+    screen.expect("Saved papers", "Browse", "Following")
     screen.press("j", "j", "l")
     screen.expect("▼  Following", "Star subjects")
     screen.press("h")

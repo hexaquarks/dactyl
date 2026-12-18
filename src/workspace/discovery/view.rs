@@ -213,6 +213,7 @@ pub(in crate::workspace) fn draw(
         && let Results::Loaded { papers, .. } = &discovery.results
         && let Some(paper) = papers.get(discovery.result_cursor)
     {
+        hits.preview_bounds = bounds;
         let mut preview = discovery.preview.borrow_mut();
         draw_preview_thumbnail(
             frame,
@@ -384,10 +385,17 @@ fn draw_tree(
             first_line_visible,
         } = *hit;
         let column = category_indent(discovery, index) as u16;
+        let node = tree.node(index);
         if first_line_visible
-            && tree.node(index).kind == Kind::Subject
-            && column + STAR_TARGET_COLUMNS <= row.width
+            && node.is_openalex()
+            && node.kind != Kind::Subject
+            && filter.is_empty()
         {
+            let disclosure = Rect::new(row.x, row.y, column + TREE_INDENT as u16, 1);
+            hits.branches.push((disclosure, index));
+        }
+
+        if first_line_visible && node.can_follow() && column + STAR_TARGET_COLUMNS <= row.width {
             let star = Rect::new(row.x + column, row.y, STAR_TARGET_COLUMNS, 1);
             hits.stars.push((star, index));
         }
@@ -489,12 +497,13 @@ fn tree_item(
     };
 
     let marker = match node.kind {
+        Kind::Subject if node.is_openalex() => Span::raw(""),
         Kind::Subject => subject_star(favorite),
         _ if !filter.trim().is_empty() || tree.is_expanded(index) => Span::raw("−"),
         _ => Span::raw("+"),
     };
     let indent = " ".repeat(category_indent(discovery, index));
-    let marker_columns = if node.kind == Kind::Subject {
+    let marker_columns = if node.can_follow() {
         usize::from(STAR_TARGET_COLUMNS)
     } else {
         marker.width()
@@ -514,7 +523,7 @@ fn tree_item(
     };
     let mut max_rows = usize::from(area.height.saturating_sub(gap));
     let mut lines = Vec::new();
-    if node.kind == Kind::Subject {
+    if node.can_follow() {
         let code = Span::styled(node.code, Style::new().fg(theme::ACCENT).bold());
         let code_width = code.width();
         let code_columns = MIN_SUBJECT_CODE_COLUMNS.max(code_width) + SUBJECT_CODE_GAP;
@@ -731,7 +740,11 @@ fn draw_results(
             scope
         };
         let mut paragraph = scope_text_paragraph(scope);
-        if discovery.feed == Feed::Popular && !announcements && scope_rows == 2 {
+        if discovery.feed == Feed::Popular
+            && !discovery.openalex_subject()
+            && !announcements
+            && scope_rows == 2
+        {
             // The position only occupies the first row. Give the source and limit the full second row.
             let subject = Span::styled(name, theme::title(true));
             let attribution = popular_attribution(scope_width);
@@ -1105,7 +1118,7 @@ fn feed_control(key: Option<&str>, label: &str, active: bool) -> Line<'static> {
 
 fn scope_label(discovery: &Discovery) -> Cow<'static, str> {
     discovery.subject.map_or_else(
-        || Cow::Borrowed("All arXiv"),
+        || Cow::Borrowed("All subjects"),
         |index| discovery.tree.subject_label(index),
     )
 }
@@ -1127,12 +1140,15 @@ fn scope_line(discovery: &Discovery, announcements: bool) -> Line<'static> {
     let heading = Span::styled(scope, heading_style);
     let ranking = match discovery.feed {
         Feed::Recent => None,
+        Feed::Popular if discovery.openalex_subject() => None,
         Feed::Popular => Some(POPULAR_SOURCE),
         Feed::Hot => Some("Hugging Face weekly picks by votes/day"),
     };
     let mut line = Line::from(heading);
     if announcements {
         line.push_span(format!(" / {ANNOUNCEMENTS_SOURCE}"));
+    } else if discovery.openalex_subject() && discovery.feed == Feed::Popular {
+        line.push_span(" / Most cited");
     } else if let Some(source) = ranking {
         line.push_span(format!(" / {source} (max {RANKING_SAMPLE_SIZE})"));
     }

@@ -337,7 +337,7 @@ fn save_and_queue_failure_keeps_the_metadata_and_offers_retry_from_browse() {
     fs::write(&research_file, b"{not JSON").unwrap();
 
     let mut workspace = Workspace::with_profile(library_path.clone(), cache.clone()).unwrap();
-    wait(&mut workspace, "Browse arXiv");
+    wait(&mut workspace, "Browse");
     let _ = workspace.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL));
     wait(&mut workspace, "Computer Science");
     key(&mut workspace, KeyCode::Char('/'));

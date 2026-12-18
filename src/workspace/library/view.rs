@@ -339,10 +339,7 @@ impl Dashboard {
         } else if self.loading && !self.initialized {
             ("Loading saved papers…", None)
         } else if self.empty() {
-            (
-                "No saved papers",
-                Some((KeyCode::Enter, "Enter", "Browse arXiv")),
-            )
+            ("No saved papers", Some((KeyCode::Enter, "Enter", "Browse")))
         } else {
             let clear = self.field.is_none().then_some((
                 KeyCode::Char(CLEAR_SAVED_FILTERS_KEY),

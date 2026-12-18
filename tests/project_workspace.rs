@@ -801,7 +801,7 @@ fn reading_queue_can_add_a_paper_to_a_project_and_remain_in_queue() {
 fn unsaved_browse_selection_is_saved_only_when_project_add_is_confirmed() {
     let mut app = Fixture::new();
     app.wait("Budget Study");
-    app.click("Browse arXiv", 0);
+    app.click("Browse", 0);
     app.wait("Subjects");
     app.press(KeyCode::Char('/'));
     assert!(app.workspace.handle_paste("replication".into()));

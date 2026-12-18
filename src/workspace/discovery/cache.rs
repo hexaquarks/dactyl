@@ -164,6 +164,10 @@ impl Discovery {
             .paging
             .fetched
             .is_none_or(|time| time.elapsed() >= FRESH_FOR);
+        if self.active_query.as_ref().is_some_and(Query::uses_openalex) {
+            return;
+        }
+
         if stale && let Some((query, _)) = self.recent_results() {
             self.request(Some((Fetch::Refresh, query.clone())));
         } else {

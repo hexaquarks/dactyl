@@ -2053,7 +2053,7 @@ fn all_notes_edits_unbookmarked_writing_without_a_pdf_or_new_membership() {
         .unwrap();
     fs::remove_file(profile.pdf_path(1)).unwrap();
     let mut workspace = profile.workspace();
-    wait_for(&mut workspace, |app| screen(app).contains("Browse arXiv"));
+    wait_for(&mut workspace, |app| screen(app).contains("Browse"));
     open_all_notes(&mut workspace);
     assert!(screen(&workspace).contains(&paper.title));
     press(&mut workspace, KeyCode::Enter);

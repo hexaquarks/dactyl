@@ -959,7 +959,7 @@ fn browse_controls_suspend_saved_search_and_restore_its_draft() {
         assert!(workspace.handle_paste("Atla".into()));
 
         if use_mouse {
-            let browse = label_in(&workspace, wide, sidebar, "Browse arXiv");
+            let browse = label_in(&workspace, wide, sidebar, "Browse");
             click(&mut workspace, wide, browse);
         } else {
             let _ = workspace.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL));
@@ -993,7 +993,7 @@ fn an_empty_library_starts_browse_without_fetching_or_leaving_on_escape() {
         let idle = wait_until_screen_at(&mut workspace, width, height, |screen| {
             screen.contains("Subjects") && screen.contains("Choose a subject or search papers")
         });
-        assert!(idle.contains("Browse arXiv"), "{idle}");
+        assert!(idle.contains("Browse"), "{idle}");
         assert!(workspace.take_discovery_update().is_none());
 
         press(&mut workspace, KeyCode::Esc);
@@ -1015,7 +1015,7 @@ fn a_failed_initial_load_stays_on_saved_papers_until_retry_succeeds() {
     });
     assert!(failed.contains("Saved papers"), "{failed}");
     assert!(!failed.contains("No saved papers"), "{failed}");
-    assert!(!failed.contains("Browse arXiv"), "{failed}");
+    assert!(!failed.contains("Browse"), "{failed}");
     assert!(workspace.take_discovery_update().is_none());
 
     press(&mut workspace, KeyCode::Enter);
@@ -1026,7 +1026,7 @@ fn a_failed_initial_load_stays_on_saved_papers_until_retry_succeeds() {
     let retry = dashboard_label(&workspace, compact, "Retry");
     click(&mut workspace, compact, retry);
     let browsing = wait_until_screen_at(&mut workspace, compact.width, compact.height, |screen| {
-        screen.contains("Browse arXiv") && screen.contains("Choose a subject or search papers")
+        screen.contains("Browse") && screen.contains("Choose a subject or search papers")
     });
     assert!(!browsing.contains("Retry"), "{browsing}");
     assert!(workspace.take_discovery_update().is_none());
@@ -1997,7 +1997,7 @@ fn library_navigation_uses_equal_icon_space_for_sidebar_labels() {
     for (label, icons) in [
         ("Saved papers", ["⚑", ""]),
         ("Reading queue", ["≡", ""]),
-        ("Browse arXiv", ["⚲", ""]),
+        ("Browse", ["⚲", ""]),
         ("What's new", ["✦", ""]),
         ("Following", ["◉", "󰈈"]),
         ("Manage projects", ["⚒", ""]),
@@ -2082,7 +2082,7 @@ fn sidebar_group_headings_and_gaps_do_not_activate_destinations() {
         let library = label_in(&workspace, screen, sidebar, "LIBRARY");
         let saved = label_in(&workspace, screen, sidebar, "Saved papers");
         let discover = label_in(&workspace, screen, sidebar, "DISCOVER");
-        let browse = label_in(&workspace, screen, sidebar, "Browse arXiv");
+        let browse = label_in(&workspace, screen, sidebar, "Browse");
         let inbox = label_in(&workspace, screen, sidebar, "What's new");
 
         assert_eq!(saved.y, library.y + 2);
@@ -2168,7 +2168,7 @@ fn short_library_scrolls_complete_destinations_at_mixed_row_heights() {
     press(&mut workspace, KeyCode::Char('j'));
     let browse = render_at(&workspace, screen.width, screen.height);
     assert!(
-        browse.contains("Browse arXiv") && !browse.contains("Topics"),
+        browse.contains("Browse") && !browse.contains("Topics"),
         "{browse}"
     );
     press(&mut workspace, KeyCode::Enter);

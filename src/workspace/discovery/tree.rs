@@ -132,7 +132,7 @@ impl SubjectTree {
 
     pub(super) fn is_favorite(&self, index: usize) -> bool {
         let node = self.node(index);
-        node.kind == Kind::Subject && self.favorites.contains(node.code)
+        node.can_follow() && self.favorites.contains(node.code)
     }
 
     pub(super) fn remember_browsed_subject(&mut self, index: usize) {
@@ -175,7 +175,7 @@ impl SubjectTree {
 
     pub(super) fn toggle_favorite(&mut self, index: usize) {
         let node = self.node(index);
-        if node.kind != Kind::Subject {
+        if !node.can_follow() {
             return;
         }
 
@@ -248,6 +248,12 @@ impl SubjectTree {
         self.cursor = Some(index);
     }
 
+    pub(super) fn toggle_branch(&mut self, index: usize) {
+        if self.filter.is_empty() && !self.expanded.remove(&index) {
+            self.expanded.insert(index);
+        }
+    }
+
     pub(super) fn handle_key(&mut self, key: KeyCode) -> Option<usize> {
         match key {
             KeyCode::Up | KeyCode::Char('k') => self.move_cursor(false),
@@ -266,15 +272,13 @@ impl SubjectTree {
             }
             KeyCode::Enter => {
                 let index = self.cursor?;
-                if self.node(index).kind == Kind::Subject {
+                if self.node(index).kind == Kind::Subject || self.node(index).is_openalex() {
                     // The chosen subject stays reachable after clearing a filter.
                     self.reveal_subject(index);
                     return Some(index);
                 }
 
-                if self.filter.is_empty() && !self.expanded.remove(&index) {
-                    self.expanded.insert(index);
-                }
+                self.toggle_branch(index);
             }
             _ => {}
         }

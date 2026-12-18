@@ -26,7 +26,7 @@ use super::{
     view::below_header,
 };
 
-const BROWSE_LABEL: &str = "Browse arXiv";
+const BROWSE_LABEL: &str = "Browse";
 const FOLLOWING_LABEL: &str = "Following";
 const PROJECT_PAPERS_LABEL: &str = "Papers";
 const ROOT_ICON_COLUMN: usize = 1;

@@ -3,6 +3,9 @@ use std::{collections::HashSet, time::Instant};
 use super::{Discovery, FeedResults, ListPosition, ListScroll, Paper, Query, Request, Results};
 use crate::arxiv::MAX_RESULTS;
 
+// Fill only a small first screen. Each forward gesture can request one more copy.
+const INITIAL_VERIFIED: usize = 3;
+const VERIFIED_LOOKAHEAD: usize = 1;
 const APPEND_DISTANCE: usize = 5;
 
 #[derive(Clone, Default)]
@@ -59,6 +62,31 @@ impl Discovery {
         self.prefetch();
     }
 
+    pub(super) fn add_verified(&mut self, mut incoming: Vec<Paper>, next: Option<usize>) {
+        let mut papers = match &self.results {
+            Results::Loaded { papers, .. } => papers.to_vec(),
+            _ => Vec::new(),
+        };
+        incoming.retain(|paper| {
+            !papers
+                .iter()
+                .any(|old| old.id.work_id() == paper.id.work_id())
+        });
+        let appended = !incoming.is_empty();
+        papers.extend(incoming);
+
+        self.paging.confirmed = papers.len();
+        self.paging.next = next;
+        self.results = Results::Loaded {
+            papers: papers.into(),
+            announcements: false,
+        };
+
+        if appended && self.paging.confirmed < INITIAL_VERIFIED {
+            self.prefetch();
+        }
+    }
+
     pub(super) fn prefetch(&mut self) {
         if self.pending.is_some() || self.paging.buffered.is_some() {
             return;
@@ -74,6 +102,13 @@ impl Discovery {
             return;
         }
 
+        if self.active_query.as_ref().is_some_and(Query::uses_openalex) {
+            if end + VERIFIED_LOOKAHEAD >= self.paging.confirmed {
+                self.prefetch();
+            }
+            return;
+        }
+
         self.paging.approaching = end >= self.paging.confirmed.saturating_sub(APPEND_DISTANCE);
         // A failed page leaves the offset intact. Retry only on another navigation.
         if self.paging.approaching && !self.append_buffer() {
@@ -82,6 +117,11 @@ impl Discovery {
     }
 
     pub(super) fn finish_page(&mut self, result: Result<FeedResults, String>) -> bool {
+        if let Ok(FeedResults::Verified { papers, next }) = result {
+            self.add_verified(papers, next);
+            return true;
+        }
+
         let (Some(start), Results::Loaded { papers, .. }) = (self.paging.next, &self.results)
         else {
             return false;

@@ -12,7 +12,9 @@ use tempfile::{NamedTempFile, TempPath};
 use crate::paper::PaperId;
 use crate::paper_files;
 
+mod external;
 mod preview;
+pub(crate) use external::external_url;
 pub(crate) use preview::PreviewPdf;
 
 const PDF_USER_AGENT: &str = concat!("Didakt/", env!("CARGO_PKG_VERSION"));
@@ -91,6 +93,7 @@ impl PdfCache {
     fn plan_open(&self, id: &PaperId, repair: bool) -> io::Result<OpenPlan> {
         let path = self.cached_path(id)?;
         let corrupt_digest = if path.try_exists()? {
+            external::check_edition(id, &path)?;
             match read_cached_pdf(path.clone())? {
                 CachedPdf::Ready(document) => return Ok(OpenPlan::Cached(document)),
                 CachedPdf::Corrupt { digest, .. } if repair => Some(digest),
@@ -117,6 +120,18 @@ impl PdfCache {
         id: &PaperId,
         url: &str,
     ) -> io::Result<(NamedTempFile, Vec<PageDimensions>)> {
+        if matches!(id, PaperId::OpenAlex { .. }) {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?;
+            let staged = runtime.block_on(self.stage_external(url))?;
+            external::check_edition(id, staged.path())?;
+            let dimensions = read_page_dimensions(staged.path())?;
+            staged.as_file().sync_all()?;
+
+            return Ok((staged, dimensions));
+        }
+
         fs::create_dir_all(&self.directory)?;
         let mut staged = NamedTempFile::new_in(&self.directory)?;
 
