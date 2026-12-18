@@ -4,6 +4,7 @@ use std::{
     fs,
     io::{self, Write},
     net::{IpAddr, Ipv4Addr},
+    process::Stdio,
     sync::Arc,
     time::Duration,
 };
@@ -157,15 +158,17 @@ impl PdfCache {
         // A superseded subject drops this future. Stop MuPDF along with the
         // transfer so one damaged document cannot hold up the next subject.
         let script = page_bounds_script()?;
-        let validation = tokio::process::Command::new("mutool")
+        let child = tokio::process::Command::new("mutool")
             .kill_on_drop(true)
             .arg("run")
             .arg(script.path())
             .arg(staged.path())
             .arg(MAX_DISCOVERY_PAGES.to_string())
-            .stderr(std::process::Stdio::null())
-            .output();
-        let output = tokio::time::timeout(VALIDATION_TIMEOUT, validation).await??;
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()?;
+
+        let output = tokio::time::timeout(VALIDATION_TIMEOUT, child.wait_with_output()).await??;
         parse_page_dimensions(output)?;
 
         let digest = pdf_digest(staged.path())?;

@@ -141,27 +141,28 @@ impl Worker {
         let (_, page) = self.page.as_ref().expect("loaded metadata");
         let limit = page.meta.count.min(SEARCH_LIMIT);
         let mut offset = query.start;
-        let mut attempts = 0;
+        let mut remaining = MAX_ATTEMPTS;
 
         for work in page.results.iter().skip(query.start % PAGE_SIZE) {
+            // The paging offset counts whole works. Leave both locations for
+            // the next request if this one could only try the first.
+            let copies = work.copies();
+            if copies.len() > remaining {
+                break;
+            }
+
             offset += 1;
             let Some(key) = work.key() else {
                 continue;
             };
 
-            for url in work.copies() {
-                attempts += 1;
+            remaining -= copies.len();
+            for url in copies {
                 if let Ok(file) = self.cache.stage_external(url.as_str()).await
                     && let Ok(id) = self.cache.accept_external(key, file).await
                 {
                     return Ok(FeedResults::Verified {
                         papers: vec![work.paper(id, url)],
-                        next: (offset < limit).then_some(offset),
-                    });
-                }
-
-                if attempts >= MAX_ATTEMPTS {
-                    return Ok(FeedResults::Skipped {
                         next: (offset < limit).then_some(offset),
                     });
                 }
@@ -225,5 +226,53 @@ impl Worker {
         }
 
         serde_json::from_slice(&bytes).map_err(|_| "Could not read search results.".into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn the_attempt_limit_keeps_both_copies_of_the_next_work_together() {
+        let first = json!({"is_oa": true, "pdf_url": "https://example.org/first"});
+        let second = json!({"is_oa": true, "pdf_url": "https://example.org/second"});
+        let work = json!({
+            "id": "https://openalex.org/W123",
+            "has_content": {"pdf": true},
+            "locations": [first]
+        });
+
+        let mut results = vec![work; MAX_ATTEMPTS + 1];
+        results.last_mut().unwrap()["locations"] = json!([first, second]);
+        let page = serde_json::from_value(json!({
+            "meta": {"count": results.len()},
+            "results": results
+        }))
+        .unwrap();
+
+        // Start one work into a cached page. Using a file for the cache
+        // directory makes every location fail before any network access.
+        let query = Query::new(None, "botany").unwrap().page(1);
+        let blocked = tempfile::NamedTempFile::new().unwrap();
+        let mut worker = Worker {
+            cache: PdfCache::new(blocked.path().to_owned()),
+            http: reqwest::Client::new(),
+            page: Some((works::url(&query), page)),
+            next_request: Instant::now(),
+            limited_until: None,
+        };
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let result = runtime.block_on(worker.discover(query)).unwrap();
+        assert!(matches!(
+            result,
+            FeedResults::Skipped {
+                next: Some(MAX_ATTEMPTS)
+            }
+        ));
     }
 }
