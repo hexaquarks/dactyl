@@ -958,7 +958,10 @@ impl Discovery {
         match self.pending.take() {
             None => return false,
             Some(Fetch::Next) => {
-                return self.finish_page(completion.result.map_err(DiscoveryError::into_message));
+                let changed =
+                    self.finish_page(completion.result.map_err(DiscoveryError::into_message));
+                // Even a timeout or an empty page removes the visible tail loader.
+                return changed || self.pending.is_none();
             }
             Some(Fetch::Refresh) => {
                 match completion.result {

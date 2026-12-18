@@ -4824,6 +4824,35 @@ fn stream_verified_papers() -> (Workspace, Request) {
 }
 
 #[test]
+fn loading_at_the_end_is_not_a_paper() {
+    let (mut workspace, first) = stream_verified_papers();
+    press(&mut workspace, KeyCode::End);
+    let selected = workspace.selected_paper().unwrap().id.clone();
+
+    for (width, height) in [(58, 18), (165, 38)] {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        let label = find_label_after_draw(&workspace, &mut terminal, "Loading papers…");
+        let area = terminal.backend().buffer().area;
+        send_mouse(&mut workspace, area, label, LEFT_CLICK);
+
+        let tail = render(&workspace, width, height);
+        assert!(tail.contains("(7/7)"), "{tail}");
+        assert_eq!(tail.matches("Loading papers…").count(), 1);
+        assert_eq!(workspace.selected_paper().unwrap().id, selected);
+        assert!(workspace.take_discovery_update().is_none());
+    }
+
+    workspace.finish_discovery(Completion {
+        generation: first.generation,
+        result: Ok(FeedResults::Verified { next: None }),
+    });
+    let stopped = render(&workspace, 58, 18);
+    assert!(!stopped.contains("Loading papers…"));
+    assert_eq!(workspace.selected_paper().unwrap().id, selected);
+    assert!(workspace.take_discovery_update().is_none());
+}
+
+#[test]
 fn verified_papers_use_the_last_row_for_a_clickable_wrapped_title() {
     let (mut workspace, _) = stream_verified_papers();
     let mut terminal = Terminal::new(TestBackend::new(58, 18)).unwrap();
@@ -4848,6 +4877,7 @@ fn verified_papers_fill_the_rendered_list_after_resize_and_stop_at_exhaustion() 
     let selected = workspace.selected_paper().unwrap().id.clone();
     let wide = render(&workspace, 165, 42);
     assert!(wide.contains("Paper 7"), "{wide}");
+    assert_eq!(wide.matches("Loading papers…").count(), 1);
     assert!(workspace.take_discovery_update().is_none());
 
     workspace.finish_discovery(Completion {
@@ -4875,6 +4905,7 @@ fn verified_papers_fill_the_rendered_list_after_resize_and_stop_at_exhaustion() 
     });
     let exhausted = render(&workspace, 165, 42);
     assert!(exhausted.contains("(1/7)"), "{exhausted}");
+    assert!(!exhausted.contains("Loading papers…"));
     assert_eq!(workspace.selected_paper().unwrap().id, selected);
     assert!(workspace.take_discovery_update().is_none());
 }
@@ -5279,9 +5310,13 @@ fn prefetch_timeout_waits_for_navigation_and_rejects_late_completions() {
         generation: page.generation,
         result: Err("request timed out after 15 seconds".into()),
     };
-    assert!(!workspace.finish_discovery(timeout));
+    assert!(before.contains("Loading papers…"), "{before}");
+    assert!(workspace.finish_discovery(timeout));
     workspace.poll();
-    assert_eq!(render(&workspace, 120, 26), before);
+
+    let stopped = render(&workspace, 120, 26);
+    assert!(stopped.contains("(25/25)"), "{stopped}");
+    assert!(!stopped.contains("Loading papers…"), "{stopped}");
     assert!(workspace.take_discovery_update().is_none());
 
     press(&mut workspace, KeyCode::Down);

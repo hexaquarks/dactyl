@@ -199,14 +199,7 @@ pub(in crate::workspace) fn draw(
         area: papers,
         split,
     };
-    let results = draw_results(
-        frame,
-        results_column,
-        discovery,
-        loading,
-        focused,
-        &mut hits,
-    );
+    let results = draw_results(frame, results_column, workspace, focused, &mut hits);
     draw_tree(
         frame,
         categories,
@@ -779,8 +772,7 @@ struct ResultsColumn {
 fn draw_results(
     frame: &mut Frame,
     column: ResultsColumn,
-    discovery: &Discovery,
-    loading: &PdfLoading,
+    workspace: &Workspace,
     focused: bool,
     hits: &mut HitAreas,
 ) -> DrawnResults {
@@ -788,6 +780,7 @@ fn draw_results(
         return DrawnResults::default();
     }
 
+    let discovery = &workspace.discovery;
     let announcements = matches!(
         &discovery.results,
         Results::Loaded {
@@ -1003,7 +996,7 @@ fn draw_results(
         let thumbnail = draw_papers(
             frame,
             body,
-            discovery,
+            workspace,
             hits,
             preview,
             focused,
@@ -1025,7 +1018,7 @@ fn draw_results(
                 draw_empty_state(frame, body, "Choose a subject or search papers");
             }
         }
-        Results::Loading => draw_loading_papers(frame, body, loading),
+        Results::Loading => draw_loading_papers(frame, body, &workspace.pdf_loading, false),
         Results::Loaded { announcements, .. } => {
             let message = if *announcements {
                 "No papers announced"
@@ -1139,7 +1132,7 @@ fn draw_results_header(
     }
 }
 
-fn draw_loading_papers(frame: &mut Frame, area: Rect, loading: &PdfLoading) {
+fn draw_loading_papers(frame: &mut Frame, area: Rect, loading: &PdfLoading, centered: bool) {
     if area.is_empty() {
         return;
     }
@@ -1149,7 +1142,8 @@ fn draw_loading_papers(frame: &mut Frame, area: Rect, loading: &PdfLoading) {
         Span::styled(glyph, Style::new().fg(theme::ACCENT)),
         Span::styled(" Loading papers…", theme::muted()),
     ]);
-    frame.render_widget(Paragraph::new(line).wrap(Wrap { trim: true }), area);
+    let label = Paragraph::new(line).wrap(Wrap { trim: true });
+    frame.render_widget(if centered { label.centered() } else { label }, area);
 }
 
 fn draw_clear_query(frame: &mut Frame, hits: &mut HitAreas) {
@@ -1387,7 +1381,7 @@ fn scope_text_paragraph(line: Line<'static>) -> Paragraph<'static> {
 fn draw_papers(
     frame: &mut Frame,
     area: Rect,
-    discovery: &Discovery,
+    workspace: &Workspace,
     hits: &mut HitAreas,
     preview: PaperPreviewLayout,
     focused: bool,
@@ -1397,6 +1391,7 @@ fn draw_papers(
         return None;
     }
 
+    let discovery = &workspace.discovery;
     let Results::Loaded { papers, .. } = &discovery.results else {
         return None;
     };
@@ -1422,11 +1417,24 @@ fn draw_papers(
         LIST_TITLE_ROWS
     };
 
-    let items = |area| {
+    // The loader and its blank line scroll with the last paper, outside its hit area.
+    const LOADING_ROWS: u16 = 2;
+    let loading_more =
+        matches!(discovery.pending, Some(super::Fetch::Next)) && list.height > LOADING_ROWS;
+
+    let items = |area: Rect| {
         papers
             .iter()
             .enumerate()
             .map(|(index, paper)| {
+                let mut area = area;
+                let gap = if loading_more && index + 1 == papers.len() {
+                    area.height -= LOADING_ROWS;
+                    LOADING_ROWS
+                } else {
+                    gap
+                };
+
                 let selected = index == discovery.result_cursor;
                 Choice::new(
                     index,
@@ -1447,6 +1455,15 @@ fn draw_papers(
         &mut hits.papers,
         focused,
     );
+
+    if loading_more
+        && let Some(last) = hits.papers.choices.last()
+        && last.index + 1 == papers.len()
+        && last.area.bottom() + LOADING_ROWS <= list.bottom()
+    {
+        let row = Rect::new(last.area.x, last.area.bottom() + 1, last.area.width, 1);
+        draw_loading_papers(frame, row, &workspace.pdf_loading, true);
+    }
 
     thumbnail
 }
@@ -1791,7 +1808,7 @@ fn paper_item(
         lines.push(metadata);
     }
 
-    if gap > 0 {
+    for _ in 0..gap {
         lines.push(Line::default());
     }
 
