@@ -11,6 +11,7 @@ use time::{Duration, OffsetDateTime, UtcOffset};
 use crate::{
     arxiv::{CoverageCompletion, CoverageRequest, CoverageResult},
     discovery::{ArrivalBatch, ArrivalCompletion, DiscoveryError, OpenAlexQuota},
+    pdf::PdfCache,
     taxonomy::subscription_label,
     workspace::discovery::favorites::Membership,
 };
@@ -81,8 +82,8 @@ enum Reply {
 }
 
 impl Inbox {
-    pub fn with_profile(library: &Path) -> io::Result<Self> {
-        let worker = Worker::start(InboxStore::new(library))?;
+    pub fn with_profile(library: &Path, cache: PdfCache) -> io::Result<Self> {
+        let worker = Worker::start(InboxStore::new(library), cache)?;
         worker.submit(Work::Load)?;
 
         Ok(Self {
@@ -746,14 +747,14 @@ struct Worker {
 }
 
 impl Worker {
-    fn start(store: InboxStore) -> io::Result<Self> {
+    fn start(store: InboxStore, cache: PdfCache) -> io::Result<Self> {
         let (requests, incoming) = mpsc::channel();
         let (outgoing, replies) = mpsc::channel();
         let thread = thread::Builder::new()
             .name("paper-inbox".into())
             .spawn(move || {
                 for work in incoming {
-                    if outgoing.send(handle_work(&store, work)).is_err() {
+                    if outgoing.send(handle_work(&store, &cache, work)).is_err() {
                         return;
                     }
                 }
@@ -786,7 +787,7 @@ impl Drop for Worker {
     }
 }
 
-fn handle_work(store: &InboxStore, work: Work) -> Reply {
+fn handle_work(store: &InboxStore, cache: &PdfCache, work: Work) -> Reply {
     match work {
         Work::Load => Reply::Loaded(store.load_with_following(|state, membership| {
             sync_follows(state, membership, None);
@@ -817,7 +818,22 @@ fn handle_work(store: &InboxStore, work: Work) -> Reply {
         Work::Arrivals(check, result, observed_at) => {
             let data = store.update_with_following(|state, membership| {
                 sync_follows(state, membership, None);
-                state.apply_arrivals(&check, result, observed_at)
+                let mut cache_error = None;
+                if check.current(state)
+                    && let Ok(batch) = &result
+                {
+                    for paper in &batch.papers {
+                        if let Err(error) = cache.keep_inbox_pdf(&paper.id) {
+                            cache_error = Some(error);
+                        }
+                    }
+                }
+
+                let status = state.apply_arrivals(&check, result, observed_at);
+                if let Some(error) = cache_error {
+                    return RefreshStatus::Limited(format!("PDF cache unavailable. {error}"));
+                }
+                status
             });
             Reply::Arrivals(data)
         }

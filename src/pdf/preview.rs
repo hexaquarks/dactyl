@@ -109,7 +109,7 @@ impl PdfCache {
             return Ok(Some(PreviewPdf::Staged(Arc::clone(staged))));
         }
 
-        Ok(None)
+        Ok(self.inbox_pdf(paper)?.map(PreviewPdf::Cached))
     }
 
     // Called by thumbnail workers only. The per-frame Saved papers probe must

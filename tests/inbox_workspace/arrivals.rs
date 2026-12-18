@@ -101,7 +101,7 @@ fn mixed_checks_reuse_verified_editions_and_keep_selection_and_flags_after_resta
 
     let paper = arrival("W123", "Field survey");
     let digest = blake3::hash(PDF);
-    let cache = root.join("pdf");
+    let cache = root.join("pdf/inbox");
     fs::create_dir_all(&cache).unwrap();
     fs::write(cache.join(format!("openalex-W123-{digest}.pdf")), PDF).unwrap();
     deliver(
