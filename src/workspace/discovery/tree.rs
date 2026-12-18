@@ -121,6 +121,10 @@ impl SubjectTree {
         self.taxonomy.has_children(index)
     }
 
+    pub(super) fn matches_filter(&self, index: usize, words: &[&str]) -> bool {
+        self.taxonomy.matches(index, words)
+    }
+
     pub(super) fn depth(&self, index: usize) -> usize {
         self.taxonomy.ancestors(index).count()
     }

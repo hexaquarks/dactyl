@@ -20,7 +20,7 @@ use crate::{
         Workspace,
         library::row::publication_line,
         pdf_loading::{PdfLoading, Surface},
-        sidebar::Destination,
+        sidebar::{Destination, guide_style, tree_branch},
         terminal_icons::ghostty_icons_available,
         text::{trailing_excerpt, wrapped_excerpt},
         view::{PaneFooter, StatusCommand, below_header, draw_empty_state},
@@ -35,6 +35,8 @@ use super::{
     tree::{CategoryList, SubjectTree},
 };
 
+const TREE_STEP: usize = 2;
+const TREE_NAME_OFFSET: usize = 9;
 const DISCLOSURE_COLUMNS: usize = 2;
 const FAVORITE_ROW_INSET: usize = 1;
 const STAR_TARGET_COLUMNS: u16 = 2;
@@ -367,6 +369,9 @@ fn draw_tree(
     };
     let cursor = anchor.and_then(|index| visible.iter().position(|&node| node == index));
     let siblings = sibling_columns(tree, &visible);
+    let normalized = filter.to_lowercase();
+    let words = normalized.split_whitespace().collect::<Vec<_>>();
+    let guides = SubjectGuides::new(tree, &visible, words);
 
     let items = |area: Rect| {
         visible
@@ -387,7 +392,9 @@ fn draw_tree(
                 };
 
                 let columns = siblings.get(&column_group(tree, index));
-                let lines = tree_item(discovery, index, disclosure, area, selected, columns);
+                let lines = tree_item(
+                    discovery, index, disclosure, area, selected, columns, &guides,
+                );
                 Choice::new(index, lines, 0)
             })
             .collect()
@@ -517,7 +524,7 @@ impl SubjectColumns {
 
 fn column_group(tree: &SubjectTree, index: usize) -> Option<usize> {
     match tree.list {
-        CategoryList::All => tree.node(index).parent,
+        CategoryList::All => Some(tree.depth(index)),
         CategoryList::Favorites => None,
     }
 }
@@ -582,7 +589,7 @@ fn category_layout(discovery: &Discovery, index: usize) -> (usize, bool) {
 
     // Leaves reserve the disclosure slot so stars and codes line up with siblings.
     let branch = tree.has_children(index);
-    let indent = tree.depth(index);
+    let indent = tree.depth(index) * TREE_STEP;
     let leading = if branch {
         indent
     } else {
@@ -602,6 +609,41 @@ fn subject_star(favorite: bool) -> Span<'static> {
     Span::styled(glyph, theme::attention(favorite).bold())
 }
 
+struct SubjectGuides<'a> {
+    last_child: HashMap<usize, usize>,
+    words: Vec<&'a str>,
+}
+
+impl<'a> SubjectGuides<'a> {
+    fn new(tree: &SubjectTree, visible: &[usize], words: Vec<&'a str>) -> Self {
+        let mut last_child = HashMap::new();
+        if tree.list == CategoryList::All {
+            // The last visible child can differ from the last catalog child after filtering.
+            for &index in visible {
+                if let Some(parent) = tree.node(index).parent {
+                    last_child.insert(parent, index);
+                }
+            }
+        }
+
+        Self { last_child, words }
+    }
+
+    fn prefix(&self, tree: &SubjectTree, index: usize, title: bool) -> String {
+        let mut segments = Vec::new();
+        let mut child = index;
+        while let Some(parent) = tree.node(child).parent {
+            let last = self.last_child.get(&parent) == Some(&child);
+            let branch = tree_branch(title && child == index, last);
+            segments.push(format!("{branch:<TREE_STEP$}"));
+            child = parent;
+        }
+
+        segments.reverse();
+        segments.concat()
+    }
+}
+
 fn tree_item(
     discovery: &Discovery,
     index: usize,
@@ -609,6 +651,7 @@ fn tree_item(
     area: Rect,
     active: bool,
     siblings: Option<&SubjectColumns>,
+    guides: &SubjectGuides<'_>,
 ) -> Vec<Line<'static>> {
     let tree = &discovery.tree;
     let node = tree.node(index);
@@ -623,7 +666,28 @@ fn tree_item(
         theme::title(false)
     };
 
-    let mut prefix = Line::styled(" ".repeat(indent), style);
+    let in_tree = tree.list == CategoryList::All;
+    let mut name_style = style;
+    if in_tree && !guides.words.is_empty() && !tree.matches_filter(index, &guides.words) {
+        name_style = name_style.fg(theme::MUTED);
+    }
+    if in_tree && node.field() {
+        name_style = name_style.bold();
+    }
+
+    let line_start = |width: usize, title: bool| {
+        let mut line = Line::default().style(style);
+        if in_tree {
+            line.push_span(Span::styled(
+                guides.prefix(tree, index, title),
+                guide_style(),
+            ));
+        }
+        line.push_span(" ".repeat(width.saturating_sub(line.width())));
+        line
+    };
+
+    let mut prefix = line_start(indent, true);
     if branch {
         prefix.spans.push(Span::raw(disclosure.unwrap_or("  ")));
     }
@@ -647,9 +711,17 @@ fn tree_item(
     let mut lines = Vec::new();
     if let Some(columns) = siblings {
         let available = usize::from(area.width).saturating_sub(prefix.width());
-        let code_columns = columns.name_offset();
+        // All shares a code column by depth, but only long names need to stack.
+        let (code_columns, longest_word) = if in_tree {
+            (
+                TREE_NAME_OFFSET.max(columns.longest_code + 1),
+                SubjectColumns::longest_word_width(name),
+            )
+        } else {
+            (columns.name_offset(), columns.longest_word)
+        };
         let inline_width = available.saturating_sub(code_columns);
-        let fits_inline = inline_width >= columns.longest_word;
+        let fits_inline = inline_width >= longest_word;
 
         // A field has no code, but its name still shares the Favorites column.
         let code = if node.field() {
@@ -664,10 +736,10 @@ fn tree_item(
             prefix.push_span(" ".repeat(code_columns - code_width));
         } else if !node.field() && available >= code_width && max_rows > 1 {
             // Keep long codes intact and give the name the full remaining width.
-            let name_indent = " ".repeat(prefix.width());
+            let name_indent = prefix.width();
             prefix.spans.push(code);
             lines.push(prefix);
-            prefix = Line::styled(name_indent, style);
+            prefix = line_start(name_indent, false);
             max_rows -= 1;
         }
     }
@@ -680,11 +752,15 @@ fn tree_item(
     let width = usize::from(area.width).saturating_sub(name_column);
     let mut wrapped_name = wrapped_excerpt(name, width, max_rows).into_iter();
     if let Some(first) = wrapped_name.next() {
-        prefix.spans.push(Span::raw(first));
+        prefix.push_span(Span::styled(first, name_style));
     }
     lines.push(prefix);
-    lines
-        .extend(wrapped_name.map(|name| Line::styled(format!("{:name_column$}{name}", ""), style)));
+
+    for name in wrapped_name {
+        let mut continuation = line_start(name_column, false);
+        continuation.push_span(Span::styled(name, name_style));
+        lines.push(continuation);
+    }
 
     lines
 }

@@ -873,12 +873,7 @@ impl TreeBranch {
             prefix.push_str(&format!("{rail:<TREE_BRANCH_COLUMNS$}"));
         }
 
-        let branch = match (title_line, self.last) {
-            (true, true) => "└─",
-            (true, false) => "├─",
-            (false, true) => "",
-            (false, false) => "│",
-        };
+        let branch = tree_branch(title_line, self.last);
         format!("{prefix}{branch:<TREE_BRANCH_COLUMNS$}")
     }
 }
@@ -982,7 +977,16 @@ fn entry_style(entry: Entry, selected: bool, active: bool, hovered: bool) -> Sty
     }
 }
 
-fn guide_style() -> Style {
+pub(super) fn tree_branch(title_line: bool, last: bool) -> &'static str {
+    match (title_line, last) {
+        (true, true) => "└─",
+        (true, false) => "├─",
+        (false, true) => "",
+        (false, false) => "│",
+    }
+}
+
+pub(super) fn guide_style() -> Style {
     theme::muted().remove_modifier(Modifier::BOLD)
 }
 
