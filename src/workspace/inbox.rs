@@ -1,3 +1,4 @@
+mod arrivals;
 mod feed;
 mod picker;
 mod preview;
@@ -6,7 +7,7 @@ pub(super) mod session;
 pub mod store;
 pub(super) mod view;
 
-use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
+use std::collections::{BTreeMap, BTreeSet, VecDeque, btree_map::Entry};
 
 use serde::{Deserialize, Serialize};
 use time::{Date, OffsetDateTime, UtcOffset};
@@ -21,6 +22,8 @@ use crate::{
 pub struct InboxState {
     follows: BTreeMap<String, Follow>,
     events: BTreeMap<String, InboxEvent>,
+    #[serde(default, skip_serializing_if = "VecDeque::is_empty")]
+    retired_works: VecDeque<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     last_viewed_arrival: Option<OffsetDateTime>,
 }
@@ -35,6 +38,10 @@ struct Follow {
     id: Uuid,
     followed_at: OffsetDateTime,
     checkpoint: Option<OffsetDateTime>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cursor: Option<arrivals::Cursor>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    failed_at: Option<OffsetDateTime>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -109,6 +116,8 @@ impl InboxState {
                 id: Uuid::new_v4(),
                 followed_at,
                 checkpoint: None,
+                cursor: None,
+                failed_at: None,
             });
     }
 
@@ -172,8 +181,10 @@ impl InboxState {
     }
 
     fn is_unseen(&self, event: &InboxEvent) -> bool {
-        self.last_viewed_arrival
-            .is_none_or(|checkpoint| event.observed_at > checkpoint)
+        self.visible(event)
+            && self
+                .last_viewed_arrival
+                .is_none_or(|checkpoint| event.observed_at > checkpoint)
     }
 
     fn latest_unseen_arrival(&self) -> Option<OffsetDateTime> {

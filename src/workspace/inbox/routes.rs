@@ -3,6 +3,7 @@ use ratatui::{Frame, layout::Rect};
 
 use crate::{
     arxiv::{CoverageCompletion, CoverageRequest},
+    discovery::{ArrivalCompletion, ArrivalRequest, OpenAlexQuota},
     paper::Paper,
     scrollbar::is_wheel,
     workspace::{Focus, Workspace, navigation::ReaderOrigin, sidebar::Destination},
@@ -80,6 +81,7 @@ impl Workspace {
             }
             Command::Filter => self.inbox.view.toggle_filter(&self.inbox.state),
             Command::ShowMore(index) => self.inbox.view.show_more(index, &self.inbox.state),
+            Command::Fetch => self.inbox.load_more(),
             Command::Refresh => self.inbox.refresh(true),
             Command::Browse => self.browse_inbox_subjects(),
             Command::Open => {
@@ -179,6 +181,22 @@ impl Workspace {
         while let Some(subject) = self.discovery.take_follow_change() {
             self.inbox.following_changed(subject);
         }
+    }
+
+    pub fn update_inbox_quota(&mut self, quota: OpenAlexQuota) -> bool {
+        self.inbox.update_quota(quota)
+    }
+
+    pub fn take_arrival_request(&mut self) -> Option<ArrivalRequest> {
+        self.inbox.arrivals.take(&self.inbox.state)
+    }
+
+    pub fn take_arrival_cancellation(&mut self) -> bool {
+        std::mem::take(&mut self.inbox.arrivals.cancel)
+    }
+
+    pub fn finish_arrivals(&mut self, completion: ArrivalCompletion) -> bool {
+        self.inbox.finish_arrivals(completion)
     }
 
     pub fn take_inbox_request(&mut self) -> Option<CoverageRequest> {

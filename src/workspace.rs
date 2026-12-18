@@ -186,7 +186,7 @@ impl Workspace {
         let editor_settings = workspace_state::load(&settings_path);
 
         let notebook = notebook::Notebook::in_profile(library_dir.clone());
-        let inbox = inbox::session::Inbox::with_profile(&library_dir)?;
+        let inbox = inbox::session::Inbox::with_profile(&library_dir, cache.clone())?;
         let dashboard =
             library::Dashboard::new(library_dir, sizes_path, pane_sizes, cache.clone())?;
         dashboard.refresh_note_summaries();

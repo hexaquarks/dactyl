@@ -7,12 +7,13 @@ use std::time::Duration;
 
 use reqwest::{Url, blocking::Client, redirect};
 use serde::{Deserialize, Serialize};
-use tempfile::{NamedTempFile, TempPath};
+use tempfile::NamedTempFile;
 
 use crate::paper::PaperId;
 use crate::paper_files;
 
 mod external;
+mod inbox;
 mod preview;
 pub(crate) use external::{check_edition, external_url};
 pub(crate) use preview::PreviewPdf;
@@ -104,6 +105,13 @@ impl PdfCache {
                 && let Some(document) = open_staged_preview(path.clone(), &staged)?
             {
                 return Ok(OpenPlan::Cached(document));
+            }
+
+            if let Some(inbox) = self.inbox_pdf(id)? {
+                external::check_edition(id, &inbox)?;
+                if let Some(document) = open_staged_preview(path.clone(), &inbox)? {
+                    return Ok(OpenPlan::Cached(document));
+                }
             }
 
             None
@@ -340,7 +348,7 @@ fn publish_new_pdf(
     resolve_publication(path, dimensions, publication)
 }
 
-fn open_staged_preview(path: PathBuf, staged: &TempPath) -> io::Result<Option<PdfDocument>> {
+fn open_staged_preview(path: PathBuf, staged: &Path) -> io::Result<Option<PdfDocument>> {
     let dimensions = match read_page_dimensions(staged) {
         Ok(dimensions) => dimensions,
         // The first page can draw even when later pages are invalid. Fetch a fresh copy.

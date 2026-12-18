@@ -15,7 +15,7 @@ use crossterm::{
 };
 use didakt::{
     arxiv::{CoverageCompletion, CoverageResult},
-    discovery::Client,
+    discovery::{ArrivalCompletion, Client},
     workspace::Workspace,
 };
 use ratatui::{DefaultTerminal, layout::Rect};
@@ -99,7 +99,7 @@ fn run_events(
         }
 
         let discovery_changed = update_discovery(workspace, &discovery);
-        let inbox_changed = update_inbox(workspace, discovery.arxiv());
+        let inbox_changed = update_inbox(workspace, &discovery);
         redraw |= workspace.poll() || discovery_changed || inbox_changed;
         if workspace.quit_confirmed() {
             break;
@@ -359,7 +359,35 @@ fn update_discovery(workspace: &mut Workspace, client: &Client) -> bool {
     changed
 }
 
-fn update_inbox(workspace: &mut Workspace, arxiv: &didakt::arxiv::Client) -> bool {
+fn update_inbox(workspace: &mut Workspace, client: &Client) -> bool {
+    let arrivals = update_arrivals(workspace, client);
+    update_coverage(workspace, client.arxiv()) || arrivals
+}
+
+fn update_arrivals(workspace: &mut Workspace, client: &Client) -> bool {
+    if workspace.take_arrival_cancellation() {
+        client.cancel_arrivals();
+    }
+
+    let mut changed = workspace.update_inbox_quota(client.openalex_quota());
+    while let Some(completion) = client.try_arrivals() {
+        changed |= workspace.finish_arrivals(completion);
+    }
+
+    if let Some(request) = workspace.take_arrival_request() {
+        let generation = request.generation;
+        if let Err(error) = client.submit_arrivals(request) {
+            changed |= workspace.finish_arrivals(ArrivalCompletion {
+                generation,
+                result: Err(error),
+            });
+        }
+    }
+
+    changed
+}
+
+fn update_coverage(workspace: &mut Workspace, arxiv: &didakt::arxiv::Client) -> bool {
     let mut changed = false;
     while let Some(request) = workspace.take_inbox_cancellation() {
         let _ = arxiv.cancel_coverage(request);

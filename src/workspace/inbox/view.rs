@@ -1,4 +1,7 @@
-use std::{cell::RefCell, collections::BTreeMap};
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, BTreeSet},
+};
 
 use crossterm::event::{KeyCode, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::{
@@ -64,6 +67,7 @@ pub(in crate::workspace) struct Status {
     pub(super) checking_subjects: bool,
     pub(super) last_success: Option<String>,
     pub(super) retry: bool,
+    pub(super) quota_paused: bool,
 }
 
 impl Status {
@@ -91,6 +95,7 @@ impl Status {
                     .or_else(|| self.lines.first().map(String::as_str)),
                 false,
             ),
+            [problem, ..] if self.quota_paused => (Some(problem), true),
             [problem] => (Some(problem), true),
             _ => {
                 let summary = match (self.limited, self.offline) {
@@ -121,10 +126,12 @@ pub(in crate::workspace) enum Command {
     OpenQueue,
     NextProblem,
     ShowMore(usize),
+    Fetch,
 }
 
 pub(in crate::workspace) struct InboxView {
     rows: Vec<feed::Row>,
+    pub(super) deferred: BTreeSet<String>,
     rows_revision: u64,
     expanded: BTreeMap<Date, usize>,
     collapsed: BTreeMap<Date, usize>,
@@ -155,6 +162,7 @@ impl Default for InboxView {
     fn default() -> Self {
         Self {
             rows: Vec::new(),
+            deferred: BTreeSet::new(),
             rows_revision: 0,
             expanded: BTreeMap::new(),
             collapsed: BTreeMap::new(),
@@ -200,6 +208,24 @@ impl InboxView {
         self.subject.as_deref()
     }
 
+    pub(super) fn next_subject(&self, state: &InboxState) -> Option<String> {
+        let matches = |key: &str| self.subject().is_none_or(|filter| filter == key);
+        self.deferred
+            .iter()
+            .find(|key| matches(key))
+            .or_else(|| {
+                state
+                    .follows
+                    .iter()
+                    .filter(|(key, follow)| matches(key) && follow.cursor.is_some())
+                    .min_by_key(|(_, follow)| {
+                        (follow.failed_at, follow.cursor.map(|cursor| cursor.start))
+                    })
+                    .map(|(key, _)| key)
+            })
+            .cloned()
+    }
+
     pub(super) fn open(&mut self, state: &InboxState) {
         self.has_opened = true;
         self.update(state);
@@ -209,6 +235,14 @@ impl InboxView {
         // Background checks can populate the store before the user opens the feed.
         if !self.has_opened {
             return;
+        }
+
+        self.deferred.retain(|key| state.follows.contains_key(key));
+        if self
+            .subject()
+            .is_some_and(|key| !state.follows.contains_key(key))
+        {
+            self.subject = None;
         }
 
         let days = feed::days(state, self.unread_only, self.subject());
@@ -236,7 +270,19 @@ impl InboxView {
             }
         }
 
-        let rows = feed::rows(&days, &self.expanded);
+        // An empty Unread list keeps its feedback and no default Enter action.
+        // Offer any remaining network work explicitly in the footer instead.
+        let empty_unread = self.unread_only && days.is_empty();
+        self.marked_last &= empty_unread;
+
+        let mut rows = feed::rows(&days, &self.expanded);
+        if !empty_unread && self.next_subject(state).is_some() {
+            rows.push(feed::Row {
+                key: feed::Key::Fetch,
+                date: OffsetDateTime::now_utc().date(),
+                kind: feed::Kind::Fetch,
+            });
+        }
         if rows == self.rows {
             return;
         }
@@ -252,11 +298,14 @@ impl InboxView {
             self.select_first_paper = false;
         }
 
+        // The only initial row can be Load more while checks are in flight.
+        let preserve_selection = !self.fetch_selected() || first_paper.is_none();
         let selected = previous
+            .filter(|_| preserve_selection)
             .or(first_paper)
             .unwrap_or_else(|| self.selected.min(rows.len().saturating_sub(1)));
 
-        if first_paper.is_some() && previous.is_none() {
+        if first_paper == Some(selected) {
             // Start at the day heading with its first paper selected.
             let date = rows[selected].date;
             let heading = rows
@@ -295,7 +344,10 @@ impl InboxView {
         let hits = self.hits.get_mut();
         hits.rows.clear();
         hits.commands.retain(|(command, _)| {
-            !matches!(command, Command::ShowMore(_) | Command::ToggleDay(_))
+            !matches!(
+                command,
+                Command::ShowMore(_) | Command::Fetch | Command::ToggleDay(_)
+            )
         });
     }
 
@@ -394,6 +446,30 @@ impl InboxView {
         }
     }
 
+    pub(super) fn fetch_selected(&self) -> bool {
+        self.rows
+            .get(self.selected)
+            .is_some_and(|row| row.key == feed::Key::Fetch)
+    }
+
+    pub(super) fn reveal_arrivals(&mut self, state: &InboxState, previous: &InboxState) {
+        // A requested batch appears at the top of its arrival day. Only
+        // follow it if the reader has stayed on the initiating control.
+        let empty_unread = self.unread_only && self.rows.is_empty();
+        if !self.fetch_selected() && !empty_unread {
+            return;
+        }
+
+        let days = feed::days(state, self.unread_only, self.subject());
+        for day in days {
+            if let Some(id) = day.first_new_paper(previous) {
+                self.expand_day(day.date, state);
+                self.select_key(&feed::Key::Paper(id));
+                return;
+            }
+        }
+    }
+
     fn more_for_selection(&self) -> Option<usize> {
         let date = self.rows.get(self.selected)?.date;
         self.rows
@@ -439,7 +515,9 @@ impl InboxView {
                 feed::Key::Day(date) => Command::ToggleDay(date),
                 feed::Key::Paper(_) => Command::Open,
                 feed::Key::More(_) => Command::ShowMore(self.selected),
+                feed::Key::Fetch => Command::Fetch,
             },
+            KeyCode::Left if self.fetch_selected() => return None,
             KeyCode::Left
                 if self
                     .expanded
@@ -463,7 +541,13 @@ impl InboxView {
             KeyCode::Char('r') => Command::Refresh,
             KeyCode::Char('b') => Command::Browse,
             KeyCode::Char(NEXT_STATUS_KEY) => Command::NextProblem,
-            KeyCode::Char('+') => Command::ShowMore(self.more_for_selection()?),
+            KeyCode::Char('+') => {
+                if self.fetch_selected() || (self.unread_only && self.rows.is_empty()) {
+                    Command::Fetch
+                } else {
+                    Command::ShowMore(self.more_for_selection()?)
+                }
+            }
             KeyCode::Esc => {
                 self.inspected_problem = None;
                 return None;
@@ -545,6 +629,7 @@ impl InboxView {
             let command = match self.rows[*index].key {
                 feed::Key::Day(date) => Some(Command::ToggleDay(date)),
                 feed::Key::More(_) => Some(Command::ShowMore(*index)),
+                feed::Key::Fetch => Some(Command::Fetch),
                 feed::Key::Paper(_) => None,
             };
             self.selected = *index;
@@ -835,7 +920,8 @@ impl InboxView {
         full: bool,
         hits: &mut HitTargets,
     ) -> u16 {
-        let subject = self.subject().unwrap_or(if area.width < 31 {
+        let label = self.subject().map(crate::taxonomy::subscription_label);
+        let subject = label.as_deref().unwrap_or(if area.width < 31 {
             "Subjects"
         } else {
             "All subjects"
@@ -846,7 +932,16 @@ impl InboxView {
             "Jump to date"
         };
         let refresh_label = if retry { "Retry" } else { "Refresh" };
-        let subject_line = theme::subject_picker("s", subject);
+        let picker_width = theme::subject_picker("s", "").width();
+        let mut reserved = picker_width
+            + theme::shortcuts(&[("g", date_label)]).width()
+            + usize::from(CONTROL_GAP);
+        if full {
+            reserved +=
+                theme::shortcuts(&[("r", refresh_label)]).width() + usize::from(CONTROL_GAP);
+        }
+        let label_width = usize::from(area.width).saturating_sub(reserved);
+        let subject_line = theme::subject_picker("s", &truncate(subject, label_width));
 
         let mut x = area.x;
         let actions = [
@@ -945,14 +1040,26 @@ impl InboxView {
             layout = layout_for(&rows);
         }
 
+        let plus_target = if self.fetch_selected() {
+            None
+        } else {
+            self.more_for_selection()
+        };
+
         let window = scroll.visible(&layout, Some(self.selected));
         for index in window.clone() {
             let (bounds, visible) = scroll.clip_record(&layout, body, window.start, index);
             let selected = index == self.selected;
             match self.rows[index].kind {
-                feed::Kind::More { remaining } => {
-                    draw_more(frame, bounds, remaining, selected, focused)
-                }
+                feed::Kind::More { remaining } => draw_more(
+                    frame,
+                    bounds,
+                    Some(remaining),
+                    selected,
+                    focused,
+                    plus_target == Some(index),
+                ),
+                feed::Kind::Fetch => draw_more(frame, bounds, None, selected, focused, false),
                 feed::Kind::Day { .. } => {
                     let lines = &rows[index];
                     let heading = lines
@@ -1017,6 +1124,7 @@ impl InboxView {
                     let label = if open { "Collapse day" } else { "Expand day" };
                     controls.push(("↵", label, Command::ToggleDay(row.date)));
                 }
+                feed::Kind::Fetch => controls.push(("↵", feed::FETCH_LABEL, Command::Fetch)),
                 feed::Kind::Paper => controls.push(("↵", "Open", Command::Open)),
                 feed::Kind::More { .. } => {
                     controls.push(("↵", "Show more", Command::ShowMore(self.selected)))
@@ -1042,6 +1150,10 @@ impl InboxView {
         };
         if !is_drawn(Command::Filter) {
             controls.push(("f", filter, Command::Filter));
+        }
+
+        if self.unread_only && self.rows.is_empty() && self.next_subject(state).is_some() {
+            controls.push(("+", feed::FETCH_LABEL, Command::Fetch));
         }
 
         let refresh = if retry {
@@ -1154,12 +1266,19 @@ fn compact_shortcut(key: &str, label: &str) -> Line<'static> {
     ])
 }
 
-fn draw_more(frame: &mut Frame, area: Rect, remaining: usize, selected: bool, focused: bool) {
+fn draw_more(
+    frame: &mut Frame,
+    area: Rect,
+    remaining: Option<usize>,
+    selected: bool,
+    focused: bool,
+    show_plus: bool,
+) {
     if selected {
         draw_selection(frame, area, focused);
     }
 
-    let line = feed::draw_more_line(remaining, selected, focused);
+    let line = feed::draw_more_line(remaining, selected, focused, show_plus);
     let indent = usize::from(area.width)
         .saturating_sub(line.width())
         .min(feed::PAPER_TEXT_INDENT) as u16;
