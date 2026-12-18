@@ -37,7 +37,7 @@ use super::{
 
 const TREE_STEP: usize = 2;
 const TREE_NAME_OFFSET: usize = 9;
-const DISCLOSURE_COLUMNS: usize = 2;
+const DISCLOSURE_COLUMNS: usize = 2; // Arrow and the space before the star.
 const FAVORITE_ROW_INSET: usize = 1;
 const STAR_TARGET_COLUMNS: u16 = 2;
 const MIN_SUBJECT_CODE_COLUMNS: usize = 5;
@@ -376,21 +376,9 @@ fn draw_tree(
     let items = |area: Rect| {
         visible
             .iter()
-            .enumerate()
-            .map(|(position, &index)| {
+            .map(|&index| {
                 let selected = active && tree.cursor == Some(index);
-                let disclosure = if filtering {
-                    // Filtering reveals only branches with a matching descendant.
-                    let next = visible.get(position + 1);
-                    let has_visible_child =
-                        next.is_some_and(|&next| tree.node(next).parent == Some(index));
-                    has_visible_child.then_some("− ")
-                } else if tree.is_expanded(index) {
-                    Some("− ")
-                } else {
-                    Some("+ ")
-                };
-
+                let disclosure = guides.disclosure(tree, index);
                 let columns = siblings.get(&column_group(tree, index));
                 let lines = tree_item(
                     discovery, index, disclosure, area, selected, columns, &guides,
@@ -415,15 +403,15 @@ fn draw_tree(
             index,
             first_line_visible,
         } = *hit;
-        let (indent, branch) = category_layout(discovery, index);
-        let mut column = indent as u16;
-        if first_line_visible && branch {
-            if !filtering {
-                let disclosure = Rect::new(row.x + column, row.y, DISCLOSURE_COLUMNS as u16, 1);
-                hits.branches.push((disclosure, index));
-            }
-
-            column += DISCLOSURE_COLUMNS as u16;
+        let column = star_column(tree, index) as u16;
+        if first_line_visible
+            && !filtering
+            && tree.list == CategoryList::All
+            && tree.has_children(index)
+        {
+            let arrow = row.x + column - DISCLOSURE_COLUMNS as u16;
+            let disclosure = Rect::new(arrow, row.y, DISCLOSURE_COLUMNS as u16, 1);
+            hits.branches.push((disclosure.intersection(row), index));
         }
 
         if first_line_visible && column + STAR_TARGET_COLUMNS <= row.width {
@@ -581,21 +569,18 @@ fn sibling_columns(
     groups
 }
 
-fn category_layout(discovery: &Discovery, index: usize) -> (usize, bool) {
-    let tree = &discovery.tree;
+fn star_column(tree: &SubjectTree, index: usize) -> usize {
     if tree.list == CategoryList::Favorites {
-        return (FAVORITE_ROW_INSET, false);
+        return FAVORITE_ROW_INSET;
     }
 
-    // Leaves reserve the disclosure slot so stars and codes line up with siblings.
-    let branch = tree.has_children(index);
-    let indent = tree.depth(index) * TREE_STEP;
-    let leading = if branch {
-        indent
+    // A nested arrow replaces the final stroke of the guide.
+    let depth = tree.depth(index);
+    if depth == 0 {
+        DISCLOSURE_COLUMNS
     } else {
-        indent + DISCLOSURE_COLUMNS
-    };
-    (leading, branch)
+        depth * TREE_STEP + 1
+    }
 }
 
 fn subject_star(favorite: bool) -> Span<'static> {
@@ -629,6 +614,22 @@ impl<'a> SubjectGuides<'a> {
         Self { last_child, words }
     }
 
+    fn disclosure(&self, tree: &SubjectTree, index: usize) -> Option<&'static str> {
+        if tree.list == CategoryList::Favorites || !tree.has_children(index) {
+            return None;
+        }
+
+        if !self.words.is_empty() {
+            return self.last_child.contains_key(&index).then_some("▾");
+        }
+
+        Some(if tree.is_expanded(index) {
+            "▾"
+        } else {
+            "▸"
+        })
+    }
+
     fn prefix(&self, tree: &SubjectTree, index: usize, title: bool) -> String {
         let mut segments = Vec::new();
         let mut child = index;
@@ -657,7 +658,7 @@ fn tree_item(
     let node = tree.node(index);
     let current = discovery.subject == Some(index);
     let favorite = tree.is_favorite(index);
-    let (indent, branch) = category_layout(discovery, index);
+    let indent = star_column(tree, index);
     let style = if active {
         theme::title(true)
     } else if current {
@@ -678,19 +679,23 @@ fn tree_item(
     let line_start = |width: usize, title: bool| {
         let mut line = Line::default().style(style);
         if in_tree {
-            line.push_span(Span::styled(
-                guides.prefix(tree, index, title),
-                guide_style(),
-            ));
+            let mut guide = guides.prefix(tree, index, title);
+            let arrow = disclosure.filter(|_| title);
+            if arrow.is_some() && guide.ends_with('─') {
+                guide.pop();
+            }
+
+            line.push_span(Span::styled(guide, guide_style()));
+            if let Some(arrow) = arrow {
+                line.push_span(arrow);
+            }
         }
+
         line.push_span(" ".repeat(width.saturating_sub(line.width())));
         line
     };
 
     let mut prefix = line_start(indent, true);
-    if branch {
-        prefix.spans.push(Span::raw(disclosure.unwrap_or("  ")));
-    }
 
     // Keep the bell outside the two-cell star target.
     prefix.spans.push(subject_star(favorite));

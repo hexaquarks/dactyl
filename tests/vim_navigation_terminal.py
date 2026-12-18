@@ -129,19 +129,19 @@ def exercise_selectors(screen, save):
 
 def exercise_discover_and_help(screen, save):
     screen.press("C-x", "n")
-    screen.expect("+ ☆   Agriculture", absent=("› +",))
+    screen.expect("▸ ☆   Agriculture", absent=("› ▸",))
     screen.press("l")
-    screen.expect("− ☆   Agriculture")
+    screen.expect("▾ ☆   Agriculture")
     screen.press("j")
     screen.expect("bio.ACS", absent=("cs.AI",))
     screen.press("h", "h")
-    screen.expect("+ ☆   Agriculture", absent=("› +", "cs.AI"))
+    screen.expect("▸ ☆   Agriculture", absent=("› ▸", "cs.AI"))
 
     screen.press("f")
     screen.type_text(EDIT_TEXT)
     screen.expect(EDIT_TEXT)
     screen.press("Escape")
-    screen.expect("+ ☆   Agriculture", absent=("› +",))
+    screen.expect("▸ ☆   Agriculture", absent=("› ▸",))
     screen.press("/")
     screen.type_text(EDIT_TEXT)
     screen.expect(EDIT_TEXT)

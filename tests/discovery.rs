@@ -650,7 +650,7 @@ fn fresh_papers_offers_subject_selection_or_search_without_requesting_a_feed() {
         let date = find_label(buffer, "Any date");
         let prompt = find_label(buffer, "Choose a subject");
         if width == 132 {
-            assert_eq!(prompt.y, find_label(buffer, "+ ☆   Agriculture").y);
+            assert_eq!(prompt.y, find_label(buffer, "▸ ☆   Agriculture").y);
         } else {
             assert_eq!(prompt.y, date.y + 2);
         }
@@ -1297,7 +1297,7 @@ fn focused_subject_shows_its_full_name_before_activation() {
 
     let compact = render(&workspace, 55, 15);
     assert!(
-        compact.contains("astro.GA  Astrophysics of Galaxies"),
+        compact.contains("astro.GA Astrophysics of Galaxies"),
         "{compact}"
     );
 
@@ -1313,7 +1313,7 @@ fn focused_subject_shows_its_full_name_before_activation() {
     assert!(workspace.take_discovery_update().is_none());
     press(&mut workspace, KeyCode::Up);
 
-    let position = find_label_after_draw(&workspace, &mut terminal, "− ☆   astro");
+    let position = find_label_after_draw(&workspace, &mut terminal, "▾ ☆   astro");
     assert_eq!(
         terminal.backend().buffer()[position].bg,
         didakt::theme::SELECTION
@@ -1918,7 +1918,7 @@ fn wide_browse_fills_the_content_area_beside_the_sidebar() {
     assert_eq!(buffer[(browse.x - 1, browse.y)].symbol(), " ");
     let scope = find_label(buffer, "Astrophysics of Galaxies");
     let first_paper = find_label(buffer, "Galaxies & their neighbors");
-    let first_category = find_label(buffer, "+ ☆  ");
+    let first_category = find_label(buffer, "▸ ☆  ");
     assert_eq!(subjects.y, scope.y);
     assert_eq!(count.y, scope.y);
     assert_eq!(count.x + "(1/2)".len() as u16, preview.x - 3);
@@ -2077,7 +2077,7 @@ fn choosing_a_subject_keeps_the_tree_in_place_while_papers_load_and_finish() {
                 let buffer = terminal.backend().buffer();
                 [
                     find_label(buffer, "Subjects"),
-                    find_label(buffer, "− ☆   Computer Science"),
+                    find_label(buffer, "▾ ☆   Computer Science"),
                     find_label(buffer, "cs.AI"),
                 ]
             };
@@ -2340,7 +2340,7 @@ fn vim_category_keys_expand_branches_and_return_to_the_parent() {
     open_shortcut(&mut workspace);
 
     let collapsed = render(&workspace, 55, 15);
-    assert!(collapsed.contains("+ ☆   Agriculture"), "{collapsed}");
+    assert!(collapsed.contains("▸ ☆   Agriculture"), "{collapsed}");
     press(&mut workspace, KeyCode::Char('l'));
     press(&mut workspace, KeyCode::Char('j'));
     let child = render(&workspace, 55, 15);
@@ -2358,8 +2358,8 @@ fn category_focus_uses_shading_and_one_expansion_marker() {
 
     for (width, height) in [(110, 28), (55, 15)] {
         let screen = render(&workspace, width, height);
-        assert!(screen.contains("+ ☆   Agriculture"), "{screen}");
-        assert!(!screen.contains("› +"), "{screen}");
+        assert!(screen.contains("▸ ☆   Agriculture"), "{screen}");
+        assert!(!screen.contains("› ▸"), "{screen}");
         assert!(!screen.contains("▸ Agriculture"), "{screen}");
     }
 
@@ -2368,7 +2368,7 @@ fn category_focus_uses_shading_and_one_expansion_marker() {
     terminal.draw(|frame| workspace.draw(frame)).unwrap();
 
     let buffer = terminal.backend().buffer();
-    let branch = find_label(buffer, "− ☆   Agriculture");
+    let branch = find_label(buffer, "▾ ☆   Agriculture");
     assert_eq!(buffer[branch].bg, theme::SELECTION);
     assert!(buffer[branch].modifier.contains(Modifier::BOLD));
 }
@@ -2379,18 +2379,18 @@ fn field_rows_align_and_keep_disclosure_star_and_name_independent() {
         let mut workspace = Workspace::default();
         open_shortcut(&mut workspace);
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
-        let first = find_label_after_draw(&workspace, &mut terminal, "+ ☆   Agriculture");
-        let second = find_label(terminal.backend().buffer(), "+ ☆   Arts & Humanities");
+        let first = find_label_after_draw(&workspace, &mut terminal, "▸ ☆   Agriculture");
+        let second = find_label(terminal.backend().buffer(), "▸ ☆   Arts & Humanities");
         assert_eq!(second.x, first.x);
         assert_eq!(second.y, first.y + 1);
 
         assert!(mouse_at(
             &mut workspace,
             &mut terminal,
-            "+ ☆   Agriculture",
+            "▸ ☆   Agriculture",
             LEFT_CLICK
         ));
-        let branch = find_label_after_draw(&workspace, &mut terminal, "− ☆   Agriculture");
+        let branch = find_label_after_draw(&workspace, &mut terminal, "▾ ☆   Agriculture");
         let child = find_label(terminal.backend().buffer(), "☆   bio.ACS");
         assert_eq!(child.y, branch.y + 1);
 
@@ -2402,7 +2402,7 @@ fn field_rows_align_and_keep_disclosure_star_and_name_independent() {
         ));
         assert!(workspace.take_discovery_update().is_none());
         assert!(workspace.take_inbox_request().is_none());
-        assert!(render(&workspace, width, height).contains("− ★   Agriculture"));
+        assert!(render(&workspace, width, height).contains("▾ ★   Agriculture"));
 
         assert!(mouse_at(
             &mut workspace,
@@ -2444,12 +2444,12 @@ fn expanded_field_ends_immediately_before_the_next_field() {
     assert!(mouse_at(
         &mut workspace,
         &mut terminal,
-        "+ ☆   Dentistry",
+        "▸ ☆   Dentistry",
         LEFT_CLICK
     ));
 
     let last = find_label_after_draw(&workspace, &mut terminal, "dent.PER");
-    let next = find_label(terminal.backend().buffer(), "+ ☆   Earth");
+    let next = find_label(terminal.backend().buffer(), "▸ ☆   Earth");
     assert_eq!(next.y, last.y + 1);
 }
 
@@ -2459,9 +2459,9 @@ fn subjects_background_fills_the_list_through_its_last_visible_row() {
         let mut workspace = Workspace::default();
         open_shortcut(&mut workspace);
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
-        let first = find_label_after_draw(&workspace, &mut terminal, "+ ☆   Agriculture");
+        let first = find_label_after_draw(&workspace, &mut terminal, "▸ ☆   Agriculture");
         let buffer = terminal.backend().buffer();
-        let last = find_label(buffer, "+ ☆   Veterinary");
+        let last = find_label(buffer, "▸ ☆   Veterinary");
         let footer = find_label(buffer, "Enter  Choose");
         assert!(last.y + 1 < footer.y);
 
@@ -2511,7 +2511,7 @@ fn subject_labels_keep_their_wrap_when_the_scrollbar_appears() {
         assert!(mouse_at(
             &mut workspace,
             &mut terminal,
-            "+ ☆   Computer Science",
+            "▸ ☆   Computer Science",
             LEFT_CLICK
         ));
 
@@ -2523,7 +2523,7 @@ fn subject_labels_keep_their_wrap_when_the_scrollbar_appears() {
         assert!(mouse_at(
             &mut workspace,
             &mut terminal,
-            "− ☆   Computer Science",
+            "▾ ☆   Computer Science",
             LEFT_CLICK
         ));
         terminal.draw(|frame| workspace.draw(frame)).unwrap();
@@ -2685,7 +2685,7 @@ fn discover_control_gaps_keep_the_first_records_and_preview_aligned() {
 
         let buffer = terminal.backend().buffer();
         let tabs = find_label(buffer, "Favorites");
-        let first = find_label(buffer, "+ ☆   Agriculture");
+        let first = find_label(buffer, "▸ ☆   Agriculture");
         if width == 132 {
             let subjects = find_label(buffer, "Subjects");
             assert_eq!(subjects.y, tabs.y + 2);
@@ -2714,7 +2714,7 @@ fn short_discover_keeps_the_first_category_and_paper_clickable() {
     assert!(mouse_at(
         &mut workspace,
         &mut short,
-        "+ ☆   Agriculture",
+        "▸ ☆   Agriculture",
         LEFT_CLICK
     ));
     let expanded = render(&workspace, 55, 7);
@@ -2737,9 +2737,9 @@ fn narrow_category_markers_and_wrapped_subjects_keep_their_mouse_targets() {
     open_shortcut(&mut workspace);
 
     let mut terminal = Terminal::new(TestBackend::new(24, 15)).unwrap();
-    assert!(mouse_at(&mut workspace, &mut terminal, "+ ", LEFT_CLICK));
-    assert!(mouse_at(&mut workspace, &mut terminal, "− ", LEFT_CLICK));
-    assert!(mouse_at(&mut workspace, &mut terminal, "+ ", LEFT_CLICK));
+    assert!(mouse_at(&mut workspace, &mut terminal, "▸ ", LEFT_CLICK));
+    assert!(mouse_at(&mut workspace, &mut terminal, "▾ ", LEFT_CLICK));
+    assert!(mouse_at(&mut workspace, &mut terminal, "▸ ", LEFT_CLICK));
 
     let clicked = mouse_at(&mut workspace, &mut terminal, "bio.ACS", LEFT_CLICK);
     assert!(clicked);
@@ -3861,7 +3861,7 @@ fn opening_followed_subject_reveals_its_tree_row_and_keeps_paper_focus() {
 
         for ancestor in ancestors {
             press(&mut workspace, KeyCode::Left);
-            let label = format!("− ☆   {ancestor}");
+            let label = format!("▾ ☆   {ancestor}");
             let position = find_label_after_draw(&workspace, &mut terminal, &label);
             assert_eq!(terminal.backend().buffer()[position].bg, theme::SELECTION);
 
@@ -5281,7 +5281,7 @@ fn a_parent_disclosure_and_star_are_separate_from_its_paper_query() {
         assert!(mouse_at(
             &mut workspace,
             &mut terminal,
-            "+ ☆   cs.AI",
+            "▸ ☆   cs.AI",
             LEFT_CLICK
         ));
         assert!(workspace.take_discovery_update().is_none());
@@ -5767,19 +5767,56 @@ fn browsable_branches_use_the_same_text_color_as_leaves() {
         terminal.draw(|frame| workspace.draw(frame)).unwrap();
         let buffer = terminal.backend().buffer();
 
-        let disclosure = find_label(buffer, "+ ☆   cs.CTM");
+        let disclosure = find_label(buffer, "▸ ☆   cs.CTM");
         let code = find_label(buffer, "cs.CTM");
         let branch = find_label(buffer, "Computational");
         let leaf = find_label(buffer, "Computation");
 
         let leaf_code = find_label(buffer, "cs.CL");
-        let stacked = branch.y > code.y;
-        assert_eq!(leaf.y, leaf_code.y + u16::from(stacked));
+        assert_eq!(leaf.y, leaf_code.y);
+        assert_eq!(branch.y, code.y + u16::from(width == 141));
         assert_ne!(leaf.y, branch.y);
         assert_eq!(buffer[code].fg, theme::ACCENT);
         assert_eq!(buffer[disclosure].fg, theme::TEXT);
         assert_eq!(buffer[branch].fg, theme::TEXT);
         assert_eq!(buffer[leaf].fg, theme::TEXT);
+    }
+}
+
+#[test]
+fn mathematics_disclosures_end_the_guide_before_the_star() {
+    for (width, height) in [(141, 35), (58, 18)] {
+        let mut workspace = Workspace::default();
+        open_shortcut(&mut workspace);
+        press(&mut workspace, KeyCode::End);
+
+        // Mathematics is the ninth field from the end of the collapsed tree.
+        for _ in 0..8 {
+            press(&mut workspace, KeyCode::Up);
+        }
+
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        find_label_after_draw(&workspace, &mut terminal, "▸ ☆   Mathematics");
+        press(&mut workspace, KeyCode::Right);
+        press(&mut workspace, KeyCode::Down);
+
+        let branch = find_label_after_draw(&workspace, &mut terminal, "├▸ ☆   math.ANT");
+        assert!(mouse_at(
+            &mut workspace,
+            &mut terminal,
+            "▸ ☆   math.ANT",
+            LEFT_CLICK
+        ));
+        assert!(workspace.take_discovery_update().is_none());
+
+        let expanded = find_label_after_draw(&workspace, &mut terminal, "├▾ ☆   math.ANT");
+        assert_eq!(expanded.x, branch.x);
+        press(&mut workspace, KeyCode::Down);
+        find_label_after_draw(&workspace, &mut terminal, "│ ├─ ☆   math.AC");
+
+        filter_subjects(&mut workspace, "math.AC");
+        find_label_after_draw(&workspace, &mut terminal, "└▾ ☆   math.ANT");
+        find_label(terminal.backend().buffer(), "  └─ ☆   math.AC");
     }
 }
 
@@ -6024,12 +6061,18 @@ fn computer_science_siblings_keep_their_name_column_when_expanding_and_following
                 assert_eq!(continuation, Position::new(name.x, position.y + 1));
             }
 
-            for y in position.y..buffer.area.bottom() {
-                if buffer[(name.x, y)].bg != theme::SELECTION {
+            // A long word can push just this name below its code.
+            let stacked = buffer[(name.x, position.y)].symbol() == " ";
+            let first_row = position.y + u16::from(stacked);
+            let column = if stacked { position.x } else { name.x };
+            assert_eq!(buffer[(column, first_row)].bg, theme::SELECTION, "{code}");
+
+            for y in first_row..buffer.area.bottom() {
+                if buffer[(column, y)].bg != theme::SELECTION {
                     break;
                 }
-                assert_eq!(buffer[(name.x - 1, y)].symbol(), " ", "{code}");
-                assert_ne!(buffer[(name.x, y)].symbol(), " ", "{code}");
+                assert_eq!(buffer[(column - 1, y)].symbol(), " ", "{code}");
+                assert_ne!(buffer[(column, y)].symbol(), " ", "{code}");
             }
 
             let before = buffer.clone();
@@ -6043,14 +6086,14 @@ fn computer_science_siblings_keep_their_name_column_when_expanding_and_following
 
             let footer = find_label(after, "Unfollow");
             for y in position.y..footer.y {
-                assert_eq!(before[(name.x, y)], after[(name.x, y)], "{code}");
+                assert_eq!(before[(column, y)], after[(column, y)], "{code}");
             }
         }
     }
 }
 
 #[test]
-fn medicine_siblings_stack_together_only_when_the_long_name_needs_the_space() {
+fn medicine_stacks_only_the_name_that_needs_more_space() {
     for (width, height) in [(141, 35), (58, 18)] {
         let mut workspace = Workspace::default();
         open_shortcut(&mut workspace);
@@ -6062,15 +6105,14 @@ fn medicine_siblings_stack_together_only_when_the_long_name_needs_the_space() {
         let anesthesia = find_label(buffer, "Anesthesiology");
         let short_code = find_label(buffer, "med.ANA");
         let long_code = find_label(buffer, "med.APM");
-        assert_eq!(anatomy.x, anesthesia.x);
+        assert_eq!(anatomy.y, short_code.y);
 
         if width == 141 {
-            assert_eq!(anatomy.x, short_code.x);
-            assert_eq!(anatomy.y, short_code.y + 1);
+            assert_eq!(anesthesia.x, long_code.x);
             assert_eq!(anesthesia.y, long_code.y + 1);
-            assert_eq!(find_label(buffer, "Pain Medicine").x, anatomy.x);
+            assert_eq!(find_label(buffer, "Pain Medicine").x, anesthesia.x);
         } else {
-            assert_eq!(anatomy.y, short_code.y);
+            assert_eq!(anatomy.x, anesthesia.x);
             assert_eq!(anesthesia.y, long_code.y);
             find_label(buffer, "Anesthesiology and Pain Medicine");
         }
