@@ -112,6 +112,7 @@ class CatalogTests(unittest.TestCase):
 
         reordered = catalog.build(registry)
         self.assertEqual(self.data, reordered)
+        self.assertEqual(catalog.review_html(self.data), catalog.review_html(reordered))
 
     def test_reject_invalid_assignments(self):
         registry = self.registry_copy()

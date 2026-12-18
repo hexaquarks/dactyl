@@ -1,4 +1,4 @@
-"""Build the proposed Didakt subject map from local snapshots."""
+"""Build the proposed Didakt subject map and standalone review from local snapshots."""
 
 import argparse
 import csv
@@ -207,13 +207,24 @@ def build(registry=REGISTRY):
     }
 
 
+def review_html(catalog):
+    template = Path(__file__).with_name("catalog.html").read_text()
+    payload = json.dumps(catalog, sort_keys=True, ensure_ascii=False).replace(
+        "<", r"\u003c"
+    )
+    return template.replace("CATALOG_DATA", payload)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--html", type=Path)
     args = parser.parse_args()
 
     catalog = build()
     args.output.write_text(json.dumps(catalog, indent=2, sort_keys=True) + "\n")
+    if args.html:
+        args.html.write_text(review_html(catalog))
 
 
 if __name__ == "__main__":
