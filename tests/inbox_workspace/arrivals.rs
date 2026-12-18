@@ -307,7 +307,7 @@ fn concurrent_process_cannot_replace_a_newer_snapshot_or_reinstate_an_unfollow()
         },
     );
     wait(&mut workspace, |app| {
-        render(app, 80, 20).contains("No followed subjects")
+        render(app, 80, 20).contains("No starred subjects")
     });
     let state = InboxStore::new(&root.join("library")).load().unwrap();
     assert_eq!(state.events().len(), 1);

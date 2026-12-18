@@ -122,7 +122,7 @@ impl Picker {
         }
 
         Self::new(
-            "Followed subjects",
+            "Starred subjects",
             "Search by name or code",
             entries,
             selected,

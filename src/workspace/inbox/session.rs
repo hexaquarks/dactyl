@@ -652,7 +652,7 @@ impl Inbox {
         }
 
         if self.imported && !self.state.follows.is_empty() {
-            status.push("Existing follows are tracked from this check".into());
+            status.push("Existing stars are tracked from this check".into());
         }
 
         let mut last_success = if let Some(last) = self
@@ -684,7 +684,7 @@ impl Inbox {
             }
         } else {
             if self.state.follows.is_empty() && status.is_empty() {
-                status.push("No followed subjects".into());
+                status.push("No starred subjects".into());
             }
             None
         };

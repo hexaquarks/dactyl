@@ -103,12 +103,7 @@ const BINDINGS: &[(&str, &str, &str)] = &[
     (
         "Browse",
         "s",
-        "Star or unstar a subject, or change the paper feed",
-    ),
-    (
-        "Browse",
-        "w",
-        "Follow or unfollow an arXiv category in What's new",
+        "Toggle a star for Favorites and What's new, or change the paper feed",
     ),
     ("Browse", "d", "Change the publication date filter"),
     ("Browse", ABSTRACT_HINT, "Open Abstract"),
@@ -117,7 +112,7 @@ const BINDINGS: &[(&str, &str, &str)] = &[
     ("What's new", ACTIONS_HINT, "Actions for the selected paper"),
     ("What's new", "f", "Filter all or unread papers"),
     ("What's new", "m", "Mark read or unread"),
-    ("What's new", "r", "Refresh followed subjects"),
+    ("What's new", "r", "Refresh starred subjects"),
     ("What's new", "c / Esc", "Cycle or close coverage details"),
     ("What's new", "b", "Browse subjects"),
     (

@@ -194,12 +194,12 @@ fn subject_search_and_date_jump_find_deduplicated_cross_listings() {
     click_label(&mut workspace, width, height, "All subjects ▾");
     press(&mut workspace, KeyCode::Char('j'), KeyModifiers::NONE);
     let highlighted = render(&workspace, width, height);
-    assert!(highlighted.contains("Followed subjects"), "{highlighted}");
+    assert!(highlighted.contains("Starred subjects"), "{highlighted}");
     assert!(highlighted.contains("s  All subjects"), "{highlighted}");
 
     press(&mut workspace, KeyCode::Esc, KeyModifiers::NONE);
     let cancelled = render(&workspace, width, height);
-    assert!(!cancelled.contains("Followed subjects"), "{cancelled}");
+    assert!(!cancelled.contains("Starred subjects"), "{cancelled}");
     assert!(cancelled.contains("Recent arrival"), "{cancelled}");
 
     press(&mut workspace, KeyCode::Char('s'), KeyModifiers::NONE);
@@ -1625,7 +1625,7 @@ fn overlapping_refreshes_show_mixed_results_and_only_commit_complete_coverage() 
 }
 
 #[test]
-fn browse_stars_never_request_announcement_coverage_even_after_restart() {
+fn importing_stars_waits_for_refresh_and_excludes_hidden_domains_and_topics() {
     let profile = tempfile::tempdir().unwrap();
     let library = profile.path().join("library");
     let pdf = profile.path().join("pdf");
@@ -1636,64 +1636,58 @@ fn browse_stars_never_request_announcement_coverage_even_after_restart() {
     fs::write(
         settings.join("discover-favorites.json"),
         r#"{
-            "stars": {"d001": null, "d1416": null},
+            "stars": {
+                "d001": null,
+                "d003": null,
+                "d089": null,
+                "d1416": null
+            },
             "following": {}
         }"#,
     )
     .unwrap();
 
-    let mut workspace = Workspace::with_profile(library.clone(), pdf.clone()).unwrap();
-
-    press(&mut workspace, KeyCode::Char('d'), KeyModifiers::CONTROL);
-    for code in ["cs.AI", "bio.PS"] {
-        press(&mut workspace, KeyCode::Char('f'), KeyModifiers::NONE);
-        press(&mut workspace, KeyCode::Char('u'), KeyModifiers::CONTROL);
-        for letter in code.chars() {
-            press(&mut workspace, KeyCode::Char(letter), KeyModifiers::NONE);
-        }
-
-        press(&mut workspace, KeyCode::Enter, KeyModifiers::NONE);
-        press(&mut workspace, KeyCode::Char('s'), KeyModifiers::NONE);
-        wait(&mut workspace, |workspace| {
-            render(workspace, 141, 35).contains("Unstar")
-        });
-        assert!(workspace.take_inbox_request().is_none());
-    }
-    drop(workspace);
-
-    let path = library.join("workspace/discover-favorites.json");
-    let saved: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
-    let stars = saved["stars"].as_object().unwrap();
-    let ids: Vec<_> = stars.keys().map(String::as_str).collect();
-    assert_eq!(ids, ["d001", "d003", "d089", "d1416"]);
-
-    let mut restarted = Workspace::with_profile(library, pdf).unwrap();
-    open_inbox(&mut restarted);
-    wait(&mut restarted, |workspace| {
-        render(workspace, 141, 35).contains("No followed subjects")
+    let mut workspace = Workspace::with_profile(library, pdf).unwrap();
+    wait(&mut workspace, |workspace| {
+        render(workspace, 141, 35).contains("Loading papers")
     });
-    assert!(restarted.take_inbox_request().is_none());
+    assert!(workspace.take_inbox_request().is_none());
+    assert!(workspace.take_arrival_request().is_none());
+
+    open_inbox(&mut workspace);
+    let request = next_request(&mut workspace);
+    assert_eq!(request.subject(), "cs.AI");
+    assert!(workspace.take_inbox_request().is_none());
+
+    let arrival = workspace.take_arrival_request().unwrap();
+    assert_eq!(
+        arrival.filter,
+        didakt::discovery::OpenAlexFilter::Subfield("1110")
+    );
+    assert!(workspace.take_arrival_request().is_none());
 }
 
 #[test]
-fn following_without_a_star_is_available_in_the_inbox_subject_picker() {
+fn starring_a_subject_adds_it_to_favorites_and_the_inbox_picker() {
     let profile = tempfile::tempdir().unwrap();
     let library = profile.path().join("library");
     let pdf = profile.path().join("pdf");
     let mut workspace = Workspace::with_profile(library, pdf).unwrap();
 
-    follow_galaxies(&mut workspace);
+    star_galaxies(&mut workspace);
     let request = next_request(&mut workspace);
     assert_eq!(request.subject(), "astro-ph.GA");
 
     press(&mut workspace, KeyCode::Char('v'), KeyModifiers::NONE);
-    assert!(render(&workspace, 141, 35).contains("No favorites yet"));
+    let favorites = render(&workspace, 141, 35);
+    assert!(favorites.contains("Unstar"), "{favorites}");
+    assert!(favorites.contains("astro.GA"), "{favorites}");
     press(&mut workspace, KeyCode::Esc, KeyModifiers::NONE);
 
     open_inbox(&mut workspace);
     press(&mut workspace, KeyCode::Char('s'), KeyModifiers::NONE);
     let picker = render(&workspace, 141, 35);
-    assert!(picker.contains("Followed subjects"), "{picker}");
+    assert!(picker.contains("Starred subjects"), "{picker}");
     assert!(picker.contains("astro-ph.GA"), "{picker}");
 }
 
@@ -1704,7 +1698,7 @@ fn following_a_subject_queues_a_baseline_before_the_reader_visits_the_inbox() {
     let pdf = profile.path().join("pdf");
     let mut workspace = Workspace::with_profile(library.clone(), pdf.clone()).unwrap();
 
-    follow_galaxies(&mut workspace);
+    star_galaxies(&mut workspace);
 
     let request = next_request(&mut workspace);
     assert_eq!(request.subject(), "astro-ph.GA");
@@ -1740,7 +1734,7 @@ fn restart_recovers_a_new_follow_whose_first_check_had_not_been_queued() {
     let library = profile.path().join("library");
     let pdf = profile.path().join("pdf");
     let mut workspace = Workspace::with_profile(library.clone(), pdf.clone()).unwrap();
-    follow_galaxies(&mut workspace);
+    star_galaxies(&mut workspace);
 
     // The Favorites writer finishes on quit, even before Workspace polls it.
     drop(workspace);
@@ -1782,7 +1776,7 @@ fn existing_favorites_begin_tracking_on_the_first_inbox_visit() {
         &mut workspace,
         160,
         44,
-        "Existing follows are tracked from this check",
+        "Existing stars are tracked from this check",
     );
 }
 
@@ -1808,7 +1802,7 @@ fn a_held_response_cannot_commit_after_another_workspace_unfollows() {
     }));
 
     wait(&mut workspace, |workspace| {
-        render(workspace, 80, 24).contains("No followed subjects")
+        render(workspace, 80, 24).contains("No starred subjects")
     });
     let state = InboxStore::new(&library).load().unwrap();
     assert_eq!(state.events().len(), 1);
@@ -1853,14 +1847,14 @@ fn open_inbox(workspace: &mut Workspace) {
     press(workspace, KeyCode::Enter, KeyModifiers::NONE);
 }
 
-fn follow_galaxies(workspace: &mut Workspace) {
+fn star_galaxies(workspace: &mut Workspace) {
     press(workspace, KeyCode::Char('d'), KeyModifiers::CONTROL);
     press(workspace, KeyCode::Char('f'), KeyModifiers::NONE);
     for letter in "astro-ph.GA".chars() {
         press(workspace, KeyCode::Char(letter), KeyModifiers::NONE);
     }
     press(workspace, KeyCode::Enter, KeyModifiers::NONE);
-    press(workspace, KeyCode::Char('w'), KeyModifiers::NONE);
+    press(workspace, KeyCode::Char('s'), KeyModifiers::NONE);
 }
 
 fn next_request(workspace: &mut Workspace) -> CoverageRequest {

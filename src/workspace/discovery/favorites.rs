@@ -12,8 +12,8 @@ use tempfile::NamedTempFile;
 use time::OffsetDateTime;
 use uuid::Uuid;
 
-use crate::catalog::Catalog;
-use crate::taxonomy::{Kind, Taxonomy, subscription_route};
+use crate::discovery::Feed;
+use crate::taxonomy::{BrowseTree, Kind, Taxonomy, subscription_route};
 use crate::workspace::inbox::store::with_inbox_write_lock;
 
 const FAVORITES_FILE: &str = "discover-favorites.json";
@@ -28,9 +28,8 @@ pub(in crate::workspace) struct FollowStamp {
 pub(in crate::workspace) type Membership = BTreeMap<String, Option<FollowStamp>>;
 
 #[derive(Default, Deserialize, Serialize)]
-struct Preferences {
-    // Key by stable Browse ID. A saved native key keeps cross-lists such as
-    // stat.ML on their original route even after the reader unfollows them.
+pub(super) struct Preferences {
+    // One Browse shortcut can represent several exact native subscriptions.
     stars: BTreeMap<String, Option<String>>,
     following: Membership,
 }
@@ -44,80 +43,95 @@ enum SavedPreferences {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Change {
-    Star {
-        id: &'static str,
-        native_key: Option<&'static str>,
-    },
-    Follow(&'static str),
+pub(super) struct Star {
+    pub id: &'static str,
+    pub native_key: Option<&'static str>,
 }
 
-impl Change {
-    fn same_control(self, other: Self) -> bool {
-        match (self, other) {
-            (Self::Star { id, .. }, Self::Star { id: other_id, .. }) => id == other_id,
-            _ => self == other,
-        }
+fn subscription_key(id: &str, native_key: Option<&str>) -> Option<&'static str> {
+    let node = BrowseTree::bundled().lookup(id)?;
+    if node.id != id {
+        return None;
     }
 
-    fn save_error(self) -> &'static str {
-        match self {
-            Self::Star { .. } => "Cannot save favorites",
-            Self::Follow(_) => "Cannot save subscription",
-        }
-    }
+    let route = match native_key {
+        Some(key) => node.native_route(key)?,
+        None => node.route(Feed::Recent)?,
+    };
+    node.subscription_key(route)
+}
+
+fn followed_codes(membership: &Membership) -> impl Iterator<Item = &'static str> + '_ {
+    Taxonomy::bundled()
+        .nodes()
+        .iter()
+        .filter(|node| node.kind == Kind::Subject)
+        .map(|node| node.code)
+        .chain(BrowseTree::bundled().openalex_subscriptions())
+        .filter(|key| membership.contains_key(*key))
 }
 
 impl Preferences {
-    // Before stars and subscriptions were separate, a native category meant both.
-    // Two subscriptions can share a single Browse shortcut.
-    fn from_membership(following: Membership) -> Self {
-        let mut stars = BTreeMap::new();
-        for node in Taxonomy::bundled().nodes() {
-            if node.kind != Kind::Subject || !following.contains_key(node.code) {
-                continue;
-            }
-
-            // The first subscription in the sidebar was the original startup scope.
-            if let Some(subject) = Catalog::bundled().by_code(node.code) {
-                stars
-                    .entry(subject.id.to_owned())
-                    .or_insert_with(|| Some(node.code.to_owned()));
+    fn unify(&mut self) {
+        // Unstamped subscriptions start at the next normal refresh. Importing
+        // shortcuts must neither schedule checks nor reset existing history.
+        for (id, native_key) in &self.stars {
+            if let Some(key) = subscription_key(id, native_key.as_deref()) {
+                self.following.entry(key.to_owned()).or_default();
             }
         }
 
-        Self { stars, following }
-    }
-
-    fn contains(&self, change: Change) -> bool {
-        match change {
-            Change::Star { id, .. } => self.stars.contains_key(id),
-            Change::Follow(code) => self.following.contains_key(code),
-        }
-    }
-
-    fn set(&mut self, change: Change, enabled: bool) {
-        match change {
-            Change::Star { id, native_key } if enabled => {
+        // Prefer the original sidebar order when several routes share a row.
+        let tree = BrowseTree::bundled();
+        for key in followed_codes(&self.following) {
+            if let Some(node) = tree.lookup(key) {
                 self.stars
-                    .entry(id.to_owned())
-                    .or_insert_with(|| native_key.map(str::to_owned));
-            }
-            Change::Star { id, .. } => {
-                self.stars.remove(id);
-            }
-            Change::Follow(code) if enabled => {
-                self.following.entry(code.to_owned()).or_insert_with(|| {
-                    Some(FollowStamp {
-                        id: Uuid::new_v4(),
-                        at: OffsetDateTime::now_utc(),
-                    })
-                });
-            }
-            Change::Follow(code) => {
-                self.following.remove(code);
+                    .entry(node.id.to_owned())
+                    .or_insert_with(|| Some(key.to_owned()));
             }
         }
+    }
+
+    fn remove_star(&mut self, id: &str) -> Vec<String> {
+        self.stars.remove(id);
+
+        // Clear every alias owned by this row, even when a different native
+        // filter is active. Otherwise the next load would restore the star.
+        let tree = BrowseTree::bundled();
+        let removed: Vec<_> = followed_codes(&self.following)
+            .filter(|key| tree.lookup(key).is_some_and(|node| node.id == id))
+            .map(str::to_owned)
+            .collect();
+
+        for key in &removed {
+            self.following.remove(key);
+        }
+
+        removed
+    }
+
+    fn set(&mut self, star: Star, enabled: bool) -> Vec<String> {
+        if !enabled {
+            return self.remove_star(star.id);
+        }
+
+        // A concurrent window may already have starred another alias.
+        if self.stars.contains_key(star.id) {
+            return Vec::new();
+        }
+
+        self.stars
+            .insert(star.id.to_owned(), star.native_key.map(str::to_owned));
+        let Some(key) = subscription_key(star.id, star.native_key) else {
+            return Vec::new();
+        };
+
+        let stamp = FollowStamp {
+            id: Uuid::new_v4(),
+            at: OffsetDateTime::now_utc(),
+        };
+        self.following.insert(key.to_owned(), Some(stamp));
+        vec![key.to_owned()]
     }
 }
 
@@ -127,17 +141,14 @@ pub(super) struct Favorites {
     directory: Option<PathBuf>,
     pub(super) error: Option<&'static str>,
     writer: Option<Writer>,
-    pub(super) changes: VecDeque<Change>,
+    pub(super) changes: VecDeque<String>,
 }
 
-pub(super) struct SaveResult {
-    change: Change,
-    preferences: io::Result<Preferences>,
-}
+pub(super) type SaveResult = io::Result<(Preferences, Vec<String>)>;
 
 #[derive(Clone, Copy)]
 struct Edit {
-    change: Change,
+    star: Star,
     enabled: bool,
 }
 
@@ -182,15 +193,18 @@ impl Favorites {
         self.preferences.stars.get(id)?.as_deref()
     }
 
+    pub(super) fn followed_codes(&self) -> impl Iterator<Item = &'static str> + '_ {
+        followed_codes(&self.preferences.following)
+    }
+
     pub(super) fn follows(&self, code: &str) -> bool {
         self.preferences.following.contains_key(code)
     }
 
-    pub(super) fn toggle(&mut self, change: Change) {
+    pub(super) fn toggle(&mut self, star: Star) {
         let Some(directory) = &self.directory else {
-            let enabled = !self.preferences.contains(change);
-            self.preferences.set(change, enabled);
-            self.changes.push_back(change);
+            let enabled = !self.starred(star.id);
+            self.changes.extend(self.preferences.set(star, enabled));
             return;
         };
 
@@ -198,7 +212,7 @@ impl Favorites {
             Some(writer) => writer,
             None => {
                 let Ok(writer) = Writer::start(directory.clone()) else {
-                    self.error = Some(change.save_error());
+                    self.error = Some("Cannot save favorites");
                     return;
                 };
                 self.writer.insert(writer)
@@ -211,10 +225,13 @@ impl Favorites {
             .pending
             .iter()
             .rev()
-            .find(|edit| edit.change.same_control(change))
-            .map_or_else(|| self.preferences.contains(change), |edit| edit.enabled);
+            .find(|edit| edit.star.id == star.id)
+            .map_or_else(
+                || self.preferences.stars.contains_key(star.id),
+                |edit| edit.enabled,
+            );
         let edit = Edit {
-            change,
+            star,
             enabled: !current,
         };
 
@@ -222,7 +239,7 @@ impl Favorites {
             writer.pending.push_back(edit);
         } else {
             self.writer = None;
-            self.error = Some(change.save_error());
+            self.error = Some("Cannot save favorites");
         }
     }
 
@@ -243,13 +260,13 @@ impl Favorites {
     }
 
     pub(super) fn apply_result(&mut self, result: SaveResult) {
-        match result.preferences {
-            Ok(preferences) => {
+        match result {
+            Ok((preferences, changes)) => {
                 self.preferences = preferences;
-                self.changes.push_back(result.change);
+                self.changes.extend(changes);
                 self.error = None;
             }
-            Err(_) => self.error = Some(result.change.save_error()),
+            Err(_) => self.error = Some("Cannot save favorites"),
         }
     }
 }
@@ -263,11 +280,8 @@ impl Writer {
             .name("subject-preferences".into())
             .spawn(move || {
                 while let Ok(Request::Save(edit)) = work.recv() {
-                    let preferences = save_preferences(&directory, edit.change, edit.enabled);
-                    let _ = completed.send(SaveResult {
-                        change: edit.change,
-                        preferences,
-                    });
+                    let result = save_preferences(&directory, edit.star, edit.enabled);
+                    let _ = completed.send(result);
                 }
             })?;
 
@@ -306,19 +320,23 @@ fn read_preferences(directory: &Path) -> io::Result<Preferences> {
         Err(error) => return Err(error),
     };
 
-    let preferences = match serde_json::from_reader(file)? {
+    let mut preferences = match serde_json::from_reader(file)? {
         SavedPreferences::Separate(preferences) => preferences,
-        SavedPreferences::Stamped(membership) => Preferences::from_membership(membership),
-        SavedPreferences::Legacy(codes) => {
-            let membership = codes.into_iter().map(|code| (code, None)).collect();
-            Preferences::from_membership(membership)
-        }
+        SavedPreferences::Stamped(following) => Preferences {
+            following,
+            ..Preferences::default()
+        },
+        SavedPreferences::Legacy(codes) => Preferences {
+            following: codes.into_iter().map(|code| (code, None)).collect(),
+            ..Preferences::default()
+        },
     };
 
+    preferences.unify();
     Ok(preferences)
 }
 
-fn save_preferences(directory: &Path, change: Change, enabled: bool) -> io::Result<Preferences> {
+fn save_preferences(directory: &Path, star: Star, enabled: bool) -> SaveResult {
     with_inbox_write_lock(directory, || {
         let lock = File::options()
             .write(true)
@@ -327,23 +345,23 @@ fn save_preferences(directory: &Path, change: Change, enabled: bool) -> io::Resu
             .open(directory.join(FAVORITES_LOCK))?;
         lock.try_lock()?;
 
-        let result = write_preferences(directory, change, enabled);
+        let result = write_preferences(directory, star, enabled);
         // A child can briefly hold the descriptor after this operation finishes.
         let _ = lock.unlock();
         result
     })
 }
 
-fn write_preferences(directory: &Path, change: Change, enabled: bool) -> io::Result<Preferences> {
+fn write_preferences(directory: &Path, star: Star, enabled: bool) -> SaveResult {
     let mut preferences = read_preferences(directory)?;
-    preferences.set(change, enabled);
+    let changes = preferences.set(star, enabled);
 
     let mut staged = NamedTempFile::new_in(directory)?;
     serde_json::to_writer(staged.as_file_mut(), &preferences)?;
     staged.as_file().sync_all()?;
     staged.persist(directory.join(FAVORITES_FILE))?;
 
-    Ok(preferences)
+    Ok((preferences, changes))
 }
 
 #[cfg(test)]
@@ -352,8 +370,8 @@ mod tests {
 
     use super::*;
 
-    fn star(id: &'static str) -> Change {
-        Change::Star {
+    fn star(id: &'static str) -> Star {
+        Star {
             id,
             native_key: None,
         }
@@ -386,28 +404,73 @@ mod tests {
         assert!(favorites.starred("d004"));
         assert!(favorites.starred("d377"));
 
+        assert_eq!(read_membership(&directory).unwrap(), existing);
         favorites.toggle(star("d004"));
-        favorites.toggle(star("d001"));
-        favorites.toggle(star("d1416"));
         drop(favorites);
 
-        let mut restarted = Favorites::with_profile(library.path());
-        assert_eq!(read_membership(&directory).unwrap(), existing);
+        let restarted = Favorites::with_profile(library.path());
         assert!(!restarted.starred("d004"));
-        assert!(restarted.starred("d001"));
-        assert!(restarted.starred("d1416"));
         assert!(restarted.starred("d377"));
-
-        restarted.toggle(Change::Follow("cs.LG"));
-        drop(restarted);
-
         let following = read_membership(&directory).unwrap();
-        assert_eq!(following.len(), 2);
-        assert!(following["physics.acc-ph"].is_none());
+        assert_eq!(
+            following,
+            Membership::from([("physics.acc-ph".into(), None)])
+        );
+    }
 
-        let restored = following["stat.ML"].unwrap();
-        assert_eq!(restored.id, stamp.id);
-        assert_eq!(restored.at, stamp.at);
+    #[test]
+    fn mixed_choices_merge_once_and_removing_a_shared_row_clears_all_routes() {
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory.path().join(FAVORITES_FILE);
+        let original = serde_json::json!({
+            "stars": {
+                "d003": "subfield:1702",
+                "d004": null,
+                "d089": null,
+                "d001": null,
+                "d1416": null
+            },
+            "following": {
+                "cs.AI": null,
+                "cs.LG": null,
+                "stat.ML": null,
+                "field:17": null
+            }
+        });
+        fs::write(&file, original.to_string()).unwrap();
+
+        let preferences = read_preferences(directory.path()).unwrap();
+        assert_eq!(preferences.stars.len(), 6);
+        assert_eq!(preferences.stars["d003"].as_deref(), Some("subfield:1702"));
+        assert_eq!(preferences.stars["d004"], None);
+        assert_eq!(fs::read_to_string(&file).unwrap(), original.to_string());
+
+        let membership = read_membership(directory.path()).unwrap();
+        let keys: Vec<_> = membership.keys().map(String::as_str).collect();
+        assert_eq!(
+            keys,
+            [
+                "cs.AI",
+                "cs.LG",
+                "field:17",
+                "stat.ML",
+                "subfield:1110",
+                "subfield:1702"
+            ]
+        );
+        assert!(membership.values().all(Option::is_none));
+
+        let (_, removed) = save_preferences(directory.path(), star("d003"), false).unwrap();
+        assert_eq!(removed, ["cs.AI", "subfield:1702"]);
+
+        let restarted = read_preferences(directory.path()).unwrap();
+        assert!(!restarted.stars.contains_key("d003"));
+        assert_eq!(restarted.following.len(), 4);
+
+        save_preferences(directory.path(), star("d003"), true).unwrap();
+        let restored = read_membership(directory.path()).unwrap();
+        assert!(restored["cs.AI"].is_some());
+        assert!(!restored.contains_key("subfield:1702"));
     }
 
     #[test]
@@ -427,57 +490,41 @@ mod tests {
         first.toggle(star("d003"));
         drop(first);
 
-        second.toggle(Change::Follow("cs.LG"));
+        second.toggle(star("d004"));
         second.toggle(star("d1416"));
         second.toggle(star("d1416"));
         drop(second);
 
         let restarted = Favorites::with_profile(library.path());
         assert!(!restarted.starred("d003"));
-        assert!(!restarted.starred("d004"));
+        assert!(restarted.starred("d004"));
         assert!(!restarted.starred("d1416"));
         assert!(restarted.preferences.following.contains_key("unknown"));
 
         let following = read_membership(&directory).unwrap();
-        assert_eq!(following.len(), 2);
-        assert!(following["cs.AI"].is_none());
+        assert_eq!(following.len(), 1);
+        assert!(!following.contains_key("cs.AI"));
         assert!(following["cs.LG"].is_some());
     }
 
     #[test]
-    fn an_unpolled_star_save_cannot_turn_follow_into_unfollow() {
+    fn concurrent_stars_keep_the_original_subscription_stamp() {
         let library = tempfile::tempdir().unwrap();
         let directory = library.path().join("workspace");
         let mut first = Favorites::with_profile(library.path());
         let mut second = Favorites::with_profile(library.path());
 
-        second.toggle(Change::Follow("cs.AI"));
+        second.toggle(star("d003"));
         drop(second);
         let existing = read_membership(&directory).unwrap();
         assert!(existing["cs.AI"].is_some());
 
         first.toggle(star("d001"));
-        first.toggle(Change::Follow("cs.AI"));
+        first.toggle(star("d003"));
         drop(first);
 
         assert_eq!(read_membership(&directory).unwrap(), existing);
         assert!(Favorites::with_profile(library.path()).starred("d001"));
-    }
-
-    #[test]
-    fn a_secondary_category_remains_the_star_destination_after_unfollowing() {
-        let library = tempfile::tempdir().unwrap();
-        let directory = library.path().join("workspace");
-        fs::create_dir(&directory).unwrap();
-        fs::write(directory.join(FAVORITES_FILE), r#"["stat.ML"]"#).unwrap();
-
-        let mut favorites = Favorites::with_profile(library.path());
-        favorites.toggle(Change::Follow("stat.ML"));
-        drop(favorites);
-
-        let restarted = Favorites::with_profile(library.path());
-        assert_eq!(restarted.starred_route_key("d004"), Some("stat.ML"));
-        assert!(read_membership(&directory).unwrap().is_empty());
     }
 
     #[test]
@@ -487,9 +534,7 @@ mod tests {
         let damaged = r#"{"stars":["d001"],"following":"invalid"}"#;
         fs::write(&file, damaged).unwrap();
 
-        for change in [star("d003"), Change::Follow("cs.AI")] {
-            assert!(save_preferences(directory.path(), change, true).is_err());
-            assert_eq!(fs::read_to_string(&file).unwrap(), damaged);
-        }
+        assert!(save_preferences(directory.path(), star("d003"), true).is_err());
+        assert_eq!(fs::read_to_string(&file).unwrap(), damaged);
     }
 }
