@@ -627,7 +627,7 @@ fn compact_pane_shows_the_question_draft_and_physical_page_citation() {
 
     let screen = terminal.backend().to_string();
     assert!(screen.contains("Intermediate"));
-    assert!(screen.contains("[PDF p. 1]"));
+    assert!(screen.contains("[p. 1]"));
     assert!(screen.contains("• Ten photons."));
     assert!(!screen.contains("**Ten photons.**"));
     assert!(screen.contains("› q"));
@@ -803,8 +803,9 @@ fn markdown_rendering_cannot_turn_model_text_into_a_physical_citation() {
 
     let screen = terminal.backend().to_string();
     assert!(screen.contains(encoded_claim));
-    assert!(screen.contains("[PDF p. 1]"));
+    assert!(screen.contains("[p. 1]"));
     assert!(!screen.contains("[PDF p. 99]"));
+    assert!(!screen.contains("[p. 99]"));
 }
 
 #[test]

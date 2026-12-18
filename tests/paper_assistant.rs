@@ -170,7 +170,7 @@ fn assistant_shortcuts_use_the_loaded_pdf_and_all_five_skills() {
 
             screen.contains(&format!("{level} explains"))
                 && screen.contains("page.")
-                && screen.contains("[PDF p. 3]")
+                && screen.contains("[p. 3]")
         });
         press(&mut workspace, KeyCode::Right);
     }

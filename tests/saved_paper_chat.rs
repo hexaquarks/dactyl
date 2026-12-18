@@ -189,7 +189,7 @@ fn saving_after_an_answer_restores_markdown_and_references_offline_after_restart
     press(&mut restarted, KeyCode::Down, KeyModifiers::NONE);
     press(&mut restarted, KeyCode::Enter, KeyModifiers::NONE);
 
-    wait_for_screen(&mut restarted, "[PDF p. 1]");
+    wait_for_screen(&mut restarted, "[p. 1]");
     let screen = render(&restarted);
     assert!(screen.contains(QUESTION), "{screen}");
     assert!(screen.contains("measured signal"), "{screen}");
@@ -197,6 +197,97 @@ fn saving_after_an_answer_restores_markdown_and_references_offline_after_restart
         restarted.handle_key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::CONTROL)),
         ControlFlow::Break(())
     );
+}
+
+#[test]
+fn saved_chat_citations_follow_physical_pages_without_losing_the_draft_or_scroll() {
+    let profile = TestProfile::new();
+    let paper = profile.paper(1);
+    profile.save_record(&paper);
+
+    let turn = CompletedTurn {
+        question: QUESTION.to_owned(),
+        answer: format!(
+            "{}\n\nCompare both pages.\n[PDF p. 1] [PDF p. 3]",
+            "A long observation.\n\n".repeat(18)
+        ),
+        cited_pages: vec![1, 3],
+    };
+    profile
+        .storage()
+        .checkpoint(&paper.id, std::slice::from_ref(&turn))
+        .unwrap();
+
+    let (mut workspace, requests) = profile.workspace();
+    open(&mut workspace, &paper);
+    focus_chat(&mut workspace);
+    wait_for_screen(&mut workspace, QUESTION);
+    assert!(workspace.handle_paste("Draft".into()));
+    assert!(!render(&workspace).contains("[p. 3]"));
+
+    press(&mut workspace, KeyCode::Char('f'), KeyModifiers::CONTROL);
+    press(&mut workspace, KeyCode::Right, KeyModifiers::NONE);
+    let focused = render(&workspace);
+    assert!(focused.contains("[p. 1] [p. 3]"), "{focused}");
+
+    let shorter = render_at_height(&workspace, SCREEN_HEIGHT - 8);
+    assert!(shorter.contains("[p. 1] [p. 3]"), "{shorter}");
+    let focused = render(&workspace);
+
+    press(&mut workspace, KeyCode::Enter, KeyModifiers::NONE);
+    assert_eq!(workspace.active_document().unwrap().2.page, 3);
+    let jumped = render(&workspace);
+    assert!(jumped.contains("› Draft"), "{jumped}");
+    assert_eq!(citation_location(&jumped), citation_location(&focused));
+    assert!(requests.try_recv().is_err());
+
+    let (column, row) = citation_location(&jumped);
+    let screen = Rect::new(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT);
+    let click = MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column,
+        row,
+        modifiers: KeyModifiers::NONE,
+    };
+    let release = MouseEvent {
+        kind: MouseEventKind::Up(MouseButton::Left),
+        ..click
+    };
+
+    workspace.handle_mouse(click, screen);
+    workspace.handle_mouse(
+        MouseEvent {
+            kind: MouseEventKind::Drag(MouseButton::Left),
+            ..click
+        },
+        screen,
+    );
+    workspace.handle_mouse(release, screen);
+    assert_eq!(workspace.active_document().unwrap().2.page, 3);
+
+    workspace.handle_mouse(click, screen);
+    workspace.handle_mouse(release, screen);
+    assert_eq!(workspace.active_document().unwrap().2.page, 1);
+    assert_eq!(citation_location(&render(&workspace)), (column, row));
+
+    press(&mut workspace, KeyCode::Char('f'), KeyModifiers::CONTROL);
+    press(&mut workspace, KeyCode::Esc, KeyModifiers::NONE);
+    press(&mut workspace, KeyCode::Char('!'), KeyModifiers::NONE);
+    assert!(render(&workspace).contains("Draft!"));
+    assert_eq!(profile.storage().load(&paper.id).unwrap(), [turn]);
+}
+
+fn citation_location(screen: &str) -> (u16, u16) {
+    screen
+        .lines()
+        .enumerate()
+        .find_map(|(row, line)| {
+            let (before, _) = line.split_once("[p. 1]")?;
+            // TestBackend encloses each rendered row in quotes.
+            let column = Line::raw(before.trim_start_matches('"')).width();
+            Some((column as u16, row as u16))
+        })
+        .expect("first citation is visible")
 }
 
 #[test]
@@ -350,7 +441,7 @@ fn broken_saved_chat_leaves_the_pdf_open_and_can_be_retried_after_repair() {
         .unwrap();
     press(&mut workspace, KeyCode::Char('s'), KeyModifiers::NONE);
 
-    wait_for_screen(&mut workspace, "[PDF p. 1]");
+    wait_for_screen(&mut workspace, "[p. 1]");
     let screen = render(&workspace);
     assert!(!screen.contains("Could not load saved chat"), "{screen}");
     assert_eq!(screen.matches("measured signal").count(), 1, "{screen}");
@@ -732,7 +823,11 @@ fn press(workspace: &mut Workspace, code: KeyCode, modifiers: KeyModifiers) {
 }
 
 fn render(workspace: &Workspace) -> String {
-    let mut terminal = Terminal::new(TestBackend::new(SCREEN_WIDTH, SCREEN_HEIGHT)).unwrap();
+    render_at_height(workspace, SCREEN_HEIGHT)
+}
+
+fn render_at_height(workspace: &Workspace, height: u16) -> String {
+    let mut terminal = Terminal::new(TestBackend::new(SCREEN_WIDTH, height)).unwrap();
     terminal.draw(|frame| workspace.draw(frame)).unwrap();
 
     terminal.backend().to_string()
@@ -754,4 +849,36 @@ fn wait_for(workspace: &mut Workspace, ready: impl Fn(&Workspace) -> bool) {
         assert!(Instant::now() < deadline, "{}", render(workspace));
         thread::sleep(POLL_INTERVAL);
     }
+}
+
+#[test]
+fn streaming_keeps_completed_links_available_and_partial_labels_inert() {
+    let profile = TestProfile::new();
+    let paper = profile.paper(1);
+    profile.save_record(&paper);
+    let previous = completed_turn(QUESTION, ANSWER, 3);
+    profile
+        .storage()
+        .checkpoint(&paper.id, &[previous])
+        .unwrap();
+
+    let (mut workspace, requests) = profile.workspace();
+    open(&mut workspace, &paper);
+    wait_for_screen(&mut workspace, "[p. 3]");
+
+    ask(&mut workspace, "Compare the results.");
+    let pending = requests.recv_timeout(TIMEOUT).unwrap();
+    pending.preview(r#"{"passages":[{"text":"Unverified [p. 1]"#);
+    wait_for_screen(&mut workspace, "Unverified");
+    assert!(!render(&workspace).contains("[p. 1]"));
+
+    press(&mut workspace, KeyCode::Char('f'), KeyModifiers::CONTROL);
+    press(&mut workspace, KeyCode::Right, KeyModifiers::NONE);
+    press(&mut workspace, KeyCode::Enter, KeyModifiers::NONE);
+    assert_eq!(workspace.active_document().unwrap().2.page, 3);
+    assert!(render(&workspace).contains("Unverified"));
+
+    pending.reply.send(Ok(cited("Confirmed.", 1))).unwrap();
+    wait_for_screen(&mut workspace, "Confirmed.");
+    assert!(render(&workspace).contains("[p. 1]"));
 }

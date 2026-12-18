@@ -45,6 +45,10 @@ impl Workspace {
             return;
         }
 
+        if previous == Focus::Assistant {
+            self.assistant.clear_citation_focus();
+        }
+
         if focus == Focus::Navigation {
             self.last_work_pane = previous;
         }

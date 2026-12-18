@@ -28,6 +28,10 @@ impl Assistant {
             return;
         }
 
+        if self.active_paper.as_ref() == Some(id) {
+            self.citations.take();
+        }
+
         let restored_count = turns.len();
         turns.extend(conversation.turns.drain(shared_prefix..));
         conversation.turns = turns;

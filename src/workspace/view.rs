@@ -568,6 +568,8 @@ fn draw_right_pane(frame: &mut Frame, layout: &WorkspaceLayout, workspace: &Work
             let hover = workspace.hover.borrow();
             if workspace.notes.visible {
                 workspace.notes.hover_page_links(frame, &hover);
+            } else {
+                workspace.assistant.hover_citations(frame, &hover);
             }
             hover.paint_all(
                 frame,

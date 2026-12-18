@@ -171,6 +171,12 @@ const BINDINGS: &[(&str, &str, &str)] = &[
     ("Chat", "Enter", "Send question"),
     ("Chat", EDITOR_ACTIONS_HINT, "Actions for the reading pane"),
     ("Chat", "Ctrl+E", "Explain current PDF page"),
+    ("Chat", "Ctrl+F", "Focus citations"),
+    (
+        "Chat",
+        "←/→, Enter, Esc",
+        "Select citation, open page, return to draft",
+    ),
     (
         "Pickers and slash suggestions",
         "↓ or Ctrl+N",
