@@ -509,9 +509,13 @@ mod tests {
     impl Client {
         pub(crate) fn capture_requests() -> (Self, watch::Receiver<Option<Request>>) {
             let (updates, incoming) = watch::channel(None);
+
             let client = Self {
                 updates,
                 completions: mpsc::channel().1,
+                arrivals: watch::channel(None).0,
+                batches: mpsc::channel().1,
+                quota: Quota::default(),
             };
 
             (client, incoming)
