@@ -240,6 +240,7 @@ mod tests {
         let second = json!({"is_oa": true, "pdf_url": "https://example.org/second"});
         let work = json!({
             "id": "https://openalex.org/W123",
+            "language": "en",
             "has_content": {"pdf": true},
             "locations": [first]
         });

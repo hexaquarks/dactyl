@@ -15,10 +15,15 @@ const MAX_ABSTRACT_WORDS: usize = 8_192;
 const MAX_ABSTRACT_BYTES: usize = 64 * 1024;
 const MAX_LOCATIONS: usize = 2;
 const WORKS: &str = "https://api.openalex.org/works";
-const COLUMNS: &str = "id,title,publication_date,authorships,abstract_inverted_index,primary_topic,locations,has_content";
+const ENGLISH: &str = "en";
+const COLUMNS: &str = concat!(
+    "id,title,language,publication_date,authorships,abstract_inverted_index,",
+    "primary_topic,locations,has_content",
+);
 
 pub(super) fn url(query: &Query) -> Url {
     let mut filters = vec![
+        format!("language:{ENGLISH}"),
         "has_pdf_url:true".to_owned(),
         "has_content.pdf:true".to_owned(),
         format!("to_publication_date:{}", query.today),
@@ -78,6 +83,7 @@ pub(super) struct Meta {
 pub(super) struct Work {
     id: String,
     title: Option<String>,
+    language: Option<String>,
     publication_date: Option<String>,
     authorships: Option<Vec<Authorship>>,
     abstract_inverted_index: Option<HashMap<String, Vec<usize>>>,
@@ -120,7 +126,9 @@ impl Work {
 
     pub(super) fn copies(&self) -> Vec<Url> {
         let mut urls = Vec::new();
-        if self.has_content.as_ref().and_then(|content| content.pdf) != Some(true) {
+        if self.language.as_deref() != Some(ENGLISH)
+            || self.has_content.as_ref().and_then(|content| content.pdf) != Some(true)
+        {
             return urls;
         }
 
@@ -242,6 +250,8 @@ mod tests {
             let filters: Vec<_> = params["filter"].split(',').collect();
 
             assert!(filters.contains(&clause));
+            assert!(filters.contains(&"language:en"));
+            assert!(params["select"].split(',').any(|name| name == "language"));
             assert!(filters.contains(&"has_pdf_url:true"));
             assert!(filters.contains(&"has_content.pdf:true"));
             assert_eq!(params["page"], "2");
@@ -257,11 +267,39 @@ mod tests {
     }
 
     #[test]
+    fn global_search_only_offers_english_tagged_copies() {
+        let query = Query::new(None, "botany").unwrap();
+        let request = url(&query);
+        let params: HashMap<_, _> = request.query_pairs().collect();
+        assert!(
+            params["filter"]
+                .split(',')
+                .any(|filter| filter == "language:en")
+        );
+
+        let mut work: Work = serde_json::from_value(json!({
+            "id": "https://openalex.org/W123",
+            "title": "An English title on a translated record",
+            "has_content": {"pdf": true},
+            "locations": [{"pdf_url": "https://example.org/copy", "is_oa": true}]
+        }))
+        .unwrap();
+        assert!(work.copies().is_empty());
+
+        work.language = Some("ru".into());
+        assert!(work.copies().is_empty());
+
+        work.language = Some("en".into());
+        assert_eq!(work.copies().len(), 1);
+    }
+
+    #[test]
     fn locations_and_metadata_belong_to_the_verified_work() {
         let mut work: Work = serde_json::from_value(json!({
             "id": "https://openalex.org/W123",
             "has_content": {"pdf": true},
             "title": " A\n  paper ",
+            "language": "en",
             "publication_date": "2026-01-04",
             "primary_topic": {"id": "https://openalex.org/T11958"},
             "authorships": [
