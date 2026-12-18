@@ -71,6 +71,8 @@ fn compact_date(date: Date) -> String {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Query {
     pub(crate) start: usize,
+    // Only the outgoing request carries the viewport hint. It never enters a provider URL.
+    pub(crate) verification_target: Option<usize>,
     pub(crate) category: Option<String>,
     pub(crate) terms: Vec<String>,
     pub(crate) feed: Feed,
@@ -113,6 +115,7 @@ impl Query {
 
         Some(Self {
             start: 0,
+            verification_target: None,
             category: category.map(str::to_owned),
             terms,
             feed,

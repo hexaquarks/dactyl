@@ -39,13 +39,10 @@ pub struct Completion {
 
 #[derive(Debug)]
 pub enum FeedResults {
-    Skipped {
-        next: Option<usize>,
-    },
-    Verified {
-        papers: Vec<Paper>,
-        next: Option<usize>,
-    },
+    // A verified copy can be shown while other candidates are still in flight.
+    Readable(Box<Paper>),
+    Skipped { next: Option<usize> },
+    Verified { next: Option<usize> },
     Papers(Vec<Paper>),
     // A full page can still be the last when the total is an exact multiple of the limit.
     LastPage(Vec<Paper>),

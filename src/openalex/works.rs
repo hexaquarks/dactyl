@@ -90,6 +90,8 @@ pub(super) struct Work {
     primary_topic: Option<Topic>,
     locations: Option<Vec<Location>>,
     has_content: Option<Content>,
+    #[serde(skip)]
+    pub(super) verified: Option<Paper>,
 }
 
 #[derive(Deserialize)]

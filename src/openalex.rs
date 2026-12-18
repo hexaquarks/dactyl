@@ -1,23 +1,30 @@
 mod works;
 
-use std::{io, sync::mpsc, thread, time::Duration};
+use std::{io, num::NonZeroUsize, sync::mpsc, thread, time::Duration};
 
-use futures_util::future::{Either, select};
+use futures_util::{
+    future::{Either, select},
+    stream::{FuturesUnordered, StreamExt},
+};
+use lru::LruCache;
 use reqwest::{StatusCode, Url, redirect::Policy, retry};
 use tokio::{sync::watch, time::Instant};
 
 use crate::{
     arxiv::{Completion, FeedResults, Query, Request},
+    paper::Paper,
     pdf::PdfCache,
 };
-use works::{PAGE_SIZE, Page};
+use works::{PAGE_SIZE, Page, Work};
 
-const DEBOUNCE: Duration = Duration::from_millis(180);
+const DEBOUNCE: Duration = Duration::from_millis(300);
+const MAX_METADATA_PAGES: NonZeroUsize = NonZeroUsize::new(4).unwrap();
+const MAX_PARALLEL_PDFS: usize = 4;
 const REQUEST_INTERVAL: Duration = Duration::from_secs(1);
 const API_TIMEOUT: Duration = Duration::from_secs(10);
 const QUOTA_PAUSE: Duration = Duration::from_secs(60);
 const MAX_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
-const MAX_ATTEMPTS: usize = 6;
+const MAX_EXTRA_ATTEMPTS: usize = 3;
 const SEARCH_LIMIT: usize = 10_000;
 const RATE_LIMIT: &str = "Search limit reached. Try again later.";
 const UNAVAILABLE: &str = "Could not reach the paper index.";
@@ -48,7 +55,7 @@ impl Client {
                 let mut worker = Worker {
                     cache,
                     http,
-                    page: None,
+                    pages: LruCache::new(MAX_METADATA_PAGES),
                     next_request: Instant::now(),
                     limited_until: None,
                 };
@@ -80,8 +87,8 @@ impl Client {
 struct Worker {
     cache: PdfCache,
     http: reqwest::Client,
-    // Keep just the current page while walking its unverified locations.
-    page: Option<(Url, Page)>,
+    // Keep recently visited pages in memory so revisits and retries don't spend API quota.
+    pages: LruCache<Url, Page>,
     next_request: Instant,
     limited_until: Option<Instant>,
 }
@@ -103,7 +110,12 @@ impl Worker {
 
                 // Dropping the future also closes a slow response and its partial file.
                 let changed = std::pin::pin!(incoming.changed());
-                let pending = std::pin::pin!(self.discover(query));
+                let pending = std::pin::pin!(self.discover(query, |paper| {
+                    let _ = outgoing.send(Completion {
+                        generation: request.generation,
+                        result: Ok(FeedResults::Readable(Box::new(paper))),
+                    });
+                }));
                 match select(changed, pending).await {
                     Either::Left((Ok(()), _)) => continue,
                     Either::Left((Err(_), _)) => return,
@@ -122,63 +134,77 @@ impl Worker {
         }
     }
 
-    async fn discover(&mut self, query: Query) -> Result<FeedResults, String> {
-        if query.start == 0 {
-            tokio::time::sleep(DEBOUNCE).await;
-        }
-
+    async fn discover(
+        &mut self,
+        query: Query,
+        mut publish: impl FnMut(Paper),
+    ) -> Result<FeedResults, String> {
         let url = works::url(&query);
-        if self
-            .page
-            .as_ref()
-            .is_none_or(|(previous, _)| previous != &url)
-            || query.start == 0
-        {
+        if !self.pages.contains(&url) {
+            if query.start == 0 {
+                tokio::time::sleep(DEBOUNCE).await;
+            }
             let page = self.load_page(url.clone()).await?;
-            self.page = Some((url, page));
+            self.pages.put(url.clone(), page);
         }
 
-        let (_, page) = self.page.as_ref().expect("loaded metadata");
+        let page = self.pages.get_mut(&url).expect("loaded metadata");
         let limit = page.meta.count.min(SEARCH_LIMIT);
+        let mut candidates = page
+            .results
+            .iter_mut()
+            .skip(query.start % PAGE_SIZE)
+            .peekable();
+        let target = query.verification_target.unwrap_or(MAX_PARALLEL_PDFS);
         let mut offset = query.start;
-        let mut remaining = MAX_ATTEMPTS;
+        let mut remaining = target + MAX_EXTRA_ATTEMPTS;
+        let mut found = 0;
+        let mut active = FuturesUnordered::new();
 
-        for work in page.results.iter().skip(query.start % PAGE_SIZE) {
-            // The paging offset counts whole works. Leave both locations for
-            // the next request if this one could only try the first.
-            let copies = work.copies();
-            if copies.len() > remaining {
-                break;
+        loop {
+            // Leave slots for all pending successes. Never download the whole
+            // metadata page merely because the provider returned it.
+            while active.len() < MAX_PARALLEL_PDFS && found + active.len() < target {
+                let Some(work) = candidates.peek() else {
+                    break;
+                };
+
+                // Paging counts whole works. Don't split an alternate copy
+                // across batches or let a slow host hold up a faster one.
+                let copies = work.copies();
+                if copies.len() > remaining {
+                    break;
+                }
+
+                let work = candidates.next().expect("peeked at the next work");
+                offset += 1;
+                if copies.is_empty() || work.key().is_none() {
+                    continue;
+                }
+
+                remaining -= copies.len();
+                active.push(verify(&self.cache, work, copies));
             }
 
-            offset += 1;
-            let Some(key) = work.key() else {
-                continue;
+            let Some((result, unused)) = active.next().await else {
+                break;
             };
 
-            remaining -= copies.len();
-            for url in copies {
-                if let Ok(file) = self.cache.stage_external(url.as_str()).await
-                    && let Ok(id) = self.cache.accept_external(key, file).await
-                {
-                    return Ok(FeedResults::Verified {
-                        papers: vec![work.paper(id, url)],
-                        next: (offset < limit).then_some(offset),
-                    });
-                }
+            // A working first copy releases its alternate's reservation now,
+            // even if another publisher is still responding.
+            remaining += unused;
+            if let Some(paper) = result {
+                found += 1;
+                publish(paper);
             }
         }
 
-        if offset > query.start {
-            return Ok(FeedResults::Skipped {
-                next: (offset < limit).then_some(offset),
-            });
+        let next = (offset < limit && offset > query.start).then_some(offset);
+        if found == 0 && offset > query.start {
+            return Ok(FeedResults::Skipped { next });
         }
 
-        Ok(FeedResults::Verified {
-            papers: Vec::new(),
-            next: None,
-        })
+        Ok(FeedResults::Verified { next })
     }
 
     async fn load_page(&mut self, url: Url) -> Result<Page, String> {
@@ -229,10 +255,84 @@ impl Worker {
     }
 }
 
+async fn verify(cache: &PdfCache, work: &mut Work, copies: Vec<Url>) -> (Option<Paper>, usize) {
+    // A cancelled batch resumes at its original raw offset. Reuse any
+    // completed editions still held by the reader or preview cache.
+    if let Some(paper) = &work.verified
+        && matches!(cache.verified_preview(&paper.id), Ok(Some(_)))
+    {
+        return (Some(paper.clone()), copies.len());
+    }
+
+    let key = work.key().expect("checked work identifier");
+    let mut copies = copies.into_iter();
+    while let Some(url) = copies.next() {
+        if let Ok(file) = cache.stage_external(url.as_str()).await
+            && let Ok(id) = cache.accept_external(key, file).await
+        {
+            let paper = work.paper(id, url);
+            work.verified = Some(paper.clone());
+            return (Some(paper), copies.len());
+        }
+    }
+
+    (None, 0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn revisits_reuse_metadata_and_verified_editions_during_cooldown() {
+        let directory = tempfile::tempdir().unwrap();
+        let cache = PdfCache::new(directory.path().to_owned());
+        let bytes = include_bytes!("../tests/fixtures/pixel-smoke.pdf");
+        let digest = blake3::hash(bytes).to_hex();
+        let id = crate::paper::PaperId::openalex("W123", &digest).unwrap();
+        std::fs::write(cache.cached_path(&id).unwrap(), bytes).unwrap();
+
+        let mut page: Page = serde_json::from_value(json!({
+            "meta": {"count": 1},
+            "results": [{
+                "id": "https://openalex.org/W123",
+                "language": "en",
+                "has_content": {"pdf": true},
+                "locations": [{"is_oa": true, "pdf_url": "https://example.org/first"}]
+            }]
+        }))
+        .unwrap();
+        let work = &mut page.results[0];
+        work.verified = Some(work.paper(id.clone(), work.copies().remove(0)));
+
+        let mut query = Query::new(None, "botany").unwrap();
+        let mut worker = Worker {
+            cache,
+            http: reqwest::Client::new(),
+            pages: LruCache::new(MAX_METADATA_PAGES),
+            next_request: Instant::now(),
+            limited_until: Some(Instant::now() + QUOTA_PAUSE),
+        };
+        worker.pages.put(works::url(&query), page);
+        query.verification_target = Some(2);
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        let mut published = Vec::new();
+        let result = runtime
+            .block_on(worker.discover(query.clone(), |paper| published.push(paper.id)))
+            .unwrap();
+        assert_eq!(published, vec![id]);
+        assert!(matches!(result, FeedResults::Verified { next: None }));
+
+        let error = runtime
+            .block_on(worker.discover(query.page(PAGE_SIZE), |_| panic!("unexpected paper")))
+            .unwrap_err();
+        assert_eq!(error, RATE_LIMIT);
+    }
 
     #[test]
     fn the_attempt_limit_keeps_both_copies_of_the_next_work_together() {
@@ -245,6 +345,7 @@ mod tests {
             "locations": [first]
         });
 
+        const MAX_ATTEMPTS: usize = MAX_PARALLEL_PDFS + MAX_EXTRA_ATTEMPTS;
         let mut results = vec![work; MAX_ATTEMPTS + 1];
         results.last_mut().unwrap()["locations"] = json!([first, second]);
         let page = serde_json::from_value(json!({
@@ -260,15 +361,18 @@ mod tests {
         let mut worker = Worker {
             cache: PdfCache::new(blocked.path().to_owned()),
             http: reqwest::Client::new(),
-            page: Some((works::url(&query), page)),
+            pages: LruCache::new(MAX_METADATA_PAGES),
             next_request: Instant::now(),
             limited_until: None,
         };
 
+        worker.pages.put(works::url(&query), page);
         let runtime = tokio::runtime::Builder::new_current_thread()
             .build()
             .unwrap();
-        let result = runtime.block_on(worker.discover(query)).unwrap();
+        let result = runtime
+            .block_on(worker.discover(query, |_| panic!("unreachable copy")))
+            .unwrap();
         assert!(matches!(
             result,
             FeedResults::Skipped {

@@ -835,7 +835,13 @@ impl Discovery {
     }
 
     pub(super) fn take_update(&mut self) -> Option<Request> {
-        self.update.take()
+        let mut request = self.update.take()?;
+        if let Some(query) = &mut request.query
+            && query.uses_openalex()
+        {
+            query.verification_target = self.verification_target();
+        }
+        Some(request)
     }
 
     pub(super) fn finish(&mut self, completion: Completion) -> bool {
@@ -865,10 +871,11 @@ impl Discovery {
                 self.skip_unavailable(next);
                 return true;
             }
-            Ok(FeedResults::Verified { papers, next }) => {
-                self.add_verified(papers, next);
-                return true;
-            }
+            Ok(FeedResults::Verified { .. }) => Results::Loaded {
+                papers: Arc::default(),
+                announcements: false,
+            },
+            Ok(FeedResults::Readable(paper)) => return self.add_readable(*paper),
             Ok(FeedResults::Papers(papers)) => {
                 self.load_first_page(papers, false);
                 return true;

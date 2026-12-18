@@ -99,7 +99,7 @@ impl Discovery {
             Results::Loaded {
                 papers,
                 announcements: false,
-            } if query.is_recent() => Some((query, papers)),
+            } if query.is_recent() || self.paging.verified => Some((query, papers)),
             _ => None,
         }
     }

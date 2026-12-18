@@ -137,6 +137,10 @@ pub(in crate::workspace) fn draw(
     let mut hits = discovery.hits.borrow_mut();
     hits.reset(frame.area());
 
+    // Allow a wrapped title, one metadata line and one blank line.
+    let rows_per_paper = LIST_TITLE_ROWS + 2;
+    hits.paper_capacity = usize::from(layout.body.height).div_ceil(rows_per_paper);
+
     let search = if discovery.abstract_scroll.get().is_some()
         || matches!(discovery.input, Some(Input::Search(_)))
     {
