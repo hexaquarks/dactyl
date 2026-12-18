@@ -267,7 +267,7 @@ pub(super) fn draw(frame: &mut Frame, workspace: &Workspace) {
     workspace.sidebar.draw(
         frame,
         layout.content_pane(layout.tree),
-        &workspace.discovery.favorite_subjects(),
+        &workspace.discovery.followed_subjects(),
         super::sidebar::Presentation {
             counts: super::sidebar::Counts {
                 saved: workspace.dashboard.saved_count(),

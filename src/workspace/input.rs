@@ -486,8 +486,8 @@ impl Workspace {
                 self.dashboard.handle_key(KeyEvent::from(code));
             }
             _ => {
-                let favorites = self.discovery.favorite_subjects();
-                if let Some(action) = self.sidebar.handle_key(code, &favorites) {
+                let following = self.discovery.followed_subjects();
+                if let Some(action) = self.sidebar.handle_key(code, &following) {
                     self.apply_sidebar_action(action);
                 }
             }
@@ -747,7 +747,7 @@ impl Workspace {
         if !layout.tree.is_empty()
             && self
                 .sidebar
-                .scroll_mouse(mouse, &self.discovery.favorite_subjects())
+                .scroll_mouse(mouse, &self.discovery.followed_subjects())
         {
             if !wheel {
                 self.focus_pane(Focus::Navigation);
@@ -987,8 +987,8 @@ impl Workspace {
     }
 
     fn handle_sidebar_click(&mut self, point: Position) {
-        let favorites = self.discovery.favorite_subjects();
-        if let Some(action) = self.sidebar.click(point, &favorites) {
+        let following = self.discovery.followed_subjects();
+        if let Some(action) = self.sidebar.click(point, &following) {
             self.apply_sidebar_action(action);
         }
     }

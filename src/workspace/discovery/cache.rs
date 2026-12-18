@@ -259,7 +259,7 @@ mod tests {
         drop(first);
 
         let mut browse = Discovery::with_profile(profile.path());
-        browse.show_inbox_subjects(true);
+        browse.show_category_list(super::super::tree::CategoryList::Favorites);
         browse.handle_picker_key(crossterm::event::KeyCode::Enter);
         assert_eq!(browse.followed_subject(), Some("stat.ML"));
         assert_eq!(browse.selected_paper().unwrap().id, selected);

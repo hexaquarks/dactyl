@@ -136,7 +136,7 @@ impl Workspace {
         if let Some((sidebar, tree_visible)) = origin.sidebar {
             self.wide_tree_visible = tree_visible;
             self.sidebar
-                .restore(sidebar, &self.discovery.favorite_subjects());
+                .restore(sidebar, &self.discovery.followed_subjects());
         }
         self.reindex_project_papers();
     }
@@ -151,14 +151,14 @@ impl Workspace {
     }
 
     pub(super) fn browse_inbox_subjects(&mut self) {
-        let subjects = self.discovery.favorite_subjects();
+        let subjects = self.discovery.followed_subjects();
         let destination = match subjects.as_slice() {
             [code] => Destination::Followed(code),
             _ => Destination::Browse,
         };
         self.show_browse(destination, BrowseEntry::Shortcut);
         if self.browse.is_some() && !matches!(destination, Destination::Followed(_)) {
-            self.discovery.show_inbox_subjects(!subjects.is_empty());
+            self.discovery.show_inbox_subjects();
         }
     }
 

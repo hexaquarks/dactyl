@@ -106,7 +106,7 @@ fn save_and_queue_from_browse_starts_the_exact_live_reader_at_its_displayed_page
     }
 
     prefix(&mut workspace, 'n');
-    wait(&mut workspace, "+ health");
+    wait(&mut workspace, "  health");
     key(&mut workspace, KeyCode::Char('/'));
     key(&mut workspace, KeyCode::Char('x'));
     key(&mut workspace, KeyCode::Enter);
@@ -297,7 +297,7 @@ fn reopening_the_same_edition_from_browse_returns_to_the_selected_queue_row() {
     wait(&mut workspace, "Page 2 / 9");
 
     prefix(&mut workspace, 'n');
-    wait(&mut workspace, "+ health");
+    wait(&mut workspace, "  health");
     key(&mut workspace, KeyCode::Char('/'));
     key(&mut workspace, KeyCode::Char('x'));
     key(&mut workspace, KeyCode::Enter);
@@ -339,7 +339,7 @@ fn save_and_queue_failure_keeps_the_metadata_and_offers_retry_from_browse() {
     let mut workspace = Workspace::with_profile(library_path.clone(), cache.clone()).unwrap();
     wait(&mut workspace, "Browse");
     let _ = workspace.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL));
-    wait(&mut workspace, "+ health");
+    wait(&mut workspace, "  health");
     key(&mut workspace, KeyCode::Char('/'));
     for letter in "budgets".chars() {
         key(&mut workspace, KeyCode::Char(letter));
