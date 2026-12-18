@@ -5335,6 +5335,69 @@ fn open_historical_favorites(profile: &std::path::Path, ids: &[&str]) -> Workspa
 }
 
 #[test]
+fn mixed_favorites_keep_their_columns_when_following_and_scrolling() {
+    let subjects = [
+        ("cs.AI", "Artificial"),
+        ("astro.CO", "Cosmology"),
+        ("hep-ex", "High Energy"),
+        ("cs.CTM", "Computational"),
+        ("cs.CGCA", "Computer"),
+    ];
+
+    for (width, height, continuation) in [(141, 35, "Intelligence"), (58, 18, "Design")] {
+        let mut workspace = Workspace::default();
+        open_shortcut(&mut workspace);
+        for (code, _) in subjects {
+            filter_subjects(&mut workspace, code);
+            press(&mut workspace, KeyCode::Char('s'));
+        }
+
+        filter_subjects(&mut workspace, "");
+        press(&mut workspace, KeyCode::Char('v'));
+        press(&mut workspace, KeyCode::Home);
+
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        let code_column = find_label_after_draw(&workspace, &mut terminal, "cs.AI").x;
+        let name_column = find_label(terminal.backend().buffer(), "Artificial").x;
+        assert!(name_column > code_column + "astro.CO".len() as u16);
+
+        for (key, marker) in [
+            (None, "★   cs.AI"),
+            (Some('w'), "★ ✦ cs.AI"),
+            (Some('w'), "★   cs.AI"),
+        ] {
+            if let Some(key) = key {
+                press(&mut workspace, KeyCode::Char(key));
+            }
+
+            find_label_after_draw(&workspace, &mut terminal, marker);
+            let buffer = terminal.backend().buffer();
+            for (code, name) in subjects {
+                let position = find_label(buffer, code);
+                assert_eq!(position.x, code_column, "{code}");
+                assert_eq!(
+                    find_label(buffer, name),
+                    Position::new(name_column, position.y)
+                );
+            }
+            assert_eq!(find_label(buffer, continuation).x, name_column);
+        }
+
+        // Scroll the longest code out of view without changing the pane width.
+        let mut short = Terminal::new(TestBackend::new(width, 12)).unwrap();
+        let first = find_label_after_draw(&workspace, &mut short, "cs.AI");
+        let first_name = find_label(short.backend().buffer(), "Artificial");
+
+        press(&mut workspace, KeyCode::End);
+        let last = find_label_after_draw(&workspace, &mut short, "cs.CGCA");
+        let buffer = short.backend().buffer();
+        assert!(!short.backend().to_string().contains("astro.CO"));
+        assert_eq!(last.x, first.x);
+        assert_eq!(find_label(buffer, "Computer").x, first_name.x);
+    }
+}
+
+#[test]
 fn folded_topic_filter_in_favorites_keeps_the_exact_paper_scope() {
     let profile = tempfile::tempdir().unwrap();
     let mut workspace = open_historical_favorites(profile.path(), &["d422"]);
