@@ -42,6 +42,7 @@ pub(super) struct QueueView {
     details: HashMap<PaperId, QueueDetails>,
     paper_ids: Vec<PaperId>,
     reading_count: usize,
+    repeated_titles: HashSet<String>,
     selected: usize,
     undo: Option<(QueueUndo, PaperId)>,
     restore_selection: Option<PaperId>,
@@ -67,6 +68,24 @@ pub(super) enum Action {
     Open(PaperId),
     Saved,
     Work(QueueJob),
+}
+
+fn repeated_reading_titles(saved: &SavedPapers, reading: &[PaperId]) -> HashSet<String> {
+    let mut repeated = HashSet::new();
+    if reading.len() < 2 {
+        return repeated;
+    }
+
+    let ids: HashSet<_> = reading.iter().collect();
+    let mut seen = HashSet::new();
+    for entry in saved.entries() {
+        let paper = &entry.paper;
+        if ids.contains(&paper.id) && !seen.insert(&paper.title) {
+            repeated.insert(paper.title.clone());
+        }
+    }
+
+    repeated
 }
 
 impl QueueView {
@@ -123,6 +142,8 @@ impl QueueView {
             .cloned()
             .collect();
         self.reading_count = self.paper_ids.len();
+        self.repeated_titles = repeated_reading_titles(saved, &self.paper_ids);
+
         self.paper_ids.extend(
             self.queue
                 .up_next()

@@ -274,7 +274,6 @@ impl Workspace {
         }
 
         self.dashboard.queue.depart();
-        self.project_ui.clear_feedback();
         self.browse = None;
         self.discovery.close_details();
         self.reader_origin = None;

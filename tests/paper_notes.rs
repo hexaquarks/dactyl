@@ -106,6 +106,64 @@ fn project_notebook_reopens_saved_markdown_and_keeps_paper_notes_separate() {
 }
 
 #[test]
+fn paper_identity_keeps_project_removal_feedback_out_of_the_remaining_reader() {
+    let profile = Profile::new();
+    let library = Library::new(profile.library_dir());
+    let first = profile.paper(1);
+    let second = profile.paper(2);
+    for paper in [&first, &second] {
+        library
+            .save(paper.clone(), ReadingPosition::default())
+            .unwrap();
+    }
+
+    fs::write(profile.notes_path(1), "First edition notes").unwrap();
+    fs::write(profile.notes_path(2), "Second edition notes").unwrap();
+
+    let store = ResearchStore::new(profile.library_dir());
+    let project = store
+        .apply_project(ProjectCommand::Create {
+            name: NOTEBOOK_PROJECT.into(),
+            papers: vec![first.id.clone(), second.id.clone()],
+        })
+        .unwrap()
+        .id;
+
+    let mut workspace = profile.workspace();
+    open_notebook(&mut workspace);
+    wait_for_text(&mut workspace, "Write first note");
+    press(&mut workspace, KeyCode::Esc);
+    wait_for_text(&mut workspace, "x  Remove");
+
+    press(&mut workspace, KeyCode::End);
+    press(&mut workspace, KeyCode::Char('x'));
+    wait_for_text(&mut workspace, "Remove from project?");
+    press(&mut workspace, KeyCode::Right);
+    press(&mut workspace, KeyCode::Enter);
+    wait_for_text(&mut workspace, "Removed from Agent audit");
+
+    let projects = store.load_projects().unwrap();
+    assert_eq!(
+        projects.get(project).unwrap().papers(),
+        std::slice::from_ref(&first.id)
+    );
+
+    open_notebook(&mut workspace);
+    wait_for_text(&mut workspace, "Write first note");
+    press(&mut workspace, KeyCode::Char('p'));
+    wait_for_text(&mut workspace, "First edition notes");
+    press(&mut workspace, KeyCode::Char('p'));
+    wait_for_document(&mut workspace, &first.id);
+    prefix(&mut workspace, 'p');
+
+    for (width, height) in [(141, 35), (58, 18)] {
+        let reader = screen_at(&workspace, width, height);
+        assert!(reader.contains("0601001v1"), "{reader}");
+        assert!(!reader.contains("Removed from"), "{reader}");
+    }
+}
+
+#[test]
 fn project_notebooks_share_one_paper_note_without_sharing_synthesis() {
     let profile = Profile::new();
     let paper = profile.paper(1);

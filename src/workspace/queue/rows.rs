@@ -404,15 +404,19 @@ fn draw_paper_text(
     .map(|line| Line::styled(line, title_style))
     .collect();
 
+    let queue = &workspace.dashboard.queue;
+    let show_edition = layout.reading && queue.repeated_titles.contains(&paper.title);
+    let publication = |columns| queue_publication_line(paper, columns, show_edition);
+
     let byline_row = top + lines.len() as u16;
     let status_row = byline_row + BYLINE_ROWS;
     if status_row >= layout.height {
-        lines.push(row::publication_line(paper, width));
+        lines.push(publication(width));
         slice.draw_lines(frame, text, top, lines);
         return None;
     }
 
-    let details = workspace.dashboard.queue.details.get(&paper.id);
+    let details = queue.details.get(&paper.id);
     let page_label = if layout.reading {
         None
     } else {
@@ -429,13 +433,13 @@ fn draw_paper_text(
 
     if layout.reading && label.is_some() && status_row + STATUS_ROWS == layout.height {
         // Three-row cards share the line above progress with the byline.
-        let mut byline = row::publication_line(paper, width.saturating_sub(note_space));
+        let mut byline = publication(width.saturating_sub(note_space));
         byline.spans.insert(0, Span::raw(" ".repeat(note_space)));
         lines.push(byline);
         lines.push(status_line(width, record, None, details));
         note_row = byline_row;
     } else if layout.reading {
-        lines.push(row::publication_line(paper, width));
+        lines.push(publication(width));
         note_row = status_row;
         if label.is_some() {
             lines.push(Line::default());
@@ -450,12 +454,26 @@ fn draw_paper_text(
         note_columns.width -= offset;
         note_row = status_row;
 
-        lines.push(row::publication_line(paper, width));
+        lines.push(publication(width));
         lines.push(status);
     }
 
     slice.draw_lines(frame, text, top, lines);
     slice.draw_note_link(frame, note_columns, note_row, label?)
+}
+
+fn queue_publication_line(paper: &Paper, width: usize, show_edition: bool) -> Line<'static> {
+    if !show_edition {
+        return row::publication_line(paper, width);
+    }
+
+    let (byline, overflow) = row::saved_publication_line(paper, width);
+    if overflow.is_some() {
+        // Three-row cards with a note may only have room for the ID.
+        return Line::styled(paper.id.to_string(), theme::muted());
+    }
+
+    byline
 }
 
 fn status_line(
