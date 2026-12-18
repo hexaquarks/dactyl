@@ -79,7 +79,7 @@ def exercise_workspace(screen, save):
     screen.expect("Page 1 / 2", "▀")
 
     screen.press("C-x", "m")
-    screen.expect("Ctrl+L", "Preview")
+    screen.expect("Ctrl-g  Actions", "Ctrl-s  Save")
     screen.press("C-x", "m")
 
 
@@ -146,10 +146,10 @@ def exercise_discover_and_help(screen, save):
     screen.type_text(EDIT_TEXT)
     screen.expect(EDIT_TEXT)
     screen.press("Enter")
-    screen.expect("❯ Galaxies & their neighbors")
+    screen.expect("▌ Galaxies & their neighbors")
     screen.press("k", "j", "j")
-    screen.expect("❯ Historical survey of galaxies")
-    screen.press("a")
+    screen.expect("▌ Historical survey of galaxies")
+    screen.press("b")
     screen.expect("An earlier study of galaxy populations.", absent=("Fixture conclusion.",))
     screen.press(*(["j"] * ABSTRACT_SCROLL_STEPS))
     screen.expect("Fixture conclusion.", absent=("An earlier study of galaxy populations.",))
@@ -157,7 +157,7 @@ def exercise_discover_and_help(screen, save):
     screen.press(*(["k"] * ABSTRACT_SCROLL_STEPS))
     screen.expect("An earlier study of galaxy populations.", absent=("Fixture conclusion.",))
     screen.press("Escape")
-    screen.expect("❯ Historical survey of galaxies")
+    screen.expect("▌ Historical survey of galaxies")
     screen.press("Escape")
     screen.expect(absent=("Historical survey of galaxies",))
     screen.press("C-x", "?")
@@ -175,7 +175,7 @@ def exercise_discover_and_help(screen, save):
     screen.type_text("Ctrl+P")
     screen.expect("Select previous item", absent=("Select next item",))
     screen.press("Enter", "Escape")
-    screen.expect(EDIT_TEXT, absent=("Keybindings",))
+    screen.expect(EDIT_TEXT, absent=("Select previous item",))
 
 
 def verify(binary, directory, size, output):
