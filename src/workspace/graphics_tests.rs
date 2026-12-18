@@ -286,6 +286,55 @@ fn nested_browse_back_restores_the_same_zoomed_pdf_pixels() {
 }
 
 #[test]
+fn wheel_pans_the_zoomed_pdf_in_both_directions() {
+    let (_profile, mut workspace, _) = open_graphics_fixture();
+    wait_for_pdf(&mut workspace);
+
+    press(&mut workspace, KeyCode::Char('='));
+    wait_for_frame(&mut workspace, |frame| {
+        frame.contains("120%") && frame.contains(IMAGE_CELL)
+    });
+
+    let pane = workspace.reader_pane.get();
+    let point = Position::new(pane.x + pane.width / 2, pane.y + pane.height / 2);
+    let wheel = |workspace: &mut Workspace, kind| {
+        mouse(workspace, point, kind, KeyModifiers::NONE);
+    };
+
+    let original = raster_cells(&workspace);
+    press(&mut workspace, KeyCode::Char(']'));
+    let shifted = raster_cells(&workspace);
+    assert!(
+        shifted != original,
+        "The fixture must show a horizontal pan"
+    );
+
+    press(&mut workspace, KeyCode::Char('['));
+    assert!(raster_cells(&workspace) == original);
+
+    wheel(&mut workspace, MouseEventKind::ScrollRight);
+    assert!(
+        raster_cells(&workspace) == shifted,
+        "Wheel and keyboard must pan right equally"
+    );
+
+    wheel(&mut workspace, MouseEventKind::ScrollLeft);
+    assert!(
+        raster_cells(&workspace) == original,
+        "Scrolling left must restore the original crop"
+    );
+
+    wheel(&mut workspace, MouseEventKind::ScrollDown);
+    assert_eq!(workspace.active_document().unwrap().2.pdf_scroll_row, 1);
+
+    wheel(&mut workspace, MouseEventKind::ScrollUp);
+    assert!(
+        raster_cells(&workspace) == original,
+        "Scrolling up must restore the original crop"
+    );
+}
+
+#[test]
 fn pointer_zoom_and_drag_start_only_on_displayed_pdf_cells() {
     let (_profile, mut workspace, _) = open_graphics_fixture();
     wait_for_pdf(&mut workspace);
