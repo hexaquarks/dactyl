@@ -26,34 +26,11 @@ pub(super) fn url(query: &Query) -> Option<Url> {
         return None;
     };
 
-    let mut filters = vec![
-        format!("language:{ENGLISH}"),
-        "has_pdf_url:true".to_owned(),
-        "has_content.pdf:true".to_owned(),
-        format!("to_publication_date:{}", query.today),
-    ];
-    if let Some(days) = query.window.days() {
-        let start = query.today - Duration::days(days - 1);
-        filters.push(format!("from_publication_date:{start}"));
-    }
-
-    if let Some(filter) = filter {
-        let clause = match filter {
-            OpenAlexFilter::Domain(id) => format!("primary_topic.domain.id:{id}"),
-            OpenAlexFilter::Field(id) => format!("primary_topic.field.id:{id}"),
-            OpenAlexFilter::Subfield(id) => format!("primary_topic.subfield.id:{id}"),
-            OpenAlexFilter::Topic(id) => format!("primary_topic.id:{id}"),
-        };
-        filters.push(clause);
-    }
-
-    let page = query.start / PAGE_SIZE + 1;
-    let mut url = Url::parse(WORKS).unwrap();
-    url.query_pairs_mut()
-        .append_pair("filter", &filters.join(","))
-        .append_pair("select", COLUMNS)
-        .append_pair("per_page", &PAGE_SIZE.to_string())
-        .append_pair("page", &page.to_string());
+    let from = query
+        .window
+        .days()
+        .map(|days| query.today - Duration::days(days - 1));
+    let mut url = page_url(filter, from, query.today, query.start);
 
     if !query.terms.is_empty() {
         url.query_pairs_mut()
@@ -68,6 +45,43 @@ pub(super) fn url(query: &Query) -> Option<Url> {
     }
 
     Some(url)
+}
+
+pub(super) fn page_url(
+    filter: Option<OpenAlexFilter>,
+    from: Option<Date>,
+    through: Date,
+    start: usize,
+) -> Url {
+    let mut filters = vec![
+        format!("language:{ENGLISH}"),
+        "has_pdf_url:true".to_owned(),
+        "has_content.pdf:true".to_owned(),
+        format!("to_publication_date:{through}"),
+    ];
+    if let Some(start) = from {
+        filters.push(format!("from_publication_date:{start}"));
+    }
+
+    if let Some(filter) = filter {
+        let clause = match filter {
+            OpenAlexFilter::Domain(id) => format!("primary_topic.domain.id:{id}"),
+            OpenAlexFilter::Field(id) => format!("primary_topic.field.id:{id}"),
+            OpenAlexFilter::Subfield(id) => format!("primary_topic.subfield.id:{id}"),
+            OpenAlexFilter::Topic(id) => format!("primary_topic.id:{id}"),
+        };
+        filters.push(clause);
+    }
+
+    let page = start / PAGE_SIZE + 1;
+    let mut url = Url::parse(WORKS).unwrap();
+    url.query_pairs_mut()
+        .append_pair("filter", &filters.join(","))
+        .append_pair("select", COLUMNS)
+        .append_pair("per_page", &PAGE_SIZE.to_string())
+        .append_pair("page", &page.to_string());
+
+    url
 }
 
 #[derive(Deserialize)]
@@ -92,8 +106,6 @@ pub(super) struct Work {
     primary_topic: Option<Topic>,
     locations: Option<Vec<Location>>,
     has_content: Option<Content>,
-    #[serde(skip)]
-    pub(super) verified: Option<Paper>,
 }
 
 #[derive(Deserialize)]
@@ -125,7 +137,18 @@ struct Location {
 
 impl Work {
     pub(super) fn key(&self) -> Option<&str> {
-        self.id.strip_prefix("https://openalex.org/")
+        let key = self.id.strip_prefix("https://openalex.org/")?;
+        let number = key.strip_prefix('W')?;
+        if number.starts_with('0') || !number.as_bytes().first()?.is_ascii_digit() {
+            return None;
+        }
+
+        number.parse::<u64>().ok()?;
+        Some(key)
+    }
+
+    pub(super) fn publication_date(&self) -> Option<Date> {
+        Date::parse(self.publication_date.as_deref()?, &Iso8601::DEFAULT).ok()
     }
 
     pub(super) fn copies(&self) -> Vec<Url> {
@@ -175,9 +198,7 @@ impl Work {
             .collect();
 
         let published_at = self
-            .publication_date
-            .as_deref()
-            .and_then(|value| Date::parse(value, &Iso8601::DEFAULT).ok())
+            .publication_date()
             .map(|date| date.midnight().assume_utc());
 
         let categories = self

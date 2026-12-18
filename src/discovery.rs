@@ -4,6 +4,7 @@ use std::io;
 
 use crate::{arxiv, openalex, paper::Paper, pdf::PdfCache};
 
+pub use crate::openalex::OpenAlexQuota;
 pub(crate) use query::MAX_RESULTS;
 pub use query::{Feed, PublicationWindow, Query};
 
@@ -134,6 +135,13 @@ impl Client {
     // Inbox coverage shares the arXiv request queue and its rate limit.
     pub fn arxiv(&self) -> &arxiv::Client {
         &self.arxiv
+    }
+
+    pub fn openalex_quota(&self) -> OpenAlexQuota {
+        self.openalex
+            .as_ref()
+            .map(openalex::Client::quota)
+            .unwrap_or_default()
     }
 
     pub fn submit(&self, request: Request) -> Result<(), Completion> {
