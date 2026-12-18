@@ -27,6 +27,27 @@ const ANNOUNCEMENTS: &str = include_str!("../../../tests/fixtures/arxiv/announce
 const RECENT_AUDIO_REQUEST: &str = "GET /api/query?search_query=cat%3Aeess.AS&sortBy=submittedDate&sortOrder=descending&max_results=25 HTTP/1.1\r\n";
 const FIXTURE_TIMEOUT: Duration = Duration::from_secs(8);
 
+impl Client {
+    pub(crate) fn capture_requests() -> (Self, impl Fn() -> Request) {
+        let (updates, incoming) = mpsc::channel();
+        let client = Self {
+            updates,
+            completions: mpsc::channel().1,
+            coverage_completions: mpsc::channel().1,
+        };
+
+        let next = move || {
+            let super::Work::Discover(request) = incoming.try_recv().unwrap() else {
+                panic!("expected discovery work");
+            };
+
+            request
+        };
+
+        (client, next)
+    }
+}
+
 #[test]
 fn queued_searches_share_one_rate_limit_and_only_the_latest_is_sent() {
     static RATE_LIMIT: Mutex<Option<Instant>> = Mutex::new(None);

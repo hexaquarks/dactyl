@@ -285,6 +285,18 @@ mod tests {
     use crate::discovery::Route;
     use serde_json::json;
 
+    impl Client {
+        pub(crate) fn capture_requests() -> (Self, watch::Receiver<Option<Request>>) {
+            let (updates, incoming) = watch::channel(None);
+            let client = Self {
+                updates,
+                completions: mpsc::channel().1,
+            };
+
+            (client, incoming)
+        }
+    }
+
     #[test]
     fn revisits_reuse_metadata_and_verified_editions_during_cooldown() {
         let directory = tempfile::tempdir().unwrap();

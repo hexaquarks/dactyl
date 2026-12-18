@@ -66,6 +66,61 @@ fn disabled_and_unsupported_routes_do_not_broaden_scope() {
 }
 
 #[test]
+fn cancelling_an_idle_client_leaves_discovery_and_inbox_empty() {
+    let directory = tempfile::tempdir().unwrap();
+    let cache = PdfCache::new(directory.path().to_owned());
+    let client = Client::start(Some(cache)).unwrap();
+
+    client
+        .submit(Request {
+            generation: 1,
+            query: None,
+        })
+        .unwrap();
+
+    assert!(client.try_completion().is_none());
+    assert!(client.arxiv().try_coverage_completion().is_none());
+}
+
+#[test]
+fn switching_providers_cancels_the_previous_search_and_dispatches_only_to_the_new_source() {
+    // Observe the real queues without starting either network worker.
+    let (arxiv, next_arxiv) = arxiv::Client::capture_requests();
+    let (openalex, mut updates) = openalex::Client::capture_requests();
+    let client = Client {
+        arxiv,
+        openalex: Some(openalex),
+    };
+
+    let global = Request {
+        generation: 1,
+        query: Query::new(Route::OpenAlex(None), "botany"),
+    };
+    client.submit(global.clone()).unwrap();
+
+    let cancellation = next_arxiv();
+    assert_eq!(cancellation.generation, global.generation);
+    assert!(cancellation.query.is_none());
+
+    let dispatched = updates.borrow_and_update().clone().unwrap();
+    assert_eq!(dispatched.generation, global.generation);
+    assert_eq!(dispatched.query, global.query);
+
+    let scoped = Request {
+        generation: 2,
+        query: Query::new(Route::Arxiv(Some("cs.AI")), "planning"),
+    };
+    client.submit(scoped.clone()).unwrap();
+
+    assert!(updates.has_changed().unwrap());
+    assert!(updates.borrow().is_none());
+
+    let dispatched = next_arxiv();
+    assert_eq!(dispatched.generation, scoped.generation);
+    assert_eq!(dispatched.query, scoped.query);
+}
+
+#[test]
 fn missing_verifier_rejects_the_request_instead_of_using_arxiv() {
     let client = Client::start(None).unwrap();
     let request = Request {
