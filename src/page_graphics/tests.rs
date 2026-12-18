@@ -644,6 +644,77 @@ fn visible_pages_can_start_during_cancellation_without_queuing_every_turn() {
 }
 
 #[test]
+fn tmux_keeps_the_previous_zoom_after_both_neighbors_finish() {
+    let pdf = load_pdf(RETENTION_FIXTURE);
+    let mut terminal = new_terminal();
+    let mut graphics = PageGraphics::for_test();
+    let super::GraphicsBackend::Kitty(backend) = &mut graphics.backend else {
+        unreachable!();
+    };
+    backend.tmux = true;
+
+    let home = ReadingPosition {
+        page: 2,
+        ..ReadingPosition::default()
+    };
+    settle_viewport(&mut terminal, &mut graphics, &pdf.document, VIEWPORT, home);
+
+    let original = graphics.displayed.as_ref().unwrap().slices[0].key;
+    let image = graphics.prepared.peek(&original).unwrap().uploaded_id();
+    assert!(image.is_some());
+
+    let zoomed = graphics.zoom(&pdf.document, home, true);
+    settle_viewport(
+        &mut terminal,
+        &mut graphics,
+        &pdf.document,
+        VIEWPORT,
+        zoomed,
+    );
+
+    let visible_and_neighbors = 3;
+    assert!(graphics.prepared.len() <= visible_and_neighbors + super::PREPARED_HISTORY_PAGES);
+    assert_eq!(
+        graphics.prepared.peek(&original).unwrap().uploaded_id(),
+        image
+    );
+}
+
+#[test]
+fn tmux_turn_to_a_staged_page_uses_visible_page_recovery() {
+    let pdf = load_pdf(RETENTION_FIXTURE);
+    let mut terminal = new_terminal();
+    let mut graphics = PageGraphics::for_test();
+    let home = ReadingPosition::default();
+    settle_viewport(&mut terminal, &mut graphics, &pdf.document, VIEWPORT, home);
+
+    let layout = graphics.layout.as_ref().unwrap();
+    let next = layout.viewport(ReadingPosition { page: 2, ..home });
+    graphics.staged_upload = Some(super::StagedUpload {
+        key: next.slices[0].key,
+        required: false,
+        start_at: Instant::now(),
+    });
+
+    assert!(graphics.can_present(&next));
+    assert!(graphics.staged_upload.is_none());
+}
+
+#[test]
+fn tmux_ends_the_synchronized_frame_even_when_drawing_fails() {
+    let mut wire = Vec::new();
+    let result = super::sync_frame(&mut wire, true, |writer| {
+        writer.extend_from_slice(b"frame");
+        Err(std::io::Error::other("draw failed"))
+    });
+
+    assert!(result.is_err());
+    let begin = b"\x1bPtmux;\x1b\x1b[?2026h\x1b\\";
+    let end = b"\x1bPtmux;\x1b\x1b[?2026l\x1b\\";
+    assert_eq!(wire, [begin.as_slice(), b"frame", end].concat());
+}
+
+#[test]
 fn cached_page_turns_do_not_restart_the_same_prefetch() {
     let pdf = load_pdf(RETENTION_FIXTURE);
     let mut graphics = PageGraphics::for_test();

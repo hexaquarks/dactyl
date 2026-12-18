@@ -6,7 +6,6 @@ use std::sync::{
 use std::time::{Duration, Instant};
 
 use crossterm::{
-    SynchronizedUpdate,
     cursor::SetCursorStyle,
     event::{
         self, DisableBracketedPaste, DisableFocusChange, DisableMouseCapture, EnableBracketedPaste,
@@ -117,11 +116,11 @@ fn run_events(
             update_bracketed_paste(terminal, workspace.accepts_paste(), &mut bracketed_paste)?;
 
             if redraw {
-                io::stdout().sync_update(|writer| -> io::Result<()> {
+                workspace.draw_synchronized(&mut io::stdout(), |workspace, writer| {
                     input_mode.update_cursor(writer, workspace.vim_insert_cursor())?;
                     terminal.draw(|frame| workspace.draw(frame))?;
                     workspace.flush_pdf_graphics(terminal.backend_mut())
-                })??;
+                })?;
                 workspace.record_pdf_presentation();
                 redraw = false;
             }

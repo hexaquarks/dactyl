@@ -1159,8 +1159,9 @@ def test_ghostty_tmux_replays_the_same_raster_after_output_is_discarded(binary, 
 
         initial = next(graphics(terminal.wait(graphic)))
         counter.write_text("1\n")
-        recovery_frame = terminal.wait(lambda data: graphic(data, frame_end=b""))
-        replay = next(graphics(recovery_frame, frame_end=b""))
+        # The original frame terminator can be lost with the image.
+        recovery_frame = terminal.wait(graphic)
+        replay = next(graphics(recovery_frame))
         assert replay == initial
 
         finalizer, upload = list(KITTY_COMMAND.finditer(recovery_frame))[:2]
@@ -1221,6 +1222,13 @@ def test_ghostty_tmux_retains_the_previous_view_until_a_seam_upload_settles(bina
         terminal.wait(b"Retry")
         assert saved_row() < SEAM_ROW
         assert kitty_row(0) not in scroll_wire()
+
+        # A retained scroll updates only the row origins. Ghostty infers the
+        # remaining columns without tmux forwarding a new grid of coordinates.
+        last_row = SEAM_ROW - 1
+        second_column = KITTY_PLACEHOLDER + (KITTY_COORDINATES[last_row] + KITTY_COORDINATES[1]).encode()
+        assert kitty_row(last_row) in scroll_wire()
+        assert second_column not in scroll_wire()
 
         counter.write_text("0\n")
         terminal.send(b"r")
