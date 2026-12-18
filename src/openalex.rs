@@ -1,13 +1,15 @@
+mod inbox;
 mod quota;
 mod works;
 
+pub use inbox::{ArrivalBatch, ArrivalCompletion, ArrivalRequest};
 pub use quota::OpenAlexQuota;
 use quota::{FILTER_COST, Quota, SEARCH_COST};
 
 use std::{cell::RefCell, io, num::NonZeroUsize, rc::Rc, sync::mpsc, thread, time::Duration};
 
 use futures_util::{
-    future::{Either, select},
+    future::{Either, join, select},
     stream::{FuturesUnordered, StreamExt},
 };
 use lru::LruCache;
@@ -37,6 +39,8 @@ const RATE_LIMIT: &str = "Search limit reached. Try again later.";
 const UNAVAILABLE: &str = "Could not reach the paper index.";
 
 pub(crate) struct Client {
+    arrivals: watch::Sender<Option<ArrivalRequest>>,
+    batches: mpsc::Receiver<ArrivalCompletion>,
     quota: Quota,
     updates: watch::Sender<Option<Request>>,
     completions: mpsc::Receiver<Completion>,
@@ -46,6 +50,8 @@ impl Client {
     pub(crate) fn start(cache: PdfCache) -> io::Result<Self> {
         let (updates, incoming) = watch::channel(None);
         let (outgoing, completions) = mpsc::channel();
+        let (arrivals, requests) = watch::channel(None);
+        let (results, batches) = mpsc::channel();
         let quota = Quota::default();
         let budget = quota.clone();
 
@@ -64,16 +70,37 @@ impl Client {
             .name("openalex".into())
             .spawn(move || {
                 let shared = Rc::new(Shared::new(cache, http, budget));
-                let mut browse = Worker::new(shared);
-                runtime.block_on(browse.run(incoming, outgoing));
+                let mut browse = Worker::new(shared.clone());
+                let mut inbox = Worker::new(shared);
+
+                runtime.block_on(join(
+                    browse.run(incoming, outgoing),
+                    inbox.run_arrivals(requests, results),
+                ));
                 runtime.shutdown_background();
             })?;
 
         Ok(Self {
             updates,
             completions,
+            arrivals,
+            batches,
             quota,
         })
+    }
+
+    pub(crate) fn submit_arrivals(&self, request: ArrivalRequest) -> Result<(), DiscoveryError> {
+        self.arrivals
+            .send(Some(request))
+            .map_err(|_| "OpenAlex worker stopped".into())
+    }
+
+    pub(crate) fn cancel_arrivals(&self) {
+        let _ = self.arrivals.send(None);
+    }
+
+    pub(crate) fn try_arrivals(&self) -> Option<ArrivalCompletion> {
+        self.batches.try_recv().ok()
     }
 
     pub(crate) fn quota(&self) -> OpenAlexQuota {
