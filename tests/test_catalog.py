@@ -45,6 +45,23 @@ class CatalogTests(unittest.TestCase):
 
         self.assertIsNone(node["parent"])
 
+    def test_fields_are_the_only_browse_roots_and_cover_every_descendant(self):
+        fields = self.data["fields"]
+        names = [self.nodes[key]["name"].lower() for key in fields]
+        self.assertEqual(names, sorted(names))
+        self.assertEqual(len(fields), 26)
+
+        native = self.routes["openalex"]
+        domains = {value for key, value in native.items() if key.startswith("domain:")}
+        self.assertEqual(set(fields), {value for key, value in native.items() if key.startswith("field:")})
+        for node in self.nodes.values():
+            if node["id"] in domains:
+                continue
+
+            while node["id"] not in fields:
+                node = self.nodes[node["parent"]]
+            self.assertIn(node["parent"], domains)
+
     def test_short_codes_preserve_original_search_keys(self):
         aliases = self.data["aliases"]
         codes = self.data["codes"]
@@ -128,6 +145,8 @@ class CatalogTests(unittest.TestCase):
             ("d003\td002", "d003\t", "Incomplete row"),
             ("d003\td002", "d003\td99999", "Invalid parent"),
             ("d004\td003", "d004\td004", "cycle"),
+            ("d004\td003", "d004\td001", "Non-field"),
+            ("d004\td003", "d004\t-", "Missing domain"),
             ("d004\td003", "d004\td013", "excessive depth"),
             ("d004\td003", "d003\td003", "duplicate key"),
             ("\tcs.LG\t", "\tCS.AI\t", "duplicate key"),
