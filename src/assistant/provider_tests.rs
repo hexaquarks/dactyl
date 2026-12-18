@@ -246,7 +246,7 @@ fn cli_failures_do_not_expose_raw_process_output() {
 #[test]
 fn a_stalled_cli_times_out() {
     let fixture = CliFixture::new("exec /bin/sleep 20");
-    let codex = Codex::for_test(fixture.executable(), Duration::from_millis(120));
+    let codex = Codex::for_test_script(fixture.script(), Duration::from_millis(120));
 
     let error = runtime().block_on(codex.answer(&prompt())).unwrap_err();
 
@@ -457,18 +457,15 @@ impl CliFixture {
     }
 
     fn with_login(login: &str, exec: &str) -> Self {
-        use std::os::unix::fs::PermissionsExt;
-
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().to_path_buf();
+
         let script = format!(
-            "#!/bin/sh\nfixture=$(/usr/bin/dirname \"$0\")\n\
+            "fixture=$(/usr/bin/dirname \"$0\")\n\
              if [ \"$1\" = login ]; then printf '%s\\n' '{login}' >&2; exit 0; fi\n\
              {exec}\n"
         );
-        let binary = path.join("codex");
-        fs::write(&binary, script).unwrap();
-        fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::write(path.join("codex.sh"), script).unwrap();
 
         Self {
             _directory: directory,
@@ -494,11 +491,11 @@ exec python3 "$fixture/codex_app_server.py"
     }
 
     fn codex(&self) -> Codex {
-        Codex::for_test(self.executable(), WAIT_FOR_FIXTURE)
+        Codex::for_test_script(self.script(), WAIT_FOR_FIXTURE)
     }
 
-    fn executable(&self) -> PathBuf {
-        self.path.join("codex")
+    fn script(&self) -> PathBuf {
+        self.path.join("codex.sh")
     }
 
     fn turn(&self) -> serde_json::Value {
