@@ -151,6 +151,10 @@ impl Workspace {
         false
     }
 
+    fn compact_tree_visible(&self, screen: Rect) -> bool {
+        self.focus.get() == Focus::Navigation && !view::fits_wide_panes(screen)
+    }
+
     fn library_field_has_focus(&self) -> bool {
         self.destination == Destination::Saved
             && self.focus.get() == Focus::Content
@@ -225,6 +229,11 @@ impl Workspace {
             }
             PrefixInput::Action(_) => return ControlFlow::Continue(()),
             PrefixInput::Pass => {}
+        }
+
+        // Escape belongs to the visible tree. A hidden Browse draft or reader must stay open.
+        if key.code == KeyCode::Esc && self.compact_tree_visible(self.screen.get()) {
+            return ControlFlow::Continue(());
         }
 
         if self.notes_focused() && self.all_notes.typing() {
@@ -621,7 +630,7 @@ impl Workspace {
 
         // A status press can replace the entire content pane before its release arrives.
         // Route even drags and releases to the visible tree, never to the previous pane.
-        if self.focus.get() == Focus::Navigation && !view::fits_wide_panes(screen) {
+        if self.compact_tree_visible(screen) {
             return self.handle_compact_tree_mouse(mouse, screen);
         }
 

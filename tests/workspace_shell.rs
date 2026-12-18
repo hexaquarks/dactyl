@@ -465,6 +465,24 @@ fn prefix_selects_adjacent_panes_and_zooms_only_the_work_area() {
 }
 
 #[test]
+fn compact_tree_escape_preserves_the_hidden_browse_query() {
+    let mut workspace = Workspace::default();
+    prefix(&mut workspace, 'n');
+    draw(&workspace, COMPACT_COLUMNS, ROWS);
+    press(&mut workspace, KeyCode::Char('/'));
+    assert!(workspace.handle_paste("orbital motion".into()));
+
+    prefix(&mut workspace, 't');
+    let tree = text(&draw(&workspace, COMPACT_COLUMNS, ROWS));
+    assert!(tree.contains("Hide tree"), "{tree}");
+    press(&mut workspace, KeyCode::Esc);
+
+    prefix(&mut workspace, 't');
+    let browse = text(&draw(&workspace, COMPACT_COLUMNS, ROWS));
+    assert!(browse.contains("orbital motion"), "{browse}");
+}
+
+#[test]
 fn compact_tree_toggle_returns_to_the_open_page_and_preserves_the_wide_sidebar() {
     for wide_tree_visible in [true, false] {
         let profile = tempfile::tempdir().unwrap();
@@ -489,6 +507,7 @@ fn compact_tree_toggle_returns_to_the_open_page_and_preserves_the_wide_sidebar()
             let tree = text(&draw(&workspace, width, height));
             assert!(tree.contains("Browse"), "{tree}");
 
+            press(&mut workspace, KeyCode::Esc);
             click_tree_action(&mut workspace, width, height, "Hide tree");
 
             let restored = text(&draw(&workspace, width, height));
