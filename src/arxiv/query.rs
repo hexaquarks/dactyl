@@ -1,59 +1,12 @@
 use reqwest::Url;
 use time::{Date, Duration, OffsetDateTime};
 
-pub(crate) const MAX_RESULTS: usize = 25;
+pub(super) use crate::discovery::MAX_RESULTS;
+use crate::discovery::{Feed, PublicationWindow, Query, Route};
+
 pub(crate) const RANKING_SAMPLE_SIZE: usize = 100;
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub enum Feed {
-    #[default]
-    Recent,
-    Popular,
-    Hot,
-}
-
-impl Feed {
-    pub(crate) fn next(self) -> Self {
-        match self {
-            Self::Recent => Self::Popular,
-            Self::Popular => Self::Hot,
-            Self::Hot => Self::Recent,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub enum PublicationWindow {
-    #[default]
-    Any,
-    Week,
-    Month,
-}
-
 impl PublicationWindow {
-    pub(crate) fn next(self) -> Self {
-        match self {
-            Self::Any => Self::Week,
-            Self::Week => Self::Month,
-            Self::Month => Self::Any,
-        }
-    }
-
-    pub(crate) fn days(self) -> Option<i64> {
-        match self {
-            Self::Any => None,
-            Self::Week => Some(7),
-            Self::Month => Some(30),
-        }
-    }
-
-    pub(crate) fn label(self) -> String {
-        match self.days() {
-            Some(days) => format!("{days} days"),
-            None => "Any date".to_owned(),
-        }
-    }
-
     fn clause(self, today: Date) -> Option<String> {
         let start = today - Duration::days(self.days()? - 1);
         let start = compact_date(start);
@@ -68,88 +21,29 @@ fn compact_date(date: Date) -> String {
     format!("{year:04}{:02}{day:02}", u8::from(month))
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Query {
-    pub(crate) start: usize,
-    // Only the outgoing request carries the viewport hint. It never enters a provider URL.
-    pub(crate) verification_target: Option<usize>,
-    pub(crate) category: Option<String>,
-    pub(crate) terms: Vec<String>,
-    pub(crate) feed: Feed,
-    pub(crate) today: Date,
-    pub(crate) window: PublicationWindow,
+pub struct Search<'a> {
+    pub(super) query: &'a Query,
+    category: Option<&'static str>,
 }
 
-impl Query {
-    pub fn new(category: Option<&str>, text: &str) -> Option<Self> {
-        Self::for_feed(
-            category,
-            text,
-            Feed::Recent,
-            PublicationWindow::Any,
-            OffsetDateTime::now_utc().date(),
-        )
-    }
-
-    pub(crate) fn for_feed(
-        category: Option<&str>,
-        text: &str,
-        feed: Feed,
-        window: PublicationWindow,
-        today: Date,
-    ) -> Option<Self> {
-        // Quotes and backslashes delimit plain-text terms so pasted API syntax cannot change the scope.
-        let terms: Vec<_> = text
-            .split(|character: char| character.is_whitespace() || matches!(character, '"' | '\\'))
-            .filter(|term| !term.is_empty())
-            .map(str::to_owned)
-            .collect();
-
-        if category.is_none()
-            && terms.is_empty()
-            && feed == Feed::Recent
-            && window == PublicationWindow::Any
-        {
+impl<'a> Search<'a> {
+    pub fn new(query: &'a Query) -> Option<Self> {
+        let Route::Arxiv(category) = query.route() else {
             return None;
-        }
+        };
 
-        Some(Self {
-            start: 0,
-            verification_target: None,
-            category: category.map(str::to_owned),
-            terms,
-            feed,
-            today,
-            window,
-        })
-    }
-
-    pub(crate) fn page(&self, start: usize) -> Self {
-        Self {
-            start,
-            ..self.clone()
-        }
-    }
-
-    pub(crate) fn uses_openalex(&self) -> bool {
-        match self.category.as_deref() {
-            Some(code) => code.contains(':'),
-            None => self.feed == Feed::Recent,
-        }
-    }
-
-    pub(crate) fn is_recent(&self) -> bool {
-        self.feed == Feed::Recent
+        Some(Self { query, category })
     }
 
     fn search_expression(&self) -> String {
         let mut clauses = Vec::new();
-        if let Some(category) = &self.category {
+        if let Some(category) = self.category {
             clauses.push(format!("cat:{category}"));
         }
 
-        if !self.terms.is_empty() {
+        if !self.query.terms.is_empty() {
             let terms: Vec<_> = self
+                .query
                 .terms
                 .iter()
                 .map(|term| format!("all:\"{term}\""))
@@ -162,7 +56,7 @@ impl Query {
             }
         }
 
-        if let Some(range) = self.window.clause(self.today) {
+        if let Some(range) = self.query.window.clause(self.query.today) {
             clauses.push(range);
         }
 
@@ -170,19 +64,9 @@ impl Query {
     }
 
     pub(super) fn has_scope(&self) -> bool {
-        self.category.is_some() || !self.terms.is_empty() || self.window != PublicationWindow::Any
-    }
-
-    pub(crate) fn announcement_category(&self) -> Option<&str> {
-        if self.start == 0
-            && self.feed == Feed::Recent
-            && self.terms.is_empty()
-            && self.window == PublicationWindow::Any
-        {
-            return self.category.as_deref();
-        }
-
-        None
+        self.category.is_some()
+            || !self.query.terms.is_empty()
+            || self.query.window != PublicationWindow::Any
     }
 
     pub(super) fn probe_url(&self, endpoint: &Url) -> Url {
@@ -195,13 +79,13 @@ impl Query {
     }
 
     pub fn parameters(&self) -> [(&'static str, String); 4] {
-        let sort_by = if self.terms.is_empty() {
+        let sort_by = if self.query.terms.is_empty() {
             "submittedDate"
         } else {
             "relevance"
         };
         // Fetch every matching candidate before applying the display limit in ranked feeds.
-        let limit = if self.feed == Feed::Recent {
+        let limit = if self.query.feed == Feed::Recent {
             MAX_RESULTS
         } else {
             RANKING_SAMPLE_SIZE
@@ -218,9 +102,9 @@ impl Query {
     pub fn url(&self, endpoint: &Url) -> Url {
         let mut url = endpoint.clone();
         url.query_pairs_mut().extend_pairs(self.parameters());
-        if self.start > 0 {
+        if self.query.start > 0 {
             url.query_pairs_mut()
-                .append_pair("start", &self.start.to_string());
+                .append_pair("start", &self.query.start.to_string());
         }
 
         url

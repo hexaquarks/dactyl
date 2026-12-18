@@ -1,11 +1,12 @@
-use didakt::arxiv::{Query, parse_feed};
+use didakt::arxiv::{Search, parse_feed};
+use didakt::discovery::{Query, Route};
 use reqwest::Url;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 #[test]
 fn a_subject_feed_sorts_by_first_publication_date() {
-    let query = Query::new(Some("astro-ph.GA"), "").unwrap();
-    let params = query.parameters();
+    let query = Query::new(Route::Arxiv(Some("astro-ph.GA")), "").unwrap();
+    let params = Search::new(&query).unwrap().parameters();
 
     assert!(params.contains(&("search_query", "cat:astro-ph.GA".into())));
     assert!(params.contains(&("sortBy", "submittedDate".into())));
@@ -14,22 +15,29 @@ fn a_subject_feed_sorts_by_first_publication_date() {
 
 #[test]
 fn all_words_stay_inside_the_requested_subject() {
-    let query = Query::new(Some("astro-ph.GA"), "  galaxy  formation  ").unwrap();
+    let query = Query::new(Route::Arxiv(Some("astro-ph.GA")), "  galaxy  formation  ").unwrap();
 
     assert_eq!(
-        query.parameters()[0],
+        Search::new(&query).unwrap().parameters()[0],
         (
             "search_query",
             r#"cat:astro-ph.GA AND (all:"galaxy" AND all:"formation")"#.into(),
         )
     );
-    assert!(query.parameters().contains(&("sortBy", "relevance".into())));
+    assert!(
+        Search::new(&query)
+            .unwrap()
+            .parameters()
+            .contains(&("sortBy", "relevance".into()))
+    );
 }
 
 #[test]
 fn global_input_remains_plain_text_and_url_encoding_preserves_plus_signs() {
-    let query = Query::new(None, r#"C++ OR "cat:cs.AI""#).unwrap();
-    let url = query.url(&Url::parse("https://example.test/api/query").unwrap());
+    let query = Query::new(Route::Arxiv(None), r#"C++ OR "cat:cs.AI""#).unwrap();
+    let url = Search::new(&query)
+        .unwrap()
+        .url(&Url::parse("https://example.test/api/query").unwrap());
 
     assert!(url.as_str().contains("C%2B%2B"));
     assert_eq!(
@@ -39,7 +47,7 @@ fn global_input_remains_plain_text_and_url_encoding_preserves_plus_signs() {
             .1,
         r#"all:"C++" AND all:"OR" AND all:"cat:cs.AI""#
     );
-    assert!(Query::new(None, "   ").is_none());
+    assert!(Query::new(Route::Arxiv(None), "   ").is_none());
 }
 
 #[test]

@@ -13,7 +13,7 @@ use time::{Date, Month};
 
 use super::{Client, FeedResults, MIN_REQUEST_INTERVAL, Request};
 use crate::{
-    arxiv::{Feed, PublicationWindow, Query},
+    discovery::{Feed, PublicationWindow, Query, Route},
     workspace::Workspace,
 };
 
@@ -168,7 +168,13 @@ fn a_forbidden_search_or_date_filter_keeps_the_search_error() {
         ("speech", PublicationWindow::Any, "all%3A%22speech%22"),
         ("", PublicationWindow::Week, "submittedDate%3A%5B"),
     ] {
-        let query = Query::for_feed(Some("eess.AS"), text, Feed::Recent, window, today);
+        let query = Query::for_feed(
+            Route::Arxiv(Some("eess.AS")),
+            text,
+            Feed::Recent,
+            window,
+            today,
+        );
         browser
             .submit(Request {
                 generation: 1,
@@ -213,8 +219,7 @@ fn compact_discover_retries_a_failed_http_request_with_the_same_query() {
     ]);
     let browser = spawn_client(endpoint.clone(), endpoint, &RATE_LIMIT).unwrap();
     let mut workspace = Workspace::default();
-    let shortcut = KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL);
-    assert!(workspace.handle_key(shortcut).is_continue());
+    choose_audio_subject(&mut workspace);
 
     let query = "/galaxies".chars().map(KeyCode::Char);
     for code in query.chain([KeyCode::Enter]) {
@@ -273,11 +278,11 @@ fn spawn_client(
     Client::spawn(endpoint, announcements, daily_papers, rate_limit)
 }
 
-fn submit(client: &Client, generation: u64, category: Option<&str>, text: &str) {
+fn submit(client: &Client, generation: u64, category: Option<&'static str>, text: &str) {
     client
         .submit(Request {
             generation,
-            query: Query::new(category, text),
+            query: Query::new(Route::Arxiv(category), text),
         })
         .unwrap();
 }
@@ -362,7 +367,7 @@ fn monthly_votes_and_weekly_votes_per_day_reorder_versioned_atom_results() {
         (Feed::Popular, "month=2025-01", "2501.01234v3"),
         (Feed::Hot, "week=2025-W02", "astro-ph/9901234v2"),
     ] {
-        let query = Query::for_feed(None, "", feed, PublicationWindow::Any, today);
+        let query = Query::for_feed(Route::Arxiv(None), "", feed, PublicationWindow::Any, today);
         client
             .submit(Request {
                 generation: 1,
@@ -483,9 +488,15 @@ fn a_category_change_during_the_score_lookup_skips_the_old_metadata_join() {
     assert!(client.try_completion().is_none());
 }
 
-fn submit_ranked(client: &Client, category: Option<&str>) {
+fn submit_ranked(client: &Client, category: Option<&'static str>) {
     let today = Date::from_calendar_date(2025, Month::January, 10).unwrap();
-    let query = Query::for_feed(category, "", Feed::Hot, PublicationWindow::Week, today);
+    let query = Query::for_feed(
+        Route::Arxiv(category),
+        "",
+        Feed::Hot,
+        PublicationWindow::Week,
+        today,
+    );
 
     client
         .submit(Request {

@@ -8,7 +8,7 @@ use std::{
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use didakt::{
-    arxiv::{Completion, FeedResults},
+    discovery::{Completion, FeedResults},
     library::{Library, ReadingPosition},
     paper::{Paper, PaperId},
     projects::{ProjectCommand, Projects},

@@ -1,7 +1,7 @@
 use std::{collections::HashSet, time::Instant};
 
 use super::{Discovery, FeedResults, ListPosition, ListScroll, Paper, Query, Request, Results};
-use crate::arxiv::MAX_RESULTS;
+use crate::discovery::MAX_RESULTS;
 
 // Bound speculative downloads even on a very tall display.
 const MAX_INITIAL_PAPERS: usize = 8;
@@ -280,13 +280,14 @@ fn remove_duplicates(existing: &[Paper], incoming: &mut Vec<Paper>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::arxiv::{Completion, parse_feed};
+    use crate::arxiv::parse_feed;
+    use crate::discovery::{Completion, OpenAlexFilter, Route};
     use crate::paper::PaperId;
 
     #[test]
     fn verified_results_stream_in_place_and_stop_until_navigation() {
         let mut browse = Discovery::default();
-        let query = Query::new(Some("domain:1"), "").unwrap();
+        let query = Query::new(Route::OpenAlex(Some(OpenAlexFilter::Domain("1"))), "").unwrap();
         browse.active_query = Some(query.clone());
         browse.hits.get_mut().paper_capacity = 50;
         browse.request(Some((Fetch::Initial, query)));
@@ -325,6 +326,10 @@ mod tests {
         browse.approach_end(2);
         let pending = browse.take_update().unwrap();
         let next = pending.query.unwrap();
+        assert_eq!(
+            next.route(),
+            Route::OpenAlex(Some(OpenAlexFilter::Domain("1")))
+        );
         assert_eq!(next.start, 7);
         assert_eq!(next.verification_target, Some(SCROLL_BATCH));
 
@@ -340,7 +345,7 @@ mod tests {
     #[test]
     fn dead_links_advance_and_quota_errors_keep_the_last_readable_selection() {
         let mut browse = Discovery::default();
-        let query = Query::new(Some("topic:T11958"), "").unwrap();
+        let query = Query::new(Route::OpenAlex(Some(OpenAlexFilter::Topic("T11958"))), "").unwrap();
         browse.active_query = Some(query.clone());
         browse.request(Some((Fetch::Initial, query.clone())));
 

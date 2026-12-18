@@ -1,5 +1,7 @@
 use std::{borrow::Cow, collections::HashSet, iter, sync::LazyLock};
 
+use crate::discovery::{OpenAlexFilter, Provider, Route};
+
 const OFFICIAL_TAXONOMY: &str = include_str!("../data/arxiv-taxonomy.tsv");
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -11,6 +13,7 @@ pub enum Kind {
 
 #[derive(Debug)]
 pub struct Node {
+    pub(crate) route: Route,
     pub kind: Kind,
     pub name: &'static str,
     pub code: &'static str,
@@ -19,7 +22,7 @@ pub struct Node {
 
 impl Node {
     pub(crate) fn is_openalex(&self) -> bool {
-        self.code.contains(':')
+        self.route.provider() == Provider::OpenAlex
     }
 
     pub(crate) fn can_follow(&self) -> bool {
@@ -42,12 +45,12 @@ impl Taxonomy {
         let mut parents = Vec::new();
         for row in include_str!("../data/openalex-topics.tsv").lines().skip(1) {
             let (code, name) = row.split_once('\t').expect("topic name");
-            let (level, _) = code.split_once(':').expect("topic level");
-            let (depth, kind) = match level {
-                "domain" => (0, Kind::Group),
-                "field" => (1, Kind::Archive),
-                "subfield" => (2, Kind::Archive),
-                "topic" => (3, Kind::Subject),
+            let (level, id) = code.split_once(':').expect("topic level");
+            let (depth, kind, filter) = match level {
+                "domain" => (0, Kind::Group, OpenAlexFilter::Domain(id)),
+                "field" => (1, Kind::Archive, OpenAlexFilter::Field(id)),
+                "subfield" => (2, Kind::Archive, OpenAlexFilter::Subfield(id)),
+                "topic" => (3, Kind::Subject, OpenAlexFilter::Topic(id)),
                 _ => unreachable!("unknown OpenAlex topic level"),
             };
 
@@ -55,6 +58,7 @@ impl Taxonomy {
             let parent = parents.last().copied();
             parents.push(tree.nodes.len());
             tree.nodes.push(Node {
+                route: Route::OpenAlex(Some(filter)),
                 kind,
                 name,
                 code,
@@ -92,6 +96,7 @@ impl Taxonomy {
             let code = fields.next().expect("taxonomy node has a code");
             let name = fields.next().expect("taxonomy node has a name");
             nodes.push(Node {
+                route: Route::Arxiv(Some(code)),
                 kind,
                 code,
                 name,

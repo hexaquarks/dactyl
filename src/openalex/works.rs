@@ -5,7 +5,7 @@ use serde::Deserialize;
 use time::{Date, Duration, format_description::well_known::Iso8601};
 
 use crate::{
-    arxiv::{Feed, Query},
+    discovery::{Feed, OpenAlexFilter, Query, Route},
     paper::{Paper, PaperId},
     pdf::external_url,
 };
@@ -21,7 +21,11 @@ const COLUMNS: &str = concat!(
     "primary_topic,locations,has_content",
 );
 
-pub(super) fn url(query: &Query) -> Url {
+pub(super) fn url(query: &Query) -> Option<Url> {
+    let Route::OpenAlex(filter) = query.route() else {
+        return None;
+    };
+
     let mut filters = vec![
         format!("language:{ENGLISH}"),
         "has_pdf_url:true".to_owned(),
@@ -33,16 +37,14 @@ pub(super) fn url(query: &Query) -> Url {
         filters.push(format!("from_publication_date:{start}"));
     }
 
-    if let Some((level, id)) = query
-        .category
-        .as_deref()
-        .and_then(|code| code.split_once(':'))
-    {
-        let filter = match level {
-            "topic" => "primary_topic.id".to_owned(),
-            _ => format!("primary_topic.{level}.id"),
+    if let Some(filter) = filter {
+        let clause = match filter {
+            OpenAlexFilter::Domain(id) => format!("primary_topic.domain.id:{id}"),
+            OpenAlexFilter::Field(id) => format!("primary_topic.field.id:{id}"),
+            OpenAlexFilter::Subfield(id) => format!("primary_topic.subfield.id:{id}"),
+            OpenAlexFilter::Topic(id) => format!("primary_topic.id:{id}"),
         };
-        filters.push(format!("{filter}:{id}"));
+        filters.push(clause);
     }
 
     let page = query.start / PAGE_SIZE + 1;
@@ -65,7 +67,7 @@ pub(super) fn url(query: &Query) -> Url {
             .append_pair("sort", "publication_date:desc");
     }
 
-    url
+    Some(url)
 }
 
 #[derive(Deserialize)]
@@ -233,21 +235,49 @@ fn clean(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::discovery::PublicationWindow;
     use serde_json::json;
+    use time::OffsetDateTime;
+
+    #[test]
+    fn popular_search_keeps_native_scope_and_citation_sort_across_pages() {
+        let route = Route::OpenAlex(Some(OpenAlexFilter::Subfield("1702")));
+        let query = Query::for_feed(
+            route,
+            "planning",
+            Feed::Popular,
+            PublicationWindow::Week,
+            OffsetDateTime::now_utc().date(),
+        )
+        .unwrap();
+
+        for (offset, page) in [(0, "1"), (PAGE_SIZE, "2")] {
+            let request = url(&query.page(offset)).unwrap();
+            let params: HashMap<_, _> = request.query_pairs().collect();
+
+            assert_eq!(params["page"], page);
+            assert_eq!(params["sort"], "cited_by_count:desc");
+            assert_eq!(params["search"], "planning");
+            assert!(params["filter"].contains("primary_topic.subfield.id:1702"));
+            assert!(params["filter"].contains("from_publication_date:"));
+        }
+    }
 
     #[test]
     fn scopes_keep_both_pdf_filters_and_page_by_raw_offset() {
-        for (code, clause) in [
-            ("domain:4", "primary_topic.domain.id:4"),
-            ("field:35", "primary_topic.field.id:35"),
-            ("subfield:3500", "primary_topic.subfield.id:3500"),
-            ("topic:T11958", "primary_topic.id:T11958"),
+        for (filter, clause) in [
+            (OpenAlexFilter::Domain("4"), "primary_topic.domain.id:4"),
+            (OpenAlexFilter::Field("35"), "primary_topic.field.id:35"),
+            (
+                OpenAlexFilter::Subfield("3500"),
+                "primary_topic.subfield.id:3500",
+            ),
+            (OpenAlexFilter::Topic("T11958"), "primary_topic.id:T11958"),
         ] {
-            let query = Query::new(Some(code), "dental care")
+            let query = Query::new(Route::OpenAlex(Some(filter)), "dental care")
                 .unwrap()
                 .page(PAGE_SIZE);
-            assert!(query.uses_openalex());
-            let request = url(&query);
+            let request = url(&query).unwrap();
             let params: HashMap<_, _> = request.query_pairs().collect();
             let filters: Vec<_> = params["filter"].split(',').collect();
 
@@ -259,19 +289,12 @@ mod tests {
             assert_eq!(params["page"], "2");
             assert_eq!(params["search"], "dental care");
         }
-
-        assert!(Query::new(None, "dental care").unwrap().uses_openalex());
-        assert!(
-            !Query::new(Some("cs.AI"), "learning")
-                .unwrap()
-                .uses_openalex()
-        );
     }
 
     #[test]
     fn global_search_only_offers_english_tagged_copies() {
-        let query = Query::new(None, "botany").unwrap();
-        let request = url(&query);
+        let query = Query::new(Route::OpenAlex(None), "botany").unwrap();
+        let request = url(&query).unwrap();
         let params: HashMap<_, _> = request.query_pairs().collect();
         assert!(
             params["filter"]

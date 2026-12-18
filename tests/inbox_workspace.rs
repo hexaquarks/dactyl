@@ -8,7 +8,7 @@ use std::{
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use didakt::{
-    arxiv::{CoverageCompletion, CoverageRequest, CoverageResult, parse_feed},
+    arxiv::{CoverageCompletion, CoverageRequest, CoverageResult, Search, parse_feed},
     library::Library,
     paper::{Paper, PaperId},
     workspace::{Workspace, inbox::store::InboxStore, research::ResearchStore},
@@ -985,7 +985,7 @@ fn browse_current_papers_opens_the_followed_scope_and_back_restores_inbox_filter
     let update = workspace.take_discovery_update().unwrap();
     let query = update.query.unwrap();
     assert_eq!(
-        query.parameters()[0],
+        Search::new(&query).unwrap().parameters()[0],
         ("search_query", "cat:astro-ph.GA".to_owned())
     );
 

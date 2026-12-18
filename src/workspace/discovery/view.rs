@@ -10,7 +10,8 @@ use ratatui::{
 };
 
 use crate::{
-    arxiv::{Feed, MAX_RESULTS, RANKING_SAMPLE_SIZE},
+    arxiv::RANKING_SAMPLE_SIZE,
+    discovery::{Feed, MAX_RESULTS, Provider},
     math::render_prose,
     paper::Paper,
     scrollbar::{ListRows, ListScroll},
@@ -746,7 +747,7 @@ fn draw_results(
         };
         let mut paragraph = scope_text_paragraph(scope);
         if discovery.feed == Feed::Popular
-            && !discovery.openalex_subject()
+            && discovery.route(discovery.feed).provider() == Provider::Arxiv
             && !announcements
             && scope_rows == 2
         {
@@ -1146,16 +1147,17 @@ fn scope_line(discovery: &Discovery, announcements: bool) -> Line<'static> {
     let scope = scope_label(discovery);
     let heading_style = theme::title(true);
     let heading = Span::styled(scope, heading_style);
+    let provider = discovery.route(discovery.feed).provider();
     let ranking = match discovery.feed {
         Feed::Recent => None,
-        Feed::Popular if discovery.openalex_subject() => None,
+        Feed::Popular if provider == Provider::OpenAlex => None,
         Feed::Popular => Some(POPULAR_SOURCE),
         Feed::Hot => Some("Hugging Face weekly picks by votes/day"),
     };
     let mut line = Line::from(heading);
     if announcements {
         line.push_span(format!(" / {ANNOUNCEMENTS_SOURCE}"));
-    } else if discovery.openalex_subject() && discovery.feed == Feed::Popular {
+    } else if provider == Provider::OpenAlex && discovery.feed == Feed::Popular {
         line.push_span(" / Most cited");
     } else if let Some(source) = ranking {
         line.push_span(format!(" / {source} (max {RANKING_SAMPLE_SIZE})"));

@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use tempfile::NamedTempFile;
 
 use super::{Discovery, Fetch, ListPosition, ListScroll, Paper, Query, Results, paging::Paging};
-use crate::{arxiv::MAX_RESULTS, workspace::workspace_state::profile_path};
+use crate::{discovery::MAX_RESULTS, workspace::workspace_state::profile_path};
 
 const FRESH_FOR: Duration = Duration::from_secs(5 * 60);
 pub(super) const MAX_QUERIES: usize = 8;
@@ -214,7 +214,8 @@ mod tests {
 
     use super::*;
     use crate::{
-        arxiv::{Completion, FeedResults, parse_feed},
+        arxiv::parse_feed,
+        discovery::{Completion, FeedResults, OpenAlexFilter, Route},
         paper::PaperId,
     };
 
@@ -242,6 +243,27 @@ mod tests {
             generation: request.generation,
             result: Ok(FeedResults::Papers(papers)),
         });
+    }
+
+    #[test]
+    fn cached_browse_pages_belong_to_the_exact_native_route() {
+        let mut browse = Discovery::default();
+        browse.open_recent_subject("cs.AI");
+        respond(&mut browse, 0, vec![page(1).remove(0)]);
+        browse.remember_query();
+
+        for route in [
+            Route::Arxiv(Some("cs.LG")),
+            Route::OpenAlex(Some(OpenAlexFilter::Subfield("1702"))),
+        ] {
+            let other = Query::new(route, "").unwrap();
+            browse.active_query = Some(other.clone());
+            assert!(!browse.restore_query(&other));
+        }
+
+        let original = Query::new(Route::Arxiv(Some("cs.AI")), "").unwrap();
+        browse.active_query = Some(original.clone());
+        assert!(browse.restore_query(&original));
     }
 
     #[test]
@@ -341,7 +363,7 @@ mod tests {
 
         browse.open_scope(None);
         let request = browse.take_update().unwrap();
-        assert_eq!(request.query, Query::new(None, "stars"));
+        assert_eq!(request.query, Query::new(Route::OpenAlex(None), "stars"));
         let selected = browse.selected_paper().unwrap().id.clone();
         browse.finish(Completion {
             generation: request.generation,

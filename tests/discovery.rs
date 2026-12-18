@@ -11,11 +11,12 @@ use crossterm::event::{
     KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 use didakt::{
-    arxiv::{Completion, FeedResults, Request, parse_feed},
+    arxiv::{Search, parse_feed},
     assistant::{
         Answer, AnswerFuture, AnswerProgress, AssistantError, AssistantPrompt, AssistantTransport,
         Passage,
     },
+    discovery::{Completion, FeedResults, Request, Route},
     library::{Library, ReadingPosition},
     paper::PaperId,
     theme,
@@ -1034,9 +1035,11 @@ fn discovery_paste_keeps_the_full_search_draft_until_enter() {
 
     press(&mut workspace, KeyCode::Enter);
     let request = workspace.take_discovery_update().unwrap();
+    let query = request.query.unwrap();
+    assert_eq!(query.route(), Route::OpenAlex(None));
     assert_eq!(
-        parameter(&request, "search_query"),
-        r#"all:"stellar" AND all:"evolution" AND all:"low" AND all:"metallicity""#
+        query.terms(),
+        ["stellar", "evolution", "low", "metallicity"]
     );
 }
 
@@ -1068,10 +1071,9 @@ fn s2_global_and_scoped_search_keep_the_scope_and_ignore_a_stale_response() {
     type_text(&mut workspace, "galaxy formation");
     press(&mut workspace, KeyCode::Enter);
     let global = workspace.take_discovery_update().unwrap();
-    assert_eq!(
-        parameter(&global, "search_query"),
-        r#"all:"galaxy" AND all:"formation""#
-    );
+    let query = global.query.as_ref().unwrap();
+    assert_eq!(query.route(), Route::OpenAlex(None));
+    assert_eq!(query.terms(), ["galaxy", "formation"]);
     assert!(render(&workspace, 120, 26).contains("All subjects"));
 
     press(&mut workspace, KeyCode::Char('f'));
@@ -1111,7 +1113,9 @@ fn s2_global_and_scoped_search_keep_the_scope_and_ignore_a_stale_response() {
 
     press(&mut workspace, KeyCode::Char('g'));
     let global = workspace.take_discovery_update().unwrap();
-    assert_eq!(parameter(&global, "search_query"), r#"all:"spiral""#);
+    let query = global.query.unwrap();
+    assert_eq!(query.route(), Route::OpenAlex(None));
+    assert_eq!(query.terms(), ["spiral"]);
 }
 
 #[test]
@@ -1747,9 +1751,7 @@ fn focus_galaxies(workspace: &mut Workspace) {
 }
 
 fn parameter(request: &Request, name: &str) -> String {
-    request
-        .query
-        .as_ref()
+    Search::new(request.query.as_ref().unwrap())
         .unwrap()
         .parameters()
         .into_iter()
@@ -5106,7 +5108,9 @@ fn browse_subject_star_and_wrapped_row_have_separate_hover_feedback() {
 fn next_page(workspace: &mut Workspace, start: usize) -> Request {
     let request = workspace.take_discovery_update().unwrap();
     let endpoint = reqwest::Url::parse("http://localhost/query").unwrap();
-    let url = request.query.as_ref().unwrap().url(&endpoint);
+    let url = Search::new(request.query.as_ref().unwrap())
+        .unwrap()
+        .url(&endpoint);
     let offset = url.query_pairs().find(|(key, _)| key == "start").unwrap();
 
     assert_eq!(offset.1, start.to_string());

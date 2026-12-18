@@ -110,8 +110,9 @@ def with_offline_browse(source):
     # the shared client, which the native smoke runs inside a network sandbox.
     start = source.index("fn update_discovery(")
     end = source.index("\n}\n", start) + len("\n}\n")
-    fixture = """fn update_discovery(workspace: &mut Workspace, _arxiv: &Client) -> bool {
-    use didakt::arxiv::{FeedResults, parse_feed};
+    fixture = """fn update_discovery(workspace: &mut Workspace, _client: &Client) -> bool {
+    use didakt::arxiv::parse_feed;
+    use didakt::discovery::{Completion, FeedResults};
 
     workspace.take_discovery_update().is_some_and(|request| {
         let result = parse_feed(include_str!("discovery.xml"))

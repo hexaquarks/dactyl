@@ -16,7 +16,7 @@ use time::OffsetDateTime;
 
 use super::Workspace;
 use crate::{
-    arxiv::{Completion, FeedResults},
+    discovery::{Completion, FeedResults},
     library::{Library, ReadingPosition},
     page_graphics::PageGraphics,
     paper::{Paper, PaperId},
