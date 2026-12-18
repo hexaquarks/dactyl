@@ -270,8 +270,13 @@ impl InboxView {
             }
         }
 
+        // An empty Unread list keeps its feedback and no default Enter action.
+        // Offer any remaining network work explicitly in the footer instead.
+        let empty_unread = self.unread_only && days.is_empty();
+        self.marked_last &= empty_unread;
+
         let mut rows = feed::rows(&days, &self.expanded);
-        if self.next_subject(state).is_some() {
+        if !empty_unread && self.next_subject(state).is_some() {
             rows.push(feed::Row {
                 key: feed::Key::Fetch,
                 date: OffsetDateTime::now_utc().date(),
@@ -293,7 +298,7 @@ impl InboxView {
             self.select_first_paper = false;
         }
 
-        // The only initial row can be Show more while checks are in flight.
+        // The only initial row can be Load more while checks are in flight.
         let preserve_selection = !self.fetch_selected() || first_paper.is_none();
         let selected = previous
             .filter(|_| preserve_selection)
@@ -450,7 +455,8 @@ impl InboxView {
     pub(super) fn reveal_arrivals(&mut self, state: &InboxState, previous: &InboxState) {
         // A requested batch appears at the top of its arrival day. Only
         // follow it if the reader has stayed on the initiating control.
-        if !self.fetch_selected() {
+        let empty_unread = self.unread_only && self.rows.is_empty();
+        if !self.fetch_selected() && !empty_unread {
             return;
         }
 
@@ -536,7 +542,7 @@ impl InboxView {
             KeyCode::Char('b') => Command::Browse,
             KeyCode::Char(NEXT_STATUS_KEY) => Command::NextProblem,
             KeyCode::Char('+') => {
-                if self.fetch_selected() {
+                if self.fetch_selected() || (self.unread_only && self.rows.is_empty()) {
                     Command::Fetch
                 } else {
                     Command::ShowMore(self.more_for_selection()?)
@@ -1034,15 +1040,26 @@ impl InboxView {
             layout = layout_for(&rows);
         }
 
+        let plus_target = if self.fetch_selected() {
+            None
+        } else {
+            self.more_for_selection()
+        };
+
         let window = scroll.visible(&layout, Some(self.selected));
         for index in window.clone() {
             let (bounds, visible) = scroll.clip_record(&layout, body, window.start, index);
             let selected = index == self.selected;
             match self.rows[index].kind {
-                feed::Kind::More { remaining } => {
-                    draw_more(frame, bounds, Some(remaining), selected, focused)
-                }
-                feed::Kind::Fetch => draw_more(frame, bounds, None, selected, focused),
+                feed::Kind::More { remaining } => draw_more(
+                    frame,
+                    bounds,
+                    Some(remaining),
+                    selected,
+                    focused,
+                    plus_target == Some(index),
+                ),
+                feed::Kind::Fetch => draw_more(frame, bounds, None, selected, focused, false),
                 feed::Kind::Day { .. } => {
                     let lines = &rows[index];
                     let heading = lines
@@ -1107,7 +1124,7 @@ impl InboxView {
                     let label = if open { "Collapse day" } else { "Expand day" };
                     controls.push(("↵", label, Command::ToggleDay(row.date)));
                 }
-                feed::Kind::Fetch => controls.push(("↵", "Show more", Command::Fetch)),
+                feed::Kind::Fetch => controls.push(("↵", feed::FETCH_LABEL, Command::Fetch)),
                 feed::Kind::Paper => controls.push(("↵", "Open", Command::Open)),
                 feed::Kind::More { .. } => {
                     controls.push(("↵", "Show more", Command::ShowMore(self.selected)))
@@ -1133,6 +1150,10 @@ impl InboxView {
         };
         if !is_drawn(Command::Filter) {
             controls.push(("f", filter, Command::Filter));
+        }
+
+        if self.unread_only && self.rows.is_empty() && self.next_subject(state).is_some() {
+            controls.push(("+", feed::FETCH_LABEL, Command::Fetch));
         }
 
         let refresh = if retry {
@@ -1251,12 +1272,13 @@ fn draw_more(
     remaining: Option<usize>,
     selected: bool,
     focused: bool,
+    show_plus: bool,
 ) {
     if selected {
         draw_selection(frame, area, focused);
     }
 
-    let line = feed::draw_more_line(remaining, selected, focused);
+    let line = feed::draw_more_line(remaining, selected, focused, show_plus);
     let indent = usize::from(area.width)
         .saturating_sub(line.width())
         .min(feed::PAPER_TEXT_INDENT) as u16;

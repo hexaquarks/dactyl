@@ -223,7 +223,7 @@ fn large_following_defers_work_and_quota_does_not_block_arxiv() {
         render(app, 90, 22).contains("Checking 4 of 4")
     });
     assert!(workspace.take_arrival_request().is_none());
-    click_label(&mut workspace, 90, 22, "Show more");
+    click_label(&mut workspace, 90, 22, "Load more");
     let request = next(&mut workspace);
     assert_eq!(request.filter, OpenAlexFilter::Field("27"));
     workspace.update_inbox_quota(OpenAlexQuota {
@@ -334,7 +334,7 @@ fn failed_first_wave_rotates_to_deferred_subjects_and_local_expansion_is_free() 
     }
     wait(&mut workspace, |app| {
         let feed = render(app, 90, 22);
-        feed.contains("Offline") && feed.contains("Show more") && !feed.contains("Checking")
+        feed.contains("Offline") && feed.contains("Load more") && !feed.contains("Checking")
     });
     assert!(workspace.take_arrival_request().is_none());
     drop(workspace);
@@ -456,7 +456,7 @@ fn manual_refresh_rotates_after_failures_and_recovers_in_another_workspace() {
     }
     wait(&mut workspace, |app| {
         let feed = render(app, 90, 22);
-        feed.contains("Show more") && !feed.contains("Checking")
+        feed.contains("Load more") && !feed.contains("Checking")
     });
 
     key(&mut workspace, KeyCode::Char('r'));
@@ -491,4 +491,174 @@ fn manual_refresh_rotates_after_failures_and_recovers_in_another_workspace() {
         let screen = render(app, 90, 22);
         screen.contains("Recovered") && !screen.contains("Check failed")
     });
+}
+
+#[test]
+fn last_unread_keeps_feedback_and_requires_explicit_paging_in_both_scopes() {
+    for (width, height) in [(141, 35), (58, 18)] {
+        check_last_unread(width, height, None);
+        check_last_unread(width, height, Some("Computer Science"));
+    }
+}
+
+fn check_last_unread(width: u16, height: u16, subject: Option<&str>) {
+    let profile = tempfile::tempdir().unwrap();
+    subscriptions(
+        profile.path(),
+        &["field:11", "field:17", "field:27", "field:31"],
+    );
+    let mut workspace = launch(profile.path());
+
+    // Finish three baselines so both the continuation and the deferred
+    // subject can deliver unread papers on the next refresh.
+    for _ in 0..3 {
+        let request = next(&mut workspace);
+        deliver(&mut workspace, &request, ArrivalBatch::default());
+    }
+    wait(&mut workspace, |app| {
+        let screen = render(app, width, height);
+        screen.contains("Load more") && !screen.contains("Checking")
+    });
+
+    key(&mut workspace, KeyCode::Char('r'));
+    for _ in 0..2 {
+        let request = next(&mut workspace);
+        deliver(&mut workspace, &request, ArrivalBatch::default());
+    }
+
+    let science = next(&mut workspace);
+    assert_eq!(science.filter, OpenAlexFilter::Field("17"));
+    deliver(
+        &mut workspace,
+        &science,
+        ArrivalBatch {
+            papers: vec![arrival("W17", "Final paper")],
+            next: Some(7),
+            ..ArrivalBatch::default()
+        },
+    );
+    wait(&mut workspace, |app| {
+        render(app, width, height).contains("Final paper")
+    });
+
+    if let Some(label) = subject {
+        key(&mut workspace, KeyCode::Char('s'));
+        for letter in label.chars() {
+            key(&mut workspace, KeyCode::Char(letter));
+        }
+        key(&mut workspace, KeyCode::Enter);
+        let filtered = render(&workspace, width, height);
+        assert!(filtered.contains("Computer Science ▾"), "{filtered}");
+    }
+
+    key(&mut workspace, KeyCode::Char('f'));
+    key(&mut workspace, KeyCode::Char('m'));
+    wait(&mut workspace, |app| {
+        render(app, width, height).contains("Marked read")
+    });
+
+    let empty = render(&workspace, width, height);
+    assert!(empty.contains("Show all"), "{empty}");
+    assert!(empty.contains("+  Load more"), "{empty}");
+    assert!(!empty.contains("Final paper"), "{empty}");
+    key(&mut workspace, KeyCode::Enter);
+    assert!(workspace.take_arrival_request().is_none());
+    assert!(render(&workspace, width, height).contains("Marked read"));
+
+    let request = if subject.is_some() {
+        key(&mut workspace, KeyCode::Char('+'));
+        let page = next(&mut workspace);
+        assert_eq!(page.filter, science.filter);
+        assert_eq!(page.start, 7);
+        page
+    } else {
+        click_label(&mut workspace, width, height, "Load more");
+        let deferred = next(&mut workspace);
+        assert_eq!(deferred.filter, OpenAlexFilter::Field("27"));
+        assert_eq!(deferred.start, 0);
+        deferred
+    };
+
+    deliver(
+        &mut workspace,
+        &request,
+        ArrivalBatch {
+            papers: vec![arrival("W99", "Next paper")],
+            ..ArrivalBatch::default()
+        },
+    );
+    wait(&mut workspace, |app| {
+        render(app, width, height).contains("▌ • Next paper")
+    });
+    let selected = render(&workspace, width, height);
+    assert!(!selected.contains("Marked read"), "{selected}");
+    if width == 141 {
+        assert!(selected.contains("Offline arrival"), "{selected}");
+    }
+
+    key(&mut workspace, KeyCode::Char('f'));
+    let restored = render(&workspace, width, height);
+    assert!(restored.contains("Final paper"), "{restored}");
+    assert!(!restored.contains("Marked read"), "{restored}");
+}
+
+#[test]
+fn local_expansion_and_fetch_have_distinct_rows_and_actions() {
+    for (width, height) in [(141, 35), (58, 18)] {
+        check_paging_actions(width, height, false);
+        check_paging_actions(width, height, true);
+    }
+}
+
+fn check_paging_actions(width: u16, height: u16, mouse: bool) {
+    let profile = tempfile::tempdir().unwrap();
+    subscriptions(profile.path(), &["field:17", "field:27"]);
+    let mut workspace = launch(profile.path());
+
+    for numbers in [1..=3, 4..=7] {
+        let request = next(&mut workspace);
+        let papers = numbers
+            .map(|number| arrival(&format!("W{number}"), &format!("Survey {number}")))
+            .collect();
+        deliver(
+            &mut workspace,
+            &request,
+            ArrivalBatch {
+                papers,
+                next: Some(7),
+                ..ArrivalBatch::default()
+            },
+        );
+    }
+
+    wait(&mut workspace, |app| {
+        render(app, 100, 35).contains("7 papers")
+    });
+    key(&mut workspace, KeyCode::End);
+    let bottom = render(&workspace, width, height);
+    assert!(bottom.contains("Show 2 more"), "{bottom}");
+    assert!(!bottom.contains("+  Show 2 more"), "{bottom}");
+    assert_eq!(bottom.matches("Load more").count(), 2, "{bottom}");
+
+    if mouse {
+        click_label(&mut workspace, width, height, "Show 2 more");
+    } else {
+        key(&mut workspace, KeyCode::Up);
+        let local = render(&workspace, width, height);
+        assert!(local.contains("Show more"), "{local}");
+        assert!(!local.contains("+  Load more"), "{local}");
+        key(&mut workspace, KeyCode::Enter);
+    }
+
+    let expanded = render(&workspace, width, height);
+    assert!(!expanded.contains("Show 2 more"), "{expanded}");
+    assert!(workspace.take_arrival_request().is_none());
+
+    key(&mut workspace, KeyCode::End);
+    if mouse {
+        click_label(&mut workspace, width, height, "Load more");
+    } else {
+        key(&mut workspace, KeyCode::Enter);
+    }
+    assert_eq!(next(&mut workspace).start, 7);
 }

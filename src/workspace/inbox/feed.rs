@@ -267,23 +267,29 @@ fn display_subject<'a>(state: &InboxState, event: &'a InboxEvent) -> Option<&'a 
         .or_else(|| event.paper.categories.first().map(String::as_str))
 }
 
+pub(super) const FETCH_LABEL: &str = "Load more";
+
 pub(super) fn draw_more_line(
     remaining: Option<usize>,
     selected: bool,
     focused: bool,
+    show_plus: bool,
 ) -> Line<'static> {
-    let key = if selected { "↵" } else { "+" };
     let label = if let Some(remaining) = remaining {
         let count = remaining.min(PAPERS_PER_EXPANSION);
         format!("Show {count} more")
     } else {
-        "Show more".to_owned()
+        FETCH_LABEL.to_owned()
     };
 
     if selected && focused {
-        theme::keycap_action(key, &label, theme::primary_action())
-    } else {
+        theme::keycap_action("↵", &label, theme::primary_action())
+    } else if selected || show_plus {
+        let key = if selected { "↵" } else { "+" };
         theme::shortcuts(&[(key, &label)])
+    } else {
+        // Reserve the keycap space without advertising an inactive shortcut.
+        Line::styled(format!("    {label}"), theme::MUTED)
     }
 }
 
