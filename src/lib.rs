@@ -1,5 +1,6 @@
 pub mod arxiv;
 pub mod assistant;
+pub mod catalog;
 pub mod conversation_storage;
 pub mod discovery;
 pub mod library;
