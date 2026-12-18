@@ -5304,17 +5304,22 @@ fn prefetch_timeout_waits_for_navigation_and_rejects_late_completions() {
     complete_numbered_results(&mut workspace, first, 25, 0);
     let page = next_page(&mut workspace, 25);
     press(&mut workspace, KeyCode::End);
-    let before = render(&workspace, 120, 26);
+
+    let mut terminal = Terminal::new(TestBackend::new(58, 18)).unwrap();
+    let anchor = find_label_after_draw(&workspace, &mut terminal, "Paper 25");
+    let before = render(&workspace, 58, 18);
+    assert!(before.contains("Loading papers…"), "{before}");
 
     let timeout = Completion {
         generation: page.generation,
         result: Err("request timed out after 15 seconds".into()),
     };
-    assert!(before.contains("Loading papers…"), "{before}");
     assert!(workspace.finish_discovery(timeout));
     workspace.poll();
 
-    let stopped = render(&workspace, 120, 26);
+    let stopped = render(&workspace, 58, 18);
+    let position = find_label_after_draw(&workspace, &mut terminal, "Paper 25");
+    assert_eq!(position, anchor, "{stopped}");
     assert!(stopped.contains("(25/25)"), "{stopped}");
     assert!(!stopped.contains("Loading papers…"), "{stopped}");
     assert!(workspace.take_discovery_update().is_none());

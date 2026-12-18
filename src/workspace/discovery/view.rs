@@ -1378,6 +1378,13 @@ fn scope_text_paragraph(line: Line<'static>) -> Paragraph<'static> {
         .wrap(Wrap { trim: true })
 }
 
+#[derive(PartialEq)]
+pub(super) struct LoadingTail {
+    generation: u64,
+    count: usize,
+    list: Rect,
+}
+
 fn draw_papers(
     frame: &mut Frame,
     area: Rect,
@@ -1422,13 +1429,23 @@ fn draw_papers(
     let loading_more =
         matches!(discovery.pending, Some(super::Fetch::Next)) && list.height > LOADING_ROWS;
 
+    // Removing the space on timeout would pull earlier papers back into view.
+    // Keep it only while the same tail is still visible in the same viewport.
+    let tail = LoadingTail {
+        generation: discovery.generation,
+        count: papers.len(),
+        list,
+    };
+    let previous_tail = hits.loading_tail.take();
+    let reserve_tail = loading_more || previous_tail.as_ref() == Some(&tail);
+
     let items = |area: Rect| {
         papers
             .iter()
             .enumerate()
             .map(|(index, paper)| {
                 let mut area = area;
-                let gap = if loading_more && index + 1 == papers.len() {
+                let gap = if reserve_tail && index + 1 == papers.len() {
                     area.height -= LOADING_ROWS;
                     LOADING_ROWS
                 } else {
@@ -1456,13 +1473,20 @@ fn draw_papers(
         focused,
     );
 
-    if loading_more
+    if reserve_tail
         && let Some(last) = hits.papers.choices.last()
         && last.index + 1 == papers.len()
         && last.area.bottom() + LOADING_ROWS <= list.bottom()
     {
-        let row = Rect::new(last.area.x, last.area.bottom() + 1, last.area.width, 1);
-        draw_loading_papers(frame, row, &workspace.pdf_loading, true);
+        let position = hits.papers.scroll.position();
+        if position.record > 0 || position.skipped_lines > 0 {
+            hits.loading_tail = Some(tail);
+        }
+
+        if loading_more {
+            let row = Rect::new(last.area.x, last.area.bottom() + 1, last.area.width, 1);
+            draw_loading_papers(frame, row, &workspace.pdf_loading, true);
+        }
     }
 
     thumbnail
