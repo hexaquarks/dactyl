@@ -228,6 +228,21 @@ impl Workspace {
         *self.graphics.get_mut() = graphics;
     }
 
+    /// Let Ghostty synchronize the reader directly. Asking tmux to synchronize
+    /// repaints the entire window even when only the page origin has moved.
+    pub fn draw_synchronized<W: Write>(
+        &mut self,
+        writer: &mut W,
+        draw: impl FnOnce(&mut Self, &mut W) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let passthrough = self.reader.is_some()
+            && self.browse.is_none()
+            && !self.overlay_open()
+            && self.graphics.borrow().uses_ghostty_tmux();
+
+        crate::page_graphics::sync_frame(writer, passthrough, |writer| draw(self, writer))
+    }
+
     pub fn pdf_graphics_pending(&self) -> bool {
         self.graphics.borrow().is_pending()
             || self.dashboard.thumbnails.borrow().is_pending()

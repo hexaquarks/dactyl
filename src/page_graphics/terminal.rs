@@ -9,7 +9,11 @@ use std::{
 
 use image::{DynamicImage, Rgb, RgbImage, imageops};
 use kitty_graphics_protocol::{Action, Command as GraphicsCommand, DeleteTarget, ESC};
-use ratatui::crossterm::style::Colored;
+use ratatui::crossterm::{
+    Command as TerminalCommand, SynchronizedUpdate,
+    style::Colored,
+    terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate},
+};
 use ratatui::{
     Frame,
     buffer::Buffer,
@@ -494,10 +498,17 @@ fn add_kitty_coordinates(
         return;
     };
 
+    // Only a confirmed Ghostty viewer gets implicit columns. It reads each row's
+    // origin and infers the rest, so scrolling changes just one cell per row.
+    let implicit_columns = recovery.is_some();
     if !upload.is_empty()
         && let Some(recovery) = recovery
     {
         recovery.watch_upload(upload);
+    }
+
+    if implicit_columns && left == 0 {
+        return;
     }
 
     // Ratatui-image puts the first upload before the top-left placeholder.
@@ -509,10 +520,12 @@ fn add_kitty_coordinates(
 
     // At the left edge the library already wrote column zero on each row.
     let first_column = if left == 0 { 1 } else { 0 };
+    let columns = if implicit_columns { 1 } else { area.width };
+
     for row in 0..area.height {
         let row_mark = KITTY_COORDINATES[usize::from(skip + row)];
 
-        for column in first_column..area.width {
+        for column in first_column..columns {
             let column_mark = KITTY_COORDINATES[usize::from(left + column)];
             symbol.extend([KITTY_PLACEHOLDER, row_mark, column_mark, image_mark]);
             buffer[(area.x + column, area.y + row)].set_symbol(&symbol);
@@ -548,6 +561,33 @@ impl KittyTerminal {
         let sequence = command.serialize(&[]).map_err(io::Error::other)?;
         writer.write_all(wrap_passthrough(&sequence, self.tmux).as_bytes())
     }
+}
+
+pub(crate) fn sync_frame<W: Write>(
+    writer: &mut W,
+    passthrough: bool,
+    draw: impl FnOnce(&mut W) -> io::Result<()>,
+) -> io::Result<()> {
+    if !passthrough {
+        return writer.sync_update(draw)?;
+    }
+
+    // Keep the normal Crossterm ordering, including ending a failed draw.
+    write_tmux_command(writer, BeginSynchronizedUpdate)?;
+    let result = draw(writer);
+    write_tmux_command(writer, EndSynchronizedUpdate)?;
+    writer.flush()?;
+
+    result
+}
+
+fn write_tmux_command(writer: &mut impl Write, command: impl TerminalCommand) -> io::Result<()> {
+    let mut sequence = String::new();
+    command
+        .write_ansi(&mut sequence)
+        .map_err(io::Error::other)?;
+
+    writer.write_all(wrap_passthrough(&sequence, true).as_bytes())
 }
 
 fn wrap_passthrough(sequence: &str, tmux: bool) -> String {
@@ -927,6 +967,10 @@ impl UploadRecovery {
 
         finish_incomplete_upload(writer)?;
         writer.write_all(pending.sequence.as_bytes())?;
+        // The discarded output can include the end of the original frame.
+        // Release Ghostty even if the reader gets no further input.
+        write_tmux_command(writer, EndSynchronizedUpdate)?;
+
         pending.remaining -= 1;
         pending.waiting_for_quiet = false;
         pending.check_at = Instant::now() + TMUX_UPLOAD_CHECK_INTERVAL;

@@ -644,6 +644,20 @@ fn visible_pages_can_start_during_cancellation_without_queuing_every_turn() {
 }
 
 #[test]
+fn tmux_ends_the_synchronized_frame_even_when_drawing_fails() {
+    let mut wire = Vec::new();
+    let result = super::sync_frame(&mut wire, true, |writer| {
+        writer.extend_from_slice(b"frame");
+        Err(std::io::Error::other("draw failed"))
+    });
+
+    assert!(result.is_err());
+    let begin = b"\x1bPtmux;\x1b\x1b[?2026h\x1b\\";
+    let end = b"\x1bPtmux;\x1b\x1b[?2026l\x1b\\";
+    assert_eq!(wire, [begin.as_slice(), b"frame", end].concat());
+}
+
+#[test]
 fn cached_page_turns_do_not_restart_the_same_prefetch() {
     let pdf = load_pdf(RETENTION_FIXTURE);
     let mut graphics = PageGraphics::for_test();

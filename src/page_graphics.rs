@@ -25,8 +25,8 @@ mod worker;
 
 use herdr::HerdrPlacement;
 use layout::{DocumentLayout, PageDrag, PageHit, PageKey, Viewport, Zoom};
-pub(crate) use terminal::KITTY_PLACEHOLDER;
 use terminal::{GraphicsBackend, PreparedPage, TmuxPassthrough, UploadCheck};
+pub(crate) use terminal::{KITTY_PLACEHOLDER, sync_frame};
 pub(crate) use thumbnail::{PdfRevision, Thumbnail, ThumbnailRenderer};
 use worker::RasterJob;
 
@@ -134,6 +134,10 @@ impl PageGraphics {
 
     pub(crate) fn thumbnail_renderer(&self) -> ThumbnailRenderer {
         ThumbnailRenderer::new(&self.backend)
+    }
+
+    pub(crate) fn uses_ghostty_tmux(&self) -> bool {
+        matches!(&self.backend, GraphicsBackend::Kitty(terminal) if terminal.recovery_client.is_some())
     }
 
     pub fn can_retry(&self) -> bool {
