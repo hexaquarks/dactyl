@@ -194,27 +194,53 @@ impl SubjectTree {
             return Some(route);
         }
 
-        if self.list == CategoryList::Favorites && !node.code.eq_ignore_ascii_case(&self.filter) {
-            return self.saved_route(index);
+        if node.code.eq_ignore_ascii_case(&self.filter) {
+            return None;
         }
 
-        // Re-selecting a shared row opened from Following must keep its
-        // exact provider and category until the reader chooses another scope.
-        if self.list == CategoryList::All && self.filter.is_empty() {
-            let route = self.native_route?;
-            return node.subscription_key(route).map(|_| route);
+        // A sidebar visit selects an exact route. Other rows and ordinary
+        // name searches use their saved destination, even in All.
+        if self.list == CategoryList::All
+            && self.filter.is_empty()
+            && let Some(route) = self.native_route
+            && node.subscription_key(route).is_some()
+        {
+            return Some(route);
         }
 
-        None
+        self.saved_route(index)
+    }
+
+    fn star_for_route(&self, index: usize, route: Option<Route>) -> Star {
+        let node = self.node(index);
+        let native_key = route
+            .filter(|route| Some(*route) != node.route(Feed::Recent))
+            .map(|route| node.scope_code(Some(route)));
+
+        Star {
+            id: node.id,
+            native_key,
+        }
     }
 
     pub(super) fn is_favorite(&self, index: usize) -> bool {
-        self.favorites.starred(self.node(index).id)
+        let star = self.star_for_route(index, self.requested_route(index));
+        self.favorites.starred(star)
+    }
+
+    fn saved_scope(&self, key: &str) -> bool {
+        let Some(index) = self.index(key) else {
+            return false;
+        };
+
+        let route = self.node(index).native_route(key);
+        self.favorites.starred(self.star_for_route(index, route))
     }
 
     pub(super) fn remember_browsed_subject(&mut self, index: usize) {
-        if self.is_favorite(index) {
-            self.last_browsed_favorite = Some(self.node(index).scope_code(self.native_route));
+        let key = self.node(index).scope_code(self.native_route);
+        if self.saved_scope(key) {
+            self.last_browsed_favorite = Some(key);
         }
     }
 
@@ -252,14 +278,8 @@ impl SubjectTree {
     }
 
     pub(super) fn toggle_favorite(&mut self, index: usize) {
-        let node = self.node(index);
-        let id = node.id;
-        let native_key = self
-            .requested_route(index)
-            .filter(|route| Some(*route) != node.route(Feed::Recent))
-            .map(|route| node.scope_code(Some(route)));
-
-        self.update_favorites(|favorites| favorites.toggle(Star { id, native_key }));
+        let star = self.star_for_route(index, self.requested_route(index));
+        self.update_favorites(|favorites| favorites.toggle(star));
     }
 
     pub(super) fn poll_favorites(&mut self) -> bool {
@@ -286,8 +306,7 @@ impl SubjectTree {
 
         if self
             .last_browsed_favorite
-            .and_then(|key| self.index(key))
-            .is_some_and(|index| !self.is_favorite(index))
+            .is_some_and(|key| !self.saved_scope(key))
         {
             self.last_browsed_favorite = None;
         }
@@ -445,7 +464,31 @@ mod tests {
     }
 
     #[test]
-    fn unstar_from_an_opposite_route_removes_only_that_row_across_restarts() {
+    fn ordinary_tree_uses_the_saved_route_until_an_exact_alias_is_selected() {
+        let mut tree = SubjectTree::default();
+        tree.set_filter("stat.ML".into());
+        let index = tree.cursor.unwrap();
+        tree.toggle_favorite(index);
+
+        tree.set_filter(String::new());
+        tree.reveal_subject(index);
+        assert_eq!(
+            tree.requested_route(index),
+            Some(Route::Arxiv(Some("stat.ML")))
+        );
+        assert!(tree.is_favorite(index));
+
+        tree.set_filter("cs.LG".into());
+        assert_eq!(tree.cursor, Some(index));
+        assert_eq!(
+            tree.requested_route(index),
+            Some(Route::Arxiv(Some("cs.LG")))
+        );
+        assert!(!tree.is_favorite(index));
+    }
+
+    #[test]
+    fn opposite_routes_can_be_added_and_removed_without_losing_the_originals() {
         let library = tempfile::tempdir().unwrap();
         let mut tree = SubjectTree::with_profile(library.path());
 
@@ -463,14 +506,28 @@ mod tests {
         for key in ["cs.AI", "cs.LG"] {
             tree.set_filter(key.to_owned());
             let index = tree.cursor.unwrap();
-            assert!(tree.is_favorite(index));
+            assert!(!tree.is_favorite(index));
             tree.toggle_favorite(index);
         }
         drop(tree);
 
+        let mut tree = SubjectTree::with_profile(library.path());
+        assert_eq!(tree.followed_codes().count(), 5);
+        assert_eq!(tree.starred_indices().len(), 3);
+
+        for key in ["cs.AI", "cs.LG"] {
+            tree.set_filter(key.to_owned());
+            assert!(tree.is_favorite(tree.cursor.unwrap()));
+            tree.toggle_favorite(tree.cursor.unwrap());
+        }
+        drop(tree);
+
         let tree = SubjectTree::with_profile(library.path());
-        assert_eq!(tree.followed_codes().collect::<Vec<_>>(), ["field:17"]);
-        assert_eq!(tree.starred_indices(), [tree.index("field:17").unwrap()]);
+        assert_eq!(tree.followed_codes().count(), 3);
+
+        for key in ["subfield:1702", "stat.ML", "field:17"] {
+            assert!(tree.follows(key));
+        }
     }
 
     #[test]

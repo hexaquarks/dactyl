@@ -524,14 +524,8 @@ fn subject_label(tree: &SubjectTree, index: usize) -> (Cow<'static, str>, &'stat
         return (Cow::Borrowed(code), node.name);
     }
 
-    let native = match tree.list {
-        CategoryList::All => None,
-        CategoryList::Favorites => tree.requested_route(index),
-    };
-    (
-        Cow::Borrowed(node.scope_code(native)),
-        node.scope_name(native),
-    )
+    let native = tree.requested_route(index);
+    (node.display_scope_code(native), node.scope_name(native))
 }
 
 // Measure before scrolling clips the list. Favorites are one flat group, even

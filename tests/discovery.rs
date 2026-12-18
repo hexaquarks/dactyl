@@ -5501,8 +5501,8 @@ fn display_codes_and_native_filters_share_a_row_but_request_distinct_scopes() {
             "eess.SY",
             Route::OpenAlex(Some(OpenAlexFilter::Subfield("2207"))),
         ),
-        ("cs.SY", "eess.SY", Route::Arxiv(Some("cs.SY"))),
-        ("stat.ML", "cs.LG", Route::Arxiv(Some("stat.ML"))),
+        ("cs.SY", "cs.SY", Route::Arxiv(Some("cs.SY"))),
+        ("stat.ML", "stat.ML", Route::Arxiv(Some("stat.ML"))),
         ("cs.LG", "cs.LG", Route::Arxiv(Some("cs.LG"))),
         (
             "Social Sciences",
@@ -5612,14 +5612,21 @@ fn imported_stars_start_on_the_first_actual_subscription_in_sidebar_order() {
 
 #[test]
 fn favorites_show_and_open_the_exact_saved_native_scope_after_restart() {
-    for (key, name, expected) in [
-        ("stat.ML", "Machine Learning", Route::Arxiv(Some("stat.ML"))),
+    for (key, display, name, expected) in [
+        (
+            "stat.ML",
+            "stat.ML",
+            "Machine Learning",
+            Route::Arxiv(Some("stat.ML")),
+        ),
         (
             "subfield:1708",
+            "cs.AR OpenAlex",
             "Hardware and Architecture",
             Route::OpenAlex(Some(OpenAlexFilter::Subfield("1708"))),
         ),
         (
+            "T12618",
             "T12618",
             "Botany and Plant Ecology Studies",
             Route::OpenAlex(Some(OpenAlexFilter::Topic("T12618"))),
@@ -5649,7 +5656,7 @@ fn favorites_show_and_open_the_exact_saved_native_scope_after_restart() {
         press(&mut restarted, KeyCode::Char('v'));
 
         let screen = render(&restarted, 58, 18);
-        assert!(screen.contains(key), "{screen}");
+        assert!(screen.contains(display), "{screen}");
         assert!(screen_text(&screen).contains(name), "{screen}");
         assert!(screen_text(&screen).contains("v Lists"), "{screen}");
 
@@ -5664,18 +5671,45 @@ fn favorites_show_and_open_the_exact_saved_native_scope_after_restart() {
 }
 
 #[test]
-fn shared_aliases_have_one_star_and_keep_lists_visible() {
-    let mut workspace = Workspace::default();
-    open_shortcut(&mut workspace);
-    filter_subjects(&mut workspace, "stat.ML");
-    press(&mut workspace, KeyCode::Char('s'));
+fn exact_aliases_toggle_only_the_displayed_route() {
+    for (saved, alternate) in [
+        ("stat.ML", "cs.LG"),
+        ("cs.LG", "stat.ML"),
+        ("eess.SY", "cs.SY"),
+    ] {
+        let mut workspace = Workspace::default();
+        open_shortcut(&mut workspace);
+        filter_subjects(&mut workspace, saved);
+        press(&mut workspace, KeyCode::Char('s'));
 
-    for key in ["stat.ML", "cs.LG"] {
-        filter_subjects(&mut workspace, key);
+        filter_subjects(&mut workspace, alternate);
         let compact = screen_text(&render(&workspace, 58, 18));
-        assert!(compact.contains("s Unstar"), "{compact}");
+        assert!(compact.contains(&format!("☆ {alternate}")), "{compact}");
+        assert!(compact.contains("s Star"), "{compact}");
         assert!(compact.contains("v Lists"), "{compact}");
-        assert!(!compact.contains("Unfollow"), "{compact}");
+
+        press(&mut workspace, KeyCode::Enter);
+        let request = workspace.take_discovery_update().unwrap();
+        assert_eq!(
+            request.query.unwrap().route(),
+            Route::Arxiv(Some(alternate))
+        );
+
+        press(&mut workspace, KeyCode::Tab);
+        press(&mut workspace, KeyCode::Char('s'));
+        let both = render(&workspace, 58, 18);
+        assert!(both.contains(&format!("★ {alternate}")), "{both}");
+
+        let mut terminal = Terminal::new(TestBackend::new(58, 18)).unwrap();
+        let star = format!("★ {alternate}");
+        assert!(mouse_at(&mut workspace, &mut terminal, &star, LEFT_CLICK));
+
+        filter_subjects(&mut workspace, saved);
+        let remaining = render(&workspace, 58, 18);
+        assert!(remaining.contains(&format!("★ {saved}")), "{remaining}");
+        press(&mut workspace, KeyCode::Enter);
+        let request = workspace.take_discovery_update().unwrap();
+        assert_eq!(request.query.unwrap().route(), Route::Arxiv(Some(saved)));
     }
 }
 
@@ -6086,7 +6120,7 @@ fn star_preserves_the_exact_native_scope_in_favorites_after_restart() {
     wait_for_discovery_text(&mut restarted, "Loading papers");
     filter_subjects(&mut restarted, "cs.LG");
     let primary = render(&restarted, 58, 18);
-    assert!(primary.contains("★ cs.LG"), "{primary}");
+    assert!(primary.contains("☆ cs.LG"), "{primary}");
 
     filter_subjects(&mut restarted, "stat.ML");
     press(&mut restarted, KeyCode::Char('v'));

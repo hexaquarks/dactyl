@@ -81,6 +81,10 @@ impl Preferences {
             }
         }
 
+        self.restore_shortcuts();
+    }
+
+    fn restore_shortcuts(&mut self) {
         // Prefer the original sidebar order when several routes share a row.
         let tree = BrowseTree::bundled();
         for key in followed_codes(&self.following) {
@@ -92,36 +96,45 @@ impl Preferences {
         }
     }
 
-    fn remove_star(&mut self, id: &str) -> Vec<String> {
-        self.stars.remove(id);
+    fn contains(&self, star: Star) -> bool {
+        match subscription_key(star.id, star.native_key) {
+            Some(key) => self.following.contains_key(key),
+            None => self.stars.contains_key(star.id),
+        }
+    }
 
-        // Clear every alias owned by this row, even when a different native
-        // filter is active. Otherwise the next load would restore the star.
-        let tree = BrowseTree::bundled();
-        let removed: Vec<_> = followed_codes(&self.following)
-            .filter(|key| tree.lookup(key).is_some_and(|node| node.id == id))
-            .map(str::to_owned)
-            .collect();
+    fn remove_star(&mut self, star: Star) -> Vec<String> {
+        let Some(key) = subscription_key(star.id, star.native_key) else {
+            self.stars.remove(star.id);
+            return Vec::new();
+        };
 
-        for key in &removed {
-            self.following.remove(key);
+        self.following.remove(key);
+
+        // The shared shortcut must never restore a removed subscription on
+        // restart. Redirect it only when its own destination was removed.
+        let saved = self.stars.get(star.id).and_then(Option::as_deref);
+        if subscription_key(star.id, saved) == Some(key) {
+            self.stars.remove(star.id);
+            self.restore_shortcuts();
         }
 
-        removed
+        vec![key.to_owned()]
     }
 
     fn set(&mut self, star: Star, enabled: bool) -> Vec<String> {
-        if !enabled {
-            return self.remove_star(star.id);
-        }
-
-        // A concurrent window may already have starred another alias.
-        if self.stars.contains_key(star.id) {
+        // A concurrent window may already have made this exact change.
+        if self.contains(star) == enabled {
             return Vec::new();
         }
 
+        if !enabled {
+            return self.remove_star(star);
+        }
+
         self.stars
-            .insert(star.id.to_owned(), star.native_key.map(str::to_owned));
+            .entry(star.id.to_owned())
+            .or_insert_with(|| star.native_key.map(str::to_owned));
         let Some(key) = subscription_key(star.id, star.native_key) else {
             return Vec::new();
         };
@@ -181,8 +194,8 @@ impl Favorites {
         }
     }
 
-    pub(super) fn starred(&self, id: &str) -> bool {
-        self.preferences.stars.contains_key(id)
+    pub(super) fn starred(&self, star: Star) -> bool {
+        self.preferences.contains(star)
     }
 
     pub(super) fn starred_ids(&self) -> impl Iterator<Item = &str> {
@@ -203,7 +216,7 @@ impl Favorites {
 
     pub(super) fn toggle(&mut self, star: Star) {
         let Some(directory) = &self.directory else {
-            let enabled = !self.starred(star.id);
+            let enabled = !self.starred(star);
             self.changes.extend(self.preferences.set(star, enabled));
             return;
         };
@@ -225,11 +238,8 @@ impl Favorites {
             .pending
             .iter()
             .rev()
-            .find(|edit| edit.star.id == star.id)
-            .map_or_else(
-                || self.preferences.stars.contains_key(star.id),
-                |edit| edit.enabled,
-            );
+            .find(|edit| edit.star == star)
+            .map_or_else(|| self.preferences.contains(star), |edit| edit.enabled);
         let edit = Edit {
             star,
             enabled: !current,
@@ -378,7 +388,7 @@ mod tests {
     }
 
     #[test]
-    fn existing_subscriptions_share_a_star_but_keep_their_own_timestamps() {
+    fn existing_subscriptions_share_a_shortcut_but_keep_their_own_timestamps() {
         let library = tempfile::tempdir().unwrap();
         let directory = library.path().join("workspace");
         fs::create_dir(&directory).unwrap();
@@ -401,25 +411,30 @@ mod tests {
 
         let mut favorites = Favorites::with_profile(library.path());
         assert_eq!(favorites.preferences.stars.len(), 2);
-        assert!(favorites.starred("d004"));
-        assert!(favorites.starred("d377"));
+        assert!(favorites.starred(star("d004")));
+        assert!(favorites.starred(star("d377")));
 
         assert_eq!(read_membership(&directory).unwrap(), existing);
         favorites.toggle(star("d004"));
         drop(favorites);
 
         let restarted = Favorites::with_profile(library.path());
-        assert!(!restarted.starred("d004"));
-        assert!(restarted.starred("d377"));
+        assert!(!restarted.starred(star("d004")));
+        assert_eq!(restarted.starred_route_key("d004"), Some("stat.ML"));
+        assert!(restarted.starred(star("d377")));
+
         let following = read_membership(&directory).unwrap();
         assert_eq!(
             following,
-            Membership::from([("physics.acc-ph".into(), None)])
+            Membership::from([
+                ("physics.acc-ph".into(), None),
+                ("stat.ML".into(), Some(stamp)),
+            ])
         );
     }
 
     #[test]
-    fn mixed_choices_merge_once_and_removing_a_shared_row_clears_all_routes() {
+    fn mixed_choices_keep_the_other_provider_when_one_route_is_removed() {
         let directory = tempfile::tempdir().unwrap();
         let file = directory.path().join(FAVORITES_FILE);
         let original = serde_json::json!({
@@ -461,16 +476,17 @@ mod tests {
         assert!(membership.values().all(Option::is_none));
 
         let (_, removed) = save_preferences(directory.path(), star("d003"), false).unwrap();
-        assert_eq!(removed, ["cs.AI", "subfield:1702"]);
+        assert_eq!(removed, ["cs.AI"]);
 
         let restarted = read_preferences(directory.path()).unwrap();
-        assert!(!restarted.stars.contains_key("d003"));
-        assert_eq!(restarted.following.len(), 4);
+        assert_eq!(restarted.stars["d003"].as_deref(), Some("subfield:1702"));
+        assert_eq!(restarted.following.len(), 5);
+        assert!(!restarted.following.contains_key("cs.AI"));
 
         save_preferences(directory.path(), star("d003"), true).unwrap();
         let restored = read_membership(directory.path()).unwrap();
         assert!(restored["cs.AI"].is_some());
-        assert!(!restored.contains_key("subfield:1702"));
+        assert!(restored["subfield:1702"].is_none());
     }
 
     #[test]
@@ -484,7 +500,7 @@ mod tests {
 
         let mut first = Favorites::with_profile(library.path());
         let mut second = Favorites::with_profile(library.path());
-        assert!(first.starred("d003"));
+        assert!(first.starred(star("d003")));
         assert!(first.follows("cs.AI"));
 
         first.toggle(star("d003"));
@@ -496,9 +512,9 @@ mod tests {
         drop(second);
 
         let restarted = Favorites::with_profile(library.path());
-        assert!(!restarted.starred("d003"));
-        assert!(restarted.starred("d004"));
-        assert!(!restarted.starred("d1416"));
+        assert!(!restarted.starred(star("d003")));
+        assert!(restarted.starred(star("d004")));
+        assert!(!restarted.starred(star("d1416")));
         assert!(restarted.preferences.following.contains_key("unknown"));
 
         let following = read_membership(&directory).unwrap();
@@ -524,7 +540,7 @@ mod tests {
         drop(first);
 
         assert_eq!(read_membership(&directory).unwrap(), existing);
-        assert!(Favorites::with_profile(library.path()).starred("d001"));
+        assert!(Favorites::with_profile(library.path()).starred(star("d001")));
     }
 
     #[test]
