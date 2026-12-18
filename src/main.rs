@@ -224,7 +224,10 @@ fn plain_wheel(mouse: MouseEvent) -> bool {
     mouse.modifiers.is_empty()
         && matches!(
             mouse.kind,
-            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
+            MouseEventKind::ScrollUp
+                | MouseEventKind::ScrollDown
+                | MouseEventKind::ScrollLeft
+                | MouseEventKind::ScrollRight
         )
 }
 
@@ -276,7 +279,7 @@ impl WheelSpeed {
         // Crossterm has no arrival timestamps. Draining queued reports quickly says
         // nothing about swipe speed, so only time individually delivered ticks.
         if !event::poll(Duration::ZERO)? {
-            // Each reader report moves one row, whether delivered alone or in a burst.
+            // Each reader report moves one step, whether delivered alone or in a burst.
             if reader_burst {
                 *self = Self::default();
             } else if self.extra_step(mouse, start) {
@@ -490,6 +493,19 @@ mod tests {
         ] {
             mouse.kind = kind;
             assert!(!shares_wheel_frame(mouse));
+        }
+    }
+
+    #[test]
+    fn both_pan_directions_share_a_frame_with_vertical_scroll() {
+        for kind in [MouseEventKind::ScrollLeft, MouseEventKind::ScrollRight] {
+            let pan = MouseEvent {
+                kind,
+                ..wheel_down()
+            };
+
+            assert!(plain_wheel(pan));
+            assert!(shares_wheel_frame(pan));
         }
     }
 
