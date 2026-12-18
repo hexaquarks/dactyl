@@ -1437,6 +1437,7 @@ fn draw_papers(
             .collect()
     };
 
+    hits.papers.show_partial_tail = discovery.paging.verified;
     draw_choices(
         frame,
         list,
@@ -1687,7 +1688,13 @@ fn draw_choices<'a>(
         rows = choice_rows(&choices_at_width, area.height);
     }
 
-    let visible = panel.scroll.visible(&rows, cursor);
+    // Show the start of the next wrapped title in any remaining rows.
+    let visible = if panel.show_partial_tail {
+        panel.scroll.visible_with_partial_tail(&rows, cursor)
+    } else {
+        panel.scroll.visible(&rows, cursor)
+    };
+
     let selection = cursor
         .filter(|index| visible.contains(index))
         .map(|index| index - visible.start);

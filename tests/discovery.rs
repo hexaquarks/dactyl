@@ -4793,6 +4793,92 @@ fn discover_papers_show_a_track_only_when_the_rendered_rows_overflow() {
     assert!(!tall.contains('▕'), "All papers should fit in {tall}");
 }
 
+fn stream_verified_papers() -> (Workspace, Request) {
+    let mut workspace = Workspace::default();
+    open_shortcut(&mut workspace);
+    filter_subjects(&mut workspace, "dec.GDS");
+    press(&mut workspace, KeyCode::Enter);
+
+    let first = workspace.take_discovery_update().unwrap();
+    let mut paper = parse_feed(PAPERS).unwrap().remove(0);
+    let digest = blake3::hash(PDF).to_hex().to_string();
+
+    for index in 1..=7 {
+        paper.id = PaperId::OpenAlex {
+            openalex_id: format!("W{index}"),
+            pdf_digest: digest.clone(),
+        };
+        paper.title = if matches!(index, 4 | 6) {
+            format!("Paper {index} on decisions under uncertainty in distributed supply chains")
+        } else {
+            format!("Paper {index}")
+        };
+
+        assert!(workspace.finish_discovery(Completion {
+            generation: first.generation,
+            result: Ok(FeedResults::Readable(Box::new(paper.clone()))),
+        }));
+    }
+
+    (workspace, first)
+}
+
+#[test]
+fn verified_papers_use_the_last_row_for_a_clickable_wrapped_title() {
+    let (mut workspace, _) = stream_verified_papers();
+    let mut terminal = Terminal::new(TestBackend::new(58, 18)).unwrap();
+    let partial = find_label_after_draw(&workspace, &mut terminal, "Paper 4");
+    let area = terminal.backend().buffer().area;
+    let (_, bottom) = scrollbar_endpoints(&workspace, &mut terminal);
+    assert_eq!(partial.y, bottom.y);
+
+    assert!(send_mouse(&mut workspace, area, partial, LEFT_CLICK));
+    let selected = render(&workspace, 58, 18);
+    assert!(selected.contains("(4/7)"), "{selected}");
+    assert!(selected.contains("uncertainty"), "{selected}");
+
+    press(&mut workspace, KeyCode::Down);
+    let next = render(&workspace, 58, 18);
+    assert!(next.contains("(5/7)"), "{next}");
+}
+
+#[test]
+fn verified_papers_fill_the_rendered_list_after_resize_and_stop_at_exhaustion() {
+    let (mut workspace, first) = stream_verified_papers();
+    let selected = workspace.selected_paper().unwrap().id.clone();
+    let wide = render(&workspace, 165, 42);
+    assert!(wide.contains("Paper 7"), "{wide}");
+    assert!(workspace.take_discovery_update().is_none());
+
+    workspace.finish_discovery(Completion {
+        generation: first.generation,
+        result: Ok(FeedResults::Verified { next: Some(10) }),
+    });
+    let compact = render(&workspace, 58, 18);
+    assert!(!compact.contains("Paper 7"), "{compact}");
+    assert!(workspace.take_discovery_update().is_none());
+
+    render(&workspace, 165, 42);
+    let more = workspace.take_discovery_update().unwrap();
+    assert!(workspace.take_discovery_update().is_none());
+
+    workspace.finish_discovery(Completion {
+        generation: more.generation,
+        result: Ok(FeedResults::Skipped { next: Some(15) }),
+    });
+    render(&workspace, 165, 42);
+    let last = workspace.take_discovery_update().unwrap();
+
+    workspace.finish_discovery(Completion {
+        generation: last.generation,
+        result: Ok(FeedResults::Skipped { next: None }),
+    });
+    let exhausted = render(&workspace, 165, 42);
+    assert!(exhausted.contains("(1/7)"), "{exhausted}");
+    assert_eq!(workspace.selected_paper().unwrap().id, selected);
+    assert!(workspace.take_discovery_update().is_none());
+}
+
 #[test]
 fn wheel_scrolls_wrapped_results_without_changing_the_selected_paper() {
     let mut workspace = Workspace::default();

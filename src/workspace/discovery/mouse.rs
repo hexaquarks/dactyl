@@ -280,6 +280,7 @@ pub(super) struct Panel {
     pub(super) feed: Rect,
     pub(super) date: Rect,
     pub(super) scroll: ListScroll,
+    pub(super) show_partial_tail: bool,
     pub(super) choices: Vec<ChoiceHit>,
     pub(super) items: Vec<usize>,
 }

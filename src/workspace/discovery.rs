@@ -945,7 +945,7 @@ impl Discovery {
         if let Some(query) = &mut request.query
             && query.route().provider().verifies_pdfs()
         {
-            query.verification_target = self.verification_target();
+            query.verification_target = self.begin_verification();
         }
         Some(request)
     }
@@ -985,14 +985,14 @@ impl Discovery {
         }
 
         self.results = match completion.result {
-            Ok(FeedResults::Skipped { next }) => {
-                self.skip_unavailable(next);
-                return true;
-            }
-            Ok(FeedResults::Verified { .. }) => Results::Loaded {
+            Ok(FeedResults::Verified { next: None }) => Results::Loaded {
                 papers: Arc::default(),
                 announcements: false,
             },
+            Ok(FeedResults::Skipped { next } | FeedResults::Verified { next }) => {
+                self.finish_verification(next);
+                return true;
+            }
             Ok(FeedResults::Readable(paper)) => return self.add_readable(*paper),
             Ok(FeedResults::Papers(papers)) => {
                 self.load_first_page(papers, false);
