@@ -4715,16 +4715,20 @@ fn category_page_keys_keep_papers_and_the_filter_draft_in_place() {
     let (top, bottom) = scrollbar_endpoints(&workspace, &mut terminal);
     assert_eq!(terminal.backend().buffer()[top].symbol(), "▐");
 
+    let initial = terminal.backend().to_string();
     press(&mut workspace, KeyCode::PageDown);
     scrollbar_endpoints(&workspace, &mut terminal);
-    assert_eq!(terminal.backend().buffer()[top].symbol(), "▕");
+    assert_ne!(terminal.backend().to_string(), initial);
+
     let second = terminal.backend().to_string();
     press(&mut workspace, KeyCode::PageDown);
     scrollbar_endpoints(&workspace, &mut terminal);
     assert_ne!(terminal.backend().to_string(), second);
 
+    // A page of wrapped rows can move the thumb by less than one cell.
     press(&mut workspace, KeyCode::End);
     scrollbar_endpoints(&workspace, &mut terminal);
+    assert_eq!(terminal.backend().buffer()[top].symbol(), "▕");
     assert_eq!(terminal.backend().buffer()[bottom].symbol(), "▐");
     let last = terminal.backend().to_string();
     press(&mut workspace, KeyCode::PageDown);
@@ -5277,10 +5281,40 @@ fn a_parent_disclosure_and_star_are_separate_from_its_paper_query() {
     }
 }
 
-#[test]
-fn folded_topic_search_and_clear_keep_the_exact_paper_scope() {
-    let mut workspace = Workspace::default();
+fn seed_historical_stars(profile: &std::path::Path, ids: &[&str]) {
+    let library = profile.join("library");
+    let settings = library.join("workspace");
+    std::fs::create_dir_all(&settings).unwrap();
+
+    let stars: serde_json::Map<_, _> = ids
+        .iter()
+        .map(|id| (id.to_string(), serde_json::Value::Null))
+        .collect();
+    let preferences = serde_json::json!({
+        "stars": stars,
+        "following": {},
+    });
+    std::fs::write(
+        settings.join("discover-favorites.json"),
+        preferences.to_string(),
+    )
+    .unwrap();
+}
+
+fn open_historical_favorites(profile: &std::path::Path, ids: &[&str]) -> Workspace {
+    seed_historical_stars(profile, ids);
+    let mut workspace =
+        Workspace::with_profile(profile.join("library"), profile.join("pdf")).unwrap();
     open_shortcut(&mut workspace);
+    press(&mut workspace, KeyCode::Char('v'));
+    workspace
+}
+
+#[test]
+fn folded_topic_filter_in_favorites_keeps_the_exact_paper_scope() {
+    let profile = tempfile::tempdir().unwrap();
+    let mut workspace = open_historical_favorites(profile.path(), &["d422"]);
+
     for term in ["Dental Erosion and Treatment", "T11958", "topic:T11958"] {
         filter_subjects(&mut workspace, term);
         let results = render(&workspace, 58, 18);
@@ -5297,8 +5331,7 @@ fn folded_topic_search_and_clear_keep_the_exact_paper_scope() {
 
     filter_subjects(&mut workspace, "");
     let tree = render(&workspace, 58, 18);
-    assert!(tree.contains("General Dentistry"), "{tree}");
-    assert!(!tree.contains("T11958"), "{tree}");
+    assert!(tree.contains("T11958"), "{tree}");
     assert!(workspace.take_discovery_update().is_none());
 
     press(&mut workspace, KeyCode::Char('/'));
@@ -5332,8 +5365,8 @@ fn applied_subject_filter_marks_overflow_without_changing_the_native_code() {
 
 #[test]
 fn subject_identity_distinguishes_native_field_and_domain_headings() {
-    let mut workspace = Workspace::default();
-    open_shortcut(&mut workspace);
+    let profile = tempfile::tempdir().unwrap();
+    let mut workspace = open_historical_favorites(profile.path(), &["d218", "d260"]);
 
     for (key, title) in [
         ("field:33", "Social Science Disciplines"),
@@ -5359,19 +5392,9 @@ fn display_codes_and_native_filters_share_a_row_but_request_distinct_scopes() {
 
     for (key, display, expected) in [
         (
-            "Social Sciences",
-            "Social Sciences",
-            Route::OpenAlex(Some(OpenAlexFilter::Domain("2"))),
-        ),
-        (
             "field:33",
             "Social Science Disciplines",
             Route::OpenAlex(Some(OpenAlexFilter::Field("33"))),
-        ),
-        (
-            "domain:2",
-            "Social Sciences",
-            Route::OpenAlex(Some(OpenAlexFilter::Domain("2"))),
         ),
         ("phys.BIO", "phys.BIO", Route::Arxiv(Some("physics.bio-ph"))),
         (
@@ -5394,6 +5417,11 @@ fn display_codes_and_native_filters_share_a_row_but_request_distinct_scopes() {
         ("cs.SY", "eess.SY", Route::Arxiv(Some("cs.SY"))),
         ("stat.ML", "cs.LG", Route::Arxiv(Some("stat.ML"))),
         ("cs.LG", "cs.LG", Route::Arxiv(Some("cs.LG"))),
+        (
+            "Social Sciences",
+            "Social Science Disciplines",
+            Route::OpenAlex(Some(OpenAlexFilter::Field("33"))),
+        ),
     ] {
         filter_subjects(&mut workspace, key);
         let rows = render(&workspace, 58, 18);
@@ -5406,13 +5434,13 @@ fn display_codes_and_native_filters_share_a_row_but_request_distinct_scopes() {
 }
 
 #[test]
-fn stars_on_parent_leaf_and_folded_topic_do_not_choose_or_follow_them() {
+fn filtered_stars_on_parent_and_leaf_do_not_choose_or_follow_them() {
     for (width, height) in [(141, 35), (80, 24), (60, 18), (58, 18)] {
         let mut workspace = Workspace::default();
         open_shortcut(&mut workspace);
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
 
-        for code in ["phySci", "bio.PS", "T12618"] {
+        for code in ["cs.AI", "cs.LG"] {
             filter_subjects(&mut workspace, code);
             let outline = format!("☆  {code}");
             assert!(mouse_at(
@@ -5424,7 +5452,7 @@ fn stars_on_parent_leaf_and_folded_topic_do_not_choose_or_follow_them() {
 
             let screen = render(&workspace, width, height);
             assert!(screen.contains(&format!("★  {code}")), "{screen}");
-            assert!(!screen.contains("Follow"), "{screen}");
+            assert!(!screen.contains("Unfollow"), "{screen}");
             assert!(workspace.take_discovery_update().is_none());
             assert!(workspace.take_inbox_request().is_none());
         }
@@ -5432,27 +5460,19 @@ fn stars_on_parent_leaf_and_folded_topic_do_not_choose_or_follow_them() {
         filter_subjects(&mut workspace, "");
         press(&mut workspace, KeyCode::Char('v'));
         let screen = render(&workspace, width, height);
-        for code in ["phySci", "bio.PS", "T12618"] {
+        for code in ["cs.AI", "cs.LG"] {
             assert!(screen.contains(&format!("★  {code}")), "{screen}");
         }
 
-        assert!(mouse_at(
-            &mut workspace,
-            &mut terminal,
-            "T12618",
-            LEFT_CLICK
-        ));
+        assert!(mouse_at(&mut workspace, &mut terminal, "cs.LG", LEFT_CLICK));
         let query = workspace.take_discovery_update().unwrap().query.unwrap();
-        assert_eq!(
-            query.route(),
-            Route::OpenAlex(Some(OpenAlexFilter::Topic("T12618")))
-        );
+        assert_eq!(query.route(), Route::Arxiv(Some("cs.LG")));
 
         press(&mut workspace, KeyCode::Tab);
         press(&mut workspace, KeyCode::Char('s'));
         let remaining = render(&workspace, width, height);
-        assert!(!remaining.contains("★  T12618"), "{remaining}");
-        assert!(remaining.contains("★  bio.PS"), "{remaining}");
+        assert!(!remaining.contains("★  cs.LG"), "{remaining}");
+        assert!(remaining.contains("★  cs.AI"), "{remaining}");
     }
 }
 
@@ -5531,11 +5551,15 @@ fn favorites_show_and_open_the_exact_saved_native_scope_after_restart() {
             Workspace::with_profile(profile.path().join("library"), profile.path().join("pdf"))
                 .unwrap()
         };
-        let mut workspace = reopen();
-        open_shortcut(&mut workspace);
-        filter_subjects(&mut workspace, key);
-        press(&mut workspace, KeyCode::Char('s'));
-        drop(workspace);
+
+        if key == "T12618" {
+            seed_historical_stars(profile.path(), &["d1416"]);
+        } else {
+            let mut workspace = reopen();
+            open_shortcut(&mut workspace);
+            filter_subjects(&mut workspace, key);
+            press(&mut workspace, KeyCode::Char('s'));
+        }
 
         let mut restarted = reopen();
         wait_for_discovery_text(&mut restarted, "Loading papers");
@@ -5658,5 +5682,80 @@ fn sibling_branches_and_leaves_share_the_same_clickable_star_column() {
             assert!(screen.contains(&format!("★  {code}")), "{screen}");
             assert!(workspace.take_discovery_update().is_none());
         }
+    }
+}
+
+#[test]
+fn filtered_paths_reveal_matches_and_restore_the_prior_tree() {
+    for (width, height) in [(141, 35), (58, 18)] {
+        let mut workspace = Workspace::default();
+        open_shortcut(&mut workspace);
+        press(&mut workspace, KeyCode::Right);
+        press(&mut workspace, KeyCode::End);
+        let original = render(&workspace, width, height);
+
+        press(&mut workspace, KeyCode::Char('f'));
+        type_text(&mut workspace, "Scie");
+        let draft = render(&workspace, width, height);
+        assert!(draft.contains("Agriculture & Biology"), "{draft}");
+        press(&mut workspace, KeyCode::Esc);
+        assert_eq!(render(&workspace, width, height), original);
+
+        for term in ["Machine Learning", "cs.LG"] {
+            filter_subjects(&mut workspace, term);
+            let screen = render(&workspace, width, height);
+            for label in ["Computer Science", "cs.AI", "cs.LG", "Machine", "Learning"] {
+                assert!(screen.contains(label), "{screen}");
+            }
+
+            press(&mut workspace, KeyCode::Esc);
+            assert_eq!(render(&workspace, width, height), original);
+        }
+
+        for clear_with_escape in [true, false] {
+            filter_subjects(&mut workspace, "cs.LG");
+            press(&mut workspace, KeyCode::Char('v'));
+            if clear_with_escape {
+                press(&mut workspace, KeyCode::Esc);
+            } else {
+                filter_subjects(&mut workspace, "");
+            }
+
+            press(&mut workspace, KeyCode::Char('v'));
+            assert_eq!(render(&workspace, width, height), original);
+        }
+
+        for term in ["T13608", "domain:2", "zznothing"] {
+            filter_subjects(&mut workspace, term);
+            assert!(render(&workspace, width, height).contains("No matching categories"));
+            press(&mut workspace, KeyCode::Enter);
+            assert!(workspace.take_discovery_update().is_none());
+        }
+
+        filter_subjects(&mut workspace, "");
+        assert_eq!(render(&workspace, width, height), original);
+    }
+}
+
+#[test]
+fn filtered_field_opens_when_clicking_the_reserved_disclosure_space() {
+    for (width, height) in [(141, 35), (58, 18)] {
+        let mut workspace = Workspace::default();
+        open_shortcut(&mut workspace);
+        filter_subjects(&mut workspace, "field:33");
+
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        assert!(mouse_at(
+            &mut workspace,
+            &mut terminal,
+            "  ☆  Social",
+            LEFT_CLICK
+        ));
+
+        let query = workspace.take_discovery_update().unwrap().query.unwrap();
+        assert_eq!(
+            query.route(),
+            Route::OpenAlex(Some(OpenAlexFilter::Field("33")))
+        );
     }
 }

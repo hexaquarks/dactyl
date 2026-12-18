@@ -1627,10 +1627,23 @@ fn browse_stars_never_request_announcement_coverage_even_after_restart() {
     let profile = tempfile::tempdir().unwrap();
     let library = profile.path().join("library");
     let pdf = profile.path().join("pdf");
+
+    // Domain and topic stars predate the field-only Browse filter.
+    let settings = library.join("workspace");
+    fs::create_dir_all(&settings).unwrap();
+    fs::write(
+        settings.join("discover-favorites.json"),
+        r#"{
+            "stars": {"d001": null, "d1416": null},
+            "following": {}
+        }"#,
+    )
+    .unwrap();
+
     let mut workspace = Workspace::with_profile(library.clone(), pdf.clone()).unwrap();
 
     press(&mut workspace, KeyCode::Char('d'), KeyModifiers::CONTROL);
-    for code in ["cs.AI", "phySci", "bio.PS", "T12618"] {
+    for code in ["cs.AI", "bio.PS"] {
         press(&mut workspace, KeyCode::Char('f'), KeyModifiers::NONE);
         press(&mut workspace, KeyCode::Char('u'), KeyModifiers::CONTROL);
         for letter in code.chars() {

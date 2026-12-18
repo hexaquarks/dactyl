@@ -52,6 +52,7 @@ pub(super) struct Discovery {
     manually_chosen_unstarred_subject: bool,
     text: String,
     input: Option<Input>,
+    unfiltered_all: Option<TreePosition>,
     feed: Feed,
     publication_window: PublicationWindow,
     active_query: Option<Query>,
@@ -82,6 +83,7 @@ pub(super) struct Origin {
     manually_chosen_unstarred_subject: bool,
     text: String,
     input: Option<Input>,
+    unfiltered_all: Option<TreePosition>,
     feed: Feed,
     publication_window: PublicationWindow,
     query: Option<Query>,
@@ -114,6 +116,12 @@ impl Pane {
             Self::Papers => "Papers",
         }
     }
+}
+
+#[derive(Clone, Copy)]
+struct TreePosition {
+    cursor: Option<usize>,
+    top: ListPosition,
 }
 
 #[derive(Clone)]
@@ -151,6 +159,7 @@ impl Discovery {
             manually_chosen_unstarred_subject: self.manually_chosen_unstarred_subject,
             text: self.text.clone(),
             input: self.input.clone(),
+            unfiltered_all: self.unfiltered_all,
             feed: self.feed,
             publication_window: self.publication_window,
             query: self.active_query.clone(),
@@ -183,6 +192,7 @@ impl Discovery {
         self.manually_chosen_unstarred_subject = origin.manually_chosen_unstarred_subject;
         self.text = origin.text;
         self.input = origin.input;
+        self.unfiltered_all = origin.unfiltered_all;
         self.feed = origin.feed;
         self.publication_window = origin.publication_window;
         self.active_query = origin.query;
@@ -312,6 +322,7 @@ impl Discovery {
         };
 
         self.input = None;
+        self.unfiltered_all = None;
         self.tree.filter.clear();
         self.tree.show_list(CategoryList::All);
         self.tree.reveal_subject(index);
@@ -418,10 +429,11 @@ impl Discovery {
 
     fn apply_input(&mut self) {
         match self.input.take() {
-            Some(Input::Filter { draft: filter, .. }) => {
-                self.tree.set_filter(filter);
-                self.hits.get_mut().categories.scroll = ListScroll::default();
-                self.pane = Pane::Categories;
+            Some(Input::Filter {
+                draft,
+                original_top,
+            }) => {
+                self.apply_filter(draft, original_top);
             }
             Some(Input::Search(text)) => {
                 self.text = text.trim().to_owned();
@@ -429,6 +441,36 @@ impl Discovery {
                 self.queue_query(false);
             }
             None => {}
+        }
+    }
+
+    fn apply_filter(&mut self, draft: String, original_top: ListPosition) {
+        self.pane = Pane::Categories;
+        self.remember_unfiltered_tree(original_top);
+        self.tree.set_filter(draft);
+        self.restore_category_scroll();
+    }
+
+    fn remember_unfiltered_tree(&mut self, top: ListPosition) {
+        if self.tree.list == CategoryList::All && self.tree.filter.is_empty() {
+            self.unfiltered_all = Some(TreePosition {
+                cursor: self.tree.cursor,
+                top,
+            });
+        }
+    }
+
+    fn restore_category_scroll(&mut self) {
+        let scroll = &mut self.hits.get_mut().categories.scroll;
+        *scroll = ListScroll::default();
+
+        // A filter can be changed or cleared in Favorites before returning to All.
+        if self.tree.list == CategoryList::All
+            && self.tree.filter.is_empty()
+            && let Some(saved) = self.unfiltered_all.take()
+        {
+            self.tree.cursor = saved.cursor;
+            *scroll = ListScroll::at(saved.top);
         }
     }
 
@@ -609,10 +651,14 @@ impl Discovery {
 
     fn show_category_list(&mut self, list: CategoryList) {
         self.pane = Pane::Categories;
-        if list != self.tree.list {
-            self.hits.get_mut().categories.scroll = ListScroll::default();
+        if list == self.tree.list {
+            return;
         }
+
+        let top = self.hits.get_mut().categories.scroll.position();
+        self.remember_unfiltered_tree(top);
         self.tree.show_list(list);
+        self.restore_category_scroll();
     }
 
     pub(super) fn resize_subjects(&mut self, columns: i32) -> bool {
@@ -672,6 +718,9 @@ impl Discovery {
     fn handle_picker_key(&mut self, key: KeyCode) -> Option<Action> {
         match key {
             KeyCode::Esc if self.findings.is_some() => self.dismiss_findings(),
+            KeyCode::Esc if self.pane == Pane::Categories && !self.tree.filter.is_empty() => {
+                self.apply_filter(String::new(), ListPosition::default());
+            }
             KeyCode::Esc => return Some(Action::Dismiss),
             KeyCode::Char('/') => self.begin_input(Pane::Papers),
             KeyCode::Char('f') => self.begin_input(Pane::Categories),
