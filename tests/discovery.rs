@@ -5505,3 +5505,52 @@ fn compact_follow_action_names_the_filtered_alias_and_keeps_lists_visible() {
         assert!(workspace.take_discovery_update().is_none());
     }
 }
+
+#[test]
+fn compact_retry_stays_with_papers_and_leaves_room_for_subject_controls() {
+    let mut workspace = Workspace::default();
+    open_shortcut(&mut workspace);
+    filter_subjects(&mut workspace, "stat.ML");
+    press(&mut workspace, KeyCode::Char('s'));
+    press(&mut workspace, KeyCode::Char('w'));
+    press(&mut workspace, KeyCode::Enter);
+
+    let request = workspace.take_discovery_update().unwrap();
+    complete(&mut workspace, request, API_ERROR);
+    let papers = render(&workspace, 58, 18);
+    assert!(screen_text(&papers).contains("r Retry"), "{papers}");
+
+    press(&mut workspace, KeyCode::Tab);
+    let subjects = screen_text(&render(&workspace, 58, 18));
+    for control in ["s Unstar", "w Unfollow stat.ML", "f Filter", "v Lists"] {
+        assert!(subjects.contains(control), "{subjects}");
+    }
+
+    press(&mut workspace, KeyCode::Tab);
+    let papers = render(&workspace, 58, 18);
+    assert!(screen_text(&papers).contains("r Retry"), "{papers}");
+}
+
+#[test]
+fn sibling_branches_and_leaves_share_the_same_clickable_star_column() {
+    for (width, height) in [(141, 35), (58, 18)] {
+        let mut workspace = Workspace::default();
+        open_shortcut(&mut workspace);
+        expand_computer_science(&mut workspace);
+        press(&mut workspace, KeyCode::Down);
+        press(&mut workspace, KeyCode::Down);
+
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        let branch = find_label_after_draw(&workspace, &mut terminal, "☆  cs.AI");
+        let leaf = find_label(terminal.backend().buffer(), "☆  cs.CL");
+        assert_eq!(branch.x, leaf.x);
+
+        for code in ["cs.CL", "cs.AI"] {
+            let target = format!("☆  {code}");
+            assert!(mouse_at(&mut workspace, &mut terminal, &target, LEFT_CLICK));
+            let screen = render(&workspace, width, height);
+            assert!(screen.contains(&format!("★  {code}")), "{screen}");
+            assert!(workspace.take_discovery_update().is_none());
+        }
+    }
+}

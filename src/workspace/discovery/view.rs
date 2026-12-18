@@ -1860,7 +1860,7 @@ pub(in crate::workspace) fn footer_controls(workspace: &Workspace, footer: &mut 
         return;
     }
 
-    if discovery.can_retry() {
+    if discovery.pane == Pane::Papers && discovery.can_retry() {
         let label = if discovery.has_more() {
             "Continue"
         } else {
