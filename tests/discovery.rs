@@ -2482,7 +2482,7 @@ fn subjects_background_fills_the_list_through_its_last_visible_row() {
 
         let empty = Position::new(first.x, footer.y - 2);
         assert_eq!(buffer[empty].symbol(), " ");
-        assert!(!send_mouse(&mut workspace, buffer.area, empty, LEFT_CLICK));
+        assert_blank_click_in_active_pane(&mut workspace, buffer, empty, width == 132);
     }
 }
 
@@ -2656,7 +2656,7 @@ fn discover_control_gaps_keep_the_first_records_and_preview_aligned() {
 
         let gap = Position::new(first.x, feed.y + 1);
         assert_eq!(buffer[gap].symbol(), " ");
-        assert!(!send_mouse(&mut workspace, buffer.area, gap, LEFT_CLICK));
+        assert_blank_click_in_active_pane(&mut workspace, buffer, gap, width != 55);
         assert!(!send_mouse(
             &mut workspace,
             buffer.area,
@@ -2695,7 +2695,7 @@ fn discover_control_gaps_keep_the_first_records_and_preview_aligned() {
 
         let gap = Position::new(first.x, first.y - 1);
         assert_eq!(buffer[gap].symbol(), " ");
-        assert!(!send_mouse(&mut workspace, buffer.area, gap, LEFT_CLICK));
+        assert_blank_click_in_active_pane(&mut workspace, buffer, gap, width == 132);
         assert!(!send_mouse(
             &mut workspace,
             buffer.area,
@@ -2841,7 +2841,12 @@ fn separators_scroll_the_viewport_but_do_not_select_a_paper() {
     // Click the trailing separator after the last visible record.
     let blank = Position::new(authors.x, authors.y + 1);
     assert_eq!(buffer[blank].symbol(), " ");
-    assert!(!send_mouse(&mut workspace, buffer.area, blank, LEFT_CLICK));
+    assert!(send_mouse(&mut workspace, buffer.area, blank, LEFT_CLICK));
+    assert_eq!(
+        workspace.selected_paper().unwrap().title,
+        "Paper 5 is short"
+    );
+
     assert!(send_mouse(
         &mut workspace,
         buffer.area,
@@ -2978,6 +2983,22 @@ fn mouse_at(
     let buffer = terminal.backend().buffer();
     let position = find_label(buffer, label);
     send_mouse(workspace, buffer.area, position, kind)
+}
+
+fn assert_blank_click_in_active_pane(
+    workspace: &mut Workspace,
+    before: &Buffer,
+    point: Position,
+    split_view: bool,
+) {
+    // Only split views consume blank clicks to assign keyboard focus.
+    let handled = send_mouse(workspace, before.area, point, LEFT_CLICK);
+    assert_eq!(handled, split_view, "screen {:?}", before.area);
+
+    let mut terminal =
+        Terminal::new(TestBackend::new(before.area.width, before.area.height)).unwrap();
+    terminal.draw(|frame| workspace.draw(frame)).unwrap();
+    assert_eq!(terminal.backend().buffer(), before);
 }
 
 fn send_mouse(
@@ -3229,7 +3250,7 @@ fn paper_selection_accents_authors_and_separates_records_when_there_is_room() {
     assert_eq!(buffer[gap].bg, theme::BACKGROUND);
     assert_eq!(buffer[gap].symbol(), " ");
 
-    assert!(!send_mouse(&mut workspace, buffer.area, gap, LEFT_CLICK));
+    assert_blank_click_in_active_pane(&mut workspace, buffer, gap, true);
     let picker = render(&workspace, 132, 42);
     assert!(picker.contains("(1/2)"), "{picker}");
 }
@@ -3352,7 +3373,7 @@ fn an_active_query_has_a_standout_subject_heading_with_room_to_breathe() {
         assert_eq!(first.y, heading.y + 2, "{width} by {height}");
         let gap = Position::new(first.x, heading.y + 1);
         assert_eq!(buffer[gap].symbol(), " ");
-        assert!(!send_mouse(&mut workspace, buffer.area, gap, LEFT_CLICK));
+        assert_blank_click_in_active_pane(&mut workspace, buffer, gap, width == 132);
     }
 }
 
