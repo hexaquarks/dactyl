@@ -24,6 +24,16 @@ use super::{
     view,
 };
 
+fn reader_wheel_key(kind: MouseEventKind) -> Option<KeyCode> {
+    match kind {
+        MouseEventKind::ScrollUp => Some(KeyCode::Up),
+        MouseEventKind::ScrollDown => Some(KeyCode::Down),
+        MouseEventKind::ScrollLeft => Some(KeyCode::Char('[')),
+        MouseEventKind::ScrollRight => Some(KeyCode::Char(']')),
+        _ => None,
+    }
+}
+
 impl Workspace {
     pub fn saving_chat_model(&self) -> bool {
         self.assistant.saving_model()
@@ -553,10 +563,15 @@ impl Workspace {
     fn handle_mouse_action(&mut self, mouse: MouseEvent, screen: Rect) -> bool {
         // Rebuilding the layout and sidebar for every tick can leave a reversal
         // queued behind several frames of movement in the old direction.
-        if is_wheel(mouse) && mouse.modifiers.is_empty() && self.over_reader(mouse, screen) {
+        if mouse.modifiers.is_empty()
+            && let Some(key) = reader_wheel_key(mouse.kind)
+            && self.over_reader(mouse, screen)
+        {
             self.pane_drag = None;
             self.graphics.get_mut().end_drag();
-            return self.scroll_pane(Focus::Content, mouse);
+
+            self.handle_content_key(key);
+            return true;
         }
 
         if matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left)) {

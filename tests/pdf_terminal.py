@@ -41,6 +41,13 @@ LEAVE_SCREEN = b"\x1b[?1049l"
 DOWN = b"\x1b[B"
 UP = b"\x1b[A"
 RIGHT = b"\x1b[C"
+PAN_STEP_COLUMNS = 4
+FOCUS_CHAT = b"\x0a"
+BACKSPACE = b"\x7f"
+CTRL_WHEEL_UP_PAPER = b"\x1b[<80;50;10M"
+WHEEL_LEFT_PAPER = b"\x1b[<66;50;10M"
+WHEEL_RIGHT_PAPER = b"\x1b[<67;50;10M"
+WHEEL_RIGHT_SIDEBAR = b"\x1b[<67;3;10M"
 WHEEL_DOWN_PAPER = b"\x1b[<65;50;10M"
 WHEEL_UP_PAPER = b"\x1b[<64;50;10M"
 KITTY_COORDINATES = (ROOT / "src/page_graphics/kitty_diacritics.txt").read_text().rstrip()
@@ -458,6 +465,60 @@ def test_zoom_pan_and_resume_use_the_same_physical_page(binary, profile):
         assert starts_at_row(frame, SCROLL_STEPS)
         restored, _ = next(graphics(frame))
         assert int(restored[b"c"]) == pane_columns
+        terminal.quit()
+
+
+def test_trackpad_pans_both_axes_without_changing_zoom(binary, profile):
+    create_profile(profile, source="continuous-pages.pdf")
+
+    with launch(binary, profile, rows=28, columns=120) as terminal:
+        def expect_origin(row, column):
+            coordinates = KITTY_COORDINATES[row] + KITTY_COORDINATES[column]
+            origin = KITTY_PLACEHOLDER + coordinates.encode()
+            frame = terminal.wait_frame(
+                lambda data: viewport_frame(data) and data.startswith(origin, data.index(KITTY_PLACEHOLDER))
+            )
+            assert graphic(frame) is None
+
+        fitted, _ = next(graphics(terminal.reader_frame()))
+        terminal.send(WHEEL_RIGHT_PAPER + WHEEL_DOWN_PAPER)
+        expect_origin(1, 0)
+
+        terminal.send(UP)
+        expect_origin(0, 0)
+
+        terminal.send(b"+")
+        zoomed, _ = next(graphics(terminal.reader_frame()))
+        right_edge = int(zoomed[b"c"]) - int(fitted[b"c"])
+        assert right_edge > PAN_STEP_COLUMNS
+
+        # Reach the edge, then reverse on both axes within one swipe.
+        terminal.send(WHEEL_RIGHT_PAPER * right_edge + WHEEL_DOWN_PAPER)
+        expect_origin(1, right_edge)
+
+        terminal.send(WHEEL_RIGHT_PAPER + WHEEL_UP_PAPER + WHEEL_LEFT_PAPER + WHEEL_DOWN_PAPER * 2)
+        expect_origin(2, right_edge - PAN_STEP_COLUMNS)
+
+        # A sideways tick over the sidebar must leave the PDF at its left edge.
+        terminal.send(WHEEL_LEFT_PAPER * right_edge + WHEEL_RIGHT_SIDEBAR + WHEEL_UP_PAPER)
+        expect_origin(1, 0)
+
+        terminal.send(FOCUS_CHAT)
+        terminal.wait(FRAME_END)
+        terminal.send(WHEEL_RIGHT_PAPER)
+        expect_origin(1, PAN_STEP_COLUMNS)
+
+        # Typing still reaches the composer after scrolling over the PDF.
+        terminal.send(b"Z")
+        terminal.wait(b"Z")
+        terminal.send(BACKSPACE)
+
+        terminal.send(WHEEL_LEFT_PAPER + CTRL_WHEEL_UP_PAPER)
+        enlarged, _ = next(graphics(terminal.reader_frame()))
+        assert int(enlarged[b"c"]) > int(zoomed[b"c"])
+
+        terminal.send(FOCUS_PDF)
+        terminal.wait(FRAME_END)
         terminal.quit()
 
 
@@ -1352,6 +1413,7 @@ if __name__ == "__main__":
             test_missing_mutool_offers_retry,
             test_resume,
             test_zoom_pan_and_resume_use_the_same_physical_page,
+            test_trackpad_pans_both_axes_without_changing_zoom,
             test_zoom_reversal_keeps_the_original_row_on_reopen,
             test_resume_tracks_the_presented_page_during_a_pending_turn,
             test_question_capture_keeps_the_presented_page_during_a_pending_turn,
