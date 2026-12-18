@@ -594,7 +594,7 @@ fn reopening_browse_remembers_a_favorite_until_it_is_unstarred() {
 
     press(&mut workspace, KeyCode::Tab);
     press(&mut workspace, KeyCode::Char('s'));
-    wait_for_discovery_text(&mut workspace, "☆  astro.GA");
+    wait_for_discovery_text(&mut workspace, "☆ ✦astro.GA");
     assert!(workspace.take_discovery_update().is_none());
 
     assert!(mouse_at(
@@ -1827,6 +1827,7 @@ fn render(workspace: &Workspace, width: u16, height: u16) -> String {
         .to_string()
         .replace('󰓎', "★")
         .replace('󰓒', "☆")
+        .replace('', "✦")
 }
 
 #[test]
@@ -2482,7 +2483,7 @@ fn subjects_background_fills_the_list_through_its_last_visible_row() {
 
         let empty = Position::new(first.x, footer.y - 2);
         assert_eq!(buffer[empty].symbol(), " ");
-        assert!(!send_mouse(&mut workspace, buffer.area, empty, LEFT_CLICK));
+        assert_blank_click_in_active_pane(&mut workspace, buffer, empty, width == 132);
     }
 }
 
@@ -2656,7 +2657,7 @@ fn discover_control_gaps_keep_the_first_records_and_preview_aligned() {
 
         let gap = Position::new(first.x, feed.y + 1);
         assert_eq!(buffer[gap].symbol(), " ");
-        assert!(!send_mouse(&mut workspace, buffer.area, gap, LEFT_CLICK));
+        assert_blank_click_in_active_pane(&mut workspace, buffer, gap, width != 55);
         assert!(!send_mouse(
             &mut workspace,
             buffer.area,
@@ -2695,7 +2696,7 @@ fn discover_control_gaps_keep_the_first_records_and_preview_aligned() {
 
         let gap = Position::new(first.x, first.y - 1);
         assert_eq!(buffer[gap].symbol(), " ");
-        assert!(!send_mouse(&mut workspace, buffer.area, gap, LEFT_CLICK));
+        assert_blank_click_in_active_pane(&mut workspace, buffer, gap, width == 132);
         assert!(!send_mouse(
             &mut workspace,
             buffer.area,
@@ -2841,7 +2842,12 @@ fn separators_scroll_the_viewport_but_do_not_select_a_paper() {
     // Click the trailing separator after the last visible record.
     let blank = Position::new(authors.x, authors.y + 1);
     assert_eq!(buffer[blank].symbol(), " ");
-    assert!(!send_mouse(&mut workspace, buffer.area, blank, LEFT_CLICK));
+    assert!(send_mouse(&mut workspace, buffer.area, blank, LEFT_CLICK));
+    assert_eq!(
+        workspace.selected_paper().unwrap().title,
+        "Paper 5 is short"
+    );
+
     assert!(send_mouse(
         &mut workspace,
         buffer.area,
@@ -2980,6 +2986,22 @@ fn mouse_at(
     send_mouse(workspace, buffer.area, position, kind)
 }
 
+fn assert_blank_click_in_active_pane(
+    workspace: &mut Workspace,
+    before: &Buffer,
+    point: Position,
+    split_view: bool,
+) {
+    // Only split views consume blank clicks to assign keyboard focus.
+    let handled = send_mouse(workspace, before.area, point, LEFT_CLICK);
+    assert_eq!(handled, split_view, "screen {:?}", before.area);
+
+    let mut terminal =
+        Terminal::new(TestBackend::new(before.area.width, before.area.height)).unwrap();
+    terminal.draw(|frame| workspace.draw(frame)).unwrap();
+    assert_eq!(terminal.backend().buffer(), before);
+}
+
 fn send_mouse(
     workspace: &mut Workspace,
     screen: Rect,
@@ -3005,6 +3027,7 @@ fn find_label(buffer: &Buffer, label: &str) -> Position {
                 .map(|glyph| match glyph {
                     '󰓎' => '★',
                     '󰓒' => '☆',
+                    '' => '✦',
                     fallback => fallback,
                 })
                 .eq(label.chars());
@@ -3229,7 +3252,7 @@ fn paper_selection_accents_authors_and_separates_records_when_there_is_room() {
     assert_eq!(buffer[gap].bg, theme::BACKGROUND);
     assert_eq!(buffer[gap].symbol(), " ");
 
-    assert!(!send_mouse(&mut workspace, buffer.area, gap, LEFT_CLICK));
+    assert_blank_click_in_active_pane(&mut workspace, buffer, gap, true);
     let picker = render(&workspace, 132, 42);
     assert!(picker.contains("(1/2)"), "{picker}");
 }
@@ -3352,7 +3375,7 @@ fn an_active_query_has_a_standout_subject_heading_with_room_to_breathe() {
         assert_eq!(first.y, heading.y + 2, "{width} by {height}");
         let gap = Position::new(first.x, heading.y + 1);
         assert_eq!(buffer[gap].symbol(), " ");
-        assert!(!send_mouse(&mut workspace, buffer.area, gap, LEFT_CLICK));
+        assert_blank_click_in_active_pane(&mut workspace, buffer, gap, width == 132);
     }
 }
 
@@ -3815,7 +3838,7 @@ fn opening_followed_subject_reveals_its_tree_row_and_keeps_paper_focus() {
         assert_eq!(parameter(&request, "search_query"), format!("cat:{code}"));
         complete(&mut workspace, request, PAPERS);
 
-        let tree_row = format!("★  {display}");
+        let tree_row = format!("★ ✦{display}");
         let position = find_label_after_draw(&workspace, &mut terminal, &tree_row);
         assert_ne!(terminal.backend().buffer()[position].bg, theme::SELECTION);
 
@@ -5491,13 +5514,27 @@ fn follow_and_star_mouse_controls_change_only_the_named_membership() {
             LEFT_CLICK
         ));
         let following = render(&workspace, width, height);
-        assert!(following.contains("☆  cs.AI"), "{following}");
+        assert!(following.contains("☆ ✦cs.AI"), "{following}");
         assert!(
             screen_text(&following).contains("w Unfollow"),
             "{following}"
         );
 
-        press(&mut workspace, KeyCode::Char('s'));
+        let star = find_label_after_draw(&workspace, &mut terminal, "☆ ✦cs.AI");
+        let screen = terminal.backend().buffer().area;
+        let padding = Position::new(star.x + 1, star.y);
+        for point in [star, padding, star] {
+            assert!(send_mouse(&mut workspace, screen, point, LEFT_CLICK));
+            let row = render(&workspace, width, height);
+            let expected = if point == star {
+                "★ ✦cs.AI"
+            } else {
+                "☆ ✦cs.AI"
+            };
+            assert!(row.contains(expected), "{row}");
+            assert!(screen_text(&row).contains("w Unfollow"), "{row}");
+        }
+
         assert!(mouse_at(
             &mut workspace,
             &mut terminal,
@@ -5827,4 +5864,296 @@ fn follow_openalex_from_browse_and_reopen_the_exact_scope_from_following() {
             assert!(screen.contains(feed), "{screen}");
         }
     }
+}
+
+#[test]
+fn subjects_show_independent_following_and_star_states_and_both_footer_actions() {
+    for (width, height, sidebar_visible) in [(141, 35, true), (58, 18, false)] {
+        for subject in ["Medicine", "cs.AI", "cs.CTM", "astro.CO", "med.CCM"] {
+            let mut workspace = Workspace::default();
+            open_shortcut(&mut workspace);
+            filter_subjects(&mut workspace, subject);
+
+            for (key, starred, followed) in [
+                (None, false, false),
+                (Some('s'), true, false),
+                (Some('w'), true, true),
+                (Some('s'), false, true),
+                (Some('w'), false, false),
+            ] {
+                if let Some(key) = key {
+                    press(&mut workspace, KeyCode::Char(key));
+                }
+
+                let screen = render(&workspace, width, height);
+                let marker = if starred { "★" } else { "☆" };
+                let inbox = if followed { "✦" } else { " " };
+                let row = format!("{marker} {inbox}{subject}");
+                assert!(screen.contains(&row), "{screen}");
+                assert_eq!(
+                    screen.matches("Following").count(),
+                    usize::from(followed && sidebar_visible),
+                    "{screen}"
+                );
+
+                let controls = screen_text(&screen);
+                let star = if starred { "s Unstar" } else { "s Star" };
+                let follow = if followed { "w Unfollow" } else { "w Follow" };
+                assert!(controls.contains(star), "{screen}");
+                assert!(controls.contains(follow), "{screen}");
+            }
+        }
+    }
+}
+
+#[test]
+fn computer_science_siblings_keep_their_name_column_when_expanding_and_following() {
+    for (width, height) in [(141, 35), (58, 18)] {
+        let mut workspace = Workspace::default();
+        open_shortcut(&mut workspace);
+        expand_computer_science(&mut workspace);
+        press(&mut workspace, KeyCode::Down);
+
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        let name = find_label_after_draw(&workspace, &mut terminal, "Artificial");
+        press(&mut workspace, KeyCode::Right);
+        let expanded = find_label_after_draw(&workspace, &mut terminal, "Artificial");
+        assert_eq!(expanded.x, name.x);
+        press(&mut workspace, KeyCode::Left);
+
+        for code in [
+            "cs.CL", "cs.CTM", "cs.CGCA", "cs.CNC", "cs.GT", "cs.CSA", "cs.CV", "cs.CR",
+        ] {
+            press(&mut workspace, KeyCode::Down);
+            let position = find_label_after_draw(&workspace, &mut terminal, code);
+            let buffer = terminal.backend().buffer();
+            assert_eq!(buffer[position].bg, theme::SELECTION, "{code}");
+
+            assert_eq!(buffer[(name.x, position.y)].bg, theme::SELECTION);
+            if width == 58 && code == "cs.CV" {
+                let title = find_label(buffer, "Computer Vision and Pattern Recognition");
+                assert_eq!(title, Position::new(name.x, position.y));
+            }
+
+            for y in position.y..buffer.area.bottom() {
+                if buffer[(name.x, y)].bg != theme::SELECTION {
+                    break;
+                }
+                assert_eq!(buffer[(name.x - 1, y)].symbol(), " ", "{code}");
+                assert_ne!(buffer[(name.x, y)].symbol(), " ", "{code}");
+            }
+
+            let before = buffer.clone();
+            press(&mut workspace, KeyCode::Char('w'));
+            let followed = find_label_after_draw(&workspace, &mut terminal, code);
+            assert_eq!(followed, position, "{code}");
+            let after = terminal.backend().buffer();
+            assert!(["", "✦"].contains(&after[(position.x - 1, position.y)].symbol()));
+
+            let footer = find_label(after, "Unfollow");
+            for y in position.y..footer.y {
+                assert_eq!(before[(name.x, y)], after[(name.x, y)], "{code}");
+            }
+        }
+    }
+}
+
+#[test]
+fn medicine_siblings_stack_together_only_when_the_long_name_needs_the_space() {
+    for (width, height) in [(141, 35), (58, 18)] {
+        let mut workspace = Workspace::default();
+        open_shortcut(&mut workspace);
+        filter_subjects(&mut workspace, "med.");
+
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        let anatomy = find_label_after_draw(&workspace, &mut terminal, "Anatomy");
+        let buffer = terminal.backend().buffer();
+        let anesthesia = find_label(buffer, "Anesthesiology");
+        let short_code = find_label(buffer, "med.ANA");
+        let long_code = find_label(buffer, "med.APM");
+        assert_eq!(anatomy.x, anesthesia.x);
+
+        if width == 141 {
+            assert_eq!(anatomy.x, short_code.x);
+            assert_eq!(anatomy.y, short_code.y + 1);
+            assert_eq!(anesthesia.y, long_code.y + 1);
+            assert_eq!(find_label(buffer, "Pain Medicine").x, anatomy.x);
+        } else {
+            assert_eq!(anatomy.y, short_code.y);
+            assert_eq!(anesthesia.y, long_code.y);
+            find_label(buffer, "Anesthesiology and Pain Medicine");
+        }
+    }
+}
+
+#[test]
+fn following_marker_tracks_the_exact_native_scope_in_favorites_and_after_restart() {
+    let profile = tempfile::tempdir().unwrap();
+    let reopen = || {
+        Workspace::with_profile(profile.path().join("library"), profile.path().join("pdf")).unwrap()
+    };
+
+    let mut workspace = reopen();
+    open_shortcut(&mut workspace);
+    filter_subjects(&mut workspace, "stat.ML");
+    press(&mut workspace, KeyCode::Char('w'));
+    wait_for_discovery_text(&mut workspace, "Unfollow");
+    press(&mut workspace, KeyCode::Char('s'));
+    wait_for_discovery_text(&mut workspace, "Unstar");
+    drop(workspace);
+
+    let mut restarted = reopen();
+    wait_for_discovery_text(&mut restarted, "Loading papers");
+    filter_subjects(&mut restarted, "cs.LG");
+    let primary = render(&restarted, 58, 18);
+    assert!(!primary.contains("✦"), "{primary}");
+
+    filter_subjects(&mut restarted, "stat.ML");
+    press(&mut restarted, KeyCode::Char('v'));
+    let favorite = render(&restarted, 58, 18);
+    assert!(favorite.contains("★ ✦stat.ML"), "{favorite}");
+    assert!(
+        screen_text(&favorite).contains("w Unfollow stat.ML"),
+        "{favorite}"
+    );
+}
+
+#[test]
+fn blank_browse_clicks_switch_keyboard_focus_without_changing_either_selection() {
+    for (width, height) in [(141, 35), (86, 18)] {
+        let mut workspace = Workspace::default();
+        open_shortcut(&mut workspace);
+        filter_subjects(&mut workspace, "cs.LG");
+        press(&mut workspace, KeyCode::Enter);
+        let request = workspace.take_discovery_update().unwrap();
+        complete(&mut workspace, request, PAPERS);
+
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        let subjects = find_label_after_draw(&workspace, &mut terminal, "Subjects");
+        let buffer = terminal.backend().buffer();
+        let papers = find_label(buffer, "Recent");
+        let above_footer = find_label(buffer, "Open").y - 2;
+        let tree_space = Position::new(subjects.x, above_footer);
+        let paper_space = Position::new(papers.x, above_footer);
+        let screen = buffer.area;
+        assert_eq!(buffer[tree_space].symbol(), " ");
+        assert_eq!(buffer[paper_space].symbol(), " ");
+
+        assert!(send_mouse(&mut workspace, screen, tree_space, LEFT_CLICK));
+        let focused = screen_text(&render(&workspace, width, height));
+        assert!(focused.contains("w Follow cs.LG"), "{focused}");
+        assert!(focused.contains("(1/2)"), "{focused}");
+
+        press(&mut workspace, KeyCode::Up);
+        let parent = find_label_after_draw(&workspace, &mut terminal, "cs.AI");
+        assert_eq!(terminal.backend().buffer()[parent].bg, theme::SELECTION);
+
+        assert!(send_mouse(&mut workspace, screen, paper_space, LEFT_CLICK));
+        let focused = screen_text(&render(&workspace, width, height));
+        assert!(focused.contains("Enter Open"), "{focused}");
+        assert!(focused.contains("(1/2)"), "{focused}");
+
+        press(&mut workspace, KeyCode::Down);
+        let second = render(&workspace, width, height);
+        assert!(second.contains("(2/2)"), "{second}");
+
+        press(&mut workspace, KeyCode::Tab);
+        let parent = find_label_after_draw(&workspace, &mut terminal, "cs.AI");
+        assert_eq!(terminal.backend().buffer()[parent].bg, theme::SELECTION);
+        assert!(workspace.take_discovery_update().is_none());
+    }
+}
+
+#[test]
+fn clicking_back_into_a_wheeled_pane_reveals_the_original_keyboard_target() {
+    let mut workspace = Workspace::default();
+    open_shortcut(&mut workspace);
+    press(&mut workspace, KeyCode::Home);
+    press(&mut workspace, KeyCode::Enter);
+    let request = workspace.take_discovery_update().unwrap();
+
+    const PAPER_COUNT: u32 = 18;
+    complete_numbered_results(&mut workspace, request, PAPER_COUNT, PAPER_COUNT);
+
+    let mut terminal = Terminal::new(TestBackend::new(141, 25)).unwrap();
+    let first_subject = find_label_after_draw(&workspace, &mut terminal, "☆  Agriculture");
+    let buffer = terminal.backend().buffer();
+    let screen = buffer.area;
+    let first_paper = find_label(buffer, "Author 1");
+    let tabs = find_label(buffer, "Favorites");
+    let feed = find_label(buffer, "Recent");
+    let subjects = find_label(buffer, "Subjects");
+
+    const WHEEL_STEPS: usize = 12;
+    for point in [first_subject, first_paper] {
+        for _ in 0..WHEEL_STEPS {
+            send_mouse(&mut workspace, screen, point, MouseEventKind::ScrollDown);
+        }
+    }
+
+    let scrolled = render(&workspace, 141, 25);
+    assert!(!scrolled.contains("☆  Agriculture"), "{scrolled}");
+    assert!(!scrolled.contains("Author 1 "), "{scrolled}");
+    assert!(screen_text(&scrolled).contains("Enter Open"), "{scrolled}");
+
+    let below_tabs = Position::new(subjects.x, tabs.y + 1);
+    assert!(send_mouse(&mut workspace, screen, below_tabs, LEFT_CLICK));
+    let restored = find_label_after_draw(&workspace, &mut terminal, "☆  Agriculture");
+    assert_eq!(terminal.backend().buffer()[restored].bg, theme::SELECTION);
+
+    press(&mut workspace, KeyCode::Char('w'));
+    let followed = render(&workspace, 141, 25);
+    assert!(screen_text(&followed).contains("w Unfollow"), "{followed}");
+
+    let below_feed = Position::new(feed.x, feed.y + 1);
+    assert!(send_mouse(&mut workspace, screen, below_feed, LEFT_CLICK));
+    let paper = find_label_after_draw(&workspace, &mut terminal, "Paper 1 measures");
+    assert_eq!(terminal.backend().buffer()[paper].bg, theme::SELECTION);
+
+    press(&mut workspace, KeyCode::Down);
+    assert!(
+        workspace
+            .selected_paper()
+            .unwrap()
+            .title
+            .starts_with("Paper 2 ")
+    );
+}
+
+#[test]
+fn clicking_a_star_after_scrolling_stars_that_row_and_reveals_the_keyboard_cursor() {
+    let mut workspace = Workspace::default();
+    open_shortcut(&mut workspace);
+    press(&mut workspace, KeyCode::Home);
+    press(&mut workspace, KeyCode::Enter);
+    let request = workspace.take_discovery_update().unwrap();
+    complete(&mut workspace, request, PAPERS);
+
+    let mut terminal = Terminal::new(TestBackend::new(141, 25)).unwrap();
+    let point = find_label_after_draw(&workspace, &mut terminal, "☆  Agriculture");
+    let screen = terminal.backend().buffer().area;
+    for _ in 0..screen.height * 2 {
+        send_mouse(&mut workspace, screen, point, MouseEventKind::ScrollDown);
+    }
+
+    let scrolled = render(&workspace, 141, 25);
+    assert!(!scrolled.contains("☆  Agriculture"), "{scrolled}");
+    assert!(screen_text(&scrolled).contains("Enter Open"), "{scrolled}");
+
+    assert!(mouse_at(
+        &mut workspace,
+        &mut terminal,
+        "☆  Veterinary",
+        LEFT_CLICK
+    ));
+    let restored = find_label_after_draw(&workspace, &mut terminal, "☆  Agriculture");
+    assert_eq!(terminal.backend().buffer()[restored].bg, theme::SELECTION);
+
+    press(&mut workspace, KeyCode::Char('w'));
+    let followed = render(&workspace, 141, 25);
+    assert!(screen_text(&followed).contains("w Unfollow"), "{followed}");
+
+    press(&mut workspace, KeyCode::Char('v'));
+    let favorites = render(&workspace, 141, 25);
+    assert!(favorites.contains("★  Veterinary"), "{favorites}");
 }

@@ -221,6 +221,11 @@ impl SubjectTree {
         node.subscription_key(route)
     }
 
+    pub(super) fn is_followed(&self, index: usize) -> bool {
+        self.follow_category(index)
+            .is_some_and(|key| self.follows(key))
+    }
+
     pub(super) fn is_favorite(&self, index: usize) -> bool {
         self.favorites.starred(self.node(index).id)
     }
