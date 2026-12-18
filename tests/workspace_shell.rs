@@ -1545,7 +1545,7 @@ fn compact_browse_aligns_the_heading_and_subjects_with_the_footer() {
     for width in [40, 41, 42, 64] {
         let browse = draw(&workspace, width, 19);
         let (enter, _) = label_location(&browse, "Enter");
-        let (subjects, _) = label_location(&browse, "+ Computer Science");
+        let (subjects, _) = label_location(&browse, "+ health");
         let (title, row) = label_location(&browse, "Browse");
 
         // The heading can drop its icon. Find its first visible cell inside the frame.

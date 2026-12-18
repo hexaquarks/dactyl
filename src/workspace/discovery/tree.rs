@@ -2,7 +2,10 @@ use std::{borrow::Cow, collections::HashSet, path::Path};
 
 use crossterm::event::KeyCode;
 
-use crate::taxonomy::{Kind, Node, Taxonomy};
+use crate::{
+    discovery::{Feed, Route},
+    taxonomy::{BrowseNode, BrowseTree, Kind, Taxonomy},
+};
 
 use super::favorites::Favorites;
 
@@ -23,10 +26,11 @@ impl CategoryList {
 }
 
 pub(super) struct SubjectTree {
-    taxonomy: &'static Taxonomy,
+    taxonomy: &'static BrowseTree,
+    pub(super) native_route: Option<Route>,
     expanded: HashSet<usize>,
     favorites: Favorites,
-    last_browsed_favorite: Option<usize>,
+    last_browsed_favorite: Option<&'static str>,
     all_cursor: Option<usize>,
     pub(super) list: CategoryList,
     pub(super) filter: String,
@@ -34,6 +38,7 @@ pub(super) struct SubjectTree {
 }
 
 pub(super) struct Origin {
+    native_route: Option<Route>,
     expanded: HashSet<usize>,
     all_cursor: Option<usize>,
     list: CategoryList,
@@ -43,15 +48,18 @@ pub(super) struct Origin {
 
 impl Default for SubjectTree {
     fn default() -> Self {
+        let taxonomy = BrowseTree::bundled();
+
         Self {
-            taxonomy: Taxonomy::bundled(),
+            taxonomy,
+            native_route: None,
             expanded: HashSet::new(),
             favorites: Favorites::default(),
             last_browsed_favorite: None,
             all_cursor: None,
             list: CategoryList::All,
             filter: String::new(),
-            cursor: Some(0),
+            cursor: taxonomy.first_root(),
         }
     }
 }
@@ -59,6 +67,7 @@ impl Default for SubjectTree {
 impl SubjectTree {
     pub(super) fn origin(&self) -> Origin {
         Origin {
+            native_route: self.native_route,
             expanded: self.expanded.clone(),
             all_cursor: self.all_cursor,
             list: self.list,
@@ -68,6 +77,7 @@ impl SubjectTree {
     }
 
     pub(super) fn restore(&mut self, origin: Origin) {
+        self.native_route = origin.native_route;
         self.expanded = origin.expanded;
         self.all_cursor = origin.all_cursor;
         self.list = origin.list;
@@ -88,12 +98,27 @@ impl SubjectTree {
         }
     }
 
-    pub(super) fn node(&self, index: usize) -> &Node {
-        &self.taxonomy.nodes()[index]
+    pub(super) fn node(&self, index: usize) -> &BrowseNode {
+        self.taxonomy.node(index)
     }
 
     pub(super) fn subject_label(&self, index: usize) -> Cow<'static, str> {
-        self.taxonomy.subject_label(self.node(index).code)
+        let node = self.node(index);
+        if let Some(Route::Arxiv(Some(code))) = self.native_route
+            && node.arxiv.len() > 1
+        {
+            return Taxonomy::bundled().subject_label(code);
+        }
+
+        Cow::Borrowed(node.scope_name(self.native_route))
+    }
+
+    pub(super) fn index(&self, key: &str) -> Option<usize> {
+        self.taxonomy.index(key)
+    }
+
+    pub(super) fn has_children(&self, index: usize) -> bool {
+        self.taxonomy.has_children(index)
     }
 
     pub(super) fn depth(&self, index: usize) -> usize {
@@ -109,41 +134,84 @@ impl SubjectTree {
             return self.taxonomy.visible(&self.expanded, filter);
         }
 
-        let candidates = if filter.trim().is_empty() {
-            (0..self.taxonomy.nodes().len()).collect()
-        } else {
-            self.taxonomy.visible(&self.expanded, filter)
-        };
+        if !filter.trim().is_empty() {
+            return self
+                .taxonomy
+                .visible(&self.expanded, filter)
+                .into_iter()
+                .filter(|&index| self.is_favorite(index))
+                .collect();
+        }
 
-        candidates
-            .into_iter()
-            .filter(|&index| self.is_favorite(index))
+        let mut seen = HashSet::new();
+        self.favorite_codes()
+            .filter_map(|code| self.index(code))
+            .filter(|index| seen.insert(*index))
             .collect()
     }
 
+    // Following keeps the original arXiv codes and order, including cross-lists.
     pub(super) fn favorite_codes(&self) -> impl Iterator<Item = &'static str> + '_ {
-        self.taxonomy
+        Taxonomy::bundled()
             .nodes()
             .iter()
-            .enumerate()
-            .filter(|(index, _)| self.is_favorite(*index))
-            .map(|(_, node)| node.code)
+            .filter(|node| node.kind == Kind::Subject && self.favorites.contains(node.code))
+            .map(|node| node.code)
+    }
+
+    pub(super) fn follows(&self, code: &str) -> bool {
+        self.favorites.contains(code)
+    }
+
+    fn native_category(&self, index: usize) -> Option<&'static str> {
+        let node = self.node(index);
+        let route = node.native_route(&self.filter).or(self.native_route);
+        match route {
+            Some(Route::Arxiv(Some(code))) if node.arxiv.contains(&code) => Some(code),
+            _ => None,
+        }
+    }
+
+    fn followed_code(&self, index: usize) -> Option<&'static str> {
+        if let Some(code) = self.native_category(index)
+            && self.follows(code)
+        {
+            return Some(code);
+        }
+
+        self.node(index)
+            .arxiv
+            .iter()
+            .copied()
+            .find(|code| self.follows(code))
+    }
+
+    pub(super) fn requested_route(&self, index: usize) -> Option<Route> {
+        if let Some(route) = self.node(index).native_route(&self.filter) {
+            return Some(route);
+        }
+
+        if self.list == CategoryList::Favorites {
+            return self
+                .followed_code(index)
+                .map(|code| Route::Arxiv(Some(code)));
+        }
+
+        None
     }
 
     pub(super) fn is_favorite(&self, index: usize) -> bool {
-        let node = self.node(index);
-        node.can_follow() && self.favorites.contains(node.code)
+        self.node(index).arxiv.iter().any(|code| self.follows(code))
     }
 
     pub(super) fn remember_browsed_subject(&mut self, index: usize) {
-        if self.is_favorite(index) {
-            self.last_browsed_favorite = Some(index);
+        if let Some(code) = self.followed_code(index) {
+            self.last_browsed_favorite = Some(code);
         }
     }
 
     pub(super) fn preferred_favorite(&self) -> Option<&'static str> {
         self.last_browsed_favorite
-            .map(|index| self.node(index).code)
             .or_else(|| self.favorite_codes().next())
     }
 
@@ -174,12 +242,14 @@ impl SubjectTree {
     }
 
     pub(super) fn toggle_favorite(&mut self, index: usize) {
-        let node = self.node(index);
-        if !node.can_follow() {
+        let Some(Route::Arxiv(Some(default))) = self.node(index).route(Feed::Recent) else {
             return;
-        }
+        };
 
-        let code = node.code;
+        let code = self
+            .followed_code(index)
+            .or_else(|| self.native_category(index))
+            .unwrap_or(default);
         self.update_favorites(|favorites| favorites.toggle(code));
     }
 
@@ -207,7 +277,7 @@ impl SubjectTree {
 
         if self
             .last_browsed_favorite
-            .is_some_and(|index| !self.is_favorite(index))
+            .is_some_and(|code| !self.follows(code))
         {
             self.last_browsed_favorite = None;
         }
@@ -234,10 +304,7 @@ impl SubjectTree {
                     .find(|ancestor| visible.contains(ancestor))
             });
         } else {
-            self.cursor = visible
-                .iter()
-                .copied()
-                .find(|&index| self.node(index).kind == Kind::Subject);
+            self.cursor = visible.first().copied();
         }
 
         self.cursor = self.cursor.or_else(|| visible.first().copied());
@@ -245,11 +312,15 @@ impl SubjectTree {
 
     pub(super) fn reveal_subject(&mut self, index: usize) {
         self.expanded.extend(self.taxonomy.ancestors(index));
-        self.cursor = Some(index);
+        self.cursor = if self.filter.is_empty() && self.node(index).folded() {
+            self.node(index).parent
+        } else {
+            Some(index)
+        };
     }
 
     pub(super) fn toggle_branch(&mut self, index: usize) {
-        if self.filter.is_empty() && !self.expanded.remove(&index) {
+        if self.filter.is_empty() && self.has_children(index) && !self.expanded.remove(&index) {
             self.expanded.insert(index);
         }
     }
@@ -260,19 +331,23 @@ impl SubjectTree {
             KeyCode::Down | KeyCode::Char('j') => self.move_cursor(true),
             KeyCode::Home => self.cursor = self.visible(&self.filter).first().copied(),
             KeyCode::End => self.cursor = self.visible(&self.filter).last().copied(),
-            KeyCode::Left | KeyCode::Char('h') if self.list == CategoryList::All => {
+            KeyCode::Left | KeyCode::Char('h')
+                if self.list == CategoryList::All && self.filter.is_empty() =>
+            {
                 self.collapse_or_go_to_parent();
             }
             KeyCode::Right | KeyCode::Char('l') => {
                 if let Some(index) = self.cursor
-                    && self.node(index).kind != Kind::Subject
+                    && self.list == CategoryList::All
+                    && self.filter.is_empty()
+                    && self.has_children(index)
                 {
                     self.expanded.insert(index);
                 }
             }
             KeyCode::Enter => {
                 let index = self.cursor?;
-                if self.node(index).kind == Kind::Subject || self.node(index).is_openalex() {
+                if self.node(index).route(Feed::Recent).is_some() {
                     // The chosen subject stays reachable after clearing a filter.
                     self.reveal_subject(index);
                     return Some(index);
@@ -305,10 +380,69 @@ impl SubjectTree {
             return;
         };
 
-        if self.filter.is_empty() && self.expanded.remove(&index) {
+        if self.expanded.remove(&index) {
             return;
         }
 
-        self.cursor = self.node(index).parent;
+        self.cursor = self.node(index).parent.or(Some(index));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn removing_a_cross_listed_star_respects_the_active_subscription() {
+        let mut tree = SubjectTree::default();
+        tree.favorites.toggle("cs.LG");
+        tree.favorites.toggle("stat.ML");
+        tree.native_route = Some(Route::Arxiv(Some("stat.ML")));
+
+        let index = tree.index("cs.LG").unwrap();
+        tree.toggle_favorite(index);
+
+        assert!(tree.follows("cs.LG"));
+        assert!(!tree.follows("stat.ML"));
+        assert!(tree.is_favorite(index));
+    }
+
+    #[test]
+    fn restarring_a_secondary_category_retains_the_original_subscription() {
+        let mut tree = SubjectTree::default();
+        tree.favorites.toggle("stat.ML");
+        tree.native_route = Some(Route::Arxiv(Some("stat.ML")));
+        let index = tree.index("stat.ML").unwrap();
+
+        tree.toggle_favorite(index);
+        assert!(!tree.is_favorite(index));
+
+        tree.toggle_favorite(index);
+        assert_eq!(tree.favorite_codes().collect::<Vec<_>>(), ["stat.ML"]);
+    }
+
+    #[test]
+    fn exact_native_filters_override_prior_selections_in_favorites() {
+        let mut tree = SubjectTree::default();
+        for code in ["cs.LG", "stat.ML", "cs.AR"] {
+            tree.favorites.toggle(code);
+        }
+        tree.show_list(CategoryList::Favorites);
+        tree.native_route = Some(Route::Arxiv(Some("cs.LG")));
+
+        tree.set_filter("stat.ML".into());
+        let learning = tree.cursor.unwrap();
+        assert_eq!(
+            tree.requested_route(learning),
+            Some(Route::Arxiv(Some("stat.ML")))
+        );
+
+        tree.set_filter("subfield:1708".into());
+        let hardware = tree.cursor.unwrap();
+        let filter = crate::discovery::OpenAlexFilter::Subfield("1708");
+        assert_eq!(
+            tree.requested_route(hardware),
+            Some(Route::OpenAlex(Some(filter)))
+        );
     }
 }
