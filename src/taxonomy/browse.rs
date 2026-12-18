@@ -41,6 +41,21 @@ impl BrowseNode {
         !self.arxiv.is_empty()
     }
 
+    fn openalex_filter(&self) -> Option<OpenAlexFilter> {
+        match self.scope {
+            Scope::Subject(subject) => subject.openalex,
+            Scope::Topic(filter) => Some(filter),
+        }
+    }
+
+    pub fn domain(&self) -> bool {
+        matches!(self.openalex_filter(), Some(OpenAlexFilter::Domain(_)))
+    }
+
+    pub fn field(&self) -> bool {
+        matches!(self.openalex_filter(), Some(OpenAlexFilter::Field(_)))
+    }
+
     pub fn folded(&self) -> bool {
         matches!(self.scope, Scope::Topic(_))
     }
@@ -115,8 +130,11 @@ impl BrowseTree {
 
         for subject in catalog.subjects() {
             let index = nodes.len();
-            let parent = subject.parent.map(|id| by_id[id]);
-            children.entry(parent).or_default().push(index);
+            // The catalog keeps native domain ancestry for routing. Browse starts at fields.
+            let parent = match subject.openalex {
+                Some(OpenAlexFilter::Field(_)) => None,
+                _ => subject.parent.map(|id| by_id[id]),
+            };
             by_id.insert(subject.id, index);
 
             let mut terms = vec![subject.name, subject.id];
@@ -131,7 +149,7 @@ impl BrowseTree {
                 by_code.insert(code.to_lowercase(), index);
             }
 
-            nodes.push(BrowseNode {
+            let node = BrowseNode {
                 id: subject.id,
                 code: subject.code,
                 name: subject.name,
@@ -140,10 +158,14 @@ impl BrowseTree {
                 scope: Scope::Subject(subject),
                 openalex_name: subject.openalex_key.map(|key| native_names[key]),
                 terms: terms.join(" ").to_lowercase(),
-            });
+            };
+            if !node.domain() {
+                children.entry(parent).or_default().push(index);
+            }
+            nodes.push(node);
         }
 
-        // Folded topics are exact search destinations, never a fifth tree level.
+        // Folded topics are exact search destinations outside the expanded tree.
         for topic in catalog.topics() {
             let index = nodes.len();
             by_id.insert(topic.id, index);
@@ -221,6 +243,7 @@ impl BrowseTree {
         let words: Vec<_> = term.split_whitespace().collect();
         let mut matches = Vec::new();
         let mut exact = self.index(&term);
+        let mut native_field = None;
 
         for &index in &self.alphabetical {
             let node = self.node(index);
@@ -231,11 +254,19 @@ impl BrowseTree {
             if exact.is_none() && node.name.eq_ignore_ascii_case(&term) {
                 exact = Some(index);
             }
+            if node.field()
+                && node
+                    .openalex_name
+                    .is_some_and(|name| name.eq_ignore_ascii_case(&term))
+            {
+                native_field = Some(index);
+            }
 
             matches.push(index);
         }
 
-        let Some(exact) = exact else {
+        // “Social Sciences” names a domain as well as the native field behind a different label.
+        let Some(exact) = exact.or(native_field) else {
             return matches;
         };
 
@@ -298,7 +329,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn expanded_tree_has_every_subject_once_and_no_folded_topics() {
+    fn expanded_tree_reaches_every_non_domain_subject_once() {
         let tree = BrowseTree::bundled();
         let visible = tree.visible(&tree.branches, "");
         let mut codes = HashSet::new();
@@ -308,12 +339,34 @@ mod tests {
             let node = tree.node(index);
             assert!(codes.insert(node.code.to_lowercase()));
             assert!(node.parent.is_none_or(|parent| visited.contains(&parent)));
-            assert!(tree.ancestors(index).count() < 4);
+            assert!(tree.ancestors(index).count() < 3);
+            assert_eq!(node.parent.is_none(), node.field());
+            assert!(!node.domain());
             assert!(!node.folded());
             visited.insert(index);
         }
 
-        assert_eq!(visited.len(), Catalog::bundled().subjects().len());
+        assert_eq!(visited.len(), 415);
+        let roots = tree.visible(&HashSet::new(), "");
+        assert_eq!(roots.len(), 26);
+        assert!(
+            roots
+                .iter()
+                .map(|&index| tree.node(index).name.to_lowercase())
+                .is_sorted()
+        );
+
+        for subject in Catalog::bundled().subjects() {
+            let index = tree.index(subject.id).unwrap();
+            let node = tree.node(index);
+            assert_eq!(visited.contains(&index), !node.domain());
+            if node.field() {
+                let domain = tree.index(subject.parent.unwrap()).unwrap();
+                assert!(tree.node(domain).domain());
+                let full_name = node.openalex_name.unwrap();
+                assert!(tree.visible(&HashSet::new(), full_name).contains(&index));
+            }
+        }
     }
 
     #[test]

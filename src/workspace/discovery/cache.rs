@@ -292,6 +292,8 @@ mod tests {
     #[test]
     fn explicit_scopes_replay_the_requested_route_after_a_detour() {
         for (key, route) in [
+            ("phySci", Route::OpenAlex(Some(OpenAlexFilter::Domain("3")))),
+            ("cs", Route::OpenAlex(Some(OpenAlexFilter::Field("17")))),
             (
                 "subfield:1304",
                 Route::OpenAlex(Some(OpenAlexFilter::Subfield("1304"))),

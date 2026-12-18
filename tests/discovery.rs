@@ -650,7 +650,7 @@ fn fresh_papers_offers_subject_selection_or_search_without_requesting_a_feed() {
         let date = find_label(buffer, "Any date");
         let prompt = find_label(buffer, "Choose a subject");
         if width == 132 {
-            assert_eq!(prompt.y, find_label(buffer, "+ ☆  health").y);
+            assert_eq!(prompt.y, find_label(buffer, "+ ☆  Agriculture").y);
         } else {
             assert_eq!(prompt.y, date.y + 2);
         }
@@ -1733,13 +1733,11 @@ fn focus_galaxies(workspace: &mut Workspace) {
     press(workspace, KeyCode::Left);
     press(workspace, KeyCode::Left);
 
-    // Physics and Astronomy is the last child of Physical Sciences.
-    press(workspace, KeyCode::Home);
-    press(workspace, KeyCode::Down);
-    press(workspace, KeyCode::Down);
-    press(workspace, KeyCode::Right);
+    // Physics precedes Psychology, Social Science Disciplines and Veterinary Medicine.
     press(workspace, KeyCode::End);
-    press(workspace, KeyCode::Up);
+    for _ in 0..3 {
+        press(workspace, KeyCode::Up);
+    }
     press(workspace, KeyCode::Right);
 
     // Astronomy and Astrophysics is the fourth branch, Galaxies its first child.
@@ -1752,12 +1750,8 @@ fn focus_galaxies(workspace: &mut Workspace) {
 
 fn expand_computer_science(workspace: &mut Workspace) {
     press(workspace, KeyCode::Home);
-    press(workspace, KeyCode::Down);
-    press(workspace, KeyCode::Down);
-    press(workspace, KeyCode::Right);
-
-    // Computer Science follows Chemical Engineering and Chemistry.
-    for _ in 0..3 {
+    // Computer Science is the seventh alphabetical field.
+    for _ in 0..6 {
         press(workspace, KeyCode::Down);
     }
     press(workspace, KeyCode::Right);
@@ -1923,7 +1917,7 @@ fn wide_browse_fills_the_content_area_beside_the_sidebar() {
     assert_eq!(buffer[(browse.x - 1, browse.y)].symbol(), " ");
     let scope = find_label(buffer, "Astrophysics of Galaxies");
     let first_paper = find_label(buffer, "Galaxies & their neighbors");
-    let first_category = find_label(buffer, "+ ☆  life");
+    let first_category = find_label(buffer, "+ ☆  ");
     assert_eq!(subjects.y, scope.y);
     assert_eq!(count.y, scope.y);
     assert_eq!(count.x + "(1/2)".len() as u16, preview.x - 3);
@@ -2082,7 +2076,7 @@ fn choosing_a_subject_keeps_the_tree_in_place_while_papers_load_and_finish() {
                 let buffer = terminal.backend().buffer();
                 [
                     find_label(buffer, "Subjects"),
-                    find_label(buffer, "− ☆  cs "),
+                    find_label(buffer, "− ☆  Computer Science"),
                     find_label(buffer, "cs.AI"),
                 ]
             };
@@ -2345,11 +2339,11 @@ fn vim_category_keys_expand_branches_and_return_to_the_parent() {
     open_shortcut(&mut workspace);
 
     let collapsed = render(&workspace, 55, 15);
-    assert!(collapsed.contains("+ ☆  health"), "{collapsed}");
+    assert!(collapsed.contains("+ ☆  Agriculture"), "{collapsed}");
     press(&mut workspace, KeyCode::Char('l'));
     press(&mut workspace, KeyCode::Char('j'));
     let child = render(&workspace, 55, 15);
-    assert!(child.contains("Dentistry"), "{child}");
+    assert!(child.contains("bio.ACS"), "{child}");
 
     press(&mut workspace, KeyCode::Char('h'));
     press(&mut workspace, KeyCode::Char('h'));
@@ -2363,9 +2357,9 @@ fn category_focus_uses_shading_and_one_expansion_marker() {
 
     for (width, height) in [(110, 28), (55, 15)] {
         let screen = render(&workspace, width, height);
-        assert!(screen.contains("+ ☆  health"), "{screen}");
+        assert!(screen.contains("+ ☆  Agriculture"), "{screen}");
         assert!(!screen.contains("› +"), "{screen}");
-        assert!(!screen.contains("▸ health"), "{screen}");
+        assert!(!screen.contains("▸ Agriculture"), "{screen}");
     }
 
     press(&mut workspace, KeyCode::Right);
@@ -2373,57 +2367,100 @@ fn category_focus_uses_shading_and_one_expansion_marker() {
     terminal.draw(|frame| workspace.draw(frame)).unwrap();
 
     let buffer = terminal.backend().buffer();
-    let branch = find_label(buffer, "− ☆  health");
+    let branch = find_label(buffer, "− ☆  Agriculture");
     assert_eq!(buffer[branch].bg, theme::SELECTION);
     assert!(buffer[branch].modifier.contains(Modifier::BOLD));
 }
 
 #[test]
-fn category_groups_have_blank_separators_and_compact_children() {
-    for (width, height) in [(132, 36), (55, 25)] {
+fn field_rows_align_and_keep_disclosure_star_and_name_independent() {
+    for (width, height) in [(141, 35), (58, 18)] {
         let mut workspace = Workspace::default();
         open_shortcut(&mut workspace);
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        let first = find_label_after_draw(&workspace, &mut terminal, "+ ☆  Agriculture");
+        let second = find_label(terminal.backend().buffer(), "+ ☆  Arts & Humanities");
+        assert_eq!(second.x, first.x);
+        assert_eq!(second.y, first.y + 1);
+
         assert!(mouse_at(
             &mut workspace,
             &mut terminal,
-            "+ ☆  health",
+            "+ ☆  Agriculture",
             LEFT_CLICK
         ));
-        let health = find_label_after_draw(&workspace, &mut terminal, "− ☆  health");
-        let buffer = terminal.backend().buffer();
-        let dentistry = find_label(buffer, "+ ☆  dent");
-        let professions = find_label(buffer, "+ ☆  hp ");
-        let veterinary = find_label(buffer, "vet ");
-        let life = find_label(buffer, "+ ☆  life");
+        let branch = find_label_after_draw(&workspace, &mut terminal, "− ☆  Agriculture");
+        let child = find_label(terminal.backend().buffer(), "☆  bio.ACS");
+        assert_eq!(child.y, branch.y + 1);
 
-        assert_eq!(dentistry.y, health.y + 1);
-        assert_eq!(professions.y, dentistry.y + 1);
-        assert_eq!(life.y, veterinary.y + 2);
-
-        let gap = Position::new(health.x, life.y - 1);
-        assert_eq!(buffer[gap].symbol(), " ");
-        assert_eq!(buffer[gap].bg, theme::CANVAS);
-        assert!(!send_mouse(&mut workspace, buffer.area, gap, LEFT_CLICK));
+        assert!(mouse_at(
+            &mut workspace,
+            &mut terminal,
+            "☆  Agriculture",
+            LEFT_CLICK
+        ));
         assert!(workspace.take_discovery_update().is_none());
+        assert!(workspace.take_inbox_request().is_none());
+        assert!(render(&workspace, width, height).contains("− ★  Agriculture"));
 
-        press(&mut workspace, KeyCode::Down);
-        let first_child = find_label_after_draw(&workspace, &mut terminal, "Dentistry");
-        let cell = &terminal.backend().buffer()[first_child];
-        assert_eq!(cell.fg, theme::TEXT);
-        assert_eq!(cell.bg, theme::SELECTION);
+        assert!(mouse_at(
+            &mut workspace,
+            &mut terminal,
+            "Agriculture",
+            LEFT_CLICK
+        ));
+        let query = workspace.take_discovery_update().unwrap().query.unwrap();
+        assert_eq!(
+            query.route(),
+            Route::OpenAlex(Some(OpenAlexFilter::Field("11")))
+        );
     }
 }
 
 #[test]
+fn long_fields_show_the_complete_name_before_the_last_root() {
+    for (width, height) in [(141, 35), (58, 18)] {
+        let mut workspace = Workspace::default();
+        open_shortcut(&mut workspace);
+        press(&mut workspace, KeyCode::End);
+        let screen = render(&workspace, width, height);
+        for label in [
+            "Pharmacology,",
+            "Toxicology",
+            "Pharmaceutics",
+            "Veterinary Medicine",
+        ] {
+            assert!(screen.contains(label), "{screen}");
+        }
+    }
+}
+
+#[test]
+fn expanded_field_ends_immediately_before_the_next_field() {
+    let mut workspace = Workspace::default();
+    open_shortcut(&mut workspace);
+    let mut terminal = Terminal::new(TestBackend::new(58, 36)).unwrap();
+    assert!(mouse_at(
+        &mut workspace,
+        &mut terminal,
+        "+ ☆  Dentistry",
+        LEFT_CLICK
+    ));
+
+    let last = find_label_after_draw(&workspace, &mut terminal, "dent.PER");
+    let next = find_label(terminal.backend().buffer(), "+ ☆  Earth");
+    assert_eq!(next.y, last.y + 1);
+}
+
+#[test]
 fn subjects_background_fills_the_list_through_its_last_visible_row() {
-    for (width, height, list_width) in [(132, 38, 29), (61, 28, 55)] {
+    for (width, height, list_width) in [(132, 56, 29), (61, 42, 55)] {
         let mut workspace = Workspace::default();
         open_shortcut(&mut workspace);
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
-        let first = find_label_after_draw(&workspace, &mut terminal, "+ ☆  health");
+        let first = find_label_after_draw(&workspace, &mut terminal, "+ ☆  Agriculture");
         let buffer = terminal.backend().buffer();
-        let last = find_label(buffer, "+ ☆  social");
+        let last = find_label(buffer, "+ ☆  Veterinary");
         let footer = find_label(buffer, "Enter  Choose");
         assert!(last.y + 1 < footer.y);
 
@@ -2451,12 +2488,12 @@ fn subjects_background_fills_the_list_through_its_last_visible_row() {
 
 #[test]
 fn subject_labels_keep_their_wrap_when_the_scrollbar_appears() {
-    for (width, height, label_edge) in [(132, 23, 49), (46, 22, 42)] {
+    for (width, height, label_edge) in [(132, 49, 49), (46, 42, 42)] {
         let mut workspace = Workspace::default();
         open_shortcut(&mut workspace);
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
         let label_rows = |buffer: &Buffer| {
-            let label = find_label(buffer, "Health Sciences");
+            let label = find_label(buffer, "Agriculture");
             let rows = (label.y..label.y + 3)
                 .map(|row| {
                     (label.x..label_edge)
@@ -2473,11 +2510,11 @@ fn subject_labels_keep_their_wrap_when_the_scrollbar_appears() {
         assert!(mouse_at(
             &mut workspace,
             &mut terminal,
-            "+ ☆  phySci",
+            "+ ☆  Computer Science",
             LEFT_CLICK
         ));
 
-        let _ = find_label_after_draw(&workspace, &mut terminal, "Chemistry");
+        let _ = find_label_after_draw(&workspace, &mut terminal, "cs.AI");
         let after = label_rows(terminal.backend().buffer());
         assert!(terminal.backend().to_string().contains(['▐', '▕']));
         assert_eq!(before, after, "{width} by {height}");
@@ -2485,7 +2522,7 @@ fn subject_labels_keep_their_wrap_when_the_scrollbar_appears() {
         assert!(mouse_at(
             &mut workspace,
             &mut terminal,
-            "− ☆  phySci",
+            "− ☆  Computer Science",
             LEFT_CLICK
         ));
         terminal.draw(|frame| workspace.draw(frame)).unwrap();
@@ -2647,7 +2684,7 @@ fn discover_control_gaps_keep_the_first_records_and_preview_aligned() {
 
         let buffer = terminal.backend().buffer();
         let tabs = find_label(buffer, "Favorites");
-        let first = find_label(buffer, "+ ☆  health");
+        let first = find_label(buffer, "+ ☆  Agriculture");
         if width == 132 {
             let subjects = find_label(buffer, "Subjects");
             assert_eq!(subjects.y, tabs.y + 2);
@@ -2676,11 +2713,11 @@ fn short_discover_keeps_the_first_category_and_paper_clickable() {
     assert!(mouse_at(
         &mut workspace,
         &mut short,
-        "+ ☆  health",
+        "+ ☆  Agriculture",
         LEFT_CLICK
     ));
     let expanded = render(&workspace, 55, 7);
-    assert!(expanded.contains("Dentistry"), "{expanded}");
+    assert!(expanded.contains("bio.ACS"), "{expanded}");
 
     let mut workspace = Workspace::default();
     let request = browse_galaxies(&mut workspace);
@@ -2703,13 +2740,13 @@ fn narrow_category_markers_and_wrapped_subjects_keep_their_mouse_targets() {
     assert!(mouse_at(&mut workspace, &mut terminal, "− ", LEFT_CLICK));
     assert!(mouse_at(&mut workspace, &mut terminal, "+ ", LEFT_CLICK));
 
-    let clicked = mouse_at(&mut workspace, &mut terminal, "Dentistry", LEFT_CLICK);
+    let clicked = mouse_at(&mut workspace, &mut terminal, "bio.ACS", LEFT_CLICK);
     assert!(clicked);
 
     let request = workspace.take_discovery_update().unwrap();
     assert_eq!(
         request.query.unwrap().route(),
-        Route::OpenAlex(Some(OpenAlexFilter::Field("35")))
+        Route::OpenAlex(Some(OpenAlexFilter::Subfield("1102")))
     );
 }
 
@@ -3746,7 +3783,7 @@ fn opening_followed_subject_reveals_its_tree_row_and_keeps_paper_focus() {
             "astro-ph.GA",
             "astro.GA",
             "Astrophysics of Galaxies",
-            &["astro", "phys"][..],
+            &["astro", "Physics & Astronomy"][..],
         ),
     ] {
         let profile = tempfile::tempdir().unwrap();
@@ -5299,6 +5336,21 @@ fn display_codes_and_native_filters_share_a_row_but_request_distinct_scopes() {
     open_shortcut(&mut workspace);
 
     for (key, display, expected) in [
+        (
+            "Social Sciences",
+            "Social Sciences",
+            Route::OpenAlex(Some(OpenAlexFilter::Domain("2"))),
+        ),
+        (
+            "field:33",
+            "Social Science Disciplines",
+            Route::OpenAlex(Some(OpenAlexFilter::Field("33"))),
+        ),
+        (
+            "domain:2",
+            "Social Sciences",
+            Route::OpenAlex(Some(OpenAlexFilter::Domain("2"))),
+        ),
         ("phys.BIO", "phys.BIO", Route::Arxiv(Some("physics.bio-ph"))),
         (
             "subfield:1304",

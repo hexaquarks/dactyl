@@ -42,6 +42,8 @@ const STAR_COLUMNS: usize = STAR_TARGET_COLUMNS as usize + 1;
 const MIN_SUBJECT_CODE_COLUMNS: usize = 5;
 const SUBJECT_CODE_GAP: usize = 2;
 const MAX_SUBJECT_NAME_ROWS: usize = 2;
+// A narrow split may fit just one discipline per line in a compound field name.
+const MAX_FIELD_NAME_ROWS: usize = 3;
 const MIN_SUBJECT_NAME_COLUMNS: usize = 10;
 // Ghostty bundles the matching filled and outlined Material Design stars.
 const GHOSTTY_FAVORITE_STAR: &str = "󰓎";
@@ -367,14 +369,7 @@ fn draw_tree(
     let items = |area: Rect| {
         visible
             .iter()
-            .enumerate()
-            .map(|(position, &index)| {
-                let next_starts_group = filter.trim().is_empty()
-                    && tree.list == CategoryList::All
-                    && visible
-                        .get(position + 1)
-                        .is_some_and(|&next| tree.node(next).parent.is_none());
-                let gap = u16::from(next_starts_group && area.height > 1);
+            .map(|&index| {
                 let selected = active && tree.cursor == Some(index);
                 let node = tree.node(index);
                 if node.folded() {
@@ -388,8 +383,8 @@ fn draw_tree(
                     );
                 }
 
-                let lines = tree_item(discovery, index, filter, area, gap, selected);
-                Choice::new(index, lines, gap)
+                let lines = tree_item(discovery, index, filter, area, selected);
+                Choice::new(index, lines, 0)
             })
             .collect()
     };
@@ -506,7 +501,6 @@ fn tree_item(
     index: usize,
     filter: &str,
     area: Rect,
-    gap: u16,
     active: bool,
 ) -> Vec<Line<'static>> {
     let tree = &discovery.tree;
@@ -543,38 +537,45 @@ fn tree_item(
         None
     };
     let name = node.scope_name(native);
-    let mut max_rows = usize::from(area.height.saturating_sub(gap));
+    let mut max_rows = usize::from(area.height);
     let mut lines = Vec::new();
-    let code = Span::styled(
-        node.scope_code(native),
-        Style::new().fg(theme::ACCENT).bold(),
-    );
-    let code_width = code.width();
-    let code_columns = MIN_SUBJECT_CODE_COLUMNS.max(code_width) + SUBJECT_CODE_GAP;
-    let available = usize::from(area.width).saturating_sub(prefix.width());
+    if !node.field() {
+        let code = Span::styled(
+            node.scope_code(native),
+            Style::new().fg(theme::ACCENT).bold(),
+        );
+        let code_width = code.width();
+        let code_columns = MIN_SUBJECT_CODE_COLUMNS.max(code_width) + SUBJECT_CODE_GAP;
+        let available = usize::from(area.width).saturating_sub(prefix.width());
 
-    // Stack the code when keeping it inline would split a word that fits below it.
-    let inline_width = available.saturating_sub(code_columns);
-    let splits_word = name.split_whitespace().any(|word| {
-        let width = Span::raw(word).width();
-        width > inline_width && width <= available
-    });
+        // Stack the code when keeping it inline would split a word that fits below it.
+        let inline_width = available.saturating_sub(code_columns);
+        let splits_word = name.split_whitespace().any(|word| {
+            let width = Span::raw(word).width();
+            width > inline_width && width <= available
+        });
 
-    if inline_width >= MIN_SUBJECT_NAME_COLUMNS && (max_rows == 1 || !splits_word) {
-        prefix.spans.push(code);
-        prefix
-            .spans
-            .push(Span::raw(" ".repeat(code_columns - code_width)));
-    } else if available >= code_width && max_rows > 1 {
-        // Keep long codes intact and give the name the full remaining width.
-        let name_indent = " ".repeat(prefix.width());
-        prefix.spans.push(code);
-        lines.push(prefix);
-        prefix = Line::styled(name_indent, style);
-        max_rows -= 1;
+        if inline_width >= MIN_SUBJECT_NAME_COLUMNS && (max_rows == 1 || !splits_word) {
+            prefix.spans.push(code);
+            prefix
+                .spans
+                .push(Span::raw(" ".repeat(code_columns - code_width)));
+        } else if available >= code_width && max_rows > 1 {
+            // Keep long codes intact and give the name the full remaining width.
+            let name_indent = " ".repeat(prefix.width());
+            prefix.spans.push(code);
+            lines.push(prefix);
+            prefix = Line::styled(name_indent, style);
+            max_rows -= 1;
+        }
     }
 
-    max_rows = max_rows.min(MAX_SUBJECT_NAME_ROWS);
+    let name_limit = if node.field() {
+        MAX_FIELD_NAME_ROWS
+    } else {
+        MAX_SUBJECT_NAME_ROWS
+    };
+    max_rows = max_rows.min(name_limit);
 
     let name_column = prefix.width();
     let width = usize::from(area.width).saturating_sub(name_column);
@@ -585,10 +586,6 @@ fn tree_item(
     lines.push(prefix);
     lines
         .extend(wrapped_name.map(|name| Line::styled(format!("{:name_column$}{name}", ""), style)));
-
-    if gap > 0 {
-        lines.push(Line::default());
-    }
 
     lines
 }

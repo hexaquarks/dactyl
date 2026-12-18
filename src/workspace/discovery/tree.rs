@@ -356,6 +356,11 @@ impl SubjectTree {
     }
 
     pub(super) fn reveal_subject(&mut self, index: usize) {
+        // A restored domain is searchable but has no row in the unfiltered tree.
+        if self.list == CategoryList::All && self.filter.is_empty() && self.node(index).domain() {
+            self.filter = self.node(index).code.to_owned();
+        }
+
         self.expanded.extend(self.taxonomy.ancestors(index));
         self.cursor = if self.list == CategoryList::All
             && self.filter.is_empty()
@@ -439,6 +444,29 @@ impl SubjectTree {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restored_domain_stays_reachable_without_becoming_a_field() {
+        let mut tree = SubjectTree::default();
+        let domain = tree.index("phySci").unwrap();
+        tree.toggle_favorite(domain);
+        tree.reveal_subject(domain);
+
+        assert_eq!(tree.visible(&tree.filter)[0], domain);
+        assert_eq!(tree.handle_key(KeyCode::Enter), Some(domain));
+        assert_eq!(tree.follow_category(domain), None);
+        let saved = tree.origin();
+
+        tree.set_filter(String::new());
+        assert!(!tree.visible("").contains(&domain));
+        assert!(tree.node(tree.cursor.unwrap()).field());
+        tree.show_list(CategoryList::Favorites);
+        assert_eq!(tree.visible(""), [domain]);
+
+        tree.restore(saved);
+        assert_eq!(tree.cursor, Some(domain));
+        assert_eq!(tree.visible(&tree.filter)[0], domain);
+    }
 
     #[test]
     fn unfollowing_a_cross_list_respects_the_active_subscription_and_keeps_its_star() {
