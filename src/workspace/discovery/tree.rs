@@ -199,6 +199,15 @@ impl SubjectTree {
             return self.saved_route(index);
         }
 
+        // Following can open a secondary subscription on a shared All row.
+        if self.list == CategoryList::All
+            && self.filter.is_empty()
+            && let Some(Route::Arxiv(Some(code))) = self.native_route
+            && node.arxiv.contains(&code)
+        {
+            return self.native_route;
+        }
+
         None
     }
 

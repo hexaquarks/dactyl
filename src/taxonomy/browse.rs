@@ -75,6 +75,11 @@ impl BrowseNode {
     }
 
     pub fn scope_name(&self, native: Option<Route>) -> &'static str {
+        // Native field names can duplicate their parent domain's title.
+        if self.field() || self.domain() {
+            return self.name;
+        }
+
         if matches!(native, Some(Route::OpenAlex(_))) {
             return self.openalex_name.unwrap_or(self.name);
         }

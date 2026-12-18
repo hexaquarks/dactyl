@@ -235,6 +235,34 @@ fn saved_subject_checklist_combines_subjects_with_search_and_cancels_draft_chang
 }
 
 #[test]
+fn subject_identity_keeps_a_readable_topic_in_the_compact_saved_filter() {
+    let profile = TestProfile::new();
+    let library = Library::new(profile.library_dir());
+    let mut paper = profile.paper("Plant survey", 1);
+    paper.categories = vec!["topic:T12618".into()];
+    library.save(paper, ReadingPosition::default()).unwrap();
+
+    let mut workspace = profile.workspace();
+    press(&mut workspace, KeyCode::Tab);
+    wait_for_screen(&mut workspace, "Plant survey");
+
+    press(&mut workspace, KeyCode::Char('f'));
+    press(&mut workspace, KeyCode::Down);
+    press(&mut workspace, KeyCode::Char(' '));
+    press(&mut workspace, KeyCode::Enter);
+
+    let compact = render_at(&workspace, 58, 18);
+    assert!(compact.contains("f  Botany and Plant"), "{compact}");
+    assert!(!compact.contains("topic:T12618"), "{compact}");
+
+    let wide = render_at(&workspace, 141, 35);
+    assert!(
+        wide.contains("f  Botany and Plant Ecology Studies"),
+        "{wide}"
+    );
+}
+
+#[test]
 fn saved_topics_show_their_names_and_keep_the_original_paper_and_filter_keys() {
     let profile = TestProfile::new();
     let library = Library::new(profile.library_dir());

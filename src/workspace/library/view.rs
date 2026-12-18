@@ -111,7 +111,10 @@ impl Dashboard {
                     || ALL.into(),
                     |code| {
                         let name = Taxonomy::bundled().subject_label(code);
-                        if Span::raw(name.as_ref()).width() > available && code.len() <= available {
+                        let name_fits = Span::raw(name.as_ref()).width() <= available;
+                        let use_code = !code.starts_with("topic:") && code.len() <= available;
+
+                        if !name_fits && use_code {
                             code.into()
                         } else {
                             name

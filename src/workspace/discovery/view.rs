@@ -512,8 +512,6 @@ fn tree_item(
         theme::title(true)
     } else if current {
         Style::new().fg(theme::REFERENCE_TEXT)
-    } else if branch && node.parent.is_some() {
-        theme::muted()
     } else {
         theme::title(false)
     };
