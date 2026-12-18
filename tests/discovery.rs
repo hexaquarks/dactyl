@@ -6003,3 +6003,41 @@ fn clicking_back_into_a_wheeled_pane_reveals_the_original_keyboard_target() {
             .starts_with("Paper 2 ")
     );
 }
+
+#[test]
+fn clicking_a_star_after_scrolling_stars_that_row_and_reveals_the_keyboard_cursor() {
+    let mut workspace = Workspace::default();
+    open_shortcut(&mut workspace);
+    press(&mut workspace, KeyCode::Home);
+    press(&mut workspace, KeyCode::Enter);
+    let request = workspace.take_discovery_update().unwrap();
+    complete(&mut workspace, request, PAPERS);
+
+    let mut terminal = Terminal::new(TestBackend::new(141, 25)).unwrap();
+    let point = find_label_after_draw(&workspace, &mut terminal, "☆  Agriculture");
+    let screen = terminal.backend().buffer().area;
+    for _ in 0..screen.height * 2 {
+        send_mouse(&mut workspace, screen, point, MouseEventKind::ScrollDown);
+    }
+
+    let scrolled = render(&workspace, 141, 25);
+    assert!(!scrolled.contains("☆  Agriculture"), "{scrolled}");
+    assert!(screen_text(&scrolled).contains("Enter Open"), "{scrolled}");
+
+    assert!(mouse_at(
+        &mut workspace,
+        &mut terminal,
+        "☆  Veterinary",
+        LEFT_CLICK
+    ));
+    let restored = find_label_after_draw(&workspace, &mut terminal, "☆  Agriculture");
+    assert_eq!(terminal.backend().buffer()[restored].bg, theme::SELECTION);
+
+    press(&mut workspace, KeyCode::Char('w'));
+    let followed = render(&workspace, 141, 25);
+    assert!(screen_text(&followed).contains("w Unfollow"), "{followed}");
+
+    press(&mut workspace, KeyCode::Char('v'));
+    let favorites = render(&workspace, 141, 25);
+    assert!(favorites.contains("★  Veterinary"), "{favorites}");
+}

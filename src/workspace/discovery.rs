@@ -566,19 +566,11 @@ impl Discovery {
             }
             _ if self.input.is_some() => None,
             Target::TogglePane => {
-                self.pane = self.pane.other();
+                self.focus_clicked_pane(self.pane.other());
                 None
             }
             Target::Focus(pane) => {
-                self.pane = pane;
-
-                // A wheel scroll can leave the keyboard selection offscreen.
-                // Show the target of the next action without moving the cursor.
-                let hits = self.hits.get_mut();
-                match pane {
-                    Pane::Categories => hits.categories.scroll.reveal_selection(),
-                    Pane::Papers => hits.papers.scroll.reveal_selection(),
-                }
+                self.focus_clicked_pane(pane);
                 None
             }
             Target::Feed => {
@@ -588,7 +580,11 @@ impl Discovery {
             Target::Date => self.handle_picker_key(KeyCode::Char('d')),
             Target::ClearQuery => self.handle_picker_key(KeyCode::Char('x')),
             Target::CategoryList(list) => {
-                self.show_category_list(list);
+                if self.pane != Pane::Categories && list == self.tree.list {
+                    self.focus_clicked_pane(Pane::Categories);
+                } else {
+                    self.show_category_list(list);
+                }
                 None
             }
             Target::Branch(index) => {
@@ -599,8 +595,10 @@ impl Discovery {
             }
             Target::OpenPreview => self.handle_results_key(KeyCode::Enter),
             Target::Star(index) => {
-                self.pane = Pane::Categories;
                 self.tree.toggle_favorite(index);
+                if self.pane != Pane::Categories {
+                    self.focus_clicked_pane(Pane::Categories);
+                }
                 None
             }
             Target::Field(pane) => {
@@ -626,6 +624,17 @@ impl Discovery {
         };
 
         (true, action)
+    }
+
+    fn focus_clicked_pane(&mut self, pane: Pane) {
+        self.pane = pane;
+
+        // Wheel scrolling can leave the next keyboard target offscreen.
+        let hits = self.hits.get_mut();
+        match pane {
+            Pane::Categories => hits.categories.scroll.reveal_selection(),
+            Pane::Papers => hits.papers.scroll.reveal_selection(),
+        }
     }
 
     fn subject_for_star(&self) -> Option<usize> {
