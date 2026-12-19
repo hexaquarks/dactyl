@@ -27,7 +27,7 @@ use crate::{
     },
 };
 
-use super::{EventId, InboxState, feed, picker::Picker, preview};
+use super::{EventId, InboxEvent, InboxState, feed, picker::Picker, preview};
 
 pub(in crate::workspace) const TITLE: &str = "What's new";
 pub(super) const BROWSE_CURRENT: &str = "Browse current papers";
@@ -55,6 +55,39 @@ pub(in crate::workspace) struct Controls<'a> {
     pub visible: bool,
 }
 
+enum DayEnding {
+    Complete,
+    UnavailablePdfs,
+}
+
+impl DayEnding {
+    fn line(&self, width: u16) -> Line<'static> {
+        let (marker, full, compact, narrow) = match self {
+            Self::Complete => (
+                "✓",
+                "No more papers for this day",
+                "No more papers",
+                "No more",
+            ),
+            Self::UnavailablePdfs => (
+                "!",
+                "No more to show (some PDFs unavailable)",
+                "No more. Some PDFs failed",
+                "Some PDFs failed",
+            ),
+        };
+
+        for label in [full, compact] {
+            let line = theme::shortcuts(&[(marker, label)]);
+            if line.width() + feed::PAPER_TEXT_INDENT <= usize::from(width) {
+                return line;
+            }
+        }
+
+        theme::shortcuts(&[(marker, narrow)])
+    }
+}
+
 #[derive(Default)]
 pub(in crate::workspace) struct Status {
     pub(super) lines: Vec<String>,
@@ -65,6 +98,7 @@ pub(in crate::workspace) struct Status {
     pub(super) offline: Option<&'static str>,
     pub(super) checking: Option<String>,
     pub(super) checking_subjects: bool,
+    pub(super) active_window: Option<super::arrivals::Cursor>,
     pub(super) last_success: Option<String>,
     pub(super) retry: bool,
     pub(super) quota_paused: bool,
@@ -126,17 +160,23 @@ pub(in crate::workspace) enum Command {
     OpenQueue,
     NextProblem,
     ShowMore(usize),
-    Fetch,
+    Fetch(Option<Date>),
 }
 
 pub(in crate::workspace) struct InboxView {
     rows: Vec<feed::Row>,
+    today: Date,
+    pub(super) checking: BTreeSet<String>,
+    pub(super) quota_paused: bool,
     pub(super) deferred: BTreeSet<String>,
     rows_revision: u64,
     expanded: BTreeMap<Date, usize>,
     collapsed: BTreeMap<Date, usize>,
     remembered: BTreeMap<Date, EventId>,
     has_opened: bool,
+    restored: bool,
+    before_unread: Option<EventId>,
+    fetch_anchor: Option<feed::Key>,
     select_first_paper: bool,
     selected: usize,
     unread_only: bool,
@@ -162,12 +202,18 @@ impl Default for InboxView {
     fn default() -> Self {
         Self {
             rows: Vec::new(),
+            today: OffsetDateTime::now_utc().date(),
+            checking: BTreeSet::new(),
+            quota_paused: false,
             deferred: BTreeSet::new(),
             rows_revision: 0,
             expanded: BTreeMap::new(),
             collapsed: BTreeMap::new(),
             remembered: BTreeMap::new(),
             has_opened: false,
+            restored: false,
+            before_unread: None,
+            fetch_anchor: None,
             select_first_paper: true,
             selected: 0,
             unread_only: false,
@@ -208,22 +254,110 @@ impl InboxView {
         self.subject.as_deref()
     }
 
-    pub(super) fn next_subject(&self, state: &InboxState) -> Option<String> {
-        let matches = |key: &str| self.subject().is_none_or(|filter| filter == key);
-        self.deferred
+    pub(super) fn matches_subject(&self, subject: &str) -> bool {
+        self.subject().is_none_or(|filter| filter == subject)
+    }
+
+    pub(super) fn fetch_target(
+        &self,
+        state: &InboxState,
+        day: Option<Date>,
+    ) -> Option<(String, Option<Date>)> {
+        if let Some(date) = day {
+            return self.day_subject(state, date).map(|key| (key, day));
+        }
+
+        let days = feed::days(state, self.unread_only, self.subject());
+        self.shared_fetch(state, &days)
+            .map(|(key, date, _)| (key, date))
+    }
+
+    fn day_subject(&self, state: &InboxState, date: Date) -> Option<String> {
+        state
+            .follows
             .iter()
-            .find(|key| matches(key))
-            .or_else(|| {
-                state
-                    .follows
-                    .iter()
-                    .filter(|(key, follow)| matches(key) && follow.cursor.is_some())
-                    .min_by_key(|(_, follow)| {
-                        (follow.failed_at, follow.cursor.map(|cursor| cursor.start))
-                    })
-                    .map(|(key, _)| key)
-            })
-            .cloned()
+            .filter(|(key, _)| self.matches_subject(key))
+            .filter_map(|(key, follow)| Some((key, follow.failed_at, follow.day_offset(date)?)))
+            .min_by_key(|(_, failed, offset)| (*failed, *offset))
+            .map(|(key, _, _)| key.clone())
+    }
+
+    // Unseen dates have no heading to carry a button. Keep a single
+    // feed-wide action for those dates and for outstanding subjects.
+    fn shared_fetch(
+        &self,
+        state: &InboxState,
+        days: &[feed::Day],
+    ) -> Option<(String, Option<Date>, &'static str)> {
+        if let Some(key) = self.deferred.iter().find(|key| self.matches_subject(key)) {
+            return Some((key.clone(), None, &feed::SUBJECT_LABEL));
+        }
+
+        let mut candidates = Vec::new();
+        for (key, follow) in &state.follows {
+            if !self.matches_subject(key) {
+                continue;
+            }
+            if let Some(cursor) = follow
+                .cursor
+                .and_then(|cursor| cursor.within_week(self.today))
+            {
+                candidates.push((follow.failed_at, cursor.start, key, None));
+            }
+            if let Some(sample) = &follow.sample {
+                for &(date, offset) in &sample.day_offsets {
+                    if self.in_week(date) && !days.iter().any(|day| day.date == date) {
+                        candidates.push((follow.failed_at, offset, key, Some(date)));
+                    }
+                }
+            }
+        }
+        let (_, _, key, day) = candidates.into_iter().min()?;
+        Some((key.clone(), day, &feed::RANGE_LABEL))
+    }
+
+    fn in_week(&self, date: Date) -> bool {
+        (0..crate::openalex::inbox::HISTORY_DAYS).contains(&(self.today - date).whole_days())
+    }
+
+    pub(super) fn coverage(&self, state: &InboxState) -> Option<&'static str> {
+        let mut status = None;
+        for (key, follow) in &state.follows {
+            if !self.matches_subject(key) {
+                continue;
+            }
+            if self.deferred.contains(key)
+                || follow
+                    .cursor
+                    .and_then(|cursor| cursor.within_week(self.today))
+                    .is_some()
+            {
+                return Some("Partial results");
+            }
+            if let Some(sample) = &follow.sample {
+                if sample.day_offsets.iter().any(|(day, _)| self.in_week(*day)) {
+                    return Some("Partial results");
+                }
+                if sample.unavailable_days.iter().any(|day| self.in_week(*day)) {
+                    status = Some("Some PDFs unavailable");
+                }
+                if sample.capped_day.is_some_and(|day| self.in_week(day)) {
+                    status = Some("Search limit reached");
+                }
+            }
+        }
+        status
+    }
+
+    pub(super) fn roll_day(&mut self, state: &InboxState) -> bool {
+        let today = OffsetDateTime::now_utc().date();
+        if self.today == today {
+            return false;
+        }
+
+        self.today = today;
+        self.update(state);
+        true
     }
 
     pub(super) fn open(&mut self, state: &InboxState) {
@@ -247,6 +381,15 @@ impl InboxView {
 
         let days = feed::days(state, self.unread_only, self.subject());
         self.expand_default_days(&days);
+        let restore = if !self.restored && !days.is_empty() {
+            self.restored = true;
+            state.selected_work.clone().map(EventId::NewPaper)
+        } else {
+            None
+        };
+        if let Some(id) = &restore {
+            self.reveal_in_days(&days, id);
+        }
 
         let current = self.rows.get(self.selected);
         let mut viewport = self.scroll.get_mut().position();
@@ -275,12 +418,23 @@ impl InboxView {
         let empty_unread = self.unread_only && days.is_empty();
         self.marked_last &= empty_unread;
 
-        let mut rows = feed::rows(&days, &self.expanded);
-        if !empty_unread && self.next_subject(state).is_some() {
+        let available = !self.quota_paused && self.checking.is_empty();
+        let mut rows = feed::rows(&days, &self.expanded, |date| {
+            available && self.day_subject(state, date).is_some()
+        });
+        // Finish revealing the last day's local rows before offering a network check.
+        let local_tail = rows
+            .last()
+            .is_some_and(|row| matches!(row.kind, feed::Kind::More { .. }));
+        if available
+            && !empty_unread
+            && !local_tail
+            && let Some((_, _, label)) = self.shared_fetch(state, &days)
+        {
             rows.push(feed::Row {
-                key: feed::Key::Fetch,
+                key: feed::Key::Fetch(None),
                 date: OffsetDateTime::now_utc().date(),
-                kind: feed::Kind::Fetch,
+                kind: feed::Kind::Fetch(label),
             });
         }
         if rows == self.rows {
@@ -290,7 +444,9 @@ impl InboxView {
         let index_of = |key: &feed::Key| rows.iter().position(|row| row.key == *key);
         let previous = current.and_then(|row| index_of(&row.key));
         let first_paper = if self.select_first_paper {
-            rows.iter().position(|row| row.kind == feed::Kind::Paper)
+            restore
+                .and_then(|id| index_of(&feed::Key::Paper(id)))
+                .or_else(|| rows.iter().position(|row| row.kind == feed::Kind::Paper))
         } else {
             None
         };
@@ -346,7 +502,7 @@ impl InboxView {
         hits.commands.retain(|(command, _)| {
             !matches!(
                 command,
-                Command::ShowMore(_) | Command::Fetch | Command::ToggleDay(_)
+                Command::ShowMore(_) | Command::Fetch(_) | Command::ToggleDay(_)
             )
         });
     }
@@ -449,14 +605,39 @@ impl InboxView {
     pub(super) fn fetch_selected(&self) -> bool {
         self.rows
             .get(self.selected)
-            .is_some_and(|row| row.key == feed::Key::Fetch)
+            .is_some_and(|row| matches!(row.key, feed::Key::Fetch(_)))
+    }
+
+    pub(super) fn begin_fetch(&mut self, state: &InboxState, date: Option<Date>) {
+        // Make room for the requested batch without hiding older visible rows.
+        if let Some(date) = date
+            && let Some(shown) = self.expanded.get_mut(&date)
+        {
+            *shown += crate::openalex::LOAD_LIMIT;
+        }
+
+        let selected = self.fetch_selected();
+        if selected && self.selected > 0 {
+            self.select(self.selected - 1);
+        }
+        self.update(state);
+        self.fetch_anchor = if selected {
+            self.rows.get(self.selected).map(|row| row.key.clone())
+        } else {
+            None
+        };
     }
 
     pub(super) fn reveal_arrivals(&mut self, state: &InboxState, previous: &InboxState) {
         // A requested batch appears at the top of its arrival day. Only
         // follow it if the reader has stayed on the initiating control.
         let empty_unread = self.unread_only && self.rows.is_empty();
-        if !self.fetch_selected() && !empty_unread {
+        let anchored = self.fetch_anchor.take().is_some_and(|key| {
+            self.rows
+                .get(self.selected)
+                .is_some_and(|row| row.key == key)
+        });
+        if !anchored && !empty_unread {
             return;
         }
 
@@ -472,18 +653,50 @@ impl InboxView {
 
     fn more_for_selection(&self) -> Option<usize> {
         let date = self.rows.get(self.selected)?.date;
-        self.rows
-            .iter()
-            .position(|row| row.key == feed::Key::More(date))
+        self.rows.iter().position(|row| {
+            row.key == feed::Key::More(date) || row.key == feed::Key::Fetch(Some(date))
+        })
+    }
+
+    fn reveal_in_days(&mut self, days: &[feed::Day], id: &EventId) {
+        let key = feed::Key::Paper(id.clone());
+        for day in days {
+            if let Some(rank) = day.rank(&key) {
+                self.collapsed.remove(&day.date);
+                let shown = self
+                    .expanded
+                    .entry(day.date)
+                    .or_insert(feed::INITIAL_PAPERS_PER_DAY);
+                *shown = (*shown).max(rank + 1);
+                return;
+            }
+        }
+    }
+
+    fn restore_filtered(&mut self, state: &InboxState, selected: Option<EventId>) {
+        if let Some(id) = selected.filter(|id| state.event(id).is_some_and(InboxEvent::openalex)) {
+            let days = feed::days(state, self.unread_only, self.subject());
+            self.reveal_in_days(&days, &id);
+            self.update(state);
+            self.select_key(&feed::Key::Paper(id));
+        } else {
+            self.update(state);
+        }
     }
 
     pub(in crate::workspace) fn toggle_filter(&mut self, state: &InboxState) {
+        let restore = if self.unread_only {
+            self.selected().cloned().or(self.before_unread.take())
+        } else {
+            self.before_unread = self.selected().cloned();
+            None
+        };
         self.unread_only = !self.unread_only;
         self.marked_last = false;
         self.select_first_paper = self.selected().is_none_or(|id| {
             self.unread_only && state.event(id).is_some_and(|event| event.is_read())
         });
-        self.update(state);
+        self.restore_filtered(state, restore);
         self.scroll.get_mut().reveal_selection();
     }
 
@@ -492,6 +705,7 @@ impl InboxView {
             return;
         }
 
+        let selected = self.selected().cloned();
         self.subject = subject;
         self.marked_last = false;
         self.select_first_paper = true;
@@ -499,7 +713,7 @@ impl InboxView {
         self.collapsed.clear();
         self.rows.clear();
         *self.scroll.get_mut() = ListScroll::default();
-        self.update(state);
+        self.restore_filtered(state, selected);
     }
 
     pub(super) fn after_read(&mut self, state: &InboxState) {
@@ -515,7 +729,7 @@ impl InboxView {
                 feed::Key::Day(date) => Command::ToggleDay(date),
                 feed::Key::Paper(_) => Command::Open,
                 feed::Key::More(_) => Command::ShowMore(self.selected),
-                feed::Key::Fetch => Command::Fetch,
+                feed::Key::Fetch(day) => Command::Fetch(day),
             },
             KeyCode::Left if self.fetch_selected() => return None,
             KeyCode::Left
@@ -542,10 +756,18 @@ impl InboxView {
             KeyCode::Char('b') => Command::Browse,
             KeyCode::Char(NEXT_STATUS_KEY) => Command::NextProblem,
             KeyCode::Char('+') => {
-                if self.fetch_selected() || (self.unread_only && self.rows.is_empty()) {
-                    Command::Fetch
+                if self.unread_only && self.rows.is_empty() {
+                    Command::Fetch(None)
                 } else {
-                    Command::ShowMore(self.more_for_selection()?)
+                    let index = if self.fetch_selected() {
+                        self.selected
+                    } else {
+                        self.more_for_selection()?
+                    };
+                    match self.rows[index].key {
+                        feed::Key::Fetch(day) => Command::Fetch(day),
+                        _ => Command::ShowMore(index),
+                    }
                 }
             }
             KeyCode::Esc => {
@@ -629,7 +851,7 @@ impl InboxView {
             let command = match self.rows[*index].key {
                 feed::Key::Day(date) => Some(Command::ToggleDay(date)),
                 feed::Key::More(_) => Some(Command::ShowMore(*index)),
-                feed::Key::Fetch => Some(Command::Fetch),
+                feed::Key::Fetch(day) => Some(Command::Fetch(day)),
                 feed::Key::Paper(_) => None,
             };
             self.selected = *index;
@@ -676,10 +898,10 @@ impl InboxView {
         hits.inline_preview = split.is_some();
 
         if let Some((feed_area, details)) = split {
-            self.draw_rows(frame, feed_area, state, controls.focused, &mut hits);
+            self.draw_rows(frame, feed_area, state, status, &controls, &mut hits);
             self.draw_details(frame, details, state, &controls);
         } else {
-            self.draw_rows(frame, body, state, controls.focused, &mut hits);
+            self.draw_rows(frame, body, state, status, &controls, &mut hits);
         }
         if !footer.is_empty() {
             self.draw_footer(frame, footer, state, status.retry, &controls, &mut hits);
@@ -964,14 +1186,83 @@ impl InboxView {
         x
     }
 
+    fn day_ending(&self, state: &InboxState, date: Date) -> Option<DayEnding> {
+        let mut unavailable = false;
+        for (subject, follow) in &state.follows {
+            if !self.matches_subject(subject) {
+                continue;
+            }
+
+            if self.checking.contains(subject)
+                || self.deferred.contains(subject)
+                || follow.failed_at.is_some()
+                || follow.day_offset(date).is_some()
+            {
+                return None;
+            }
+
+            if let Some(sample) = &follow.sample {
+                if sample.capped_day == Some(date) {
+                    return None;
+                }
+
+                unavailable |= sample.unavailable_days.contains(&date);
+                if sample.exhausted_days.contains(&date) {
+                    continue;
+                }
+            }
+
+            if follow.cursor.is_some_and(|cursor| cursor.includes(date)) {
+                return None;
+            }
+        }
+
+        if unavailable {
+            Some(DayEnding::UnavailablePdfs)
+        } else {
+            Some(DayEnding::Complete)
+        }
+    }
+
+    fn day_endings(&self, state: &InboxState, status: &Status) -> BTreeMap<usize, DayEnding> {
+        let mut endings = BTreeMap::new();
+        if self.unread_only || status.checking.is_some() || status.retry {
+            return endings;
+        }
+
+        let mut external_day = false;
+        for (index, row) in self.rows.iter().enumerate() {
+            if let feed::Kind::Day { external, .. } = row.kind {
+                external_day = external;
+                continue;
+            }
+
+            // Keep the message attached to the last paper, never a paging action.
+            if !external_day || row.kind != feed::Kind::Paper {
+                continue;
+            }
+
+            let next = self.rows.get(index + 1);
+            let last_paper = next
+                .is_none_or(|row| matches!(row.key, feed::Key::Day(_) | feed::Key::Fetch(None)));
+            if last_paper && let Some(message) = self.day_ending(state, row.date) {
+                endings.insert(index, message);
+            }
+        }
+
+        endings
+    }
+
     fn draw_rows(
         &self,
         frame: &mut Frame,
         area: Rect,
         state: &InboxState,
-        focused: bool,
+        status: &Status,
+        controls: &Controls<'_>,
         hits: &mut HitTargets,
     ) {
+        let focused = controls.focused;
         let mut scroll = self.scroll.borrow_mut();
         if area.is_empty() || self.rows.is_empty() {
             scroll.clear_geometry();
@@ -979,6 +1270,7 @@ impl InboxView {
         }
 
         let year = OffsetDateTime::now_utc().year();
+        let endings = self.day_endings(state, status);
         let render_rows = |width: u16| {
             self.rows
                 .iter()
@@ -991,11 +1283,13 @@ impl InboxView {
                                 open,
                                 total,
                                 unread,
+                                external,
                             },
                             _,
                         ) => {
-                            let line =
-                                feed::day_line(row.date, *open, *total, *unread, year, columns);
+                            let line = feed::day_line(
+                                row.date, *open, *total, *unread, *external, year, columns,
+                            );
                             let separated = area.height >= MIN_ROWS_FOR_DAY_SPACING;
                             let previous = index.checked_sub(1).map(|index| &self.rows[index]);
                             let after_papers = previous
@@ -1015,13 +1309,17 @@ impl InboxView {
                             let event = state
                                 .event(id)
                                 .expect("inbox view and state updated together");
-                            feed::paper_lines(
+                            let mut lines = feed::paper_lines(
                                 state,
                                 event,
                                 self.subject(),
                                 columns,
                                 usize::from(area.height),
-                            )
+                            );
+                            if endings.contains_key(&index) {
+                                lines.push(Line::default());
+                            }
+                            lines
                         }
                         _ => vec![Line::default()],
                     }
@@ -1048,18 +1346,17 @@ impl InboxView {
 
         let window = scroll.visible(&layout, Some(self.selected));
         for index in window.clone() {
-            let (bounds, visible) = scroll.clip_record(&layout, body, window.start, index);
+            let (mut bounds, visible) = scroll.clip_record(&layout, body, window.start, index);
             let selected = index == self.selected;
             match self.rows[index].kind {
-                feed::Kind::More { remaining } => draw_more(
+                feed::Kind::More { .. } | feed::Kind::Fetch(_) => draw_more(
                     frame,
                     bounds,
-                    Some(remaining),
+                    &self.rows[index].kind,
                     selected,
                     focused,
                     plus_target == Some(index),
                 ),
-                feed::Kind::Fetch => draw_more(frame, bounds, None, selected, focused, false),
                 feed::Kind::Day { .. } => {
                     let lines = &rows[index];
                     let heading = lines
@@ -1068,22 +1365,40 @@ impl InboxView {
                         .unwrap_or(0);
                     if visible.contains(&heading) {
                         let heading_area = line_at(bounds, (heading - visible.start) as u16);
-                        draw_feed_entry(
-                            frame,
-                            heading_area,
-                            vec![lines[heading].clone()],
-                            selected,
-                            focused,
-                        );
+                        let mut line = lines[heading].clone();
+                        let columns = usize::from(heading_area.width.saturating_sub(1));
+
+                        // The first OpenAlex result can join an existing arXiv date.
+                        let checking = status
+                            .active_window
+                            .is_some_and(|page| page.includes(self.rows[index].date));
+
+                        if checking && line.width() + SPINNER_COLUMNS <= columns {
+                            let glyph = controls.loading.text_glyph(Surface::Inbox, heading_area);
+                            line.push_span(Span::styled(format!(" {glyph}"), theme::muted()));
+                        }
+
+                        draw_feed_entry(frame, heading_area, vec![line], selected, focused);
                         hits.rows.push((index, heading_area));
                     }
                     continue;
                 }
                 feed::Kind::Paper => {
+                    // Include the cue in scroll geometry, outside hit and selection bounds.
+                    if let Some(message) = endings.get(&index)
+                        && visible.contains(&(rows[index].len() - 1))
+                    {
+                        bounds.height -= 1;
+                        let area = line_at(bounds, bounds.height);
+                        draw_day_footer(frame, area, message.line(area.width));
+                        if bounds.is_empty() {
+                            continue;
+                        }
+                    }
                     let lines = std::mem::take(&mut rows[index])
                         .into_iter()
                         .skip(visible.start)
-                        .take(visible.len())
+                        .take(usize::from(bounds.height))
                         .collect();
                     draw_feed_entry(frame, bounds, lines, selected, focused);
                 }
@@ -1116,6 +1431,7 @@ impl InboxView {
         } else {
             "Filter"
         };
+        let more_label;
         let mut controls = Vec::new();
         let event = self.selected().and_then(|id| state.event(id));
         if let Some(row) = self.rows.get(self.selected) {
@@ -1124,10 +1440,23 @@ impl InboxView {
                     let label = if open { "Collapse day" } else { "Expand day" };
                     controls.push(("↵", label, Command::ToggleDay(row.date)));
                 }
-                feed::Kind::Fetch => controls.push(("↵", feed::FETCH_LABEL, Command::Fetch)),
+                feed::Kind::Fetch(label) => {
+                    if let feed::Key::Fetch(day) = row.key {
+                        controls.push(("↵", label, Command::Fetch(day)));
+                    }
+                }
                 feed::Kind::Paper => controls.push(("↵", "Open", Command::Open)),
-                feed::Kind::More { .. } => {
-                    controls.push(("↵", "Show more", Command::ShowMore(self.selected)))
+                feed::Kind::More {
+                    external,
+                    remaining,
+                } => {
+                    let label = if external {
+                        more_label = feed::more_label(remaining, external);
+                        more_label.as_str()
+                    } else {
+                        "Show more"
+                    };
+                    controls.push(("↵", label, Command::ShowMore(self.selected)))
                 }
             }
         }
@@ -1152,8 +1481,13 @@ impl InboxView {
             controls.push(("f", filter, Command::Filter));
         }
 
-        if self.unread_only && self.rows.is_empty() && self.next_subject(state).is_some() {
-            controls.push(("+", feed::FETCH_LABEL, Command::Fetch));
+        if self.unread_only
+            && self.rows.is_empty()
+            && !self.quota_paused
+            && self.checking.is_empty()
+            && let Some((_, _, label)) = self.shared_fetch(state, &[])
+        {
+            controls.push(("+", label, Command::Fetch(None)));
         }
 
         let refresh = if retry {
@@ -1269,7 +1603,7 @@ fn compact_shortcut(key: &str, label: &str) -> Line<'static> {
 fn draw_more(
     frame: &mut Frame,
     area: Rect,
-    remaining: Option<usize>,
+    kind: &feed::Kind,
     selected: bool,
     focused: bool,
     show_plus: bool,
@@ -1278,7 +1612,12 @@ fn draw_more(
         draw_selection(frame, area, focused);
     }
 
-    let line = feed::draw_more_line(remaining, selected, focused, show_plus);
+    let line = feed::draw_more_line(kind, selected, focused, show_plus);
+    draw_day_footer(frame, area, line);
+}
+
+// Paging controls and passive day endings share the same marker column.
+fn draw_day_footer(frame: &mut Frame, area: Rect, line: Line<'_>) {
     let indent = usize::from(area.width)
         .saturating_sub(line.width())
         .min(feed::PAPER_TEXT_INDENT) as u16;

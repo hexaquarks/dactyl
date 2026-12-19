@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::LazyLock};
 
 use ratatui::{
     style::Stylize,
@@ -14,7 +14,7 @@ use crate::{
 
 use super::{EventId, InboxEvent, InboxState};
 
-pub(super) const INITIAL_PAPERS_PER_DAY: usize = 5;
+pub(super) const INITIAL_PAPERS_PER_DAY: usize = crate::openalex::inbox::PER_DAY;
 pub(super) const PAPERS_PER_EXPANSION: usize = 10;
 pub(super) const PAPER_TEXT_INDENT: usize = 4;
 const PAPER_TITLE_PREFIX: usize = PAPER_TEXT_INDENT - 1;
@@ -25,7 +25,7 @@ pub(super) enum Key {
     Day(Date),
     Paper(EventId),
     More(Date),
-    Fetch,
+    Fetch(Option<Date>),
 }
 
 #[derive(Clone, Eq, PartialEq)]
@@ -41,25 +41,29 @@ pub(super) enum Kind {
         open: bool,
         total: usize,
         unread: usize,
+        external: bool,
     },
     Paper,
-    Fetch,
+    Fetch(&'static str),
     More {
         remaining: usize,
+        external: bool,
     },
 }
 
 pub(super) struct Day {
     pub date: Date,
     papers: Vec<EventId>,
+    external: bool,
     unread: usize,
 }
 
 pub(super) fn days(state: &InboxState, unread_only: bool, subject: Option<&str>) -> Vec<Day> {
+    let today = time::OffsetDateTime::now_utc().date();
     let mut events: Vec<_> = state
         .events()
         .iter()
-        .filter(|(_, event)| state.visible(event))
+        .filter(|(_, event)| state.visible_at(event, today))
         .filter(|(_, event)| !unread_only || !event.is_read())
         .filter(|(_, event)| {
             subject.is_none_or(|code| state.matching_subjects(event).contains(code))
@@ -69,16 +73,18 @@ pub(super) fn days(state: &InboxState, unread_only: bool, subject: Option<&str>)
     // A check can ingest many papers at once. Within that batch, order by publication time.
     events.sort_by(|(left_id, left), (right_id, right)| {
         right
-            .observed_at
-            .cmp(&left.observed_at)
+            .feed_date()
+            .cmp(&left.feed_date())
+            .then_with(|| right.observed_at.cmp(&left.observed_at))
             .then_with(|| right.paper.published_at.cmp(&left.paper.published_at))
             .then_with(|| left_id.cmp(right_id))
     });
 
     events
-        .chunk_by(|(_, left), (_, right)| left.arrival_date() == right.arrival_date())
+        .chunk_by(|(_, left), (_, right)| left.feed_date() == right.feed_date())
         .map(|events| Day {
-            date: events[0].1.arrival_date(),
+            date: events[0].1.feed_date(),
+            external: events.iter().any(|(_, event)| event.openalex()),
             papers: events
                 .iter()
                 .map(|(id, _)| EventId::NewPaper((*id).clone()))
@@ -88,7 +94,11 @@ pub(super) fn days(state: &InboxState, unread_only: bool, subject: Option<&str>)
         .collect()
 }
 
-pub(super) fn rows(days: &[Day], expanded: &BTreeMap<Date, usize>) -> Vec<Row> {
+pub(super) fn rows(
+    days: &[Day],
+    expanded: &BTreeMap<Date, usize>,
+    can_fetch: impl Fn(Date) -> bool,
+) -> Vec<Row> {
     let mut rows = Vec::new();
     for day in days {
         let visible = expanded
@@ -103,6 +113,7 @@ pub(super) fn rows(days: &[Day], expanded: &BTreeMap<Date, usize>) -> Vec<Row> {
                 open: visible > 0,
                 total: day.papers.len(),
                 unread: day.unread,
+                external: day.external,
             },
         });
 
@@ -118,7 +129,14 @@ pub(super) fn rows(days: &[Day], expanded: &BTreeMap<Date, usize>) -> Vec<Row> {
                 date: day.date,
                 kind: Kind::More {
                     remaining: day.papers.len() - visible,
+                    external: day.external,
                 },
+            });
+        } else if visible > 0 && can_fetch(day.date) {
+            rows.push(Row {
+                key: Key::Fetch(Some(day.date)),
+                date: day.date,
+                kind: Kind::Fetch(&FETCH_LABEL),
             });
         }
     }
@@ -159,6 +177,7 @@ pub(super) fn day_line(
     open: bool,
     total: usize,
     unread: usize,
+    external: bool,
     year: i32,
     width: usize,
 ) -> Line<'static> {
@@ -166,8 +185,13 @@ pub(super) fn day_line(
     let heading = format!("{arrow} {}", date_label(date, year));
     let heading = Span::styled(truncate(&heading, width), theme::title(true));
     let mut line = Line::from(heading);
+
+    let total_style = if external {
+        theme::text().fg(theme::TEAL)
+    } else {
+        theme::muted().fg(theme::METADATA)
+    };
     let mut remaining = width - line.width();
-    let neutral = theme::muted().fg(theme::METADATA);
 
     if unread > 0 {
         let count = truncate(&format!("  {unread} unread"), remaining);
@@ -175,7 +199,7 @@ pub(super) fn day_line(
         remaining = width - line.width();
     }
 
-    if unread < total {
+    if external || unread < total {
         let total_label = if total == 1 {
             "1 paper".to_owned()
         } else {
@@ -184,7 +208,7 @@ pub(super) fn day_line(
 
         let separator = if unread == 0 { "  " } else { " / " };
         let count = truncate(&format!("{separator}{total_label}"), remaining);
-        line.push_span(Span::styled(count, neutral));
+        line.push_span(Span::styled(count, total_style));
     }
 
     line
@@ -268,19 +292,36 @@ fn display_subject<'a>(state: &InboxState, event: &'a InboxEvent) -> Option<&'a 
         .or_else(|| event.paper.categories.first().map(String::as_str))
 }
 
-pub(super) const FETCH_LABEL: &str = "Load more";
+pub(super) static FETCH_LABEL: LazyLock<String> =
+    LazyLock::new(|| format!("Load up to {} more", crate::openalex::LOAD_LIMIT));
+
+pub(super) static RANGE_LABEL: LazyLock<String> =
+    LazyLock::new(|| format!("{} across dates", FETCH_LABEL.as_str()));
+
+pub(super) static SUBJECT_LABEL: LazyLock<String> = LazyLock::new(|| {
+    let limit = INITIAL_PAPERS_PER_DAY * crate::openalex::RECENT_DAYS;
+    format!("Load up to {limit} across dates")
+});
+
+pub(super) fn more_label(remaining: usize, external: bool) -> String {
+    let count = remaining.min(PAPERS_PER_EXPANSION);
+    let action = if external { "Load" } else { "Show" };
+    format!("{action} {count} more")
+}
 
 pub(super) fn draw_more_line(
-    remaining: Option<usize>,
+    kind: &Kind,
     selected: bool,
     focused: bool,
     show_plus: bool,
 ) -> Line<'static> {
-    let label = if let Some(remaining) = remaining {
-        let count = remaining.min(PAPERS_PER_EXPANSION);
-        format!("Show {count} more")
-    } else {
-        FETCH_LABEL.to_owned()
+    let label = match *kind {
+        Kind::More {
+            remaining,
+            external,
+        } => more_label(remaining, external),
+        Kind::Fetch(label) => label.to_owned(),
+        _ => unreachable!("paging actions only"),
     };
 
     if selected && focused {
@@ -301,14 +342,19 @@ mod tests {
     #[test]
     fn only_positive_unread_counts_use_attention() {
         let date = time::OffsetDateTime::UNIX_EPOCH.date();
-        let mixed = day_line(date, true, 3, 1, date.year(), 60);
-        assert_eq!(mixed.spans[1].content, "  1 unread");
-        assert_eq!(mixed.spans[1].style.fg, Some(theme::ATTENTION));
-        assert_eq!(mixed.spans[2].content, " / 3 papers");
-        assert_eq!(mixed.spans[2].style.fg, Some(theme::METADATA));
+        let native = day_line(date, true, 3, 1, false, date.year(), 60);
+        assert_eq!(native.spans[1].content, "  1 unread");
+        assert_eq!(native.spans[2].content, " / 3 papers");
+        assert_eq!(native.spans[2].style.fg, Some(theme::METADATA));
 
-        let read = day_line(date, false, 3, 0, date.year(), 60);
+        let mixed = day_line(date, true, 363, 361, true, date.year(), 60);
+        assert_eq!(mixed.spans[1].content, "  361 unread");
+        assert_eq!(mixed.spans[1].style.fg, Some(theme::ATTENTION));
+        assert_eq!(mixed.spans[2].content, " / 363 papers");
+        assert_eq!(mixed.spans[2].style.fg, Some(theme::TEAL));
+
+        let read = day_line(date, false, 3, 0, true, date.year(), 60);
         assert_eq!(read.spans[1].content, "  3 papers");
-        assert_eq!(read.spans[1].style.fg, Some(theme::METADATA));
+        assert_eq!(read.spans[1].style.fg, Some(theme::TEAL));
     }
 }

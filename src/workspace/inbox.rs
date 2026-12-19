@@ -26,6 +26,8 @@ pub struct InboxState {
     retired_works: VecDeque<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     last_viewed_arrival: Option<OffsetDateTime>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    selected_work: Option<String>,
 }
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -40,6 +42,10 @@ struct Follow {
     checkpoint: Option<OffsetDateTime>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     cursor: Option<arrivals::Cursor>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sample: Option<crate::openalex::inbox::Sample>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pending_unread: BTreeMap<String, Date>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     failed_at: Option<OffsetDateTime>,
 }
@@ -72,6 +78,14 @@ impl InboxEvent {
 
     fn arrival_date(&self) -> Date {
         self.observed_at.to_offset(UtcOffset::UTC).date()
+    }
+
+    fn feed_date(&self) -> Date {
+        if self.openalex() {
+            self.event_time().to_offset(UtcOffset::UTC).date()
+        } else {
+            self.arrival_date()
+        }
     }
 
     fn merge_metadata(&mut self, paper: Paper, complete: bool) {
@@ -117,6 +131,8 @@ impl InboxState {
                 followed_at,
                 checkpoint: None,
                 cursor: None,
+                sample: None,
+                pending_unread: BTreeMap::new(),
                 failed_at: None,
             });
     }
@@ -172,25 +188,27 @@ impl InboxState {
     }
 
     pub(super) fn unseen_edition_count(&self) -> usize {
+        let today = OffsetDateTime::now_utc().date();
         self.events
             .values()
-            .filter(|event| self.is_unseen(event))
+            .filter(|event| self.is_unseen(event, today))
             .map(InboxEvent::arrival_date)
             .collect::<BTreeSet<_>>()
             .len()
     }
 
-    fn is_unseen(&self, event: &InboxEvent) -> bool {
-        self.visible(event)
+    fn is_unseen(&self, event: &InboxEvent, today: Date) -> bool {
+        self.visible_at(event, today)
             && self
                 .last_viewed_arrival
                 .is_none_or(|checkpoint| event.observed_at > checkpoint)
     }
 
     fn latest_unseen_arrival(&self) -> Option<OffsetDateTime> {
+        let today = OffsetDateTime::now_utc().date();
         self.events
             .values()
-            .filter(|event| self.is_unseen(event))
+            .filter(|event| self.is_unseen(event, today))
             .map(|event| event.observed_at)
             .max()
     }

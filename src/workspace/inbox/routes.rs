@@ -81,7 +81,7 @@ impl Workspace {
             }
             Command::Filter => self.inbox.view.toggle_filter(&self.inbox.state),
             Command::ShowMore(index) => self.inbox.view.show_more(index, &self.inbox.state),
-            Command::Fetch => self.inbox.load_more(),
+            Command::Fetch(day) => self.inbox.load_more(day),
             Command::Refresh => self.inbox.refresh(true),
             Command::Browse => self.browse_inbox_subjects(),
             Command::Open => {

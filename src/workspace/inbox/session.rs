@@ -52,14 +52,22 @@ pub(in crate::workspace) struct Inbox {
 enum Edit {
     Follow(String),
     Toggle(EventId),
+    Remember(String),
     AcknowledgeArrivals(OffsetDateTime),
 }
 
 enum Work {
     Load,
-    Refresh { at: OffsetDateTime, force: bool },
+    Refresh {
+        at: OffsetDateTime,
+        force: bool,
+    },
     Edit(Edit),
-    Arrivals(Check, Result<ArrivalBatch, RefreshStatus>, OffsetDateTime),
+    Arrivals(
+        Check,
+        Box<Result<ArrivalBatch, RefreshStatus>>,
+        OffsetDateTime,
+    ),
     Apply(CoverageCompletion, OffsetDateTime),
 }
 
@@ -74,6 +82,10 @@ enum Reply {
         edit: Edit,
         data: io::Result<(InboxState, ())>,
     },
+    Progress {
+        check: Check,
+        data: io::Result<(InboxState, RefreshStatus)>,
+    },
     Arrivals(io::Result<(InboxState, RefreshStatus)>),
     Applied {
         request: CoverageRequest,
@@ -81,16 +93,26 @@ enum Reply {
     },
 }
 
+impl Follow {
+    fn new_publication_day(&self, subject: &str, at: OffsetDateTime) -> bool {
+        self.failed_at.is_none()
+            && self.checkpoint.is_some_and(|last| last.date() < at.date())
+            && matches!(
+                crate::taxonomy::subscription_route(subject),
+                Some(crate::discovery::Route::OpenAlex(_))
+            )
+    }
+}
+
 impl Inbox {
     pub fn with_profile(library: &Path, cache: PdfCache) -> io::Result<Self> {
+        let mut inbox = Self::default();
         let worker = Worker::start(InboxStore::new(library), cache)?;
         worker.submit(Work::Load)?;
 
-        Ok(Self {
-            worker: Some(worker),
-            loading: true,
-            ..Self::default()
-        })
+        inbox.worker = Some(worker);
+        inbox.loading = true;
+        Ok(inbox)
     }
 
     pub fn refresh(&mut self, force: bool) {
@@ -199,7 +221,7 @@ impl Inbox {
     }
 
     pub fn poll(&mut self) -> bool {
-        let mut changed = false;
+        let mut changed = self.view.roll_day(&self.state);
         while let Some(reply) = self
             .worker
             .as_ref()
@@ -235,26 +257,16 @@ impl Inbox {
                     self.refresh(true);
                 }
             }
+            Reply::Progress { check, data } => {
+                self.apply_arrival_reply(check, data);
+            }
             Reply::Arrivals(data) => {
                 let check = self
                     .arrivals
                     .saving
                     .take()
                     .expect("one pending arrival commit");
-                match data {
-                    Ok((state, status)) => {
-                        if check.requested_more && status == RefreshStatus::Complete {
-                            self.view.reveal_arrivals(&state, &self.state);
-                        }
-                        self.replace_state(state);
-                        if status != RefreshStatus::Stale {
-                            self.record_result(&check.subject, status);
-                        }
-                    }
-                    Err(error) => {
-                        self.write_failures.insert(check.subject, error.to_string());
-                    }
-                }
+                self.apply_arrival_reply(check, data);
             }
             Reply::Edited { edit, data } => self.finish_edit(edit, data),
             Reply::Applied { request, data } => match data {
@@ -266,6 +278,23 @@ impl Inbox {
                     self.fail_write(&request, format!("Could not save coverage. {error}"));
                 }
             },
+        }
+    }
+
+    fn apply_arrival_reply(&mut self, check: Check, data: io::Result<(InboxState, RefreshStatus)>) {
+        match data {
+            Ok((state, status)) => {
+                if check.requested_more && status == RefreshStatus::Complete {
+                    self.view.reveal_arrivals(&state, &self.state);
+                }
+                self.replace_state(state);
+                if status != RefreshStatus::Stale {
+                    self.record_result(&check.subject, status);
+                }
+            }
+            Err(error) => {
+                self.write_failures.insert(check.subject, error.to_string());
+            }
         }
     }
 
@@ -353,6 +382,11 @@ impl Inbox {
         }
 
         self.arrivals.retain_current(&state);
+        self.view.checking = self
+            .arrivals
+            .running()
+            .map(|job| job.subject.clone())
+            .collect();
         self.state = state;
         self.view.update(&self.state);
         if self.retriable_edits.is_empty() {
@@ -367,8 +401,9 @@ impl Inbox {
             .iter()
             // A check can finish while the worker reloads settings for this refresh.
             .filter(|(subject, _)| self.batch.get(*subject).is_none_or(|last| *last < at))
-            .filter(|(_, follow)| {
+            .filter(|(subject, follow)| {
                 force
+                    || follow.new_publication_day(subject, at)
                     || follow
                         .checkpoint
                         .max(follow.failed_at)
@@ -419,6 +454,7 @@ impl Inbox {
         }
         self.batch
             .insert(check.subject.clone(), OffsetDateTime::now_utc());
+        self.view.checking.insert(check.subject.clone());
         self.arrivals.pending.push_back(check);
     }
 
@@ -426,25 +462,34 @@ impl Inbox {
         !self.running.is_empty() || self.arrivals.running().next().is_some()
     }
 
-    pub(super) fn load_more(&mut self) {
+    pub(super) fn load_more(&mut self, day: Option<time::Date>) {
         let paused = self.quota.is_some_and(|quota| quota.retry_in.is_some());
         if paused || self.arrivals.running().next().is_some() {
             return;
         }
 
-        if let Some(subject) = self.view.next_subject(&self.state) {
+        let target = self.view.fetch_target(&self.state, day);
+        let Some((subject, date)) = target else {
+            return;
+        };
+
+        let now = OffsetDateTime::now_utc();
+        let check = if let Some(date) = date {
+            Check::for_day(&self.state, &subject, now, date)
+        } else {
             let more = !self.view.deferred.remove(&subject);
-            if let Some(mut check) =
-                Check::new(&self.state, &subject, OffsetDateTime::now_utc(), more)
-            {
-                check.requested_more = true;
-                self.queue_arrival(check);
-            }
+            Check::new(&self.state, &subject, now, more)
+        };
+        if let Some(mut check) = check {
+            check.requested_more = true;
+            self.queue_arrival(check);
+            self.view.begin_fetch(&self.state, day);
         }
     }
 
     pub(super) fn finish_arrivals(&mut self, completion: ArrivalCompletion) -> bool {
-        let Some(check) = self.arrivals.finish(completion.generation) else {
+        let partial = completion.result.as_ref().is_ok_and(|batch| batch.partial);
+        let Some(check) = self.arrivals.finish(completion.generation, partial) else {
             return false;
         };
 
@@ -452,8 +497,8 @@ impl Inbox {
             DiscoveryError::Unavailable(reason) => RefreshStatus::Offline(reason),
             DiscoveryError::Failed(reason) => RefreshStatus::Failed(reason),
         });
-        let work = Work::Arrivals(check.clone(), result, OffsetDateTime::now_utc());
-        if self.submit(work) {
+        let work = Work::Arrivals(check.clone(), Box::new(result), OffsetDateTime::now_utc());
+        if self.submit(work) && !partial {
             self.arrivals.saving = Some(check);
         }
 
@@ -540,9 +585,15 @@ impl Inbox {
                 || old.retry_in.map(retry_minutes) != quota.retry_in.map(retry_minutes)
         });
 
-        if quota.retry_in.is_some() && !self.arrivals.pending.is_empty() {
+        let paused = quota.retry_in.is_some();
+        if self.view.quota_paused != paused {
+            self.view.quota_paused = paused;
+            self.view.update(&self.state);
+        }
+        if paused && !self.arrivals.pending.is_empty() {
             for check in self.arrivals.pending.drain(..) {
-                if !check.continuation() {
+                self.view.checking.remove(&check.subject);
+                if !check.continuation {
                     self.view.deferred.insert(check.subject);
                 }
             }
@@ -689,8 +740,8 @@ impl Inbox {
             None
         };
 
-        if has_openalex && self.view.next_subject(&self.state).is_some() {
-            last_success = Some("Partial results".into());
+        if has_openalex && let Some(coverage) = self.view.coverage(&self.state) {
+            last_success = Some(coverage.into());
         }
         let quota_paused = quota_warning.is_some();
         if let Some(warning) = quota_warning {
@@ -698,7 +749,16 @@ impl Inbox {
             limited = true;
         }
 
+        // Only dispatched checks animate. Queued work and storage writes stay still.
+        let active_window = self
+            .arrivals
+            .active
+            .as_ref()
+            .filter(|check| self.view.matches_subject(&check.subject))
+            .map(|check| check.page);
+
         Status {
+            active_window,
             quota_paused,
             lines: status,
             errors,
@@ -713,6 +773,21 @@ impl Inbox {
                 || self.storage_error.is_some()
                 || !self.problems.is_empty()
                 || !self.write_failures.is_empty(),
+        }
+    }
+}
+
+impl Drop for Inbox {
+    fn drop(&mut self) {
+        // Queue one write on graceful exit, never one per scroll event.
+        let Some(id) = self.view.selected() else {
+            return;
+        };
+        if let Some(event) = self.state.event(id).filter(|event| event.openalex()) {
+            let key = event.paper.id.work_id();
+            if self.state.selected_work.as_deref() != Some(key) {
+                self.submit_edit(Edit::Remember(key.to_owned()));
+            }
         }
     }
 }
@@ -806,6 +881,11 @@ fn handle_work(store: &InboxStore, cache: &PdfCache, work: Work) -> Reply {
                 Edit::AcknowledgeArrivals(through) => {
                     store.update(|state| state.acknowledge_arrivals(*through))
                 }
+                Edit::Remember(key) => store.update(|state| {
+                    if state.events.contains_key(key) {
+                        state.selected_work = Some(key.clone());
+                    }
+                }),
                 Edit::Toggle(id) => store.update(|state| {
                     if let Some(event) = state.event(id) {
                         let read = !event.is_read();
@@ -816,6 +896,8 @@ fn handle_work(store: &InboxStore, cache: &PdfCache, work: Work) -> Reply {
             Reply::Edited { edit, data }
         }
         Work::Arrivals(check, result, observed_at) => {
+            let result = *result;
+            let partial = result.as_ref().is_ok_and(|batch| batch.partial);
             let data = store.update_with_following(|state, membership| {
                 sync_follows(state, membership, None);
                 let mut cache_error = None;
@@ -835,7 +917,11 @@ fn handle_work(store: &InboxStore, cache: &PdfCache, work: Work) -> Reply {
                 }
                 status
             });
-            Reply::Arrivals(data)
+            if partial {
+                Reply::Progress { check, data }
+            } else {
+                Reply::Arrivals(data)
+            }
         }
         Work::Apply(completion, observed_at) => {
             let request = completion.request.clone();
@@ -871,6 +957,8 @@ fn sync_follows(
                         followed_at: stamp.at,
                         checkpoint: None,
                         cursor: None,
+                        sample: None,
+                        pending_unread: Default::default(),
                         failed_at: None,
                     },
                 );
