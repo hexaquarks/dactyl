@@ -197,6 +197,8 @@ impl fmt::Display for AssistantError {
 #[derive(Clone)]
 pub struct Codex {
     executable: PathBuf,
+    #[cfg(all(test, unix))]
+    fixture_script: Option<PathBuf>,
     request_timeout: Duration,
     model: String,
 }
@@ -205,6 +207,8 @@ impl Default for Codex {
     fn default() -> Self {
         Self {
             executable: PathBuf::from("codex"),
+            #[cfg(all(test, unix))]
+            fixture_script: None,
             request_timeout: REQUEST_TIMEOUT,
             model: DEFAULT_CODEX_MODEL.into(),
         }
@@ -235,6 +239,18 @@ impl Codex {
     pub(super) fn for_test(executable: PathBuf, request_timeout: Duration) -> Self {
         Self {
             executable,
+            request_timeout,
+            ..Self::default()
+        }
+    }
+
+    // Launch the installed shell so each temporary fixture does not need its own
+    // executable assessment on macOS during a timed request.
+    #[cfg(all(test, unix))]
+    pub(super) fn for_test_script(script: PathBuf, request_timeout: Duration) -> Self {
+        Self {
+            executable: PathBuf::from("/bin/sh"),
+            fixture_script: Some(script),
             request_timeout,
             ..Self::default()
         }
@@ -380,6 +396,12 @@ impl Codex {
 
     fn command(&self, workspace: &Path) -> Command {
         let mut command = Command::new(&self.executable);
+
+        #[cfg(all(test, unix))]
+        if let Some(script) = &self.fixture_script {
+            command.arg(script);
+        }
+
         command.env_clear();
 
         for variable in CODEX_ENVIRONMENT {

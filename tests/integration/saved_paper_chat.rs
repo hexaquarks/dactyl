@@ -21,7 +21,7 @@ use tempfile::TempDir;
 use time::OffsetDateTime;
 use tokio::sync::oneshot;
 
-const PDF: &[u8] = include_bytes!("fixtures/physical-pages.pdf");
+const PDF: &[u8] = include_bytes!("../fixtures/physical-pages.pdf");
 const TIMEOUT: Duration = Duration::from_secs(5);
 const POLL_INTERVAL: Duration = Duration::from_millis(5);
 const SCREEN_WIDTH: u16 = 132;
@@ -651,7 +651,7 @@ impl TestProfile {
         };
         fs::write(
             self.cache_dir().join(format!("{}.pdf", paper.id)),
-            include_bytes!("fixtures/notebook-pages.pdf"),
+            include_bytes!("../fixtures/notebook-pages.pdf"),
         )
         .unwrap();
 

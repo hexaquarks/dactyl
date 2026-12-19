@@ -316,7 +316,7 @@ fn a_pre_follow_submission_first_indexed_after_the_complete_baseline_is_unread()
 }
 
 fn fixture_papers() -> Vec<didakt::paper::Paper> {
-    parse_feed(include_str!("fixtures/arxiv/papers.xml")).unwrap()
+    parse_feed(include_str!("../fixtures/arxiv/papers.xml")).unwrap()
 }
 
 fn timestamp(value: &str) -> OffsetDateTime {

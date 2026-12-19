@@ -19,7 +19,7 @@ use time::OffsetDateTime;
 const WIDTH: u16 = 100;
 const HEIGHT: u16 = 24;
 const DEADLINE: Duration = Duration::from_secs(8);
-const PDF: &[u8] = include_bytes!("fixtures/raster-retention.pdf");
+const PDF: &[u8] = include_bytes!("../fixtures/raster-retention.pdf");
 
 #[test]
 fn paper_identity_is_visible_only_for_matching_continue_reading_titles() {

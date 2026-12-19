@@ -170,7 +170,7 @@ fn unlink_preserves_the_other_project_and_the_saved_edition_at_page_nine() {
 
     let v1 = PaperId::new("2611.34934", NonZeroU32::MIN);
     let v2 = PaperId::new(v1.work_id(), NonZeroU32::new(2).unwrap());
-    let pdf = include_bytes!("fixtures/raster-retention.pdf");
+    let pdf = include_bytes!("../fixtures/raster-retention.pdf");
     let pdf_path = pdf_dir.join(format!("{v1}.pdf"));
     let notes_path = pdf_path.with_extension("notes.md");
     let notes = b"# Agent evaluation notes\n\nEvidence from physical page 9.\n";
