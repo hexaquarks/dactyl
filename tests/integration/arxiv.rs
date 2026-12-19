@@ -52,7 +52,7 @@ fn global_input_remains_plain_text_and_url_encoding_preserves_plus_signs() {
 
 #[test]
 fn atom_preserves_version_publication_author_and_cross_lists() {
-    let entries = parse_feed(include_str!("fixtures/arxiv/papers.xml")).unwrap();
+    let entries = parse_feed(include_str!("../fixtures/arxiv/papers.xml")).unwrap();
     let paper = &entries[0];
 
     assert_eq!(paper.id.to_string(), "2501.01234v3");
@@ -72,7 +72,7 @@ fn atom_preserves_version_publication_author_and_cross_lists() {
 
 #[test]
 fn atom_pins_bare_and_mismatched_official_pdf_links_to_the_entry_identity() {
-    let fixture = include_str!("fixtures/arxiv/papers.xml");
+    let fixture = include_str!("../fixtures/arxiv/papers.xml");
 
     for source in [
         "http://arxiv.org/pdf/2501.01234",
@@ -91,7 +91,7 @@ fn atom_pins_bare_and_mismatched_official_pdf_links_to_the_entry_identity() {
 
 #[test]
 fn atom_rejects_an_unverified_pdf_version_from_another_host() {
-    let fixture = include_str!("fixtures/arxiv/papers.xml");
+    let fixture = include_str!("../fixtures/arxiv/papers.xml");
     let feed = fixture.replace(
         "http://arxiv.org/pdf/2501.01234v3",
         "https://example.test/pdf/2501.01234v4",
@@ -104,7 +104,7 @@ fn atom_rejects_an_unverified_pdf_version_from_another_host() {
 #[test]
 fn empty_and_invalid_feeds_are_distinct() {
     assert!(
-        parse_feed(include_str!("fixtures/arxiv/empty.xml"))
+        parse_feed(include_str!("../fixtures/arxiv/empty.xml"))
             .unwrap()
             .is_empty()
     );
@@ -114,7 +114,7 @@ fn empty_and_invalid_feeds_are_distinct() {
 
 #[test]
 fn an_atom_error_entry_exposes_the_api_message() {
-    let error = parse_feed(include_str!("fixtures/arxiv/error.xml")).unwrap_err();
+    let error = parse_feed(include_str!("../fixtures/arxiv/error.xml")).unwrap_err();
     assert_eq!(
         error.to_string(),
         "arXiv rejected the query: Invalid search query"
@@ -134,14 +134,14 @@ fn inbox_atom_pages_expose_the_result_set_bounds() {
 
 #[test]
 fn inbox_atom_requires_paging_metadata_even_when_discover_can_read_the_feed() {
-    let xml = include_str!("fixtures/arxiv/papers.xml");
+    let xml = include_str!("../fixtures/arxiv/papers.xml");
 
     assert_eq!(parse_feed(xml).unwrap().len(), 2);
     assert!(didakt::arxiv::parse_search_page(xml).is_err());
 }
 
 fn paging_metadata(start: usize, total: usize) -> String {
-    let xml = include_str!("fixtures/arxiv/papers.xml");
+    let xml = include_str!("../fixtures/arxiv/papers.xml");
     let metadata = format!(
         r#"<os:startIndex xmlns:os="http://a9.com/-/spec/opensearch/1.1/">{start}</os:startIndex>
 <os:totalResults xmlns:os="http://a9.com/-/spec/opensearch/1.1/">{total}</os:totalResults>"#

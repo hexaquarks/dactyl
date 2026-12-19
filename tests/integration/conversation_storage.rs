@@ -11,7 +11,7 @@ use didakt::paper::{Paper, PaperId};
 use tempfile::tempdir;
 use time::OffsetDateTime;
 
-const SAVED_CONVERSATION: &str = include_str!("fixtures/saved-conversation.json");
+const SAVED_CONVERSATION: &str = include_str!("../fixtures/saved-conversation.json");
 const FIXTURE_ID: &str = "astro-ph/0601001";
 const FIXTURE_FILE: &str = "astro-ph_0601001v2.json";
 

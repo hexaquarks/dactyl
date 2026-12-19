@@ -17,7 +17,7 @@ use tempfile::TempDir;
 use time::OffsetDateTime;
 use tokio::sync::oneshot;
 
-const PHYSICAL_PAGES: &[u8] = include_bytes!("fixtures/physical-pages.pdf");
+const PHYSICAL_PAGES: &[u8] = include_bytes!("../fixtures/physical-pages.pdf");
 const WAIT_FOR_WORKER: Duration = Duration::from_secs(5);
 
 #[test]

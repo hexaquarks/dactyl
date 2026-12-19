@@ -364,7 +364,7 @@ fn restart_recovers_an_interrupted_unlink_and_keeps_a_newly_saved_copy_and_sidec
         .directory()
         .join("conversations/astro-ph_9901001v1.json");
     let sidecars: [(_, &[u8]); 3] = [
-        (pdf_path, include_bytes!("fixtures/physical-pages.pdf")),
+        (pdf_path, include_bytes!("../fixtures/physical-pages.pdf")),
         (notes_path, b"Edition-specific note"),
         (chat_path, b"Edition-specific conversation"),
     ];

@@ -11,7 +11,7 @@ use tempfile::tempdir;
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 const FIXTURE_PDF_PATH: &str = "/pdf/2501.01234v1";
-const PDF: &[u8] = include_bytes!("fixtures/physical-pages.pdf");
+const PDF: &[u8] = include_bytes!("../fixtures/physical-pages.pdf");
 
 #[test]
 fn preserves_empty_physical_pages_in_default_reading_order() {
@@ -36,7 +36,7 @@ fn reads_columns_in_order_and_preserves_wrapped_identifiers() {
     let profile = tempdir().unwrap();
     let cache = PdfCache::new(profile.path().to_path_buf());
     let id = PaperId::new("2501.01234", NonZeroU32::MIN);
-    let columns = include_bytes!("fixtures/reading-order.pdf");
+    let columns = include_bytes!("../fixtures/reading-order.pdf");
     fs::write(profile.path().join(format!("{id}.pdf")), columns).unwrap();
 
     let document = cache.open(&id, "offline").unwrap();
@@ -63,7 +63,7 @@ fn image_only_pages_keep_their_slots_without_inventing_evidence() {
     let profile = tempdir().unwrap();
     let cache = PdfCache::new(profile.path().to_path_buf());
     let id = PaperId::new("2501.01234", NonZeroU32::MIN);
-    let images = include_bytes!("fixtures/continuous-pages.pdf");
+    let images = include_bytes!("../fixtures/continuous-pages.pdf");
     fs::write(profile.path().join(format!("{id}.pdf")), images).unwrap();
 
     let document = cache.open(&id, "offline").unwrap();

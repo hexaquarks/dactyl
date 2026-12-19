@@ -620,17 +620,17 @@ fn a_stale_environment_key_window_cannot_send_after_a_profile_disconnect() {
 #[test]
 fn a_codex_browser_login_in_another_profile_cannot_carry_earlier_dialogue() {
     use std::fs;
-    use std::os::unix::fs::PermissionsExt;
 
     use crate::assistant::Codex;
 
     let directory = tempfile::tempdir().unwrap();
     let auth = directory.path().join("account");
     fs::write(&auth, "A").unwrap();
-    let executable = directory.path().join("codex");
+
+    let script = directory.path().join("codex.sh");
     fs::write(
-        &executable,
-        r#"#!/bin/sh
+        &script,
+        r#"
 fixture=$(/usr/bin/dirname "$0")
 if [ "$1" = login ]; then
     if [ "$2" = status ]; then
@@ -650,13 +650,14 @@ exec python3 "$fixture/codex_app_server.py"
 "#,
     )
     .unwrap();
-    fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+
     fs::write(
         directory.path().join("codex_app_server.py"),
         include_str!("../../tests/fixtures/assistant/codex_app_server.py"),
     )
     .unwrap();
-    let codex = Codex::for_test(executable, DEADLINE);
+
+    let codex = Codex::for_test_script(script, DEADLINE);
 
     let path_a = directory.path().join("profile-a").join("provider.json");
     let mut first = Assistant::with_profile(path_a.clone());
