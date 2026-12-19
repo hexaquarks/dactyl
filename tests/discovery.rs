@@ -2582,7 +2582,7 @@ fn wrapped_subject_continuation_aligns_and_clicks_the_same_subject() {
     terminal.draw(|frame| workspace.draw(frame)).unwrap();
     let buffer = terminal.backend().buffer();
     assert_eq!(buffer[continuation].fg, theme::REFERENCE_TEXT);
-    assert_eq!(buffer[continuation].bg, theme::CANVAS);
+    assert_eq!(buffer[continuation].bg, theme::SELECTION);
 
     press(&mut workspace, KeyCode::Tab);
     terminal.draw(|frame| workspace.draw(frame)).unwrap();
@@ -3778,7 +3778,7 @@ fn favorites_inset_keeps_wrapped_subjects_and_star_clicks_aligned() {
         if shows_both_panes {
             terminal.draw(|frame| workspace.draw(frame)).unwrap();
             let buffer = terminal.backend().buffer();
-            assert_eq!(buffer[star].bg, theme::CANVAS);
+            assert_eq!(buffer[star].bg, theme::SELECTION);
             assert!(buffer[star].modifier.contains(Modifier::BOLD));
         }
 
@@ -3840,7 +3840,7 @@ fn opening_followed_subject_reveals_its_tree_row_and_keeps_paper_focus() {
 
         let tree_row = format!("★ {display}");
         let position = find_label_after_draw(&workspace, &mut terminal, &tree_row);
-        assert_ne!(terminal.backend().buffer()[position].bg, theme::SELECTION);
+        assert_eq!(terminal.backend().buffer()[position].bg, theme::SELECTION);
 
         let browse_code = find_label(terminal.backend().buffer(), display);
         assert_eq!(terminal.backend().buffer()[browse_code].fg, theme::ACCENT);
@@ -3861,9 +3861,19 @@ fn opening_followed_subject_reveals_its_tree_row_and_keeps_paper_focus() {
 
         for ancestor in ancestors {
             press(&mut workspace, KeyCode::Left);
-            let label = format!("▾ ☆ {ancestor}");
+            let prefix = "▾ ☆ ";
+            let label = format!("{prefix}{ancestor}");
             let position = find_label_after_draw(&workspace, &mut terminal, &label);
-            assert_eq!(terminal.backend().buffer()[position].bg, theme::SELECTION);
+            let buffer = terminal.backend().buffer();
+            let focused_label =
+                Position::new(position.x + prefix.chars().count() as u16, position.y);
+
+            assert_eq!(buffer[position].bg, theme::CANVAS);
+            assert!(
+                buffer[focused_label]
+                    .modifier
+                    .contains(Modifier::UNDERLINED)
+            );
 
             // Collapse the current branch before moving up to its parent.
             press(&mut workspace, KeyCode::Left);
@@ -5122,6 +5132,91 @@ fn browse_hover_follows_visible_records_without_moving_selection() {
 }
 
 #[test]
+fn browse_active_subject_keeps_its_backdrop_when_hover_and_focus_move() {
+    for (width, height) in [(141, 35), (86, 18)] {
+        let mut workspace = Workspace::default();
+        open_shortcut(&mut workspace);
+        filter_subjects(&mut workspace, "astro-ph.GA");
+        press(&mut workspace, KeyCode::Enter);
+        let request = workspace.take_discovery_update().unwrap();
+        let galaxies_query = request.query.clone().unwrap();
+        complete(&mut workspace, request, PAPERS);
+
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        let selected = find_label_after_draw(&workspace, &mut terminal, "astro.GA");
+        let baseline = terminal.backend().buffer().clone();
+        let wrapped = Position::new(selected.x, selected.y + 1);
+        let neighbor = find_label(&baseline, "☆ astro ");
+        let results = find_label(&baseline, "Recent");
+
+        let continuation: String = (wrapped.x..results.x)
+            .map(|column| baseline[(column, wrapped.y)].symbol())
+            .collect();
+        assert!(continuation.contains("of Galaxies"), "{continuation}");
+        assert_eq!(baseline[selected].bg, theme::SELECTION);
+        assert_eq!(baseline[wrapped].bg, theme::SELECTION);
+        assert_ne!(baseline[neighbor].bg, theme::SELECTION);
+
+        let neighbor_label = Position::new(neighbor.x + 2, neighbor.y);
+        assert!(send_mouse(
+            &mut workspace,
+            baseline.area,
+            neighbor_label,
+            MouseEventKind::Moved
+        ));
+        terminal.draw(|frame| workspace.draw(frame)).unwrap();
+        let hovered = terminal.backend().buffer();
+        assert_ne!(hovered[neighbor_label].bg, baseline[neighbor_label].bg);
+        assert_eq!(hovered[selected], baseline[selected]);
+        assert_eq!(hovered[wrapped], baseline[wrapped]);
+
+        assert!(send_mouse(
+            &mut workspace,
+            baseline.area,
+            results,
+            MouseEventKind::Moved
+        ));
+        press(&mut workspace, KeyCode::Tab);
+        press(&mut workspace, KeyCode::Up);
+        terminal.draw(|frame| workspace.draw(frame)).unwrap();
+        let focused = terminal.backend().buffer();
+        let parent_name = (neighbor_label.x..results.x)
+            .map(|column| Position::new(column, neighbor.y))
+            .find(|&position| focused[position].symbol() == "A")
+            .expect("Astronomy on the parent row");
+
+        for position in [neighbor_label, parent_name] {
+            assert_eq!(focused[position].bg, theme::CANVAS);
+            assert_eq!(focused[position].fg, theme::FOCUS);
+            assert!(
+                focused[position]
+                    .modifier
+                    .contains(Modifier::BOLD | Modifier::UNDERLINED)
+            );
+        }
+
+        assert_eq!(focused[selected], baseline[selected]);
+        assert_eq!(focused[wrapped], baseline[wrapped]);
+        assert!(workspace.take_discovery_update().is_none());
+
+        press(&mut workspace, KeyCode::Enter);
+        let request = workspace.take_discovery_update().unwrap();
+        assert_ne!(request.query.as_ref().unwrap(), &galaxies_query);
+        complete(&mut workspace, request, PAPERS);
+        terminal.draw(|frame| workspace.draw(frame)).unwrap();
+        let changed = terminal.backend().buffer();
+        assert_eq!(changed[neighbor_label].bg, theme::SELECTION);
+        assert!(
+            !changed[neighbor_label]
+                .modifier
+                .contains(Modifier::UNDERLINED)
+        );
+        assert_eq!(changed[selected].bg, theme::CANVAS);
+        assert_eq!(changed[wrapped].bg, theme::CANVAS);
+    }
+}
+
+#[test]
 fn browse_subject_star_and_wrapped_row_have_separate_hover_feedback() {
     let mut workspace = Workspace::default();
     open_shortcut(&mut workspace);
@@ -6157,7 +6252,10 @@ fn blank_browse_clicks_switch_keyboard_focus_without_changing_either_selection()
 
         press(&mut workspace, KeyCode::Up);
         let parent = find_label_after_draw(&workspace, &mut terminal, "cs.AI");
-        assert_eq!(terminal.backend().buffer()[parent].bg, theme::SELECTION);
+        let buffer = terminal.backend().buffer();
+        assert_eq!(buffer[parent].bg, theme::CANVAS);
+        assert!(buffer[parent].modifier.contains(Modifier::UNDERLINED));
+        assert_eq!(buffer[find_label(buffer, "☆ cs.LG")].bg, theme::SELECTION);
 
         assert!(send_mouse(&mut workspace, screen, paper_space, LEFT_CLICK));
         let focused = screen_text(&render(&workspace, width, height));
@@ -6170,7 +6268,10 @@ fn blank_browse_clicks_switch_keyboard_focus_without_changing_either_selection()
 
         press(&mut workspace, KeyCode::Tab);
         let parent = find_label_after_draw(&workspace, &mut terminal, "cs.AI");
-        assert_eq!(terminal.backend().buffer()[parent].bg, theme::SELECTION);
+        let buffer = terminal.backend().buffer();
+        assert_eq!(buffer[parent].bg, theme::CANVAS);
+        assert!(buffer[parent].modifier.contains(Modifier::UNDERLINED));
+        assert_eq!(buffer[find_label(buffer, "☆ cs.LG")].bg, theme::SELECTION);
         assert!(workspace.take_discovery_update().is_none());
     }
 }
