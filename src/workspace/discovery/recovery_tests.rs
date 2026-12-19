@@ -240,7 +240,6 @@ fn unavailable_sources_keep_stars_and_visible_subject_follows() {
         browse.open_recent_subject(key);
         let index = browse.subject.unwrap();
         browse.tree.toggle_favorite(index);
-        browse.tree.toggle_follow(index);
 
         let request = browse.take_update().unwrap();
         let unavailable = client.submit(request).unwrap_err();

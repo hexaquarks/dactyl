@@ -20,7 +20,7 @@ use crate::{
         Workspace,
         library::row::publication_line,
         pdf_loading::{PdfLoading, Surface},
-        sidebar::{Destination, guide_style, tree_branch},
+        sidebar::{guide_style, tree_branch},
         terminal_icons::ghostty_icons_available,
         text::{trailing_excerpt, wrapped_excerpt},
         view::{PaneFooter, StatusCommand, below_header, draw_empty_state},
@@ -524,14 +524,8 @@ fn subject_label(tree: &SubjectTree, index: usize) -> (Cow<'static, str>, &'stat
         return (Cow::Borrowed(code), node.name);
     }
 
-    let native = match tree.list {
-        CategoryList::All => None,
-        CategoryList::Favorites => tree.requested_route(index),
-    };
-    (
-        Cow::Borrowed(node.scope_code(native)),
-        node.scope_name(native),
-    )
+    let native = tree.requested_route(index);
+    (node.display_scope_code(native), node.scope_name(native))
 }
 
 // Measure before scrolling clips the list. Favorites are one flat group, even
@@ -697,18 +691,7 @@ fn tree_item(
 
     let mut prefix = line_start(indent, true);
 
-    // Keep the bell outside the two-cell star target.
     prefix.spans.push(subject_star(favorite));
-    prefix.push_span(" ");
-    if tree.is_followed(index) {
-        prefix.push_span(Span::styled(
-            Destination::Inbox.icon(),
-            theme::text().fg(theme::GREEN),
-        ));
-    } else {
-        prefix.push_span(" ");
-    }
-
     prefix.push_span(" ");
 
     let (code, name) = subject_label(tree, index);
@@ -1902,27 +1885,6 @@ fn draw_abstract(
     scroll
 }
 
-fn follow_label(discovery: &Discovery, index: usize) -> Option<String> {
-    let tree = &discovery.tree;
-    let code = tree.follow_category(index)?;
-    let action = if tree.follows(code) {
-        "Unfollow"
-    } else {
-        "Follow"
-    };
-
-    let node = tree.node(index);
-    if !node.arxiv.is_empty() && !node.arxiv.contains(&code) {
-        return Some(format!("{action} OpenAlex"));
-    }
-
-    if node.arxiv.len() > 1 {
-        return Some(format!("{action} {code}"));
-    }
-
-    Some(action.to_owned())
-}
-
 pub(in crate::workspace) fn footer_controls(workspace: &Workspace, footer: &mut PaneFooter) {
     let discovery = &workspace.discovery;
     let escape = StatusCommand::Key(KeyCode::Esc);
@@ -1984,8 +1946,7 @@ pub(in crate::workspace) fn footer_controls(workspace: &Workspace, footer: &mut 
                 } else {
                     "Star"
                 };
-                let follow = follow_label(discovery, index);
-                footer.subject_controls(star, follow.as_deref());
+                footer.subject_controls(star);
             } else {
                 footer.shortcut(StatusCommand::Key(KeyCode::Char('f')), "f", "Filter");
                 footer.shortcut(StatusCommand::Key(KeyCode::Char('v')), "v", "Lists");

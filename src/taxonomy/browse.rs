@@ -1,4 +1,5 @@
 use std::{
+    borrow::Cow,
     collections::{HashMap, HashSet},
     iter,
     sync::LazyLock,
@@ -86,6 +87,14 @@ impl BrowseNode {
             }
             _ => self.code,
         }
+    }
+
+    pub fn display_scope_code(&self, native: Option<Route>) -> Cow<'static, str> {
+        if matches!(native, Some(Route::OpenAlex(_))) && !self.arxiv.is_empty() {
+            return format!("{} OpenAlex", self.code).into();
+        }
+
+        self.scope_code(native).into()
     }
 
     pub fn scope_name(&self, native: Option<Route>) -> &'static str {
