@@ -397,12 +397,25 @@ fn draw_tree(
         &mut hits.categories,
         active,
     );
+
+    // Once papers are open, reserve the backdrop for their subject.
+    let highlighted = if active {
+        discovery.subject.or(tree.cursor)
+    } else {
+        discovery.subject
+    };
     for hit in &hits.categories.choices {
         let ChoiceHit {
             area: row,
             index,
             first_line_visible,
         } = *hit;
+        if highlighted == Some(index) {
+            frame
+                .buffer_mut()
+                .set_style(row, Style::new().bg(theme::SELECTION));
+        }
+
         let column = star_column(tree, index) as u16;
         if first_line_visible
             && !filtering
@@ -668,8 +681,12 @@ fn tree_item(
     };
 
     let in_tree = tree.list == CategoryList::All;
+    let mut code_style = Style::new().fg(theme::ACCENT).bold();
     let mut name_style = style;
-    if in_tree && !guides.words.is_empty() && !tree.matches_filter(index, &guides.words) {
+    if active && discovery.subject.is_some() && !current {
+        code_style = code_style.underlined();
+        name_style = code_style;
+    } else if in_tree && !guides.words.is_empty() && !tree.matches_filter(index, &guides.words) {
         name_style = name_style.fg(theme::MUTED);
     }
     if in_tree && node.field() {
@@ -732,7 +749,7 @@ fn tree_item(
         let code = if node.field() {
             Span::default()
         } else {
-            Span::styled(code, Style::new().fg(theme::ACCENT).bold())
+            Span::styled(code, code_style)
         };
         let code_width = code.width();
 
@@ -1665,7 +1682,7 @@ fn draw_choices<'a>(
         return;
     }
 
-    let highlight = if pane == Pane::Papers || focused {
+    let highlight = if pane == Pane::Papers {
         Style::new().bg(theme::SELECTION)
     } else {
         Style::default()
