@@ -345,11 +345,13 @@ fn update_bracketed_paste(
 }
 
 fn update_discovery(workspace: &mut Workspace, client: &Client) -> bool {
-    let mut changed = false;
-    if let Some(request) = workspace.take_discovery_update()
+    // Filling a newly exposed tail can start between frames without user input.
+    let request = workspace.take_discovery_update();
+    let mut changed = request.is_some();
+    if let Some(request) = request
         && let Err(completion) = client.submit(request)
     {
-        changed = workspace.finish_discovery(completion);
+        workspace.finish_discovery(completion);
     }
 
     while let Some(completion) = client.try_completion() {

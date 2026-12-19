@@ -5,6 +5,9 @@ use crate::discovery::MAX_RESULTS;
 
 // Bound speculative downloads even on a very tall display.
 const MAX_INITIAL_PAPERS: usize = 8;
+// Each batch already limits parallel downloads and alternate copies. Cap the
+// entire fill too, including pages where every candidate fails verification.
+const MAX_FILL_BATCHES: usize = 6;
 const VERIFIED_LOOKAHEAD: usize = 2;
 const SCROLL_BATCH: usize = 3;
 const APPEND_DISTANCE: usize = 5;
@@ -19,6 +22,9 @@ pub(super) struct Paging {
     buffered: Option<Vec<Paper>>,
     approaching: bool,
     pub(super) verified: bool,
+    batches: usize,
+    added_in_batch: bool,
+    navigation_end: usize,
     pub(super) failure: Option<String>,
 }
 
@@ -66,18 +72,28 @@ impl Discovery {
         self.prefetch();
     }
 
-    pub(super) fn skip_unavailable(&mut self, next: Option<usize>) {
+    pub(super) fn finish_verification(&mut self, next: Option<usize>) {
         self.paging.verified = true;
-        self.paging.next = next;
+        let start = self.paging.next.unwrap_or_default();
+        self.paging.next = next.filter(|&offset| offset > start);
+
+        // An empty page or a batch of duplicates can advance the raw offset
+        // without adding a row. Keep scanning only while the fill has budget.
+        if self.paging.added_in_batch || self.can_fill_verified() {
+            return;
+        }
+
         if self.selected_paper().is_none() {
             self.results = Results::Failed("No readable PDF in this group of results.".into());
-        } else if next.is_some() {
-            self.paging.failure = Some("No readable PDF in this group of results.".into());
+        } else if self.has_more() {
+            self.paging.failure = Some("No new readable PDF in this group of results.".into());
         }
     }
 
     pub(super) fn retry_page(&mut self) {
         self.paging.failure = None;
+        self.paging.batches = 0;
+
         if self.selected_paper().is_none() {
             self.results = Results::Loading;
         }
@@ -110,6 +126,8 @@ impl Discovery {
         // An interrupted batch can then resume without losing slow copies.
         self.paging.next.get_or_insert(0);
         self.paging.verified = true;
+        self.paging.added_in_batch = true;
+
         papers.push(paper);
         self.paging.confirmed = papers.len();
         self.results = Results::Loaded {
@@ -119,18 +137,49 @@ impl Discovery {
         true
     }
 
-    pub(super) fn verification_target(&self) -> Option<usize> {
+    pub(super) fn begin_verification(&mut self) -> Option<usize> {
+        self.paging.batches += 1;
+        self.paging.added_in_batch = false;
+
         let capacity = self.hits.borrow().paper_capacity;
         if capacity == 0 {
             return None;
         }
 
-        // One bounded batch per selection. Only navigation can request more,
-        // even when very few of the first candidates turn out to be readable.
-        if self.paging.confirmed == 0 {
+        // Estimate the first batch only. Subsequent batches use the rendered list.
+        if self.paging.batches == 1 && self.paging.confirmed == 0 {
             Some(capacity.min(MAX_INITIAL_PAPERS))
         } else {
             Some(SCROLL_BATCH)
+        }
+    }
+
+    fn can_fill_verified(&self) -> bool {
+        self.paging.verified
+            && self.has_more()
+            && self.paging.failure.is_none()
+            && self.paging.batches < MAX_FILL_BATCHES
+    }
+
+    pub(in crate::workspace) fn fill_verified(&mut self) {
+        if !self.can_fill_verified() || self.pending.is_some() || self.update.is_some() {
+            return;
+        }
+
+        // Hit areas reflect the final width, wrapped titles, preview and footer.
+        // A redraw after a resize or a streamed batch can expose the tail again.
+        let panel = &self.hits.get_mut().papers;
+        let needs_more = match &self.results {
+            Results::Loading => true,
+            Results::Loaded { .. } => panel
+                .choices
+                .last()
+                .is_some_and(|last| last.index + 1 + VERIFIED_LOOKAHEAD >= self.paging.confirmed),
+            _ => false,
+        };
+
+        if needs_more {
+            self.prefetch();
         }
     }
 
@@ -150,7 +199,15 @@ impl Discovery {
         }
 
         if self.paging.verified {
-            if self.paging.failure.is_none() && end + VERIFIED_LOOKAHEAD >= self.paging.confirmed {
+            // Repeated events at the same edge must not renew a failed scan.
+            if end <= self.paging.navigation_end || self.paging.failure.is_some() {
+                return;
+            }
+
+            self.paging.navigation_end = end;
+            self.paging.batches = 0;
+
+            if end + VERIFIED_LOOKAHEAD >= self.paging.confirmed {
                 self.prefetch();
             }
             return;
@@ -167,8 +224,9 @@ impl Discovery {
         if self.paging.verified {
             match result {
                 Ok(FeedResults::Readable(paper)) => return self.add_readable(*paper),
-                Ok(FeedResults::Verified { next }) => self.paging.next = next,
-                Ok(FeedResults::Skipped { next }) => self.skip_unavailable(next),
+                Ok(FeedResults::Verified { next } | FeedResults::Skipped { next }) => {
+                    self.finish_verification(next);
+                }
                 Err(reason) if self.selected_paper().is_some() => {
                     self.paging.failure = Some(reason)
                 }
@@ -284,9 +342,10 @@ mod tests {
     use crate::arxiv::parse_feed;
     use crate::discovery::{Completion, OpenAlexFilter, Route};
     use crate::paper::PaperId;
+    use crate::workspace::discovery::mouse::ChoiceHit;
 
     #[test]
-    fn verified_results_stream_in_place_and_stop_until_navigation() {
+    fn verified_results_stream_in_place_and_ignore_stale_completions() {
         let mut browse = Discovery::default();
         let query = Query::new(Route::OpenAlex(Some(OpenAlexFilter::Domain("1"))), "").unwrap();
         browse.active_query = Some(query.clone());
@@ -344,20 +403,98 @@ mod tests {
     }
 
     #[test]
+    fn an_empty_last_page_after_skips_leaves_loading_and_allows_retry() {
+        let mut browse = Discovery::default();
+        browse.open_recent_subject("dec.GDS");
+        let first = browse.take_update().unwrap();
+
+        browse.finish(Completion {
+            generation: first.generation,
+            result: Ok(FeedResults::Skipped { next: Some(25) }),
+        });
+        browse.fill_verified();
+        let last = browse.take_update().unwrap();
+
+        browse.finish(Completion {
+            generation: last.generation,
+            result: Ok(FeedResults::Verified { next: None }),
+        });
+        browse.fill_verified();
+        assert!(browse.can_retry());
+        assert!(!browse.has_more());
+        assert!(browse.take_update().is_none());
+    }
+
+    #[test]
+    fn duplicate_only_batches_leave_a_continuation_after_the_automatic_limit() {
+        let mut browse = Discovery::default();
+        browse.open_recent_subject("dec.GDS");
+        let first = browse.take_update().unwrap();
+        let paper = parse_feed(include_str!("../../../tests/fixtures/arxiv/papers.xml"))
+            .unwrap()
+            .remove(0);
+
+        browse.finish(Completion {
+            generation: first.generation,
+            result: Ok(FeedResults::Readable(Box::new(paper.clone()))),
+        });
+        browse.finish(Completion {
+            generation: first.generation,
+            result: Ok(FeedResults::Verified { next: Some(1) }),
+        });
+
+        browse.hits.get_mut().papers.choices.push(ChoiceHit {
+            area: ratatui::layout::Rect::new(0, 0, 20, 2),
+            index: 0,
+            first_line_visible: true,
+        });
+        browse.approach_end(1);
+
+        for offset in 1..=MAX_FILL_BATCHES {
+            let request = browse.take_update().unwrap();
+            assert!(!browse.finish(Completion {
+                generation: request.generation,
+                result: Ok(FeedResults::Readable(Box::new(paper.clone()))),
+            }));
+
+            browse.finish(Completion {
+                generation: request.generation,
+                result: Ok(FeedResults::Verified {
+                    next: Some(offset + 1),
+                }),
+            });
+            browse.approach_end(1);
+            browse.fill_verified();
+        }
+
+        assert!(browse.can_retry());
+        assert!(browse.take_update().is_none());
+
+        browse.retry_page();
+        let retry = browse.take_update().unwrap();
+        assert_eq!(retry.query.unwrap().start, MAX_FILL_BATCHES + 1);
+    }
+
+    #[test]
     fn dead_links_advance_and_quota_errors_keep_the_last_readable_selection() {
         let mut browse = Discovery::default();
         let query = Query::new(Route::OpenAlex(Some(OpenAlexFilter::Topic("T11958"))), "").unwrap();
         browse.active_query = Some(query.clone());
+        browse.results = Results::Loading;
         browse.request(Some((Fetch::Initial, query.clone())));
 
-        let request = browse.take_update().unwrap();
-        let skipped = 6;
-        browse.finish(Completion {
-            generation: request.generation,
-            result: Ok(FeedResults::Skipped {
-                next: Some(skipped),
-            }),
-        });
+        for offset in 1..=MAX_FILL_BATCHES {
+            let request = browse.take_update().unwrap();
+            assert_eq!(request.query.unwrap().start, offset - 1);
+
+            browse.finish(Completion {
+                generation: request.generation,
+                result: Ok(FeedResults::Skipped { next: Some(offset) }),
+            });
+            browse.fill_verified();
+        }
+
+        let skipped = MAX_FILL_BATCHES;
         assert!(browse.can_retry());
         assert!(browse.take_update().is_none());
 
@@ -393,9 +530,22 @@ mod tests {
         assert_eq!(browse.selected_paper(), Some(&paper));
         assert_eq!(browse.page_error(), Some("Search limit reached"));
 
+        browse.fill_verified();
+        assert!(browse.take_update().is_none());
+
         browse.approach_end(1);
         assert!(browse.take_update().is_none());
+
         browse.retry_page();
-        assert_eq!(browse.take_update().unwrap().query, Some(query.page(next)));
+        let retry = browse.take_update().unwrap();
+        assert_eq!(retry.query, Some(query.page(next)));
+
+        // A repeated raw offset must not enqueue the same verification again.
+        browse.finish(Completion {
+            generation: retry.generation,
+            result: Ok(FeedResults::Skipped { next: Some(next) }),
+        });
+        assert!(!browse.has_more());
+        assert_eq!(browse.selected_paper(), Some(&paper));
     }
 }

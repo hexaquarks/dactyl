@@ -642,6 +642,10 @@ impl Workspace {
     }
 
     pub fn take_discovery_update(&mut self) -> Option<Request> {
+        if self.browse.is_some() {
+            self.discovery.fill_verified();
+        }
+
         self.discovery.take_update()
     }
 

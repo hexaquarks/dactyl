@@ -156,7 +156,7 @@ impl Discovery {
     }
 
     pub(super) fn resume_query(&mut self) {
-        // Reopening a verified list must not start another batch of PDF requests.
+        // Wait for the restored list to render before deciding whether it needs more PDFs.
         if self.pending.is_some() || self.paging.verified {
             return;
         }

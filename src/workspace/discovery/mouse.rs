@@ -37,6 +37,7 @@ pub(super) struct HitAreas {
     pub(super) stars: Vec<(Rect, usize)>,
     pub(super) papers: Panel,
     pub(super) paper_capacity: usize,
+    pub(super) loading_tail: Option<super::view::LoadingTail>,
     pub(super) pane_toggle: Rect,
     pub(super) clear_query: Rect,
     pub(super) abstract_body: Rect,
@@ -280,6 +281,7 @@ pub(super) struct Panel {
     pub(super) feed: Rect,
     pub(super) date: Rect,
     pub(super) scroll: ListScroll,
+    pub(super) show_partial_tail: bool,
     pub(super) choices: Vec<ChoiceHit>,
     pub(super) items: Vec<usize>,
 }
