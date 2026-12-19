@@ -30,7 +30,7 @@ pub(super) fn url(query: &Query) -> Option<Url> {
         .window
         .days()
         .map(|days| query.today - Duration::days(days - 1));
-    let mut url = page_url(filter, from, query.today, query.start);
+    let mut url = page_url(filter, from, query.today, query.start, PAGE_SIZE);
 
     if !query.terms.is_empty() {
         url.query_pairs_mut()
@@ -47,11 +47,21 @@ pub(super) fn url(query: &Query) -> Option<Url> {
     Some(url)
 }
 
+pub(super) fn subject_filter(filter: OpenAlexFilter) -> String {
+    match filter {
+        OpenAlexFilter::Domain(id) => format!("primary_topic.domain.id:{id}"),
+        OpenAlexFilter::Field(id) => format!("primary_topic.field.id:{id}"),
+        OpenAlexFilter::Subfield(id) => format!("primary_topic.subfield.id:{id}"),
+        OpenAlexFilter::Topic(id) => format!("primary_topic.id:{id}"),
+    }
+}
+
 pub(super) fn page_url(
     filter: Option<OpenAlexFilter>,
     from: Option<Date>,
     through: Date,
     start: usize,
+    page_size: usize,
 ) -> Url {
     let mut filters = vec![
         format!("language:{ENGLISH}"),
@@ -64,21 +74,15 @@ pub(super) fn page_url(
     }
 
     if let Some(filter) = filter {
-        let clause = match filter {
-            OpenAlexFilter::Domain(id) => format!("primary_topic.domain.id:{id}"),
-            OpenAlexFilter::Field(id) => format!("primary_topic.field.id:{id}"),
-            OpenAlexFilter::Subfield(id) => format!("primary_topic.subfield.id:{id}"),
-            OpenAlexFilter::Topic(id) => format!("primary_topic.id:{id}"),
-        };
-        filters.push(clause);
+        filters.push(subject_filter(filter));
     }
 
-    let page = start / PAGE_SIZE + 1;
+    let page = start / page_size + 1;
     let mut url = Url::parse(WORKS).unwrap();
     url.query_pairs_mut()
         .append_pair("filter", &filters.join(","))
         .append_pair("select", COLUMNS)
-        .append_pair("per_page", &PAGE_SIZE.to_string())
+        .append_pair("per_page", &page_size.to_string())
         .append_pair("page", &page.to_string());
 
     url

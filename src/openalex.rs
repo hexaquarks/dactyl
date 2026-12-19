@@ -1,8 +1,9 @@
-mod inbox;
+pub(crate) mod inbox;
 mod quota;
 mod works;
 
 pub use inbox::{ArrivalBatch, ArrivalCompletion, ArrivalRequest};
+pub(crate) use inbox::{LOAD_LIMIT, RECENT_DAYS};
 pub use quota::OpenAlexQuota;
 use quota::{FILTER_COST, Quota, SEARCH_COST};
 
@@ -217,20 +218,20 @@ impl Worker {
         let page = self.pages.get(&url).expect("loaded metadata");
         let target = query.verification_target.unwrap_or(MAX_PARALLEL_PDFS);
         let mut found = false;
-        let offset = self
+        let candidates = page
+            .results
+            .iter()
+            .take(PAGE_SIZE)
+            .skip(query.start % PAGE_SIZE);
+        let checked = self
             .shared
-            .verify_batch(
-                page,
-                query.start,
-                target,
-                |_| true,
-                |paper| {
-                    found = true;
-                    publish(paper);
-                },
-            )
+            .verify_batch(candidates, target, None, |paper| {
+                found = true;
+                publish(paper);
+            })
             .await;
 
+        let offset = query.start + checked;
         let next = page.next(query.start, offset);
         if !found && offset > query.start {
             return Ok(FeedResults::Skipped { next });
@@ -251,29 +252,30 @@ impl Shared {
         }
     }
 
-    async fn verify_batch(
+    async fn verify_batch<'a>(
         &self,
-        page: &Page,
-        start: usize,
+        candidates: impl Iterator<Item = &'a Work>,
         target: usize,
-        mut include: impl FnMut(&Work) -> bool,
+        slots: Option<&tokio::sync::Semaphore>,
         mut publish: impl FnMut(Paper),
     ) -> usize {
-        let mut candidates = page
-            .results
-            .iter()
-            .take(PAGE_SIZE)
-            .skip(start % PAGE_SIZE)
-            .peekable();
-        let mut offset = start;
+        let mut candidates = candidates.peekable();
+        let mut offset = 0;
         let mut remaining = target + MAX_EXTRA_ATTEMPTS;
         let mut found = 0;
         let mut active = FuturesUnordered::new();
+        // A slow publication day must leave room for other days in the
+        // shared inbox queue. Browse has no competing day groups.
+        let parallel = if slots.is_some() {
+            MAX_PARALLEL_PDFS.div_ceil(2)
+        } else {
+            MAX_PARALLEL_PDFS
+        };
 
         loop {
             // Leave slots for all pending successes. Never download the whole
             // metadata page merely because the provider returned it.
-            while active.len() < MAX_PARALLEL_PDFS && found + active.len() < target {
+            while active.len() < parallel && found + active.len() < target {
                 let Some(work) = candidates.peek() else {
                     break;
                 };
@@ -287,12 +289,19 @@ impl Shared {
 
                 let work = candidates.next().expect("peeked at the next work");
                 offset += 1;
-                if copies.is_empty() || work.key().is_none() || !include(work) {
+                if copies.is_empty() || work.key().is_none() {
                     continue;
                 }
 
                 remaining -= copies.len();
-                active.push(self.verify(work, copies));
+                active.push(async move {
+                    // Concurrent day samples share the same inbox transfer limit.
+                    let _permit = match slots {
+                        Some(slots) => Some(slots.acquire().await.expect("open PDF queue")),
+                        None => None,
+                    };
+                    self.verify(work, copies).await
+                });
             }
 
             let Some((result, unused)) = active.next().await else {
