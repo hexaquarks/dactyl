@@ -22,7 +22,7 @@ use ratatui::{Terminal, backend::TestBackend, layout::Rect, text::Line};
 use tempfile::TempDir;
 
 const CASE_TIMEOUT: Duration = Duration::from_secs(5);
-const PROFILE_PDF: &[u8] = include_bytes!("fixtures/physical-pages.pdf");
+const PROFILE_PDF: &[u8] = include_bytes!("../fixtures/physical-pages.pdf");
 const PROJECT: &str = "Agent evaluations";
 const QUESTION: &str = "Did both studies use the same inference budget?";
 const SIDEBAR_WIDTH: usize = 32;

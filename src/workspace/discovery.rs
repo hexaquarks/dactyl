@@ -747,11 +747,6 @@ impl Discovery {
             KeyCode::Char('/') => self.begin_input(Pane::Papers),
             KeyCode::Char('f') => self.begin_input(Pane::Categories),
             KeyCode::Char('v') => self.show_category_list(self.tree.list.other()),
-            KeyCode::Char('w') => {
-                if let Some(index) = self.subject_for_star() {
-                    self.tree.toggle_follow(index);
-                }
-            }
             KeyCode::Char('s') => {
                 if let Some(index) = self.subject_for_star() {
                     self.tree.toggle_favorite(index);

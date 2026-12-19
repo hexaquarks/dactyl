@@ -14,7 +14,7 @@ use didakt::project_questions::{ProjectQuestion, QuestionState};
 use tempfile::tempdir;
 use time::{Duration as TimeDuration, OffsetDateTime};
 
-const PDF: &[u8] = include_bytes!("fixtures/physical-pages.pdf");
+const PDF: &[u8] = include_bytes!("../fixtures/physical-pages.pdf");
 const V1_PDF_PATH: &str = "/pdf/2501.01234v1";
 const V2_PDF_PATH: &str = "/pdf/2501.01234v2";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);

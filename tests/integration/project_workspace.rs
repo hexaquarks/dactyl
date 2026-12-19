@@ -20,7 +20,7 @@ use didakt::{
 };
 use ratatui::{Terminal, backend::TestBackend};
 
-const PDF: &[u8] = include_bytes!("fixtures/raster-retention.pdf");
+const PDF: &[u8] = include_bytes!("../fixtures/raster-retention.pdf");
 const NOTES: &str = "# Project paper notes\n";
 const SCREEN_WAIT: Duration = Duration::from_secs(5);
 const POLL_INTERVAL: Duration = Duration::from_millis(5);

@@ -57,7 +57,7 @@ fn queueing_an_unsaved_ready_reader_checkpoints_the_displayed_page_on_first_save
     let cache = profile.path().join("pdf");
     let paper = paper();
     fs::create_dir_all(&cache).unwrap();
-    let pdf = include_bytes!("fixtures/raster-retention.pdf");
+    let pdf = include_bytes!("../fixtures/raster-retention.pdf");
     fs::write(cache.join(format!("{}.pdf", paper.id)), pdf).unwrap();
 
     let mut workspace = Workspace::with_profile(library_path.clone(), cache).unwrap();
@@ -93,7 +93,7 @@ fn save_and_queue_from_browse_starts_the_exact_live_reader_at_its_displayed_page
     fs::create_dir_all(&cache).unwrap();
     fs::write(
         cache.join(format!("{}.pdf", paper.id)),
-        include_bytes!("fixtures/raster-retention.pdf"),
+        include_bytes!("../fixtures/raster-retention.pdf"),
     )
     .unwrap();
 
@@ -106,7 +106,7 @@ fn save_and_queue_from_browse_starts_the_exact_live_reader_at_its_displayed_page
     }
 
     prefix(&mut workspace, 'n');
-    wait(&mut workspace, "  Agriculture");
+    wait(&mut workspace, "Agriculture & Biology");
     key(&mut workspace, KeyCode::Char('/'));
     key(&mut workspace, KeyCode::Char('x'));
     key(&mut workspace, KeyCode::Enter);
@@ -174,7 +174,7 @@ fn retry_uses_a_reader_that_became_ready_after_the_add_failed() {
     fs::create_dir_all(&cache).unwrap();
     fs::write(
         cache.join(format!("{}.pdf", paper.id)),
-        include_bytes!("fixtures/raster-retention.pdf"),
+        include_bytes!("../fixtures/raster-retention.pdf"),
     )
     .unwrap();
 
@@ -238,7 +238,7 @@ fn queue_input_is_owned_by_its_destination_after_leaving_a_saved_search() {
         .unwrap();
 
     fs::create_dir_all(&cache).unwrap();
-    let pdf = include_bytes!("fixtures/raster-retention.pdf");
+    let pdf = include_bytes!("../fixtures/raster-retention.pdf");
     fs::write(cache.join(format!("{}.pdf", paper.id)), pdf).unwrap();
 
     let mut workspace = Workspace::with_profile(library_path, cache).unwrap();
@@ -267,7 +267,7 @@ fn reopening_the_same_edition_from_browse_returns_to_the_selected_queue_row() {
     let mut second = first.clone();
     second.id = PaperId::new(first.id.work_id(), NonZeroU32::new(2).unwrap());
     second.title = "Revised inference budgets".into();
-    let pdf = include_bytes!("fixtures/raster-retention.pdf");
+    let pdf = include_bytes!("../fixtures/raster-retention.pdf");
     let library = Library::new(library_path.clone());
     let research = ResearchStore::new(library_path.clone());
     for edition in [&first, &second] {
@@ -297,7 +297,7 @@ fn reopening_the_same_edition_from_browse_returns_to_the_selected_queue_row() {
     wait(&mut workspace, "Page 2 / 9");
 
     prefix(&mut workspace, 'n');
-    wait(&mut workspace, "  Agriculture");
+    wait(&mut workspace, "Agriculture & Biology");
     key(&mut workspace, KeyCode::Char('/'));
     key(&mut workspace, KeyCode::Char('x'));
     key(&mut workspace, KeyCode::Enter);
@@ -339,7 +339,7 @@ fn save_and_queue_failure_keeps_the_metadata_and_offers_retry_from_browse() {
     let mut workspace = Workspace::with_profile(library_path.clone(), cache.clone()).unwrap();
     wait(&mut workspace, "Browse");
     let _ = workspace.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL));
-    wait(&mut workspace, "  Agriculture");
+    wait(&mut workspace, "Agriculture & Biology");
     key(&mut workspace, KeyCode::Char('/'));
     for letter in "budgets".chars() {
         key(&mut workspace, KeyCode::Char(letter));

@@ -261,13 +261,8 @@ impl PaneFooter {
         }
     }
 
-    pub(in crate::workspace) fn subject_controls(&mut self, star: &str, follow: Option<&str>) {
-        let mut controls = vec![('s', star)];
-        if let Some(label) = follow {
-            controls.push(('w', label));
-        }
-        controls.extend([('f', "Filter"), ('v', "Lists")]);
-
+    pub(in crate::workspace) fn subject_controls(&mut self, star: &str) {
+        let controls = [('s', star), ('f', "Filter"), ('v', "Lists")];
         let choose = theme::keycap_action("Enter", "Choose", theme::primary_action());
         let full_width = choose.width()
             + controls
@@ -288,7 +283,7 @@ impl PaneFooter {
             return;
         }
 
-        // Keep the native category and the Lists key visible together in a split terminal.
+        // Keep all subject actions visible in a split terminal.
         self.gap = 1;
         let compact: Vec<_> = controls
             .into_iter()
@@ -305,7 +300,7 @@ impl PaneFooter {
             .iter()
             .map(|(_, line)| self.gap + line.width())
             .sum::<usize>();
-        if follow.is_some() && !self.fits_width(choose.width() + reserved) {
+        if !self.fits_width(choose.width() + reserved) {
             let enter = theme::action_label("Enter", theme::primary_action());
             self.push(Line::from(enter), Some(StatusCommand::Key(KeyCode::Enter)));
         } else {

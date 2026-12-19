@@ -1,0 +1,8 @@
+[build]
+# Cargo includes the resolved wrapper path in workspace artifact names. Each
+# checkout gets distinct tests and binaries while dependencies stay shared.
+rustc-workspace-wrapper = "./.cargo/workspace-rustc"
+
+[env]
+# Clippy replaces the workspace wrapper and tracks its config directory instead.
+CLIPPY_CONF_DIR = { value = ".", relative = true }
